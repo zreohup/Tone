@@ -164,6 +164,9 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 	if err != nil {
 		return fmt.Errorf("begin migration tx: %w", err)
 	}
+	if _, lockErr := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(769002026)"); lockErr != nil {
+		return abortTx(ctx, tx, fmt.Errorf("acquire migration lock: %w", lockErr))
+	}
 
 	for _, name := range files {
 		raw, readErr := fs.ReadFile(migrations.FS, name)
@@ -202,6 +205,9 @@ func EnsureAppRole(ctx context.Context, adminPool *pgxpool.Pool, roleName, passw
 	tx, err := adminPool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin role setup tx: %w", err)
+	}
+	if _, lockErr := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(769002027)"); lockErr != nil {
+		return abortTx(ctx, tx, fmt.Errorf("acquire role setup lock: %w", lockErr))
 	}
 
 	roleDDL := fmt.Sprintf(`
