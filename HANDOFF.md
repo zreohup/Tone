@@ -38,11 +38,9 @@
    - **`put_schedule` 优先级锁与自动入队**：`source_rank=3` 急停锁死拒绝 `rank=2` 外部同步冲刷，`OPEN -> CLOSED` 同事务原子入队 `outbox` 并支持 `FOR UPDATE SKIP LOCKED` 消费。
    - **双源 LLM 实测**：`EDITION=onprem` 通过 `fsnotify` 零重启热切 `Strata :8000 Qwen4-35B-A3B`；`EDITION=cloud` 走主平台 `/v1` 组织级上下文路由；实时轮次固定注入 `"reasoning_effort": "none"` 与 `"chat_template_kwargs": {"enable_thinking": false}`，主路首字 `>400ms` 自动切备，流式出口跨分片擦除基座自曝词。
 
-## 2. Batch 2 后续接力边界（保持核心零行业词与门禁全绿）
+## 2. 权威规格接力边界（已由 `SPEC.md` 与 `specs/00..05.md` 正式取代）
 
-1. **实时媒体与信令深水区联动（`internal/sip`、`internal/audio`、`internal/speech`、`internal/seal`、`internal/trunk`）**：
-   - 将 FreeSWITCH ESL 客户腿 `RECORD_STEREO=true;RECORD_STEREO_SWAP=true` 双轨录音流接入 `AsrServe` 流式转写、`CosyVoice` 流式合成、Aho-Corasick `<5ms` 红线打断桥接及落盘立体声 WAV 增量签名链。
-2. **高密度行业无关管理前端与 `/api/v1` 路由（`web/`、`cmd/voxd`）**：
-   - 前端零外部 CDN、零斜杠拼接标题、零 `xxx/xxx` 占位符，所有领域展示名动态读取激活 `pack` 元数据；支持双轨独立波形与点击 `records` 结构化字段定位回放右声道原声片段。
-3. **`./ds-bot` 离线白标镜像与双方案部署编排（`deploy/`）**：
-   - 保持 `./ds-bot` 源码树 `git status --porcelain` 为空，通过补丁与构建脚本剥离遥测及基座自曝词，交付 `onprem`（含 `strata launch --access lan --port 8000` 启动 `Qwen4-35B-A3B`）与 `cloud` 编排栈。
+> **注意**：原 Batch 2 草案边界及 `docs/ARCHITECTURE.md` 已被根目录 `SPEC.md` 与 `specs/00-index.md` ～ `specs/05-ui-wails.md` 正式取代。后续 Wave 0 ～ Wave 2 全部执行以 `SPEC.md` 为唯一权威契约：
+> - **Wave 0（`v0.1-wave0-frozen`）**：冻结 `migrations/002_auth.sql`（PG17 四角色、19 表、共址分区）与 `internal/store/*`、`go.mod`、`scripts/lint.sh`（14 单层包 + `cmd/{voxd,voxapp}` + `./ui`）。
+> - **Wave 1（Lane A～E 五泳道物理零交集并行）**：分别按 `specs/02-auth-rea.md`、`specs/03-media-sip.md`、`specs/04-api-dsbot.md`、`specs/05-ui-wails.md` 实现认证/PoP/VDI/计费、实时语音/ONNX/51-bit BCH 水印/选线防封、四端口网关/双向裁剪/MCP 审批、11 屏 Liquid Glass 前端、Wails v2 原生壳与 `dsbot.patch` 容器编排。
+> - **Wave 2（总装与 8 项自动化发布门禁终验）**：合流 `cmd/voxd` 与 `.voxpack` 离线打包，完成 `garble -literals -seed` 硬化构建与 `SPEC.md` 第三章 8 大门禁端到端实测。

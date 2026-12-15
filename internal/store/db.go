@@ -23,15 +23,31 @@ type Store struct {
 	pool *pgxpool.Pool
 }
 
-// New constructs a Store from an initialized pgxpool.Pool.
+// New constructs a Store from an initialized pgxpool.Pool after verifying
+// the database role does not hold SUPERUSER or BYPASSRLS privileges.
 func New(pool *pgxpool.Pool) (*Store, error) {
 	if pool == nil {
 		return nil, fmt.Errorf("%w: nil pgxpool", ErrInvalidArgument)
 	}
+	var (
+		isSuper   bool
+		bypassRLS bool
+	)
+	if err := pool.QueryRow(context.Background(), `
+		SELECT rolsuper, rolbypassrls
+		FROM pg_catalog.pg_roles
+		WHERE rolname = current_user
+	`).Scan(&isSuper, &bypassRLS); err != nil {
+		return nil, fmt.Errorf("verify store role flags: %w", err)
+	}
+	if isSuper || bypassRLS {
+		return nil, fmt.Errorf("%w: database role must not have SUPERUSER or BYPASSRLS", ErrInvalidArgument)
+	}
 	return &Store{pool: pool}, nil
 }
 
-// Open parses dsn, establishes a verified pgxpool.Pool, and returns a Store.
+// Open parses dsn, configures AfterConnect role assertion and AfterRelease tenant reset,
+// establishes a verified pgxpool.Pool, and returns a Store.
 func Open(ctx context.Context, dsn string) (*Store, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, fmt.Errorf("%w: empty database dsn", ErrInvalidArgument)
@@ -39,6 +55,27 @@ func Open(ctx context.Context, dsn string) (*Store, error) {
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("parse pgxpool config: %w", err)
+	}
+	cfg.AfterConnect = func(cctx context.Context, conn *pgx.Conn) error {
+		var (
+			isSuper   bool
+			bypassRLS bool
+		)
+		if qErr := conn.QueryRow(cctx, `
+			SELECT rolsuper, rolbypassrls
+			FROM pg_catalog.pg_roles
+			WHERE rolname = current_user
+		`).Scan(&isSuper, &bypassRLS); qErr != nil {
+			return fmt.Errorf("inspect connection role flags: %w", qErr)
+		}
+		if isSuper || bypassRLS {
+			return fmt.Errorf("%w: connection role must be NOSUPERUSER NOBYPASSRLS", ErrInvalidArgument)
+		}
+		return nil
+	}
+	cfg.AfterRelease = func(conn *pgx.Conn) bool {
+		_, rErr := conn.Exec(context.Background(), "RESET app.tenant_id")
+		return rErr == nil
 	}
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
@@ -187,9 +224,13 @@ $role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassL
 		fmt.Sprintf(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
 			tenants, trunks, routes, entries, resources,
 			schedules, guards, schemas, records, briefs,
-			speech_cfg, voices, calls, utterances, outbox
+			speech_cfg, voices, calls, utterances, outbox,
+			users, devices, licenses, audits
 			TO %s`, quotedIdent),
 		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
+		fmt.Sprintf("GRANT USAGE ON SCHEMA vox_sys TO %s", quotedIdent),
+		fmt.Sprintf("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA vox_sys TO %s", quotedIdent),
+		fmt.Sprintf("REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC, %s", quotedIdent),
 	}
 
 	for _, stmt := range grants {

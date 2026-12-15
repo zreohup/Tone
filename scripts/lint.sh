@@ -32,6 +32,9 @@ find . \
   -o -path './ds-bot' \
   -o -path './bin' \
   -o -path './web/dist' \
+  -o -path './ui/dist' \
+  -o -path './cmd/voxapp/build' \
+  -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
   -o -name 'node_modules' \) -prune \
@@ -43,6 +46,9 @@ find . \
   -o -path './ds-bot' \
   -o -path './bin' \
   -o -path './web/dist' \
+  -o -path './ui/dist' \
+  -o -path './cmd/voxapp/build' \
+  -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
   -o -name 'node_modules' \) -prune \
@@ -94,8 +100,8 @@ if [ -d "./cmd" ]; then
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     pkg="$(basename -- "$d")"
-    if [ "$pkg" != "voxd" ]; then
-      report_fail "Gate-1(CmdTopology)" "unauthorized cmd subpackage '$d' (only cmd/voxd allowed)"
+    if [ "$pkg" != "voxd" ] && [ "$pkg" != "voxapp" ]; then
+      report_fail "Gate-1(CmdTopology)" "unauthorized cmd subpackage '$d' (only cmd/voxd and cmd/voxapp allowed)"
     fi
   done < "$TMP_DIR/cmd_dirs"
 fi
@@ -106,9 +112,9 @@ if [ -d "./internal" ]; then
     [ -n "$d" ] || continue
     pkg="$(basename -- "$d")"
     case "$pkg" in
-      sip|audio|seal|llm|speech|trunk|tenant|store|kb|mcp|outbox|seed) ;;
+      sip|audio|seal|llm|speech|trunk|tenant|store|kb|mcp|outbox|seed|auth|api) ;;
       *)
-        report_fail "Gate-1(InternalTopology)" "unauthorized internal subpackage '$d' (allowed: sip audio seal llm speech trunk tenant store kb mcp outbox seed)"
+        report_fail "Gate-1(InternalTopology)" "unauthorized internal subpackage '$d' (allowed: sip audio seal llm speech trunk tenant store kb mcp outbox seed auth api)"
         ;;
     esac
   done < "$TMP_DIR/internal_dirs"
@@ -129,14 +135,14 @@ if [ -d "./internal" ]; then
 fi
 
 # ==============================================================================
-# Gate 2: Vertical-specific words strictly banned in cmd/, internal/, migrations/, web/
+# Gate 2: Vertical-specific words strictly banned in cmd/, internal/, migrations/, web/, ui/
 # ==============================================================================
 VERTICAL_RE='hospital|clinic|doctor|nurse|patient|triage|waihu|医院|科室|医生|护士|患者'
 
-for dir in ./cmd ./internal ./migrations ./web; do
+for dir in ./cmd ./internal ./migrations ./web ./ui; do
   [ -d "$dir" ] || continue
   find "$dir" \
-    \( -path './web/dist' -o -path '*/node_modules' -o -name 'node_modules' \) -prune \
+    \( -path './web/dist' -o -path './ui/dist' -o -path '*/node_modules' -o -name 'node_modules' \) -prune \
     -o \( -type d -o -type f \) -print > "$TMP_DIR/vertical_paths"
 
   while IFS= read -r p; do
@@ -239,67 +245,85 @@ while IFS= read -r f; do
   esac
 done < "$TMP_DIR/repo_files"
 
-if [ -d "./web" ]; then
-  WEB_XXX_RE='[xX]{2,}[[:space:]]*/[[:space:]]*[xX]{2,}'
-  WEB_CJK_SLASH_RE='[一-龥][[:space:]]*/[[:space:]]*[一-龥]'
-  WEB_PROP_SLASH_RE='(title|heading|header|pageTitle|sectionTitle|navTitle|tabTitle)[[:space:]]*[:=][[:space:]]*["'\''][^"'\''/][^"'\'']*\/[^"'\'']*["'\'']'
+for webdir in ./web ./ui; do
+  if [ -d "$webdir" ]; then
+    WEB_XXX_RE='[xX]{2,}[[:space:]]*/[[:space:]]*[xX]{2,}'
+    WEB_CJK_SLASH_RE='[一-龥][[:space:]]*/[[:space:]]*[一-龥]'
+    WEB_PROP_SLASH_RE='(title|heading|header|pageTitle|sectionTitle|navTitle|tabTitle)[[:space:]]*[:=][[:space:]]*["'\''][^"'\''/][^"'\'']*\/[^"'\'']*["'\'']'
 
-  find ./web \
-    \( -path './web/dist' -o -path '*/node_modules' -o -name 'node_modules' \) -prune \
-    -o -type f -print > "$TMP_DIR/web_files"
+    find "$webdir" \
+      \( -path './web/dist' -o -path './ui/dist' -o -path '*/node_modules' -o -name 'node_modules' \) -prune \
+      -o -type f -print > "$TMP_DIR/web_files"
 
-  while IFS= read -r wf; do
-    [ -n "$wf" ] || continue
-    case "$wf" in
-      *.test.ts|*.test.tsx|*.test.js|*.spec.ts|*.spec.tsx|*.spec.js) continue ;;
-      *.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*.woff|*.woff2|*.ttf|*.eot) continue ;;
-    esac
+    while IFS= read -r wf; do
+      [ -n "$wf" ] || continue
+      case "$wf" in
+        *.test.ts|*.test.tsx|*.test.js|*.spec.ts|*.spec.tsx|*.spec.js) continue ;;
+        *.png|*.jpg|*.jpeg|*.gif|*.webp|*.ico|*.woff|*.woff2|*.ttf|*.eot|*.svg) continue ;;
+      esac
 
-    if hits="$(grep -nHIE "$WEB_XXX_RE" "$wf" 2>/dev/null)"; then
-      report_fail "Gate-4(WebXxxSlashPlaceholder)" "$hits"
-    fi
+      if hits="$(grep -nHIE "$WEB_XXX_RE" "$wf" 2>/dev/null)"; then
+        report_fail "Gate-4(WebXxxSlashPlaceholder)" "$hits"
+      fi
 
-    if hits="$(grep -nHIE "$WEB_PROP_SLASH_RE" "$wf" 2>/dev/null)"; then
-      report_fail "Gate-4(WebSlashTitleProp)" "$hits"
-    fi
+      if hits="$(grep -nHIE "$WEB_PROP_SLASH_RE" "$wf" 2>/dev/null)"; then
+        report_fail "Gate-4(WebSlashTitleProp)" "$hits"
+      fi
 
-    if hits="$(
-      awk '
-        {
-          if ($0 ~ /^[[:space:]]*\/\//) next
-          print FNR ":" $0
-        }
-      ' "$wf" | grep -E "$WEB_CJK_SLASH_RE" 2>/dev/null
-    )"; then
-      report_fail "Gate-4(WebCjkSlashTitle)" "$wf:$hits"
-    fi
+      if hits="$(
+        awk '
+          {
+            if ($0 ~ /^[[:space:]]*\/\//) next
+            print FNR ":" $0
+          }
+        ' "$wf" | grep -E "$WEB_CJK_SLASH_RE" 2>/dev/null
+      )"; then
+        report_fail "Gate-4(WebCjkSlashTitle)" "$wf:$hits"
+      fi
 
-    hits="$(
-      awk '
-        /<(h[1-6]|title)([[:space:]>]|$)/ {
-          in_h = 1
-          h_line = FNR
-          buf = ""
-        }
-        in_h {
-          buf = buf " " $0
-          if ($0 ~ /<\/(h[1-6]|title)>/) {
-            txt = buf
-            gsub(/\{\/\*[^*]*\*\/\}/, "", txt)
-            gsub(/<[^>]*>/, "", txt)
-            if (txt ~ /\//) {
-              printf "%s:%d: slash-concatenated heading text: %s\n", FILENAME, h_line, txt
-            }
-            in_h = 0
+      hits="$(
+        awk '
+          /<(h[1-6]|title)([[:space:]>]|$)/ {
+            in_h = 1
+            h_line = FNR
             buf = ""
           }
-        }
-      ' "$wf"
-    )"
-    if [ -n "$hits" ]; then
-      report_fail "Gate-4(WebSlashHeadingTag)" "$hits"
-    fi
-  done < "$TMP_DIR/web_files"
+          in_h {
+            buf = buf " " $0
+            if ($0 ~ /<\/(h[1-6]|title)>/) {
+              txt = buf
+              gsub(/\{\/\*[^*]*\*\/\}/, "", txt)
+              gsub(/<[^>]*>/, "", txt)
+              if (txt ~ /\//) {
+                printf "%s:%d: slash-concatenated heading text: %s\n", FILENAME, h_line, txt
+              }
+              in_h = 0
+              buf = ""
+            }
+          }
+        ' "$wf"
+      )"
+      if [ -n "$hits" ]; then
+        report_fail "Gate-4(WebSlashHeadingTag)" "$hits"
+      fi
+    done < "$TMP_DIR/web_files"
+  fi
+done
+
+# Gate 4+: UI build sourcemap & WebGL budget guardrails
+if [ -d "./ui/dist" ]; then
+  if maps="$(find ./ui/dist -type f -name '*.map' 2>/dev/null)" && [ -n "$maps" ]; then
+    report_fail "Gate-4(UiSourceMapLeak)" "$maps"
+  fi
+fi
+
+if [ -d "./ui/src" ]; then
+  if hits="$(find ./ui/src -path './ui/src/components/liquid-glass' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' \) -print0 | xargs -0 grep -nH 'GlassAccordion' 2>/dev/null)"; then
+    report_fail "Gate-4(WebGLGlassAccordionBanned)" "$hits"
+  fi
+  if hits="$(find ./ui/src -path './ui/src/components/liquid-glass' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' \) -print0 | xargs -0 grep -nHE "from ['\"]three['\"]" 2>/dev/null)"; then
+    report_fail "Gate-4(WebGLThreeImportBanned)" "$hits"
+  fi
 fi
 
 # ==============================================================================
@@ -335,6 +359,9 @@ DSBOT_LEAK_RE='telemetry\.dsbot\.app|relay\.dsbot\.app|web-search-auto|DeepSeek|
 if [ -s "$TMP_DIR/dsbot_targets" ]; then
   while IFS= read -r artifact_target; do
     [ -n "$artifact_target" ] || continue
+    if maps="$(find "$artifact_target" -type f -name '*.map' 2>/dev/null)" && [ -n "$maps" ]; then
+      report_fail "Gate-5(DsBotSourceMapLeak)" "$maps"
+    fi
     find "$artifact_target" \
       \( -path '*/node_modules' -o -name 'node_modules' \) -prune \
       -o -type f -print > "$TMP_DIR/dsbot_files"
@@ -345,6 +372,35 @@ if [ -s "$TMP_DIR/dsbot_targets" ]; then
       fi
     done < "$TMP_DIR/dsbot_files"
   done < "$TMP_DIR/dsbot_targets"
+fi
+
+# Gate 5+: ./ds-bot read-only integrity & deploy/dsbot.lock validation
+if [ -d "./ds-bot/.git" ]; then
+  if ds_dirty="$(git -C ./ds-bot status --porcelain 2>/dev/null)" && [ -n "$ds_dirty" ]; then
+    report_fail "Gate-5(DsBotDirty)" "$ds_dirty"
+  fi
+  ds_head="$(git -C ./ds-bot rev-parse --short=7 HEAD 2>/dev/null || true)"
+  ds_tree="$(git -C ./ds-bot rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
+  if [ "$ds_head" != "f45bf59" ]; then
+    report_fail "Gate-5(DsBotCommitMismatch)" "expected f45bf59, got $ds_head"
+  fi
+  if [ -f "./deploy/dsbot.lock" ]; then
+    lock_commit="$(sed -n 's/^DSBOT_COMMIT=//p' ./deploy/dsbot.lock | head -n 1 | tr -d '[:space:]')"
+    lock_tree="$(sed -n 's/^DSBOT_TREE_HASH=//p' ./deploy/dsbot.lock | head -n 1 | tr -d '[:space:]')"
+    if [ "$lock_commit" != "$ds_head" ]; then
+      report_fail "Gate-5(DsBotLockCommit)" "dsbot.lock DSBOT_COMMIT=$lock_commit != $ds_head"
+    fi
+    if [ -n "$lock_tree" ] && [ "$lock_tree" != "$ds_tree" ]; then
+      report_fail "Gate-5(DsBotLockTree)" "dsbot.lock DSBOT_TREE_HASH=$lock_tree != $ds_tree"
+    fi
+  fi
+fi
+
+if [ -f "./deploy/dsbot.patch" ]; then
+  patch_lines="$(wc -l < ./deploy/dsbot.patch | tr -d '[:space:]')"
+  if [ "$patch_lines" -gt 400 ]; then
+    report_fail "Gate-5(DsBotPatchTooLarge)" "deploy/dsbot.patch has $patch_lines lines (> 400)"
+  fi
 fi
 
 if [ "$FAIL" -ne 0 ]; then

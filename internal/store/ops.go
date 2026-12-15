@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -305,13 +307,24 @@ func (s *Store) UpsertVoice(ctx context.Context, tenantID string, in Voice) (Voi
 		return Voice{}, fmt.Errorf("%w: voice id, name, and speaker_ref are required", ErrInvalidArgument)
 	}
 
+	role := strings.TrimSpace(in.Role)
+	if role == "" {
+		role = "tts_clone"
+	}
+	cosMin := in.CosineMin
+	if cosMin <= 0 {
+		cosMin = 0.78
+	}
+
 	var out Voice
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO voices (
-				tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled
+				tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled,
+				role, embedding, cosine_min, auth_doc_hash
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7::float8, $8
+				$1, $2, $3, $4, $5, $6, $7::float8, $8,
+				$9, $10, $11, $12
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
@@ -319,12 +332,19 @@ func (s *Store) UpsertVoice(ctx context.Context, tenantID string, in Voice) (Voi
 				phrase = EXCLUDED.phrase,
 				seal_hash = EXCLUDED.seal_hash,
 				snr_db = EXCLUDED.snr_db,
-				enabled = EXCLUDED.enabled
-			RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled, created_at
+				enabled = EXCLUDED.enabled,
+				role = EXCLUDED.role,
+				embedding = COALESCE(EXCLUDED.embedding, voices.embedding),
+				cosine_min = EXCLUDED.cosine_min,
+				auth_doc_hash = CASE WHEN EXCLUDED.auth_doc_hash <> '' THEN EXCLUDED.auth_doc_hash ELSE voices.auth_doc_hash END
+			RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
+			          role, embedding, cosine_min, auth_doc_hash, created_at
 		`, strings.TrimSpace(tenantID), in.ID, in.Name, in.SpeakerRef, in.Phrase, in.SealHash, in.SNRdB, in.Enabled,
+			role, in.Embedding, cosMin, in.AuthDocHash,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Name, &out.SpeakerRef, &out.Phrase,
-			&out.SealHash, &out.SNRdB, &out.Enabled, &out.CreatedAt,
+			&out.SealHash, &out.SNRdB, &out.Enabled,
+			&out.Role, &out.Embedding, &out.CosineMin, &out.AuthDocHash, &out.CreatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("upsert voice: %w", qErr)
@@ -443,15 +463,23 @@ func (s *Store) PutGuard(ctx context.Context, tenantID string, in Guard) (Guard,
 	if err != nil {
 		return Guard{}, err
 	}
+	aliasesJSON, err := marshalStringSlice(in.Aliases)
+	if err != nil {
+		return Guard{}, err
+	}
+	phase := strings.TrimSpace(in.Phase)
+	if phase == "" {
+		phase = "partial_asr"
+	}
 
 	var out Guard
 	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var phrasesRaw string
+		var phrasesRaw, aliasesRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO guards (
-				tenant_id, id, code, phrases, pattern, action, reply, transfer_to, enabled
+				tenant_id, id, code, phrases, pattern, action, reply, transfer_to, enabled, phase, aliases
 			) VALUES (
-				$1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9
+				$1, $2, $3, $4::text::jsonb, $5, $6, $7, $8, $9, $10, $11::text::jsonb
 			)
 			ON CONFLICT (tenant_id, code) DO UPDATE SET
 				phrases = EXCLUDED.phrases,
@@ -460,12 +488,14 @@ func (s *Store) PutGuard(ctx context.Context, tenantID string, in Guard) (Guard,
 				reply = EXCLUDED.reply,
 				transfer_to = EXCLUDED.transfer_to,
 				enabled = EXCLUDED.enabled,
+				phase = EXCLUDED.phase,
+				aliases = EXCLUDED.aliases,
 				updated_at = NOW()
-			RETURNING tenant_id, id, code, phrases::text, pattern, action, reply, transfer_to, enabled, created_at, updated_at
-		`, strings.TrimSpace(tenantID), id, code, phrasesJSON, in.Pattern, in.Action, in.Reply, in.TransferTo, in.Enabled,
+			RETURNING tenant_id, id, code, phrases::text, pattern, action, reply, transfer_to, enabled, phase, aliases::text, created_at, updated_at
+		`, strings.TrimSpace(tenantID), id, code, phrasesJSON, in.Pattern, in.Action, in.Reply, in.TransferTo, in.Enabled, phase, aliasesJSON,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Code, &phrasesRaw, &out.Pattern,
-			&out.Action, &out.Reply, &out.TransferTo, &out.Enabled, &out.CreatedAt, &out.UpdatedAt,
+			&out.Action, &out.Reply, &out.TransferTo, &out.Enabled, &out.Phase, &aliasesRaw, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("put guard: %w", qErr)
@@ -474,7 +504,12 @@ func (s *Store) PutGuard(ctx context.Context, tenantID string, in Guard) (Guard,
 		if uErr != nil {
 			return uErr
 		}
+		parsedAliases, aErr := unmarshalStringSlice(aliasesRaw)
+		if aErr != nil {
+			return aErr
+		}
 		out.Phrases = parsedPhrases
+		out.Aliases = parsedAliases
 		return nil
 	})
 	return out, err
@@ -548,14 +583,23 @@ func (s *Store) UpsertEntry(ctx context.Context, tenantID string, in Entry) (Ent
 		return Entry{}, err
 	}
 
+	tz := strings.TrimSpace(in.Timezone)
+	if tz == "" {
+		tz = "Asia/Shanghai"
+	}
+	gm := strings.TrimSpace(in.GateMode)
+	if gm == "" {
+		gm = "open"
+	}
+
 	var out Entry
 	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		var attrsRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO entries (
-				tenant_id, id, ext_id, name, phone, region, tags, attrs, opt_out
+				tenant_id, id, ext_id, name, phone, region, tags, attrs, opt_out, timezone, gate_mode, voice_id
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9
+				$1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10, $11, $12
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				ext_id = EXCLUDED.ext_id,
@@ -565,12 +609,15 @@ func (s *Store) UpsertEntry(ctx context.Context, tenantID string, in Entry) (Ent
 				tags = EXCLUDED.tags,
 				attrs = EXCLUDED.attrs,
 				opt_out = EXCLUDED.opt_out,
+				timezone = EXCLUDED.timezone,
+				gate_mode = EXCLUDED.gate_mode,
+				voice_id = EXCLUDED.voice_id,
 				updated_at = NOW()
-			RETURNING tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, created_at, updated_at
-		`, strings.TrimSpace(tenantID), in.ID, in.ExtID, in.Name, in.Phone, in.Region, in.Tags, attrsJSON, in.OptOut,
+			RETURNING tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, timezone, gate_mode, COALESCE(voice_id, ''), created_at, updated_at
+		`, strings.TrimSpace(tenantID), in.ID, in.ExtID, in.Name, in.Phone, in.Region, in.Tags, attrsJSON, in.OptOut, tz, gm, nullIfEmpty(in.VoiceID),
 		).Scan(
 			&out.TenantID, &out.ID, &out.ExtID, &out.Name, &out.Phone,
-			&out.Region, &out.Tags, &attrsRaw, &out.OptOut, &out.CreatedAt, &out.UpdatedAt,
+			&out.Region, &out.Tags, &attrsRaw, &out.OptOut, &out.Timezone, &out.GateMode, &out.VoiceID, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("upsert entry: %w", qErr)
@@ -844,40 +891,68 @@ func (s *Store) CreateCall(ctx context.Context, tenantID string, in Call) (Call,
 	if status == "" {
 		status = "queued"
 	}
+	gateState := strings.TrimSpace(in.GateState)
+	if gateState == "" {
+		gateState = "open"
+	}
 	metaJSON, err := normalizeJSONObject(in.Meta)
 	if err != nil {
 		return Call{}, err
 	}
+	protJSON, err := normalizeJSONObject(in.ProtectedMeta)
+	if err != nil {
+		return Call{}, err
+	}
+	sealJSON, err := normalizeJSONObject(in.SealManifest)
+	if err != nil {
+		return Call{}, err
+	}
+
+	tid := strings.TrimSpace(tenantID)
+	wmTag := in.WMTag32
+	if wmTag == 0 && len(in.ID) == 36 {
+		sum := sha256.Sum256([]byte(tid + "|" + in.ID))
+		wmTag = int32(binary.BigEndian.Uint32(sum[0:4]))
+	}
 
 	var out Call
-	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var metaRaw string
+	err = s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		var metaRaw, protRaw, sealRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO calls (
 				tenant_id, id, route_id, trunk_id, entry_id, direction, caller, callee,
 				status, started_at, answered_at, ended_at, duration_sec,
-				wav_path, seal_hash, hangup_cause, meta
+				wav_path, seal_hash, hangup_cause, meta,
+				wm_tag32, gate_state, protected_meta, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8,
 				$9, $10, $11, $12, $13,
-				$14, $15, $16, $17::text::jsonb
+				$14, $15, $16, $17::text::jsonb,
+				$18, $19, $20::text::jsonb, $21, $22, $23, $24, $25::text::jsonb
 			)
 			RETURNING tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
 			          direction, caller, callee, status, started_at, answered_at, ended_at,
-			          duration_sec, wav_path, seal_hash, hangup_cause, meta::text, created_at
-		`, strings.TrimSpace(tenantID), in.ID, nullIfEmpty(in.RouteID), nullIfEmpty(in.TrunkID), nullIfEmpty(in.EntryID),
+			          duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
+			          wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
+			          created_at
+		`, tid, in.ID, nullIfEmpty(in.RouteID), nullIfEmpty(in.TrunkID), nullIfEmpty(in.EntryID),
 			in.Direction, in.Caller, in.Callee, status, in.StartedAt, in.AnsweredAt, in.EndedAt, in.DurationSec,
 			in.WAVPath, in.SealHash, in.HangupCause, metaJSON,
+			wmTag, gateState, protJSON, in.LeaseID, in.ReservedMicros, in.CostMicros, in.SealBits, sealJSON,
 		).Scan(
 			&out.TenantID, &out.ID, &out.RouteID, &out.TrunkID, &out.EntryID,
 			&out.Direction, &out.Caller, &out.Callee, &out.Status,
 			&out.StartedAt, &out.AnsweredAt, &out.EndedAt, &out.DurationSec,
-			&out.WAVPath, &out.SealHash, &out.HangupCause, &metaRaw, &out.CreatedAt,
+			&out.WAVPath, &out.SealHash, &out.HangupCause, &metaRaw,
+			&out.WMTag32, &out.GateState, &protRaw, &out.LeaseID, &out.ReservedMicros, &out.CostMicros, &out.SealBits, &sealRaw,
+			&out.CreatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("create call: %w", qErr)
 		}
 		out.Meta = json.RawMessage(metaRaw)
+		out.ProtectedMeta = json.RawMessage(protRaw)
+		out.SealManifest = json.RawMessage(sealRaw)
 		return nil
 	})
 	return out, err
@@ -902,7 +977,9 @@ func (s *Store) ListCalls(ctx context.Context, tenantID string, filter CallFilte
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
 			       direction, caller, callee, status, started_at, answered_at, ended_at,
-			       duration_sec, wav_path, seal_hash, hangup_cause, meta::text, created_at
+			       duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
+			       wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
+			       created_at
 			FROM calls
 			WHERE tenant_id = $1
 			  AND ($2 = '' OR status = $2)
@@ -924,16 +1001,22 @@ func (s *Store) ListCalls(ctx context.Context, tenantID string, filter CallFilte
 			var (
 				item    Call
 				metaRaw string
+				protRaw string
+				sealRaw string
 			)
 			if sErr := rows.Scan(
 				&item.TenantID, &item.ID, &item.RouteID, &item.TrunkID, &item.EntryID,
 				&item.Direction, &item.Caller, &item.Callee, &item.Status,
 				&item.StartedAt, &item.AnsweredAt, &item.EndedAt, &item.DurationSec,
-				&item.WAVPath, &item.SealHash, &item.HangupCause, &metaRaw, &item.CreatedAt,
+				&item.WAVPath, &item.SealHash, &item.HangupCause, &metaRaw,
+				&item.WMTag32, &item.GateState, &protRaw, &item.LeaseID, &item.ReservedMicros, &item.CostMicros, &item.SealBits, &sealRaw,
+				&item.CreatedAt,
 			); sErr != nil {
 				return fmt.Errorf("scan call: %w", sErr)
 			}
 			item.Meta = json.RawMessage(metaRaw)
+			item.ProtectedMeta = json.RawMessage(protRaw)
+			item.SealManifest = json.RawMessage(sealRaw)
 			list = append(list, item)
 		}
 		if rErr := rows.Err(); rErr != nil {
@@ -970,15 +1053,15 @@ func (s *Store) AppendUtterance(ctx context.Context, tenantID string, in Utteran
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO utterances (
-				tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence, audio_hash
+				tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence, audio_hash, speaker, interrupted
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7, $8::float8, $9
+				$1, $2, $3, $4, $5, $6, $7, $8::float8, $9, $10, $11
 			)
-			RETURNING tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence::float8, audio_hash, created_at
-		`, strings.TrimSpace(tenantID), in.CallID, in.Seq, in.Channel, in.StartMS, in.EndMS, in.Text, conf, in.AudioHash,
+			RETURNING tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence::float8, audio_hash, speaker, interrupted, created_at
+		`, strings.TrimSpace(tenantID), in.CallID, in.Seq, in.Channel, in.StartMS, in.EndMS, in.Text, conf, in.AudioHash, in.Speaker, in.Interrupted,
 		).Scan(
 			&out.TenantID, &out.CallID, &out.Seq, &out.Channel,
-			&out.StartMS, &out.EndMS, &out.Text, &out.Confidence, &out.AudioHash, &out.CreatedAt,
+			&out.StartMS, &out.EndMS, &out.Text, &out.Confidence, &out.AudioHash, &out.Speaker, &out.Interrupted, &out.CreatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("append utterance: %w", qErr)

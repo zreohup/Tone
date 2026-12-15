@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -507,5 +510,194 @@ func TestScheduleRankLockAndOutbox(t *testing.T) {
 	}
 	if err := st.MarkOutboxFailed(ctx, "org_alpha", manualItem.ID, "downstream webhook timeout"); err != nil {
 		t.Fatalf("mark outbox failed: %v", err)
+	}
+}
+
+// Test 4: 19-table RLS, vox_parts revocation, Open AfterConnect/AfterRelease, audits immutability,
+// ClampClock 2036 poison, VDI live-fence, and 200-concurrent balance pre-freeze with zero overdraft.
+func TestWave0PartitionRLSAndBillingKernel(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping PG17 kernel tests")
+	}
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+
+	// Superuser pool must be rejected by New() and Open().
+	if _, err := New(adminPool); err == nil {
+		t.Fatalf("expected New(adminPool) to reject superuser/BYPASSRLS role")
+	}
+	if _, err := Open(ctx, dsn); err == nil {
+		t.Fatalf("expected Open(adminDSN) to reject superuser/BYPASSRLS role")
+	}
+
+	st, appPool := setupRLSStore(t)
+
+	// Verify Open() works with NOBYPASSRLS role and AfterRelease resets app.tenant_id.
+	appCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appDSN := fmt.Sprintf("postgres://%s:%s@%s:%d/%s?sslmode=disable",
+		testAppRole, testAppPass, appCfg.ConnConfig.Host, appCfg.ConnConfig.Port, appCfg.ConnConfig.Database)
+	openedStore, err := Open(ctx, appDSN)
+	if err != nil {
+		t.Fatalf("Open(appDSN): %v", err)
+	}
+	defer openedStore.Close()
+
+	// Verify vox_parts schema is inaccessible to app role.
+	var partErr error
+	partErr = appPool.QueryRow(ctx, "SELECT COUNT(*) FROM vox_parts.calls_default").Scan(new(int))
+	if partErr == nil {
+		t.Fatalf("expected REVOKE ALL ON SCHEMA vox_parts to block direct partition access")
+	}
+
+	// Verify local tenant physically rejects super_admin role via chk_no_local_super_admin.
+	if _, err := st.CreateUser(ctx, "local", User{
+		Login: "bad_super", Name: "Bad Super", Role: "super_admin", PwdHash: "x",
+	}); err == nil {
+		t.Fatalf("expected chk_no_local_super_admin to reject super_admin in local tenant")
+	}
+
+	// Seed org_alpha and org_beta for 19-table isolation + partition routing.
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_alpha", Code: "ALPHA01", Name: "Alpha Org", Edition: "cloud",
+	}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_beta", Code: "BETA01", Name: "Beta Org", Edition: "cloud",
+	}); err != nil {
+		t.Fatalf("upsert org_beta: %v", err)
+	}
+
+	// Insert UUIDv7 call into monthly partition and verify wm_tag32 computed.
+	var uuid7CallID string
+	if err := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT public.vox_id7()").Scan(&uuid7CallID)
+	}); err != nil {
+		t.Fatalf("vox_id7: %v", err)
+	}
+	callRow, err := st.CreateCall(ctx, "org_alpha", Call{
+		ID: uuid7CallID, Direction: "outbound", Caller: "4008000001", Callee: "13800004444", Status: "active",
+	})
+	if err != nil {
+		t.Fatalf("CreateCall UUIDv7: %v", err)
+	}
+	if callRow.WMTag32 != ComputeWMTag32("org_alpha", uuid7CallID) {
+		t.Fatalf("unexpected wm_tag32: got %d want %d", callRow.WMTag32, ComputeWMTag32("org_alpha", uuid7CallID))
+	}
+
+	// Verify audits append + immutability trigger on both adminPool and appPool.
+	if err := st.AppendAudit(ctx, "org_alpha", AuditEntry{
+		ActorID: "usr_1", ActorRole: "org_admin", Action: "test.audit",
+		TargetKind: "call", TargetID: uuid7CallID,
+		Detail: json.RawMessage(`{"token":"secret_xyz","note":"ok"}`),
+	}); err != nil {
+		t.Fatalf("AppendAudit: %v", err)
+	}
+	auditsAlpha, err := st.ListAudits(ctx, "org_alpha", AuditFilter{Action: "test.audit", Limit: 5})
+	if err != nil || len(auditsAlpha) == 0 {
+		t.Fatalf("ListAudits alpha failed: len=%d err=%v", len(auditsAlpha), err)
+	}
+	if strings.Contains(string(auditsAlpha[0].Detail), "secret_xyz") {
+		t.Fatalf("expected AppendAudit to redact token field, got %s", string(auditsAlpha[0].Detail))
+	}
+	auditsBeta, err := st.ListAudits(ctx, "org_beta", AuditFilter{Action: "test.audit", Limit: 5})
+	if err != nil || len(auditsBeta) != 0 {
+		t.Fatalf("expected 0 alpha audits visible to org_beta, got %d (err=%v)", len(auditsBeta), err)
+	}
+	mutErr := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, "DELETE FROM audits WHERE tenant_id = 'org_alpha' AND id = $1", auditsAlpha[0].ID)
+		return e
+	})
+	if mutErr == nil || !strings.Contains(mutErr.Error(), "audit_immutable_violation") {
+		t.Fatalf("expected audit_immutable_violation on DELETE, got %v", mutErr)
+	}
+
+	// Verify ClampClock 2036 poison rejection.
+	now := time.Now().UTC()
+	if _, err := st.UpsertLicense(ctx, "org_alpha", License{
+		SerialNo:   "LIC-TEST-" + uuid7CallID[:8],
+		Profile:    "virtualized",
+		Tag16:      41925,
+		MaxDevices: 20,
+		VDISlots:   10,
+		MaxSeats:   10,
+		MaxLines:   30,
+		IssuedAt:   now.Add(-24 * time.Hour),
+		ExpiresAt:  now.Add(365 * 24 * time.Hour),
+	}); err != nil {
+		t.Fatalf("UpsertLicense: %v", err)
+	}
+	poisonRes, err := st.SyncLicenseClock(ctx, "org_alpha", time.Date(2036, 6, 1, 0, 0, 0, 0, time.UTC), 60_000)
+	if err != nil {
+		t.Fatalf("SyncLicenseClock poison: %v", err)
+	}
+	if !poisonRes.ClockPoisonRejected {
+		t.Fatalf("expected 2036 wall clock jump to trigger clock_poison_rejected")
+	}
+
+	// Verify VDI live fence on local onprem tenant.
+	_, _ = st.UpsertLicense(ctx, "local", License{
+		SerialNo: "LIC-LOCAL-" + uuid7CallID[:8], Profile: "virtualized",
+		MaxDevices: 20, VDISlots: 5, MaxSeats: 5, MaxLines: 10,
+		IssuedAt: now.Add(-time.Hour), ExpiresAt: now.Add(30 * 24 * time.Hour),
+	})
+	if _, err := st.RebindVDISlot(ctx, "local", VDIRebind{
+		SlotKey: "vdi_slot_01", NewPub: []byte{1, 2, 3, 4}, FPSHA256: []byte{5, 6, 7, 8}, IP: "10.0.0.5",
+	}, false); err != nil {
+		t.Fatalf("initial RebindVDISlot failed: %v", err)
+	}
+	if _, err := st.RebindVDISlot(ctx, "local", VDIRebind{
+		SlotKey: "vdi_slot_01", NewPub: []byte{9, 9, 9, 9}, FPSHA256: []byte{5, 6, 7, 8}, IP: "10.0.0.99",
+	}, true); !errors.Is(err, ErrVDISlotBusy) {
+		t.Fatalf("expected ErrVDISlotBusy on live VDI slot, got %v", err)
+	}
+
+	// Verify 200-concurrent AcquireCallLease on 1 CNY (1,000,000 micros) balance: max 2 calls of 500,000 micros, 0 overdraft.
+	if err := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `
+			UPDATE tenants SET balance_micros = 1000000, frozen_micros = 0, credit_micros = 0
+			WHERE tenant_id = 'org_alpha'
+		`)
+		return e
+	}); err != nil {
+		t.Fatalf("seed 1 CNY balance: %v", err)
+	}
+	const workers = 200
+	var approved atomic.Int32
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			cid := fmt.Sprintf("call_lease_%03d", idx)
+			_, _ = st.CreateCall(ctx, "org_alpha", Call{
+				ID: cid, Direction: "outbound", Caller: "4008000001", Callee: "13800005555", Status: "dialing",
+			})
+			_, lErr := st.AcquireCallLease(ctx, "org_alpha", cid, 500_000, false)
+			if lErr == nil {
+				approved.Add(1)
+			}
+		}(i)
+	}
+	wg.Wait()
+	if got := approved.Load(); got != 2 {
+		t.Fatalf("expected exactly 2 approved leases out of 200 concurrent attempts on 1 CNY balance, got %d", got)
+	}
+	var bal, frozen int64
+	if err := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, "SELECT balance_micros, frozen_micros FROM tenants WHERE tenant_id = 'org_alpha'").Scan(&bal, &frozen)
+	}); err != nil {
+		t.Fatalf("inspect post-lease balance: %v", err)
+	}
+	if frozen != 1_000_000 || bal < frozen {
+		t.Fatalf("balance invariant violated: bal=%d frozen=%d", bal, frozen)
 	}
 }

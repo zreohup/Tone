@@ -4,7 +4,7 @@
 
 ## 1. 行业无关红线（100% Vertical-Agnostic Core）
 
-- **核心层零行业耦合**：`cmd/**`、`internal/**`、`migrations/**`、`web/**` 四个核心目录树中，严禁在路径名、标识符、SQL 注释、UI 文案或默认常量中出现以下任何行业专属词（大小写不敏感）：
+- **核心层零行业耦合**：`cmd/**`、`internal/**`、`migrations/**`、`ui/**` 四个核心目录树中，严禁在路径名、标识符、SQL 注释、UI 文案或默认常量中出现以下任何行业专属词（大小写不敏感）：
   `hospital`、`clinic`、`doctor`、`nurse`、`patient`、`triage`、`waihu`、`医院`、`科室`、`医生`、`护士`、`患者`。
 - **行业包物理隔离**：一切垂直行业人设提示词、结构化提取 Schema、合规护栏词表、排班策略与知识库种子数据，必须 100% 隔离在 `packs/<name>/` 目录下，通过通用抽象实体（`entries`、`resources`、`schedules`、`guards`、`schemas`、`records`、`briefs`）装载运行。
 
@@ -54,23 +54,24 @@ Vox 通过 `streamable-http`（如 `http://127.0.0.1:8090/mcp`）写入 `$DSH_HO
 9. `push_alert`
 10. `queue_calls`
 
-## 4. PostgreSQL 17 原生 RLS 多租户隔离契约
+## 4. PostgreSQL 17 原生 RLS 多租户隔离与分区契约
 
-- **固定 15 张数据表**：
-  `tenants`、`trunks`、`routes`、`entries`、`resources`、`schedules`、`guards`、`schemas`、`records`、`briefs`、`speech_cfg`、`voices`、`calls`、`utterances`、`outbox`。
-- **列级与策略硬约束**：
-  1. 全部 15 张表必须包含 `tenant_id TEXT NOT NULL DEFAULT 'local'`。
-  2. 全部 15 张表必须开启 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，策略统一校验 `tenant_id = current_setting('app.tenant_id', true)`。
-  3. `internal/store` 所有业务读写必须在显式事务内执行 `SET LOCAL app.tenant_id = ...` 或 `SELECT set_config('app.tenant_id', $1, true)`，严禁使用会话级全局 `SET` 污染连接池。
+- **固定 19 张数据表**：
+  `tenants`、`trunks`、`routes`、`entries`、`resources`、`schedules`、`guards`、`schemas`、`records`、`briefs`、`speech_cfg`、`voices`、`calls`、`utterances`、`outbox`、`users`、`devices`、`licenses`、`audits`。
+- **四角色最小权限与分区表**：
+  1. 数据库四角色：`vox_migrator`（DDL 属主）、`vox_definer`（辅助过程属主）、`vox_sys`（`NOLOGIN BYPASSRLS`，仅持有 9 个受控 `SECURITY DEFINER` 窄函数）、`vox_app`（`LOGIN NOSUPERUSER NOBYPASSRLS`，`REVOKE ALL ON SCHEMA vox_parts`）。
+  2. 全部 19 张表（含 `vox_parts` 下月度子分区与 `*_default` 默认分区）必须包含 `tenant_id TEXT NOT NULL DEFAULT 'local'`，且显式开启 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，策略统一校验 `tenant_id = current_setting('app.tenant_id', true)`。
+  3. `calls`（`RANGE (id)`）、`utterances`（`RANGE (call_id)`，主键 `(tenant_id, call_id, seq)`）与 `audits`（`RANGE (id)`，不可变触发器禁 `UPDATE/DELETE`）按 36 位小写 RFC 9562 UUIDv7 `TEXT` 月度共址分区。
+  4. `internal/store` 连接池在 `AfterConnect` 强验非 `SUPERUSER/BYPASSRLS`，在 `AfterRelease` 执行 `RESET app.tenant_id`，所有业务读写必须在 `WithTx` 显式事务内执行 `SELECT set_config('app.tenant_id', $1, true)`。
 
 ## 5. 极简 UNIX/Go 包拓扑、命名红线与反残次门禁
 
-- **固定 Go 包拓扑**：全仓仅允许 `cmd/voxd` 与以下 **12 个** `internal/*` 子包目录：
-  `sip`、`audio`、`seal`、`llm`、`speech`、`trunk`、`tenant`、`store`、`kb`、`mcp`、`outbox`、`seed`。`internal/` 下严禁新增第 13 个子包目录或顶层 `.go` 文件。
-- **20 字符文件与目录命名上限**：所有自建目录名及去掉扩展名（如 `.go`、`.sql`、`.yaml`、`.md`、`.sh`）后的基础文件名长度必须 `<= 20` 字符（排除 `.git/`、`.cache/`、`ds-bot/`、`*/node_modules/*`）。
+- **固定 Go 包拓扑**：全仓仅允许 `cmd/{voxd,voxapp}` 与以下 **14 个** `internal/*` 单层子包目录：
+  `sip`、`audio`、`seal`、`llm`、`speech`、`trunk`、`tenant`、`store`、`kb`、`mcp`、`outbox`、`seed`、`auth`、`api`。`internal/` 下严禁新增第 15 个子包目录、二级嵌套包或顶层 `.go` 文件。
+- **20 字符文件与目录命名上限**：所有自建目录名及去掉扩展名（如 `.go`、`.sql`、`.yaml`、`.md`、`.sh`）后的基础文件名长度必须 `<= 20` 字符（排除 `.git/`、`.cache/`、`ds-bot/`、`*/node_modules/*`、`ui/dist/`、`cmd/voxapp/build/`、`deploy/.work/`）。
 - **全局禁用词（全仓零容忍，`GEMINI.md` 与 `scripts/lint.sh` 除外）**：
   `FastBrain`、`SlowBrain`、`DualMode`、`DualBackup`、`DualTrack`、`AntiHallucination`、`HardDict`、`SpatialDict`、`DynamicMirror`、`ZeroJitter`、`CircuitBreaker`、`Watermark48Bit`、`NoSlop`、`ZeroLeak`、`Manager`、`ServiceImpl`、`Helper`、`Wrapper`、`dshconf`、`AIwaihu`、`vLLM`、`Qwen3.5`。
 - **生产代码反残次门禁**：
-  - 非测试源码中严禁出现 `TODO`、`FIXME`、`HACK`、`mock`、`stub`、`dummy`、`placeholder`（前端 `web/` 表单输入统一使用 `<label>` 与 `aria-label`，禁用 `placeholder` 属性）、`time.Sleep`、空 `{ return nil }`（含单行与多行空函数体）及 `_ = err`。
-  - 前端 `web/` 中严禁出现斜杠拼接标题（如 `<h1>线路 / 路由</h1>`、`title="呼入 / 呼出"` 或中文斜杠并列短语）以及 `xxx/xxx` 占位符。
+  - 非测试源码中严禁出现 `TODO`、`FIXME`、`HACK`、`mock`、`stub`、`dummy`、`placeholder`（前端 `ui/` 表单输入统一使用 `<Field><FieldLabel>` 与 `aria-label`，禁用 `placeholder` 属性）、`time.Sleep`、空 `{ return nil }`（含单行与多行空函数体）及 `_ = err`。
+  - 前端 `ui/` 中严禁出现斜杠拼接标题（如 `<h1>线路 / 路由</h1>`、`title="呼入 / 呼出"` 或中文斜杠并列短语）以及 `xxx/xxx` 占位符，且构建产物严禁残留 `*.map` 或未净身 `ds-bot` WebGL/遥测/品牌泄漏。
 - **构建作用域隔离**：所有 Go 工具链命令必须显式限定 `./cmd/... ./internal/...`（统一通过 `Makefile` 的 `lint`、`vet`、`test`、`build`、`build-onprem`、`build-cloud` 执行），严禁在仓库根目录执行 `go test ./...` 或 `go build ./...` 穿透 `./ds-bot/node_modules`。

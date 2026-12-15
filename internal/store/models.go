@@ -12,18 +12,36 @@ var (
 	ErrNotFound            = errors.New("store: record not found")
 	ErrRankLocked          = errors.New("store: schedule locked by higher source_rank")
 	ErrLeftChannelEvidence = errors.New("store: right channel (channel=1) customer audio evidence required")
+	ErrVDISlotBusy         = errors.New("store: vdi slot holds live session")
+	ErrDeviceQuota         = errors.New("store: device quota exceeded")
+	ErrDeviceRevoked       = errors.New("store: device revoked")
+	ErrLastOrgAdmin        = errors.New("store: last active org_admin protected")
+	ErrInsufficientFunds   = errors.New("store: insufficient balance for lease")
+	ErrClockPoison         = errors.New("store: monotonic clock poison rejected")
+	ErrAuditImmutable      = errors.New("store: audit mutation forbidden")
+	ErrAlreadyBootstrapped = errors.New("store: tenant already bootstrapped")
 )
 
 type Tenant struct {
-	TenantID  string          `json:"tenant_id"`
-	Name      string          `json:"name"`
-	Edition   string          `json:"edition"`
-	Tier      string          `json:"tier"`
-	Status    string          `json:"status"`
-	GroupID   string          `json:"group_id"`
-	Meta      json.RawMessage `json:"meta"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	TenantID          string          `json:"tenant_id"`
+	Code              string          `json:"code,omitempty"`
+	Name              string          `json:"name"`
+	Edition           string          `json:"edition"`
+	Tier              string          `json:"tier"`
+	Status            string          `json:"status"`
+	GroupID           string          `json:"group_id"`
+	Meta              json.RawMessage `json:"meta"`
+	BalanceMicros     int64           `json:"balance_micros"`
+	FrozenMicros      int64           `json:"frozen_micros"`
+	CreditMicros      int64           `json:"credit_micros"`
+	MonthlyUsedMicros int64           `json:"monthly_used_micros"`
+	MonthlyCapMicros  int64           `json:"monthly_cap_micros"`
+	KBSpaceID         int64           `json:"kb_space_id"`
+	DEKWrap           []byte          `json:"dek_wrap,omitempty"`
+	AuthVer           int             `json:"auth_ver"`
+	AuthCfg           json.RawMessage `json:"auth_cfg,omitempty"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
 }
 
 type Trunk struct {
@@ -42,6 +60,8 @@ type Trunk struct {
 	NullCoolSec int             `json:"null_cool_sec"`
 	QuietHours  json.RawMessage `json:"quiet_hours"`
 	Enabled     bool            `json:"enabled"`
+	AuthUser    string          `json:"auth_user,omitempty"`
+	SecretEnc   []byte          `json:"secret_enc,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
 }
@@ -65,15 +85,19 @@ type SpeechCfg struct {
 }
 
 type Voice struct {
-	TenantID   string    `json:"tenant_id"`
-	ID         string    `json:"id"`
-	Name       string    `json:"name"`
-	SpeakerRef string    `json:"speaker_ref"`
-	Phrase     string    `json:"phrase"`
-	SealHash   string    `json:"seal_hash"`
-	SNRdB      float64   `json:"snr_db"`
-	Enabled    bool      `json:"enabled"`
-	CreatedAt  time.Time `json:"created_at"`
+	TenantID    string    `json:"tenant_id"`
+	ID          string    `json:"id"`
+	Name        string    `json:"name"`
+	SpeakerRef  string    `json:"speaker_ref"`
+	Phrase      string    `json:"phrase"`
+	SealHash    string    `json:"seal_hash"`
+	SNRdB       float64   `json:"snr_db"`
+	Enabled     bool      `json:"enabled"`
+	Role        string    `json:"role,omitempty"`
+	Embedding   []byte    `json:"embedding,omitempty"`
+	CosineMin   float32   `json:"cosine_min,omitempty"`
+	AuthDocHash string    `json:"auth_doc_hash,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type Schema struct {
@@ -84,6 +108,7 @@ type Schema struct {
 	Version      int             `json:"version"`
 	Spec         json.RawMessage `json:"spec"`
 	NeedEvidence bool            `json:"need_evidence"`
+	ReviewSig    string          `json:"review_sig,omitempty"`
 	CreatedAt    time.Time       `json:"created_at"`
 	UpdatedAt    time.Time       `json:"updated_at"`
 }
@@ -98,27 +123,32 @@ type Guard struct {
 	Reply      string    `json:"reply"`
 	TransferTo string    `json:"transfer_to"`
 	Enabled    bool      `json:"enabled"`
+	Phase      string    `json:"phase,omitempty"`
+	Aliases    []string  `json:"aliases,omitempty"`
 	CreatedAt  time.Time `json:"created_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
 type Route struct {
-	TenantID  string    `json:"tenant_id"`
-	ID        string    `json:"id"`
-	Code      string    `json:"code"`
-	Name      string    `json:"name"`
-	Direction string    `json:"direction"`
-	DID       string    `json:"did"`
-	TrunkID   string    `json:"trunk_id"`
-	SpeechID  string    `json:"speech_id"`
-	SchemaID  string    `json:"schema_id"`
-	VoiceID   string    `json:"voice_id"`
-	KBID      string    `json:"kb_id"`
-	GroupID   string    `json:"group_id"`
-	Greeting  string    `json:"greeting"`
-	Enabled   bool      `json:"enabled"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	TenantID      string     `json:"tenant_id"`
+	ID            string     `json:"id"`
+	Code          string     `json:"code"`
+	Name          string     `json:"name"`
+	Direction     string     `json:"direction"`
+	DID           string     `json:"did"`
+	TrunkID       string     `json:"trunk_id"`
+	SpeechID      string     `json:"speech_id"`
+	SchemaID      string     `json:"schema_id"`
+	VoiceID       string     `json:"voice_id"`
+	KBID          string     `json:"kb_id"`
+	GroupID       string     `json:"group_id"`
+	Greeting      string     `json:"greeting"`
+	Enabled       bool       `json:"enabled"`
+	DIDVerified   bool       `json:"did_verified,omitempty"`
+	DailyLimit    int        `json:"daily_limit,omitempty"`
+	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
 }
 
 type Entry struct {
@@ -131,6 +161,9 @@ type Entry struct {
 	Tags      string          `json:"tags"`
 	Attrs     json.RawMessage `json:"attrs"`
 	OptOut    bool            `json:"opt_out"`
+	Timezone  string          `json:"timezone,omitempty"`
+	GateMode  string          `json:"gate_mode,omitempty"`
+	VoiceID   string          `json:"voice_id,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
 	UpdatedAt time.Time       `json:"updated_at"`
 }
@@ -185,24 +218,32 @@ type PutScheduleResult struct {
 }
 
 type Call struct {
-	TenantID    string          `json:"tenant_id"`
-	ID          string          `json:"id"`
-	RouteID     string          `json:"route_id"`
-	TrunkID     string          `json:"trunk_id"`
-	EntryID     string          `json:"entry_id"`
-	Direction   string          `json:"direction"`
-	Caller      string          `json:"caller"`
-	Callee      string          `json:"callee"`
-	Status      string          `json:"status"`
-	StartedAt   *time.Time      `json:"started_at,omitempty"`
-	AnsweredAt  *time.Time      `json:"answered_at,omitempty"`
-	EndedAt     *time.Time      `json:"ended_at,omitempty"`
-	DurationSec int             `json:"duration_sec"`
-	WAVPath     string          `json:"wav_path"`
-	SealHash    string          `json:"seal_hash"`
-	HangupCause string          `json:"hangup_cause"`
-	Meta        json.RawMessage `json:"meta"`
-	CreatedAt   time.Time       `json:"created_at"`
+	TenantID       string          `json:"tenant_id"`
+	ID             string          `json:"id"`
+	RouteID        string          `json:"route_id"`
+	TrunkID        string          `json:"trunk_id"`
+	EntryID        string          `json:"entry_id"`
+	Direction      string          `json:"direction"`
+	Caller         string          `json:"caller"`
+	Callee         string          `json:"callee"`
+	Status         string          `json:"status"`
+	StartedAt      *time.Time      `json:"started_at,omitempty"`
+	AnsweredAt     *time.Time      `json:"answered_at,omitempty"`
+	EndedAt        *time.Time      `json:"ended_at,omitempty"`
+	DurationSec    int             `json:"duration_sec"`
+	WAVPath        string          `json:"wav_path"`
+	SealHash       string          `json:"seal_hash"`
+	HangupCause    string          `json:"hangup_cause"`
+	Meta           json.RawMessage `json:"meta"`
+	WMTag32        int32           `json:"wm_tag32"`
+	GateState      string          `json:"gate_state,omitempty"`
+	ProtectedMeta  json.RawMessage `json:"protected_meta,omitempty"`
+	LeaseID        string          `json:"lease_id,omitempty"`
+	ReservedMicros int64           `json:"reserved_micros,omitempty"`
+	CostMicros     int64           `json:"cost_micros,omitempty"`
+	SealBits       int64           `json:"seal_bits,omitempty"`
+	SealManifest   json.RawMessage `json:"seal_manifest,omitempty"`
+	CreatedAt      time.Time       `json:"created_at"`
 }
 
 type CallFilter struct {
@@ -214,16 +255,18 @@ type CallFilter struct {
 }
 
 type Utterance struct {
-	TenantID   string    `json:"tenant_id"`
-	CallID     string    `json:"call_id"`
-	Seq        int       `json:"seq"`
-	Channel    int16     `json:"channel"`
-	StartMS    int       `json:"start_ms"`
-	EndMS      int       `json:"end_ms"`
-	Text       string    `json:"text"`
-	Confidence float64   `json:"confidence"`
-	AudioHash  string    `json:"audio_hash"`
-	CreatedAt  time.Time `json:"created_at"`
+	TenantID    string    `json:"tenant_id"`
+	CallID      string    `json:"call_id"`
+	Seq         int       `json:"seq"`
+	Channel     int16     `json:"channel"`
+	StartMS     int       `json:"start_ms"`
+	EndMS       int       `json:"end_ms"`
+	Text        string    `json:"text"`
+	Confidence  float64   `json:"confidence"`
+	AudioHash   string    `json:"audio_hash"`
+	Speaker     string    `json:"speaker,omitempty"`
+	Interrupted bool      `json:"interrupted,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
 }
 
 type EvidenceItem struct {
@@ -244,28 +287,195 @@ type Record struct {
 }
 
 type Brief struct {
-	TenantID  string    `json:"tenant_id"`
-	ID        string    `json:"id"`
-	CallID    string    `json:"call_id"`
-	Title     string    `json:"title"`
-	Summary   string    `json:"summary"`
-	Level     string    `json:"level"`
-	Tags      []string  `json:"tags"`
-	GroupID   string    `json:"group_id"`
-	CreatedAt time.Time `json:"created_at"`
+	TenantID     string     `json:"tenant_id"`
+	ID           string     `json:"id"`
+	CallID       string     `json:"call_id"`
+	EntryID      string     `json:"entry_id,omitempty"`
+	Kind         string     `json:"kind,omitempty"`
+	Title        string     `json:"title"`
+	Summary      string     `json:"summary"`
+	Level        string     `json:"level"`
+	Tags         []string   `json:"tags"`
+	GroupID      string     `json:"group_id"`
+	ClaimedBy    string     `json:"claimed_by,omitempty"`
+	ClaimedUntil *time.Time `json:"claimed_until,omitempty"`
+	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
 }
 
 type OutboxItem struct {
-	TenantID  string          `json:"tenant_id"`
-	ID        int64           `json:"id"`
-	Topic     string          `json:"topic"`
-	GroupID   string          `json:"group_id"`
-	DedupKey  string          `json:"dedup_key"`
-	Payload   json.RawMessage `json:"payload"`
-	Status    string          `json:"status"`
-	Attempts  int             `json:"attempts"`
-	NextAt    time.Time       `json:"next_at"`
-	LastErr   string          `json:"last_err"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	TenantID    string          `json:"tenant_id"`
+	ID          int64           `json:"id"`
+	Topic       string          `json:"topic"`
+	GroupID     string          `json:"group_id"`
+	DedupKey    string          `json:"dedup_key"`
+	Payload     json.RawMessage `json:"payload"`
+	Status      string          `json:"status"`
+	Attempts    int             `json:"attempts"`
+	NextAt      time.Time       `json:"next_at"`
+	LeasedUntil *time.Time      `json:"leased_until,omitempty"`
+	LastErr     string          `json:"last_err"`
+	CreatedAt   time.Time       `json:"created_at"`
+	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+type AuthCandidate struct {
+	TenantID      string     `json:"tenant_id"`
+	UserID        string     `json:"user_id"`
+	UserName      string     `json:"user_name"`
+	PwdHash       string     `json:"pwd_hash"`
+	Role          string     `json:"role"`
+	Status        string     `json:"status"`
+	AuthVer       int        `json:"auth_ver"`
+	MustChangePwd bool       `json:"must_change_pwd"`
+	TOTPEnc       []byte     `json:"totp_enc,omitempty"`
+	LockedUntil   *time.Time `json:"locked_until,omitempty"`
+	Edition       string     `json:"edition"`
+	TenantStatus  string     `json:"tenant_status"`
+	AllowedRooms  []string   `json:"allowed_rooms"`
+}
+
+type User struct {
+	TenantID      string     `json:"tenant_id"`
+	ID            string     `json:"id"`
+	Login         string     `json:"login"`
+	Email         string     `json:"email"`
+	Name          string     `json:"name"`
+	PwdHash       string     `json:"-"`
+	Role          string     `json:"role"`
+	TOTPEnc       []byte     `json:"-"`
+	MustChangePwd bool       `json:"must_change_pwd"`
+	AllowedRooms  []string   `json:"allowed_rooms"`
+	Status        string     `json:"status"`
+	AuthVer       int        `json:"auth_ver"`
+	FailedCnt     int16      `json:"failed_cnt"`
+	LockedUntil   *time.Time `json:"locked_until,omitempty"`
+	LastLoginAt   *time.Time `json:"last_login_at,omitempty"`
+	CreatedAt     time.Time  `json:"created_at"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+}
+
+type UserPatch struct {
+	ID            string
+	Name          *string
+	Email         *string
+	Role          *string
+	Status        *string
+	PwdHash       *string
+	TOTPEnc       []byte
+	MustChangePwd *bool
+	AllowedRooms  []string
+	SetRooms      bool
+}
+
+type UserFilter struct {
+	Role   string
+	Status string
+	Query  string
+	Limit  int
+}
+
+type Device struct {
+	TenantID     string     `json:"tenant_id"`
+	ID           string     `json:"id"`
+	Kind         string     `json:"kind"`
+	SlotKey      string     `json:"slot_key"`
+	ActiveUserID string     `json:"active_user_id,omitempty"`
+	Label        string     `json:"label"`
+	OSInfo       string     `json:"os_info"`
+	PubKey       []byte     `json:"pub_key"`
+	FPSHA256     []byte     `json:"fp_sha256"`
+	RTSHA256     []byte     `json:"-"`
+	LastIP       string     `json:"last_ip"`
+	SessVer      int        `json:"sess_ver"`
+	Status       string     `json:"status"`
+	ApprovedBy   string     `json:"approved_by"`
+	LastSeenAt   time.Time  `json:"last_seen_at"`
+	RevokedAt    *time.Time `json:"revoked_at,omitempty"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+type DeviceEnroll struct {
+	Kind            string
+	SlotKey         string
+	Label           string
+	OSInfo          string
+	PubKey          []byte
+	FPSHA256        []byte
+	LastIP          string
+	Status          string
+	ApprovedBy      string
+	ReplaceDeviceID string
+}
+
+type VDIRebind struct {
+	SlotKey  string
+	NewPub   []byte
+	FPSHA256 []byte
+	IP       string
+}
+
+type License struct {
+	TenantID   string     `json:"tenant_id"`
+	ID         string     `json:"id"`
+	SerialNo   string     `json:"serial_no"`
+	Profile    string     `json:"profile"`
+	Tag16      int        `json:"tag16"`
+	MaxDevices int        `json:"max_devices"`
+	VDISlots   int        `json:"vdi_slots"`
+	MaxSeats   int        `json:"max_seats"`
+	MaxLines   int        `json:"max_lines"`
+	Packs      []string   `json:"packs"`
+	RawBlob    []byte     `json:"raw_blob,omitempty"`
+	SigEd25519 []byte     `json:"sig_ed25519,omitempty"`
+	IssuedAt   time.Time  `json:"issued_at"`
+	ExpiresAt  time.Time  `json:"expires_at"`
+	GraceUntil *time.Time `json:"grace_until,omitempty"`
+	MaxSeenAt  time.Time  `json:"max_seen_at"`
+	ClockSkew  bool       `json:"clock_skew"`
+	Status     string     `json:"status"`
+	CreatedAt  time.Time  `json:"created_at"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+}
+
+type ClockSyncResult struct {
+	Status              string     `json:"status"`
+	ClockSkew           bool       `json:"clock_skew"`
+	ClockPoisonRejected bool       `json:"clock_poison_rejected"`
+	GraceUntil          *time.Time `json:"grace_until,omitempty"`
+	ExpiresAt           time.Time  `json:"expires_at"`
+	MaxSeenAt           time.Time  `json:"max_seen_at"`
+}
+
+type LeaseReceipt struct {
+	TenantID       string `json:"tenant_id"`
+	CallID         string `json:"call_id"`
+	ReservedMicros int64  `json:"reserved_micros"`
+	BalanceMicros  int64  `json:"balance_micros"`
+	FrozenMicros   int64  `json:"frozen_micros"`
+}
+
+type AuditEntry struct {
+	TenantID   string          `json:"tenant_id"`
+	ID         string          `json:"id"`
+	ActorID    string          `json:"actor_id"`
+	ActorRole  string          `json:"actor_role"`
+	DeviceID   string          `json:"device_id,omitempty"`
+	AuthFactor string          `json:"auth_factor"`
+	Action     string          `json:"action"`
+	TargetKind string          `json:"target_kind"`
+	TargetID   string          `json:"target_id,omitempty"`
+	IPAddr     string          `json:"ip_addr,omitempty"`
+	Detail     json.RawMessage `json:"detail"`
+	PrevHash   []byte          `json:"prev_hash,omitempty"`
+	RowHash    []byte          `json:"row_hash,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+}
+
+type AuditFilter struct {
+	Action   string
+	ActorID  string
+	Limit    int
+	Offset   int
 }
