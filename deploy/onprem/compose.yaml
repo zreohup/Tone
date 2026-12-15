@@ -1,0 +1,124 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: vox
+      POSTGRES_USER: vox_migrator
+      POSTGRES_PASSWORD_FILE: /run/secrets/pg_pass
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+      - /var/lib/vox/secrets/pg_pass:/run/secrets/pg_pass:ro
+    networks:
+      - airgap_core
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U vox_migrator -d vox"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    networks:
+      - airgap_core
+
+  dsbot:
+    build:
+      context: ../..
+      dockerfile: deploy/dsbot.Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    environment:
+      DSH_HOME: /data
+      VOX_BRAND_NAME: Vox
+    volumes:
+      - dsh_home:/data
+      - vox_workspace:/workspace:ro
+    networks:
+      - airgap_core
+
+  vox-runner:
+    image: vox/voxd:latest
+    restart: unless-stopped
+    environment:
+      EDITION: onprem
+      VOX_ROLE: runner
+      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - runner_sock:/run/vox-runner
+    networks:
+      - airgap_core
+
+  voxd:
+    image: vox/voxd:latest
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    environment:
+      EDITION: onprem
+      VOX_ROLE: daemon
+      DSH_HOME: /data
+      VOX_LISTEN_ADDR: 0.0.0.0:8080
+      VOX_MGMT_ADDR: 0.0.0.0:8081
+      VOX_MCP_ADDR: 0.0.0.0:8090
+      VOX_GATEWAY_ADDR: 0.0.0.0:18080
+      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
+      VOX_BOOTSTRAP_TOKEN_FILE: /var/lib/vox/bootstrap.token
+    ports:
+      - "127.0.0.1:8081:8081"
+    volumes:
+      - dsh_home:/data:ro
+      - vox_var:/var/lib/vox
+      - runner_sock:/run/vox-runner
+    networks:
+      - airgap_core
+      - lan_edge
+
+  freeswitch:
+    image: signalwire/freeswitch:1.10
+    restart: unless-stopped
+    network_mode: host
+    volumes:
+      - ./freeswitch.xml:/etc/freeswitch/freeswitch.xml:ro
+      - vox_rec:/var/lib/vox/recordings
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - voxd
+    ports:
+      - "8443:8443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - /var/lib/vox/tls:/etc/nginx/tls:ro
+    networks:
+      - lan_edge
+      - airgap_core
+
+volumes:
+  pg_data:
+  dsh_home:
+  vox_workspace:
+  vox_var:
+  vox_rec:
+  runner_sock:
+
+networks:
+  airgap_core:
+    driver: bridge
+    internal: true
+  lan_edge:
+    driver: bridge
