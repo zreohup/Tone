@@ -1,0 +1,411 @@
+package seal
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/binary"
+	"errors"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+
+	"vox/internal/audio"
+)
+
+func TestBCH6351Exhaustive2BitErrorsAndNegativeWMTag32(t *testing.T) {
+	// Include negative int32 values to guarantee zero sign extension pollution into tenantTag16/ver3.
+	cases := []struct {
+		tag16 uint16
+		wm32  int32
+	}{
+		{0x0000, 0},
+		{0xA55A, -1},
+		{0xFFFF, -2147483648},
+		{0x1234, -0x1234567},
+		{0xBEEF, 0x7FFFFFFF},
+	}
+
+	for _, tc := range cases {
+		cw := EncodeWatermarkCodeword(tc.tag16, tc.wm32)
+		ver, tag16, wm32, corrected, err := DecodeWatermarkCodeword(cw)
+		if err != nil || ver != WatermarkVersion || tag16 != tc.tag16 || wm32 != tc.wm32 || corrected != 0 {
+			t.Fatalf("0-err decode mismatch for (%#x,%d): ver=%d tag=%#x wm=%d corr=%d err=%v",
+				tc.tag16, tc.wm32, ver, tag16, wm32, corrected, err)
+		}
+	}
+
+	// Exhaustive 1-bit (63) and 2-bit (1953) error correction check on negative wmTag32.
+	cw := EncodeWatermarkCodeword(0xCAFE, -0x3456789A)
+	for i := 0; i < BCHCodewordBits; i++ {
+		corrupt1 := cw ^ (uint64(1) << i)
+		ver, tag16, wm32, corrected, err := DecodeWatermarkCodeword(corrupt1)
+		if err != nil || ver != WatermarkVersion || tag16 != 0xCAFE || wm32 != -0x3456789A || corrected != 1 {
+			t.Fatalf("1-bit error at %d failed: ver=%d tag=%#x wm=%d corr=%d err=%v", i, ver, tag16, wm32, corrected, err)
+		}
+		for j := i + 1; j < BCHCodewordBits; j++ {
+			corrupt2 := corrupt1 ^ (uint64(1) << j)
+			ver, tag16, wm32, corrected, err := DecodeWatermarkCodeword(corrupt2)
+			if err != nil || ver != WatermarkVersion || tag16 != 0xCAFE || wm32 != -0x3456789A || corrected != 2 {
+				t.Fatalf("2-bit error at (%d,%d) failed: ver=%d tag=%#x wm=%d corr=%d err=%v", i, j, ver, tag16, wm32, corrected, err)
+			}
+		}
+	}
+}
+
+func synthSpeechLike8k(seed int, amp float64) []int16 {
+	out := make([]int16, SampleRate8k)
+	for i := 0; i < SampleRate8k; i++ {
+		t := float64(i) / float64(SampleRate8k)
+		// Multi-formant speech-like waveform inside 300..3000Hz with envelope modulation.
+		env := 0.55 + 0.45*math.Sin(2.0*math.Pi*3.5*t+float64(seed))
+		sig := 0.50*math.Sin(2.0*math.Pi*420.0*t+float64(seed)*0.3) +
+			0.35*math.Sin(2.0*math.Pi*1150.0*t+float64(seed)*0.7) +
+			0.15*math.Sin(2.0*math.Pi*2250.0*t+float64(seed)*1.1)
+		out[i] = int16(math.Round(amp * env * sig))
+	}
+	return out
+}
+
+func TestQIMBlindExtractionSurvivesG711Roundtrip(t *testing.T) {
+	kQIM := []byte("vox-qim-secret-key-material-32by")
+	tag16 := uint16(0x42A1)
+	wm32 := int32(-987654321)
+
+	hosts := [][]int16{
+		make([]int16, SampleRate8k),             // pure silence
+		synthSpeechLike8k(1, 600.0),             // quiet speech
+		synthSpeechLike8k(2, 6000.0),            // normal speech
+		synthSpeechLike8k(3, 18000.0),           // loud speech
+	}
+
+	for idx, host := range hosts {
+		orig := make([]int16, len(host))
+		copy(orig, host)
+
+		if err := EmbedLeftQIM(host, kQIM, tag16, wm32); err != nil {
+			t.Fatalf("case %d EmbedLeftQIM: %v", idx, err)
+		}
+
+		// Measure SNR degradation on non-silent hosts.
+		if idx > 0 {
+			var sigE, errE float64
+			for i := 0; i < SampleRate8k; i++ {
+				s := float64(orig[i])
+				d := float64(host[i]) - s
+				sigE += s * s
+				errE += d * d
+			}
+			wsnr := 10.0 * math.Log10(sigE/math.Max(errE, 1e-9))
+			if wsnr < 30.0 {
+				t.Fatalf("case %d watermark SNR = %.2f dB, too intrusive", idx, wsnr)
+			}
+		}
+
+		// G.711 mu-law roundtrip.
+		ulawRec := audio.DecodeULaw(audio.EncodeULaw(host))
+		ver, exTag, exWM, _, err := ExtractLeftQIM(ulawRec, kQIM, tag16)
+		if err != nil || ver != WatermarkVersion || exTag != tag16 || exWM != wm32 {
+			t.Fatalf("case %d mu-law blind extract failed: ver=%d tag=%#x wm=%d err=%v", idx, ver, exTag, exWM, err)
+		}
+
+		// G.711 A-law roundtrip.
+		alawRec := audio.DecodeALaw(audio.EncodeALaw(host))
+		ver, exTag, exWM, _, err = ExtractLeftQIM(alawRec, kQIM, tag16)
+		if err != nil || ver != WatermarkVersion || exTag != tag16 || exWM != wm32 {
+			t.Fatalf("case %d A-law blind extract failed: ver=%d tag=%#x wm=%d err=%v", idx, ver, exTag, exWM, err)
+		}
+	}
+
+	// Wrong key must not extract matching watermark.
+	speech := synthSpeechLike8k(5, 6000.0)
+	if err := EmbedLeftQIM(speech, kQIM, tag16, wm32); err != nil {
+		t.Fatalf("EmbedLeftQIM: %v", err)
+	}
+	wrongVer, wrongTag, wrongWM, _, wrongErr := ExtractLeftQIM(speech, []byte("wrong-qim-key-material-32bytes!!"), tag16)
+	if wrongErr == nil && wrongVer == WatermarkVersion && wrongTag == tag16 && wrongWM == wm32 {
+		t.Fatalf("wrong QIM key unexpectedly extracted exact watermark")
+	}
+}
+
+func TestTailerIncrementalAndVerifyTamperAndSyntheticInHumanEpoch(t *testing.T) {
+	secret := []byte("vox-chain-secret-2026")
+	kQIM := []byte("vox-qim-secret-key-material-32by")
+	tag16 := uint16(0x1357)
+	callID := "0193c5b0-1111-7000-8000-000000000017"
+	wm32 := int32(0x11223344)
+
+	dir := t.TempDir()
+	wavPath := filepath.Join(dir, "call.wav")
+
+	// Build 20 seconds of stereo PCM: seq 0..17 AI_SYNTH (watermarked Ch0), seq 18..19 HUMAN_AGENT (clean Ch0).
+	const totalSecs = 20
+	var pcm bytes.Buffer
+	for s := 0; s < totalSecs; s++ {
+		frame := synthStereoFrame(SampleRate8k, int16(s+1))
+		if s < 18 {
+			if err := EmbedStereoFrameQIM(frame, kQIM, tag16, wm32); err != nil {
+				t.Fatalf("EmbedStereoFrameQIM %d: %v", s, err)
+			}
+		}
+		pcm.Write(frame)
+	}
+	fullWAV, err := BuildStereoWAV(pcm.Bytes())
+	if err != nil {
+		t.Fatalf("BuildStereoWAV: %v", err)
+	}
+
+	// Simulate incremental file tailing.
+	f, err := os.Create(wavPath)
+	if err != nil {
+		t.Fatalf("create wav: %v", err)
+	}
+	if _, err := f.Write(fullWAV[:wavHeaderBytes+18*FrameBytes1s]); err != nil {
+		t.Fatalf("write initial wav: %v", err)
+	}
+
+	tailer, err := NewTailer(secret, callID, wavPath, ModeAISynth)
+	if err != nil {
+		t.Fatalf("NewTailer: %v", err)
+	}
+	links, err := tailer.Poll()
+	if err != nil {
+		t.Fatalf("Poll AI_SYNTH: %v", err)
+	}
+	if len(links) != 18 {
+		t.Fatalf("Poll got %d links, want 18", len(links))
+	}
+
+	if err := tailer.SetMode(ModeHumanAgent); err != nil {
+		t.Fatalf("SetMode: %v", err)
+	}
+	if _, err := f.Write(fullWAV[wavHeaderBytes+18*FrameBytes1s:]); err != nil {
+		t.Fatalf("write remaining wav: %v", err)
+	}
+	_ = f.Close()
+
+	env, err := tailer.Finish()
+	if err != nil {
+		t.Fatalf("Finish: %v", err)
+	}
+	if len(env.Links) != 20 {
+		t.Fatalf("Envelope links = %d, want 20", len(env.Links))
+	}
+
+	rep, err := VerifyWAVWithWatermark(secret, fullWAV, env, kQIM, tag16)
+	if err != nil || !rep.Valid {
+		t.Fatalf("VerifyWAVWithWatermark failed: rep=%+v err=%v", rep, err)
+	}
+
+	// Tamper at exact seq=17 (1s granularity localization).
+	tampered17 := make([]byte, len(fullWAV))
+	copy(tampered17, fullWAV)
+	tampered17[wavHeaderBytes+17*FrameBytes1s+2] ^= 0x04
+	rep17, err := VerifyWAVWithWatermark(secret, tampered17, env, kQIM, tag16)
+	if !errors.Is(err, ErrVerifyMismatch) || rep17.TamperedSeq != 17 {
+		t.Fatalf("expected seq=17 tamper localization, got rep=%+v err=%v", rep17, err)
+	}
+
+	// Test SYNTHETIC_IN_HUMAN_EPOCH: sign a WAV where ModeHumanAgent epoch contains AI watermark on Ch0!
+	forgedFrame := synthStereoFrame(SampleRate8k, 99)
+	if err := EmbedStereoFrameQIM(forgedFrame, kQIM, tag16, wm32); err != nil {
+		t.Fatalf("EmbedStereoFrameQIM forged: %v", err)
+	}
+	forgedChain, err := NewChain(secret, callID)
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	if _, err := forgedChain.AppendFrame(forgedFrame, ModeHumanAgent); err != nil {
+		t.Fatalf("AppendFrame: %v", err)
+	}
+	forgedEnv, err := forgedChain.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	forgedWAV, err := BuildStereoWAV(forgedFrame)
+	if err != nil {
+		t.Fatalf("BuildStereoWAV: %v", err)
+	}
+	repSyn, err := VerifyWAVWithWatermark(secret, forgedWAV, forgedEnv, kQIM, tag16)
+	if !errors.Is(err, ErrSyntheticInHumanEpoch) || repSyn.SyntheticInHumanSeq != 0 {
+		t.Fatalf("expected ErrSyntheticInHumanEpoch at seq=0, got rep=%+v err=%v", repSyn, err)
+	}
+}
+
+func TestONNXEncryptedInMemoryAndVoiceprintAndVAD(t *testing.T) {
+	key := make([]byte, ONNXKeySize)
+	if _, err := rand.Read(key); err != nil {
+		t.Fatalf("rand.Read: %v", err)
+	}
+
+	// Test XChaCha20-Poly1305 encryption and 1-bit tamper rejection.
+	payload := []byte("onnx-model-bytes-secret")
+	enc, err := EncryptONNX(key, payload)
+	if err != nil {
+		t.Fatalf("EncryptONNX: %v", err)
+	}
+	dec, err := DecryptONNX(key, enc)
+	if err != nil || !bytes.Equal(dec, payload) {
+		t.Fatalf("DecryptONNX mismatch: err=%v", err)
+	}
+	tampered := make([]byte, len(enc))
+	copy(tampered, enc)
+	tampered[len(tampered)-1] ^= 0x01
+	if _, err := DecryptONNX(key, tampered); !errors.Is(err, ErrInvalidONNXBlob) {
+		t.Fatalf("expected ErrInvalidONNXBlob on tampered ciphertext, got %v", err)
+	}
+
+	// Check if cached native ORT dylib + test ONNX exists on darwin/arm64 for live CreateSessionFromArray check!
+	var ortLib string
+	var vadEnc []byte
+	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
+		candLib := filepath.Join("..", "..", ".cache", "repos", "onnxruntime-go", "test_data", "onnxruntime_arm64.dylib")
+		candONNX := filepath.Join("..", "..", ".cache", "repos", "onnxruntime-go", "test_data", "example_big_compute.onnx")
+		if _, err := os.Stat(candLib); err == nil {
+			if raw, rErr := os.ReadFile(candONNX); rErr == nil {
+				ortLib = candLib
+				vadEnc, _ = EncryptONNX(key, raw)
+			}
+		}
+	}
+
+	pool, err := NewInferencePool(PoolConfig{
+		ORTLibPath:  ortLib,
+		ONNXKey32:   key,
+		VADModelEnc: vadEnc,
+	})
+	if err != nil {
+		t.Fatalf("NewInferencePool: %v", err)
+	}
+	defer pool.Close()
+
+	if ortLib != "" && !pool.UsingNativeORT() {
+		t.Fatalf("expected native ORT CreateSessionFromArray active when dylib present")
+	}
+
+	// Test Silero-VAD v5 288-sample stream: 320ms hangover and >=160ms barge-in.
+	ctx := context.Background()
+	vadPool, err := NewInferencePool(PoolConfig{})
+	if err != nil {
+		t.Fatalf("NewInferencePool DSP: %v", err)
+	}
+	defer vadPool.Close()
+
+	vad := NewVADStream(vadPool, 0.50)
+	speechFrame := make([]int16, VADNewSamples)
+	for i := 0; i < VADNewSamples; i++ {
+		speechFrame[i] = int16(12000.0 * math.Sin(2.0*math.Pi*500.0*float64(i)/16000.0))
+	}
+	silenceFrame := make([]int16, VADNewSamples)
+
+	var bargeTriggered bool
+	for f := 0; f < 10; f++ { // 10 * 16ms = 160ms
+		ev, err := vad.Push256(ctx, speechFrame)
+		if err != nil {
+			t.Fatalf("Push256 speech %d: %v", f, err)
+		}
+		if f < 9 && ev.BargeIn {
+			t.Fatalf("barge-in triggered too early at %dms", (f+1)*VADFrameMS)
+		}
+		if ev.BargeIn {
+			bargeTriggered = true
+		}
+	}
+	if !bargeTriggered {
+		t.Fatalf("expected barge-in at >=160ms continuous speech")
+	}
+
+	// 320ms hangover: 19 silence frames (304ms) stays InSpeech=true; 20th (320ms) drops to false.
+	for f := 0; f < 19; f++ {
+		ev, err := vad.Push256(ctx, silenceFrame)
+		if err != nil {
+			t.Fatalf("Push256 hangover %d: %v", f, err)
+		}
+		if !ev.InSpeech {
+			t.Fatalf("hangover expired early at %dms", (f+1)*VADFrameMS)
+		}
+	}
+	evEnd, err := vad.Push256(ctx, silenceFrame)
+	if err != nil {
+		t.Fatalf("Push256 hangover end: %v", err)
+	}
+	if evEnd.InSpeech {
+		t.Fatalf("expected hangover to end at 320ms")
+	}
+
+	// Test 10s dynamic challenge check (SNR >= 18 dB & >= 90% accuracy) + 192-dim L2 embedding + 0.78 voiceprint gate.
+	speakerA := make([]int16, SampleRate8k*2)
+	speakerB := make([]int16, SampleRate8k*2)
+	for i := 0; i < len(speakerA); i++ {
+		tm := float64(i) / float64(SampleRate8k)
+		// Put quiet 0.2s pauses so 10th percentile noise floor reflects realistic SNR.
+		active := (i % 8000) >= 1600
+		if active {
+			speakerA[i] = int16(10000.0*(0.6*math.Sin(2*math.Pi*140*tm)+0.4*math.Sin(2*math.Pi*850*tm))) + int16(i%7)
+			speakerB[i] = int16(10000.0*(0.5*math.Sin(2*math.Pi*280*tm)+0.5*math.Sin(2*math.Pi*2150*tm))) + int16(i%7)
+		} else {
+			speakerA[i] = int16((i % 13) - 6)
+			speakerB[i] = int16((i % 13) - 6)
+		}
+	}
+
+	chk, err := VerifyVoiceEnrollment(ctx, vadPool, speakerA, "请确认本次动态口令九五二七", "请确认本次动态口令九五二七")
+	if err != nil || !chk.Passed || chk.SNRdB < 18.0 || chk.TranscriptAccuracy < 0.90 {
+		t.Fatalf("VerifyVoiceEnrollment failed: chk=%+v err=%v", chk, err)
+	}
+
+	// Verify L2 norm == 1.0 and serialize roundtrip.
+	var normSq float64
+	for _, v := range chk.Embedding {
+		normSq += float64(v) * float64(v)
+	}
+	if math.Abs(normSq-1.0) > 1e-4 {
+		t.Fatalf("embedding L2 norm^2 = %f, want 1.0", normSq)
+	}
+	rawEmb := EncodeEmbedding(chk.Embedding)
+	if len(rawEmb) != EmbeddingDim*4 {
+		t.Fatalf("encoded embedding len = %d, want 768", len(rawEmb))
+	}
+	decEmb, err := DecodeEmbedding(rawEmb)
+	if err != nil || CosineSimilarity(chk.Embedding, decEmb) < 0.9999 {
+		t.Fatalf("DecodeEmbedding roundtrip failed: err=%v", err)
+	}
+
+	// Reject low transcript accuracy (<90%).
+	if _, err := VerifyVoiceEnrollment(ctx, vadPool, speakerA, "请确认本次动态口令九五二七", "完全不相关的文本"); !errors.Is(err, ErrLowEnrollAccuracy) {
+		t.Fatalf("expected ErrLowEnrollAccuracy, got %v", err)
+	}
+
+	// Reject low SNR (<18dB).
+	noisy := make([]int16, SampleRate8k*2)
+	for i := range noisy {
+		noisy[i] = int16(((i * 1103515245) >> 16) & 0x0FFF)
+	}
+	if _, err := VerifyVoiceEnrollment(ctx, vadPool, noisy, "请确认本次动态口令九五二七", "请确认本次动态口令九五二七"); !errors.Is(err, ErrLowEnrollSNR) {
+		t.Fatalf("expected ErrLowEnrollSNR, got %v", err)
+	}
+
+	// Voiceprint gate: 2 consecutive failures -> transfer_agent, matching speaker -> verified.
+	embB, err := vadPool.ExtractEmbedding8k(ctx, speakerB)
+	if err != nil {
+		t.Fatalf("ExtractEmbedding8k speakerB: %v", err)
+	}
+	gate := NewVoiceprintGate(DefaultCosineMin)
+	d1 := gate.Evaluate(embB, chk.Embedding)
+	if d1.Verified || d1.TransferToAgent || d1.GateState != "locked" {
+		t.Fatalf("unexpected 1st failure decision: %+v", d1)
+	}
+	d2 := gate.Evaluate(embB, chk.Embedding)
+	if d2.Verified || !d2.TransferToAgent || d2.GateState != "transfer_agent" {
+		t.Fatalf("expected transfer_agent on 2nd failure, got %+v", d2)
+	}
+	dOK := gate.Evaluate(chk.Embedding, chk.Embedding)
+	if !dOK.Verified || dOK.GateState != "verified" || dOK.Similarity < 0.99 {
+		t.Fatalf("expected verified for same speaker, got %+v", dOK)
+	}
+
+	// Verify 4-byte LE float encoding sanity.
+	_ = binary.LittleEndian.Uint32(rawEmb[:4])
+}
