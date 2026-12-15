@@ -1,0 +1,414 @@
+package api
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"vox/internal/store"
+)
+
+func (p *Portal) handleCallsSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/calls/")
+	parts := strings.SplitN(strings.Trim(rest, "/"), "/", 2)
+	if len(parts) != 2 || parts[0] == "" {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "invalid call route")
+		return
+	}
+	callID, action := parts[0], parts[1]
+
+	switch action {
+	case "claim":
+		p.handleCallClaim(w, r, ac, callID)
+	case "detail":
+		p.handleCallDetail(w, r, ac, callID)
+	case "stream":
+		p.handleCallStream(w, r, ac, callID)
+	case "record":
+		p.handleCallRecord(w, r, ac, callID)
+	case "unlock-gate":
+		p.handleCallUnlockGate(w, r, ac, callID)
+	case "grant-support":
+		p.handleCallGrantSupport(w, r, ac, callID)
+	case "export-evidence":
+		p.handleCallExportEvidence(w, r, ac, callID)
+	default:
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown call action")
+	}
+}
+
+func (p *Portal) checkCallPrivacyAccess(r *http.Request, ac *authCtx, callID string) bool {
+	if ac.Claims.Role != "super_admin" {
+		return true
+	}
+	code := strings.TrimSpace(r.Header.Get("X-Vox-Support-Grant"))
+	if code == "" {
+		code = strings.TrimSpace(r.URL.Query().Get("support_grant"))
+	}
+	if code == "" || p.kv == nil {
+		return false
+	}
+	_, ok, err := p.kv.Get(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+code)
+	return err == nil && ok
+}
+
+func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role == "auditor" || ac.Claims.Role == "super_admin" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "role cannot claim calls")
+		return
+	}
+	won, err := p.seats.ClaimCall(r.Context(), callID, ac.Claims.UID, 30*time.Second)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	if !won {
+		writeError(w, r, http.StatusConflict, ErrCodeVDISlotBusy, "call already claimed")
+		return
+	}
+	if err := p.media.BridgeCall(r.Context(), ac.Claims.TID, callID, ac.Claims.UID); err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	p.hub.EmitGuardClaimed(ac.Claims.TID, callID, ac.Claims.UID)
+	if p.store != nil {
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "call.claim",
+			TargetKind: "call",
+			TargetID:   callID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"claimed": true, "call_id": callID, "claimed_by": ac.Claims.UID})
+}
+
+func (p *Portal) handleCallDetail(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	if !p.checkCallPrivacyAccess(r, ac, callID) {
+		writeError(w, r, http.StatusForbidden, ErrCodeTenantPrivacyProtected, "4h tenant support grant required for super_admin")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+		return
+	}
+	call, err := p.store.GetCall(r.Context(), ac.Claims.TID, callID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	utterances, err := p.store.ListUtterances(r.Context(), ac.Claims.TID, callID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	records, err := p.store.ListRecords(r.Context(), ac.Claims.TID, callID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+
+	// Zero-byte physical stripping of protected_meta while gate_state == 'locked'.
+	if call.GateState == "locked" {
+		call.ProtectedMeta = nil
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"call":       call,
+		"utterances": utterances,
+		"records":    records,
+	})
+}
+
+func (p *Portal) handleCallStream(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	if !p.checkCallPrivacyAccess(r, ac, callID) {
+		writeError(w, r, http.StatusForbidden, ErrCodeTenantPrivacyProtected, "4h tenant support grant required for super_admin")
+		return
+	}
+
+	chunkIdx := 0
+	if rawChunk := strings.TrimSpace(r.URL.Query().Get("chunk")); rawChunk != "" {
+		v, err := strconv.Atoi(rawChunk)
+		if err != nil || v < 0 {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid chunk index")
+			return
+		}
+		chunkIdx = v
+	}
+
+	wailsFocused := !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Vox-Window-Focused")), "false")
+	var call store.Call
+	if p.store != nil {
+		var err error
+		call, err = p.store.GetCall(r.Context(), ac.Claims.TID, callID)
+		if err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+				return
+			}
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+	} else {
+		dur := 30
+		if dStr := r.URL.Query().Get("dur"); dStr != "" {
+			if d, err := strconv.Atoi(dStr); err == nil && d >= 0 {
+				dur = d
+			}
+		}
+		call = store.Call{ID: callID, DurationSec: dur}
+	}
+
+	cid := nonEmptyOr(p.hub.ActiveConnID(ac.Claims.UID, ac.Claims.DID), "stream_"+ac.Claims.DID)
+	streamKey, err := p.streamGuard.AuthorizeChunk(r.Context(), ac.Claims.TID, ac.Claims.UID, cid, callID, call.DurationSec, chunkIdx, wailsFocused)
+	if err != nil {
+		var se *StreamError
+		if errors.As(err, &se) {
+			writeError(w, r, se.Status, se.Code, se.Message)
+			return
+		}
+		writeError(w, r, http.StatusTooManyRequests, ErrCodeAudioRateFrozen, err.Error())
+		return
+	}
+	defer clear(streamKey)
+
+	chunkBuf := p.readAudioChunk(call.WAVPath, chunkIdx)
+	sealed, err := encryptAESGCM(streamKey, chunkBuf)
+	clear(chunkBuf)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"call_id":        callID,
+		"chunk":          chunkIdx,
+		"chunk_bytes":    StreamChunkBytes,
+		"alg":            "AES-256-GCM",
+		"ciphertext_b64": base64.StdEncoding.EncodeToString(sealed),
+	})
+}
+
+func (p *Portal) readAudioChunk(wavPath string, chunkIdx int) []byte {
+	buf := make([]byte, StreamChunkBytes)
+	clean := filepath.Clean(strings.TrimSpace(wavPath))
+	if clean != "" && clean != "." && p.cfg.AudioBaseDir != "" {
+		base := filepath.Clean(p.cfg.AudioBaseDir)
+		full := filepath.Join(base, filepath.Base(clean))
+		if f, err := os.Open(full); err == nil {
+			defer func() { _ = f.Close() }()
+			off := int64(chunkIdx) * StreamChunkBytes
+			n, _ := f.ReadAt(buf, off)
+			if n > 0 && n < StreamChunkBytes {
+				return buf[:n]
+			}
+			return buf
+		}
+	}
+	return buf
+}
+
+func (p *Portal) handleCallRecord(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	var req struct {
+		ID       string               `json:"id"`
+		SchemaID string               `json:"schema_id"`
+		EntryID  string               `json:"entry_id"`
+		Data     json.RawMessage      `json:"data"`
+		Evidence []store.EvidenceItem `json:"evidence"`
+	}
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid record json")
+		return
+	}
+	recID := strings.TrimSpace(req.ID)
+	if recID == "" {
+		var b [8]byte
+		_, _ = rand.Read(b[:])
+		recID = "rec_" + hex.EncodeToString(b[:])
+	}
+	saved, err := p.store.SaveRecord(r.Context(), ac.Claims.TID, store.Record{
+		ID:       recID,
+		CallID:   callID,
+		SchemaID: req.SchemaID,
+		EntryID:  req.EntryID,
+		Data:     req.Data,
+		Evidence: req.Evidence,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrLeftChannelEvidence) {
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeRightChannelEvidenceReq, "right channel (channel=1) customer evidence required")
+			return
+		}
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, saved)
+}
+
+func (p *Portal) handleCallUnlockGate(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	var req struct {
+		UtteranceSeq int `json:"utterance_seq"`
+	}
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid unlock-gate json")
+		return
+	}
+	if err := p.store.UnlockCallGate(r.Context(), ac.Claims.TID, callID, req.UtteranceSeq, ac.Claims.UID); err != nil {
+		if errors.Is(err, store.ErrLeftChannelEvidence) {
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeRightChannelEvidenceReq, "channel=1 right-channel utterance_seq required")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"call_id": callID, "gate_state": "verified"})
+}
+
+func (p *Portal) handleCallGrantSupport(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role != "org_admin" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin required to grant 4h support access")
+		return
+	}
+	var b [12]byte
+	_, _ = rand.Read(b[:])
+	grant := "sg_" + hex.EncodeToString(b[:])
+	if p.kv != nil {
+		_ = p.kv.Set(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+grant, ac.Claims.UID, 4*time.Hour)
+	}
+	if p.store != nil {
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "call.grant_support",
+			TargetKind: "call",
+			TargetID:   callID,
+			IPAddr:     clientIPFromRequest(r),
+			Detail:     json.RawMessage(`{"ttl_hours":4}`),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"support_grant": grant, "expires_in": 14400})
+}
+
+func (p *Portal) handleCallExportEvidence(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	if ac.Claims.Role == "agent" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "agent cannot export judicial evidence")
+		return
+	}
+	if !p.checkCallPrivacyAccess(r, ac, callID) {
+		writeError(w, r, http.StatusForbidden, ErrCodeTenantPrivacyProtected, "4h tenant support grant required for super_admin")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+		return
+	}
+	call, err := p.store.GetCall(r.Context(), ac.Claims.TID, callID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	utts, _ := p.store.ListUtterances(r.Context(), ac.Claims.TID, callID)
+	recs, _ := p.store.ListRecords(r.Context(), ac.Claims.TID, callID)
+	_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+		ActorID:    ac.Claims.UID,
+		ActorRole:  ac.Claims.Role,
+		DeviceID:   ac.Claims.DID,
+		AuthFactor: ac.AuthFactor,
+		Action:     "call.export_evidence",
+		TargetKind: "call",
+		TargetID:   callID,
+		IPAddr:     clientIPFromRequest(r),
+	})
+	if call.GateState == "locked" {
+		call.ProtectedMeta = nil
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"format":     "vox.seal.v2",
+		"call":       call,
+		"utterances": utts,
+		"records":    recs,
+	})
+}
+
+func (p *Portal) handleSealVerify(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	var req struct {
+		WAVB64   string          `json:"wav_b64"`
+		Manifest json.RawMessage `json:"manifest"`
+	}
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid seal verify json")
+		return
+	}
+	wavBytes := decodeB64Any(req.WAVB64)
+	res, err := p.seal.VerifyRecording(r.Context(), ac.Claims.TID, wavBytes, req.Manifest)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}

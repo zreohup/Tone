@@ -3,6 +3,7 @@ package mcp
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -521,6 +523,125 @@ func TestMCPCloudHeaderTenantIsolationAndAuthRejection(t *testing.T) {
 	}
 	if backend.routes["org_beta|^8100$"].PresetCode != "preset_b" {
 		t.Fatalf("org_beta route missing or corrupted: %+v", backend.routes)
+	}
+}
+
+func TestMCPSandboxDualFactorAndUntrustedApprovalGate(t *testing.T) {
+	backend := newMemBackend()
+	now := time.Date(2026, 12, 15, 13, 0, 0, 0, time.UTC)
+	var curRemoteIP = "10.240.1.5"
+	var created []PendingApproval
+
+	gw, err := NewGateway(Config{
+		Edition:           EditionCloud,
+		Backend:           backend,
+		RequireDualFactor: true,
+		RemoteIPFunc: func(_ *http.Request) string {
+			return curRemoteIP
+		},
+		Now: func() time.Time { return now },
+		OnApprovalCreated: func(_ context.Context, a PendingApproval) {
+			created = append(created, a)
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewGateway: %v", err)
+	}
+
+	tok, err := GenerateSandboxToken("org_gamma")
+	if err != nil {
+		t.Fatalf("GenerateSandboxToken: %v", err)
+	}
+	if err := gw.RegisterSandbox(tok, "org_gamma", "10.240.1.5"); err != nil {
+		t.Fatalf("RegisterSandbox: %v", err)
+	}
+
+	srv := httptest.NewServer(gw.Handler())
+	defer srv.Close()
+
+	// Wrong source IP must be rejected even with valid vst_ token!
+	curRemoteIP = "10.240.1.99"
+	req, _ := http.NewRequest(http.MethodPost, srv.URL+MountPath, strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("do spoofed IP request: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("spoofed IP status = %d, want 401", resp.StatusCode)
+	}
+
+	// Matching IP + untrusted voice turn header.
+	curRemoteIP = "10.240.1.5"
+	ctx := context.Background()
+	session := connectTestClient(ctx, t, srv.URL+MountPath, map[string]string{
+		"Authorization":  "Bearer " + tok,
+		"X-Tenant-ID":    "spoofed_other_tenant",
+		TurnHeader:       TurnUntrustedVoice,
+		TurnCallIDHeader: "call-untrusted-01",
+	})
+
+	// Safe tool find_entry works normally under org_gamma (ignoring spoofed header).
+	backend.entries["org_gamma"] = []EntryItem{{ID: "g1", Title: "FAQ", Content: "Gamma policy", Score: 0.9}}
+	out := mustCallOK(ctx, t, session, "find_entry", map[string]any{"query": "Gamma"})
+	if !strings.Contains(out, "g1") {
+		t.Fatalf("expected g1 for org_gamma, got %s", out)
+	}
+
+	// High-risk queue_calls from untrusted voice turn MUST be intercepted into 30m approval.
+	res, callErr := session.CallTool(ctx, &mcp.CallToolParams{
+		Name: "queue_calls",
+		Arguments: map[string]any{
+			"route_pattern": "^9001$",
+			"targets":       []map[string]any{{"phone": "+8613800138001"}},
+		},
+	})
+	if callErr == nil && (res == nil || !res.IsError) {
+		t.Fatalf("expected mcp_approval_required error, got success")
+	}
+	if len(backend.outbox) != 0 {
+		t.Fatalf("queue_calls must not execute outbox before supervisor confirmation")
+	}
+	if len(created) != 1 || created[0].ToolName != "queue_calls" || created[0].TenantID != "org_gamma" {
+		t.Fatalf("unexpected pending approval: %+v", created)
+	}
+
+	// Batch send_sms and put_schedule from untrusted turn also intercepted.
+	mustCallRejected(ctx, t, session, "send_sms", map[string]any{
+		"recipient":     "+8613800000001,+8613800000002",
+		"template_code": "TPL_BATCH",
+	})
+	mustCallRejected(ctx, t, session, "put_schedule", map[string]any{
+		"resource_id": "res-1",
+		"slot_date":   "2026-12-16",
+		"slot_code":   "AM",
+		"status":      "CLOSED",
+		"source_rank": 2,
+	})
+	if len(created) != 3 {
+		t.Fatalf("expected 3 pending approvals, got %d", len(created))
+	}
+
+	// Agent role cannot confirm!
+	if _, _, err := gw.ConfirmApproval(ctx, "org_gamma", created[0].ID, "usr-agent", "agent", "pop"); !errors.Is(err, ErrApprovalForbidden) {
+		t.Fatalf("agent confirm err = %v, want ErrApprovalForbidden", err)
+	}
+
+	// Supervisor confirms within 30m -> executes into outbox!
+	apr, _, err := gw.ConfirmApproval(ctx, "org_gamma", created[0].ID, "usr-sup", "supervisor", "pop")
+	if err != nil || apr.Status != "approved" {
+		t.Fatalf("supervisor confirm failed: apr=%+v err=%v", apr, err)
+	}
+	if len(backend.outbox) != 1 || backend.outbox[0].TenantID != "org_gamma" || backend.outbox[0].Topic != "call_queue" {
+		t.Fatalf("expected queued outbox item after confirmation, got %+v", backend.outbox)
+	}
+
+	// Expired (>30m) approval cannot be confirmed.
+	now = now.Add(31 * time.Minute)
+	if _, _, err := gw.ConfirmApproval(ctx, "org_gamma", created[1].ID, "usr-sup", "supervisor", "pop"); !errors.Is(err, ErrApprovalExpired) {
+		t.Fatalf("expired confirm err = %v, want ErrApprovalExpired", err)
 	}
 }
 

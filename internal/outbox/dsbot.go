@@ -399,6 +399,60 @@ func (e *GatewayError) Error() string {
 	return fmt.Sprintf("outbox: ds-bot http=%d body=%s", e.StatusCode, e.Body)
 }
 
+var transcriptAngleReplacer = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+
+// WrapUntrustedTranscript wraps ASR transcript text inside a randomized salted
+// <untrusted_transcript salt="..."> isolation envelope and escapes inner angle brackets
+// to prevent indirect prompt injection escape.
+func WrapUntrustedTranscript(transcript string) (wrapped string, salt string, err error) {
+	saltBytes := make([]byte, 16)
+	if _, rErr := rand.Read(saltBytes); rErr != nil {
+		return "", "", fmt.Errorf("outbox: generate transcript salt: %w", rErr)
+	}
+	salt = hex.EncodeToString(saltBytes)
+	return FormatUntrustedTranscript(transcript, salt), salt, nil
+}
+
+// FormatUntrustedTranscript formats transcript inside <untrusted_transcript salt="...">...</untrusted_transcript>.
+func FormatUntrustedTranscript(transcript, salt string) string {
+	safeSalt := strings.Map(func(r rune) rune {
+		if (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f') || (r >= 'A' && r <= 'F') || r == '-' || r == '_' {
+			return r
+		}
+		return -1
+	}, salt)
+	escaped := transcriptAngleReplacer.Replace(transcript)
+	return fmt.Sprintf("<untrusted_transcript salt=%q>\n%s\n</untrusted_transcript>", safeSalt, escaped)
+}
+
+// IngestTranscriptEvent wraps an ASR transcript in an untrusted isolation envelope
+// and posts it to ds-bot POST /v1/events.
+func (c *DSBotClient) IngestTranscriptEvent(ctx context.Context, groupID, callID, transcript, idempotencyKey string) (*EventReceipt, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, ErrEmptyGroupID
+	}
+	wrapped, salt, err := WrapUntrustedTranscript(transcript)
+	if err != nil {
+		return nil, err
+	}
+	return c.IngestEvent(ctx, EventRequest{
+		Source:  "vox.asr",
+		Type:    "call.transcript",
+		EventID: strings.TrimSpace(callID),
+		Title:   "Untrusted Call Transcript",
+		Summary: "External voice transcript wrapped for untrusted analysis",
+		Body:    wrapped,
+		Payload: map[string]any{
+			"call_id":    strings.TrimSpace(callID),
+			"untrusted":  true,
+			"salt":       salt,
+			"transcript": wrapped,
+		},
+		Target: EventTarget{Kind: "group", ID: gid},
+	}, idempotencyKey)
+}
+
 // CreateBot calls POST /v1/bots (scope team:manage).
 func (c *DSBotClient) CreateBot(ctx context.Context, req CreateBotRequest, idempotencyKey string) (*BotInfo, error) {
 	if strings.TrimSpace(req.Name) == "" {
