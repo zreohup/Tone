@@ -4,7 +4,13 @@ import viteConfig from '../../vite.config'
 import { supported } from '../dsbot-bridge/empty-map'
 import { StaticAvatar } from '../dsbot-bridge/static-avatar'
 import { WidgetView } from '../dsbot-bridge/widget-card'
-import { getWailsBridge, parseApiErrorPayload, signInSession } from '../lib/bridge'
+import {
+  callVoxApi,
+  fetchDecryptedAudioChunk,
+  getWailsBridge,
+  parseApiErrorPayload,
+  signInSession,
+} from '../lib/bridge'
 
 describe('dsbot-bridge & vite resolveId intercepts', () => {
   it('short-circuits maplibre-gl and avatar WebGL sources', () => {
@@ -60,11 +66,25 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
         }
       },
       CallAPI: async () => ({ status: 200, body: '{}' }),
-      FetchAudioChunk: async () => new Uint8Array(),
+      CallAPIWithHeaders: async (
+        _m: string,
+        _p: string,
+        _b: string,
+        needPoP: boolean,
+        extraHeaders: Record<string, string>,
+      ) => ({
+        status: 200,
+        body: JSON.stringify({ needPoP, extraHeaders }),
+      }),
+      SetWindowFocused: (focused: boolean) => {
+        focusHistory.push(focused)
+      },
+      FetchAudioChunk: async () => new Uint8Array([1, 2, 3]),
       StashLockDraft: async () => {},
       PopLockDraft: async () => '',
       PopEmergencyTop: async () => {},
     }
+    const focusHistory: boolean[] = []
     const g = globalThis as unknown as { window?: { go?: Record<string, unknown> } }
     const prevWindow = g.window
     g.window = {
@@ -75,6 +95,18 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
     }
     try {
       expect(getWailsBridge()).toBe(mainBridge)
+      const stepResp = await callVoxApi<{ needPoP: boolean; extraHeaders: Record<string, string> }>(
+        'POST',
+        '/api/v1/license/import',
+        { lic_base64: 'abc' },
+        true,
+        'totp;654321',
+      )
+      expect(stepResp.needPoP).toBe(true)
+      expect(stepResp.extraHeaders['X-Vox-StepUp']).toBe('totp;654321')
+      const chunk = await fetchDecryptedAudioChunk('call_1', 0)
+      expect(Array.from(chunk)).toEqual([1, 2, 3])
+      expect(focusHistory).toEqual([true])
       const session = await signInSession({
         tenantCode: 'HD01',
         login: 'a01',

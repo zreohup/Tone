@@ -54,6 +54,7 @@ export function RoutesPage() {
   const [sipSecret, setSipSecret] = useState('')
   const [cps, setCps] = useState(10)
   const [cooldown, setCooldown] = useState(true)
+  const [licPayload, setLicPayload] = useState('')
   const [probeMsg, setProbeMsg] = useState('待执行 OPTIONS 与 SRTP 媒体环回检测')
 
   const runProbe = async () => {
@@ -163,6 +164,15 @@ export function RoutesPage() {
               <div className="text-[11px] text-slate-300">
                 状态 {session.licenseLevel} · 剩余 {session.licenseDaysLeft} 天
               </div>
+              <Field className="flex flex-col gap-1">
+                <FieldLabel className="text-[11px] text-slate-300">离线许可证载荷</FieldLabel>
+                <input
+                  aria-label="离线许可证载荷"
+                  value={licPayload}
+                  onChange={(e) => setLicPayload(e.target.value)}
+                  className="h-8 rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] text-white outline-none focus:border-amber-400"
+                />
+              </Field>
               <div className="flex gap-2">
                 <button
                   type="button"
@@ -181,8 +191,14 @@ export function RoutesPage() {
                 <button
                   type="button"
                   onClick={async () => {
+                    const encoded = licPayload.trim()
+                    if (!encoded) {
+                      notify('缺少许可证内容', '请先粘贴已签名的 .lic Base64 载荷', 'error')
+                      return
+                    }
                     try {
-                      await callVoxApi('POST', '/api/v1/license/import', { lic_base64: 'lic-hot-reload' }, true)
+                      await callVoxApi('POST', '/api/v1/license/import', { lic_base64: encoded }, true)
+                      setLicPayload('')
                       notify('许可证热加载成功', '在途通话零中断', 'success')
                     } catch (err) {
                       notify('许可证导入失败', err instanceof Error ? err.message : '许可证签名校验失败', 'error')

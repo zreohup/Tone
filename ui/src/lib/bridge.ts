@@ -20,11 +20,19 @@ export interface WailsBridge {
   UnlockSession?: (req: WailsUnlockInput) => Promise<{ unlocked: boolean; seat_state: SeatState; wiped?: boolean }>
   SwitchAccount?: () => Promise<void>
   SetCallState?: (state: string) => void
+  SetWindowFocused?: (focused: boolean) => void
   CallAPI: (
     method: string,
     path: string,
     bodyJSON: string,
     needPoP: boolean,
+  ) => Promise<{ status: number; body: string; headers?: Record<string, string> }>
+  CallAPIWithHeaders?: (
+    method: string,
+    path: string,
+    bodyJSON: string,
+    needPoP: boolean,
+    extraHeaders: Record<string, string>,
   ) => Promise<{ status: number; body: string; headers?: Record<string, string> }>
   FetchAudioChunk: (callId: string, chunkIdx: number) => Promise<number[] | Uint8Array>
   StashLockDraft: (briefId: string, text: string) => Promise<void>
@@ -220,9 +228,11 @@ export async function callVoxApi<T>(
   const bridge = getWailsBridge()
   const bodyJSON = body === undefined ? '' : JSON.stringify(body)
 
-  // Step-up web emergency operations forward X-Vox-StepUp directly over HTTP when no bridge or when stepUpToken is supplied
-  if (bridge && !stepUpToken) {
-    const resp = await bridge.CallAPI(method, path, bodyJSON, needPoP)
+  if (bridge) {
+    const resp =
+      stepUpToken && bridge.CallAPIWithHeaders
+        ? await bridge.CallAPIWithHeaders(method, path, bodyJSON, needPoP, { 'X-Vox-StepUp': stepUpToken })
+        : await bridge.CallAPI(method, path, bodyJSON, needPoP)
     if (resp.status >= 400) {
       const parsedErr = parseApiErrorPayload(resp.body, resp.status)
       throw new ApiError(resp.status, parsedErr.code, parsedErr.message)
@@ -249,13 +259,18 @@ export async function callVoxApi<T>(
 }
 
 export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number): Promise<Uint8Array> {
+  const isFocused = typeof document === 'undefined' ? true : !document.hidden || document.hasFocus()
   const bridge = getWailsBridge()
   if (bridge) {
+    bridge.SetWindowFocused?.(isFocused)
     const raw = await bridge.FetchAudioChunk(callId, chunkIdx)
     return raw instanceof Uint8Array ? raw : new Uint8Array(raw)
   }
   const res = await fetch(`/api/v1/calls/${encodeURIComponent(callId)}/stream?chunk=${chunkIdx}`, {
     credentials: 'same-origin',
+    headers: {
+      'X-Vox-Focused': isFocused ? '1' : '0',
+    },
   })
   if (!res.ok) {
     const errText = await res.text()

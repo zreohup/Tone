@@ -119,6 +119,7 @@ type Bridge struct {
 	streamKeys     map[string][]byte
 	vdiSealRaw     []byte
 	vdiSeal        *VDIPoolSeal
+	windowFocused  bool
 }
 
 // NewBridge initializes hardware/VDI key signing, idle monitoring, and memory-only credential storage.
@@ -170,8 +171,9 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 		draftKey:   draftKey,
 		drafts:     make(map[string]*sealedDraft),
 		streamKeys: make(map[string][]byte),
-		vdiSealRaw: sealRaw,
-		vdiSeal:    seal,
+		vdiSealRaw:    sealRaw,
+		vdiSeal:       seal,
+		windowFocused: true,
 	}
 	b.idle = NewIdleMonitor(func(reason string) {
 		b.handleIdleLock(reason)
@@ -186,6 +188,13 @@ func (b *Bridge) SetWindow(w WindowCtrl) {
 	}
 	b.mu.Lock()
 	b.win = w
+	b.mu.Unlock()
+}
+
+// SetWindowFocused records whether the desktop window currently holds user focus.
+func (b *Bridge) SetWindowFocused(focused bool) {
+	b.mu.Lock()
+	b.windowFocused = focused
 	b.mu.Unlock()
 }
 
@@ -559,6 +568,7 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 	token := b.accessToken
 	connID := b.activeConnID
 	signer := b.signer
+	focused := b.windowFocused
 	var streamKey []byte
 	if k, ok := b.streamKeys[callID]; ok {
 		streamKey = append([]byte(nil), k...)
@@ -587,6 +597,11 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	req.Header.Set("X-Vox-PoP", pop)
+	if focused {
+		req.Header.Set("X-Vox-Focused", "1")
+	} else {
+		req.Header.Set("X-Vox-Focused", "0")
+	}
 
 	resp, err := client.Do(req)
 	if err != nil {

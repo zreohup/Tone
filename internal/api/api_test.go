@@ -850,6 +850,21 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	if cErr != nil {
 		t.Fatalf("NewPortal cloud: %v", cErr)
 	}
+	if _, noKeyErr := cp.licenses.Parse("local", licBlob); noKeyErr == nil {
+		t.Fatalf("expected fail-closed error when LicensePubKey is unset")
+	}
+	// Verify vox:dver "<ver>:<status>" cache enforcement in middleware.
+	_ = kv.Set(context.Background(), "vox:dver:local:"+claimsAdmin.DID, "999:active", 30*time.Second)
+	rrDVerMismatch := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/users", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", nil, nil)
+	if rrDVerMismatch.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 on vox:dver mismatch, got %d body=%s", rrDVerMismatch.Code, rrDVerMismatch.Body.String())
+	}
+	_ = kv.Set(context.Background(), "vox:dver:local:"+claimsAdmin.DID, fmt.Sprintf("%d:revoked", claimsAdmin.DVer), 30*time.Second)
+	rrDVerRevoked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/users", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", nil, nil)
+	if rrDVerRevoked.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 device_revoked on vox:dver revoked status, got %d body=%s", rrDVerRevoked.Code, rrDVerRevoked.Body.String())
+	}
+	_ = kv.Del(context.Background(), "vox:dver:local:"+claimsAdmin.DID)
 	saToks, sErr := cp.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local",
 		UserID:   claimsAdmin.UID,

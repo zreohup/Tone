@@ -260,6 +260,12 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 			_, _ = w.Write([]byte(`{"ok":true}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/calls/call_123/stream":
 			verifyPoPHeader(t, pubDER, r, nil, "ws_0193c9a0")
+			if foc := r.Header.Get("X-Vox-Focused"); foc != "1" && foc != "0" {
+				t.Fatalf("missing X-Vox-Focused header, got %q", foc)
+			}
+			mu.Lock()
+			seenCIDs = append(seenCIDs, "focus:"+r.Header.Get("X-Vox-Focused"))
+			mu.Unlock()
 			blk, _ := aes.NewCipher(streamKey)
 			gcm, _ := cipher.NewGCM(blk)
 			nonce := make([]byte, 12)
@@ -317,6 +323,15 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 	}
 	if len(decrypted) != len(pcmPlain) || decrypted[1234] != pcmPlain[1234] {
 		t.Fatalf("decrypted PCM mismatch")
+	}
+	bridge.SetWindowFocused(false)
+	if _, err := bridge.FetchAudioChunk("call_123", 0); err != nil {
+		t.Fatalf("FetchAudioChunk unfocused failed: %v", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenCIDs) < 3 || seenCIDs[1] != "focus:1" || seenCIDs[2] != "focus:0" {
+		t.Fatalf("expected focus:1 then focus:0 headers, got %v", seenCIDs)
 	}
 }
 

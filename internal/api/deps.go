@@ -1301,7 +1301,10 @@ func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, e
 	if sErr != nil || len(sigBytes) != ed25519.SignatureSize {
 		return store.License{}, errors.New("malformed license ed25519 signature")
 	}
-	if len(l.pubKey) == ed25519.PublicKeySize && !ed25519.Verify(l.pubKey, signedPayload, sigBytes) {
+	if len(l.pubKey) != ed25519.PublicKeySize {
+		return store.License{}, errors.New("license verification public key not configured")
+	}
+	if !ed25519.Verify(l.pubKey, signedPayload, sigBytes) {
 		return store.License{}, errors.New("invalid license ed25519 signature")
 	}
 

@@ -118,8 +118,15 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 			}
 		}
-		if dverStr, ok, err := p.kv.Get(ctx, "vox:dver:"+claims.TID+":"+claims.DID); err == nil && ok {
-			if v, pErr := strconv.Atoi(dverStr); pErr == nil && v != claims.DVer {
+		if dverStr, ok, err := p.kv.Get(ctx, "vox:dver:"+claims.TID+":"+claims.DID); err == nil && ok && dverStr != "" {
+			parts := strings.SplitN(dverStr, ":", 2)
+			if v, pErr := strconv.Atoi(parts[0]); pErr == nil && v != claims.DVer {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+			if len(parts) == 2 && parts[1] != "active" {
+				if parts[1] == "revoked" {
+					return dev, nil, "", "", http.StatusForbidden, ErrCodeDeviceRevoked, false
+				}
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 			}
 		}
