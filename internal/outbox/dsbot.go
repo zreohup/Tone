@@ -1,0 +1,507 @@
+package outbox
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const (
+	DefaultLoopbackURL = "http://127.0.0.1:17830"
+	tokenPrefix        = "dsb_live_"
+	maxGatewayBody     = 2 << 20 // 2 MiB
+)
+
+var (
+	ErrNonLoopbackEndpoint = errors.New("outbox: ds-bot endpoint must be loopback")
+	ErrInvalidBearerToken  = errors.New("outbox: token must match dsb_live_<8hex>_<secret>")
+	ErrEmptyTokenName      = errors.New("outbox: token name must not be empty")
+	ErrEmptyGroupID        = errors.New("outbox: group id must not be empty")
+	ErrInvalidEventTarget  = errors.New("outbox: event target must specify kind=group and non-empty id")
+)
+
+// TokenEntry matches ds-bot src/host/api/auth.js api-tokens.json schema verbatim.
+// RawToken carries the one-time dsb_live_<keyId>_<secret> credential in memory
+// and is excluded from JSON serialization so api-tokens.json never stores plaintext.
+type TokenEntry struct {
+	KeyID             string   `json:"keyId"`
+	Name              string   `json:"name"`
+	Prefix            string   `json:"prefix"`
+	HashAlgo          string   `json:"hashAlgo"`
+	Salt              string   `json:"salt"`
+	Hash              string   `json:"hash"`
+	Scopes            []string `json:"scopes"`
+	TargetScope       string   `json:"targetScope"`
+	BotIDs            []string `json:"botIds"`
+	RoomIDs           []string `json:"roomIds"`
+	PrivateBotIDs     []string `json:"privateBotIds"`
+	CreatedAt         int64    `json:"createdAt"`
+	ExpiresAt         *int64   `json:"expiresAt"`
+	LastUsedAt        *int64   `json:"lastUsedAt"`
+	Paused            bool     `json:"paused"`
+	Revoked           bool     `json:"revoked"`
+	MaxConcurrentRuns int      `json:"maxConcurrentRuns"`
+	RateLimitPerMin   int      `json:"rateLimitPerMin"`
+	RawToken          string   `json:"-"`
+}
+
+// Token returns the formatted Bearer token dsb_live_<8hex>_<base64urlSecret>.
+func (e TokenEntry) Token() string {
+	return e.RawToken
+}
+
+// BuildTokenEntry generates a cryptographically random dsb_live_<8hex>_<32byteBase64UrlSecret>
+// token and its api-tokens.json compatible sha256(salt + ":" + secret) entry.
+func BuildTokenEntry(name string, scopes []string) (TokenEntry, error) {
+	trimmedName := strings.TrimSpace(name)
+	if trimmedName == "" {
+		return TokenEntry{}, ErrEmptyTokenName
+	}
+
+	idBytes := make([]byte, 4) // 8 lowercase hex characters
+	if _, err := rand.Read(idBytes); err != nil {
+		return TokenEntry{}, fmt.Errorf("outbox: generate token id: %w", err)
+	}
+	saltBytes := make([]byte, 16) // 32 lowercase hex characters
+	if _, err := rand.Read(saltBytes); err != nil {
+		return TokenEntry{}, fmt.Errorf("outbox: generate salt: %w", err)
+	}
+	secretBytes := make([]byte, 32) // 43-char base64url secret (may contain '_' or '-')
+	if _, err := rand.Read(secretBytes); err != nil {
+		return TokenEntry{}, fmt.Errorf("outbox: generate secret: %w", err)
+	}
+
+	keyID := hex.EncodeToString(idBytes)
+	saltHex := hex.EncodeToString(saltBytes)
+	secretB64 := base64.RawURLEncoding.EncodeToString(secretBytes)
+
+	digest := sha256.Sum256([]byte(saltHex + ":" + secretB64))
+	cleanScopes := make([]string, 0, len(scopes))
+	seen := make(map[string]struct{}, len(scopes))
+	for _, sc := range scopes {
+		s := strings.TrimSpace(sc)
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		cleanScopes = append(cleanScopes, s)
+	}
+
+	return TokenEntry{
+		KeyID:             keyID,
+		Name:              trimmedName,
+		Prefix:            tokenPrefix + keyID,
+		HashAlgo:          "sha256",
+		Salt:              saltHex,
+		Hash:              hex.EncodeToString(digest[:]),
+		Scopes:            cleanScopes,
+		TargetScope:       "all_public",
+		BotIDs:            []string{},
+		RoomIDs:           []string{},
+		PrivateBotIDs:     []string{},
+		CreatedAt:         time.Now().UnixMilli(),
+		Paused:            false,
+		Revoked:           false,
+		MaxConcurrentRuns: 4,
+		RateLimitPerMin:   120,
+		RawToken:          tokenPrefix + keyID + "_" + secretB64,
+	}, nil
+}
+
+// VerifyTokenEntry verifies a raw dsb_live_<keyId>_<secret> token against a TokenEntry.
+func VerifyTokenEntry(rawToken string, entry TokenEntry) bool {
+	if entry.Revoked || entry.Paused {
+		return false
+	}
+	id, secret, err := parseTokenParts(rawToken)
+	if err != nil || id != strings.ToLower(entry.KeyID) || entry.Salt == "" || len(entry.Hash) != 64 {
+		return false
+	}
+	if entry.HashAlgo != "" && entry.HashAlgo != "sha256" {
+		return false
+	}
+	sum := sha256.Sum256([]byte(entry.Salt + ":" + secret))
+	computed := hex.EncodeToString(sum[:])
+	return subtle.ConstantTimeCompare([]byte(computed), []byte(strings.ToLower(entry.Hash))) == 1
+}
+
+// ValidateBearerToken enforces the dsb_live_<8hex>_<secret> format using SplitN(_, 4)
+// so base64url secrets containing '_' are preserved intact.
+func ValidateBearerToken(raw string) error {
+	_, _, err := parseTokenParts(raw)
+	return err
+}
+
+func parseTokenParts(raw string) (keyID string, secret string, err error) {
+	trimmed := strings.TrimSpace(raw)
+	parts := strings.SplitN(trimmed, "_", 4)
+	if len(parts) != 4 || parts[0] != "dsb" || parts[1] != "live" {
+		return "", "", ErrInvalidBearerToken
+	}
+	idPart := parts[2]
+	if len(idPart) != 8 {
+		return "", "", ErrInvalidBearerToken
+	}
+	for i := 0; i < len(idPart); i++ {
+		c := idPart[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			return "", "", ErrInvalidBearerToken
+		}
+	}
+	secretPart := parts[3]
+	if secretPart == "" || strings.ContainsAny(secretPart, " \t\r\n") {
+		return "", "", ErrInvalidBearerToken
+	}
+	return strings.ToLower(idPart), secretPart, nil
+}
+
+type endpointFile struct {
+	BaseURL string `json:"baseUrl"`
+}
+
+// ResolveEndpoint determines the local ds-bot base URL from an explicit loopback URL
+// or $DSH_HOME/bot/api-endpoint.json, falling back to http://127.0.0.1:17830.
+func ResolveEndpoint(explicitURL string, dshHome string) (string, error) {
+	candidate := strings.TrimSpace(explicitURL)
+	if candidate == "" {
+		home := strings.TrimSpace(dshHome)
+		if home == "" {
+			home = strings.TrimSpace(os.Getenv("DSH_HOME"))
+		}
+		if home != "" {
+			epPath := filepath.Join(home, "bot", "api-endpoint.json")
+			data, err := os.ReadFile(epPath)
+			if err != nil {
+				return "", fmt.Errorf("outbox: read %s: %w", epPath, err)
+			}
+			var ep endpointFile
+			if err := json.Unmarshal(data, &ep); err != nil {
+				return "", fmt.Errorf("outbox: decode %s: %w", epPath, err)
+			}
+			candidate = strings.TrimSpace(ep.BaseURL)
+		}
+	}
+	if candidate == "" {
+		candidate = DefaultLoopbackURL
+	}
+	return validateLoopbackURL(candidate)
+}
+
+func validateLoopbackURL(raw string) (string, error) {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "", fmt.Errorf("outbox: parse url: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return "", ErrNonLoopbackEndpoint
+	}
+	host := parsed.Hostname()
+	if host == "" {
+		return "", ErrNonLoopbackEndpoint
+	}
+	if !strings.EqualFold(host, "localhost") {
+		ip := net.ParseIP(host)
+		if ip == nil || !ip.IsLoopback() {
+			return "", ErrNonLoopbackEndpoint
+		}
+	}
+	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+type stripOriginTransport struct {
+	base http.RoundTripper
+}
+
+func (t *stripOriginTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	cloned := req.Clone(req.Context())
+	cloned.Header.Del("Origin")
+	rt := t.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	return rt.RoundTrip(cloned)
+}
+
+// DSBotConfig configures the local ds-bot gateway client.
+type DSBotConfig struct {
+	BaseURL    string
+	DSHHome    string
+	Token      string
+	HTTPClient *http.Client
+}
+
+// DSBotClient talks to the local ds-bot gateway on 127.0.0.1:17830.
+type DSBotClient struct {
+	baseURL    string
+	token      string
+	httpClient *http.Client
+}
+
+// NewDSBotClient creates a validated ds-bot gateway client.
+func NewDSBotClient(cfg DSBotConfig) (*DSBotClient, error) {
+	if err := ValidateBearerToken(cfg.Token); err != nil {
+		return nil, err
+	}
+	baseURL, err := ResolveEndpoint(cfg.BaseURL, cfg.DSHHome)
+	if err != nil {
+		return nil, err
+	}
+
+	var baseTransport http.RoundTripper = http.DefaultTransport
+	timeout := 10 * time.Second
+	if cfg.HTTPClient != nil {
+		if cfg.HTTPClient.Transport != nil {
+			baseTransport = cfg.HTTPClient.Transport
+		}
+		if cfg.HTTPClient.Timeout > 0 {
+			timeout = cfg.HTTPClient.Timeout
+		}
+	}
+
+	hc := &http.Client{
+		Timeout:   timeout,
+		Transport: &stripOriginTransport{base: baseTransport},
+	}
+	return &DSBotClient{
+		baseURL:    baseURL,
+		token:      strings.TrimSpace(cfg.Token),
+		httpClient: hc,
+	}, nil
+}
+
+// BaseURL returns the resolved loopback base URL.
+func (c *DSBotClient) BaseURL() string {
+	return c.baseURL
+}
+
+// CreateBotRequest matches POST /v1/bots (BOT_FIELDS in ds-bot src/host/api/routes.js).
+type CreateBotRequest struct {
+	Name         string `json:"name,omitempty"`
+	Role         string `json:"role,omitempty"`
+	Instructions string `json:"instructions,omitempty"`
+	Color        string `json:"color,omitempty"`
+	Avatar       string `json:"avatar,omitempty"`
+	Model        string `json:"model,omitempty"`
+	Effort       string `json:"effort,omitempty"`
+}
+
+// BotInfo matches POST /v1/bots 201 response in ds-bot src/host/api/routes.js.
+type BotInfo struct {
+	ID              string `json:"id"`
+	Name            string `json:"name"`
+	Role            string `json:"role,omitempty"`
+	IsMain          bool   `json:"isMain,omitempty"`
+	Private         bool   `json:"private,omitempty"`
+	Engine          string `json:"engine,omitempty"`
+	Model           string `json:"model,omitempty"`
+	Busy            bool   `json:"busy,omitempty"`
+	ActiveTaskCount int    `json:"activeTaskCount,omitempty"`
+	SessionID       string `json:"sessionId,omitempty"`
+}
+
+// CreateGroupRequest matches POST /v1/groups request in ds-bot src/host/api/routes.js.
+type CreateGroupRequest struct {
+	Name      string   `json:"name,omitempty"`
+	Members   []string `json:"members,omitempty"`
+	Avatar    string   `json:"avatar,omitempty"`
+	Section   string   `json:"section,omitempty"`
+	SectionID string   `json:"sectionId,omitempty"`
+	Admin     string   `json:"admin,omitempty"`
+}
+
+// GroupMember matches members[] item in POST /v1/groups response.
+type GroupMember struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// GroupInfo matches POST /v1/groups 201 response in ds-bot src/host/api/routes.js.
+type GroupInfo struct {
+	ID      string        `json:"id"`
+	Name    string        `json:"name"`
+	Members []GroupMember `json:"members,omitempty"`
+	AdminID string        `json:"adminId,omitempty"`
+	Mode    string        `json:"mode,omitempty"`
+	WorkDir string        `json:"workDir,omitempty"`
+	Busy    bool          `json:"busy,omitempty"`
+}
+
+// GroupMessageRequest matches POST /v1/groups/:id/messages request in ds-bot src/host/api/routes.js.
+type GroupMessageRequest struct {
+	Text        string   `json:"text"`
+	Mentions    []string `json:"mentions,omitempty"`
+	Wait        int      `json:"wait,omitempty"`
+	WaitSeconds int      `json:"waitSeconds,omitempty"`
+	Stream      bool     `json:"stream,omitempty"`
+}
+
+// MessageReceipt matches Run object returned by POST /v1/groups/:id/messages (202/200).
+type MessageReceipt struct {
+	RunID     string `json:"runId"`
+	Mode      string `json:"mode,omitempty"`
+	Status    string `json:"status,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
+}
+
+// EventTarget identifies the destination of an external event in ds-bot.
+type EventTarget struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+// EventRequest matches POST /v1/events request in ds-bot src/host/api/routes.js.
+type EventRequest struct {
+	Source    string         `json:"source,omitempty"`
+	Type      string         `json:"type,omitempty"`
+	EventID   string         `json:"eventId,omitempty"`
+	ThreadKey string         `json:"threadKey,omitempty"`
+	Title     string         `json:"title,omitempty"`
+	Summary   string         `json:"summary,omitempty"`
+	Body      string         `json:"body,omitempty"`
+	Payload   map[string]any `json:"payload,omitempty"`
+	Target    EventTarget    `json:"target"`
+	DryRun    bool           `json:"dryRun,omitempty"`
+}
+
+// EventReceipt matches POST /v1/events response (202/200) in ds-bot src/host/api/routes.js.
+type EventReceipt struct {
+	LedgerEventID        string   `json:"ledgerEventId"`
+	Status               string   `json:"status,omitempty"`
+	MatchedSubscriptions []string `json:"matchedSubscriptions,omitempty"`
+}
+
+// GatewayError represents a non-2xx HTTP response from ds-bot.
+type GatewayError struct {
+	StatusCode int
+	Body       string
+}
+
+func (e *GatewayError) Error() string {
+	return fmt.Sprintf("outbox: ds-bot http=%d body=%s", e.StatusCode, e.Body)
+}
+
+// CreateBot calls POST /v1/bots (scope team:manage).
+func (c *DSBotClient) CreateBot(ctx context.Context, req CreateBotRequest, idempotencyKey string) (*BotInfo, error) {
+	if strings.TrimSpace(req.Name) == "" {
+		return nil, errors.New("outbox: bot name required")
+	}
+	var out BotInfo
+	if err := c.postJSON(ctx, "/v1/bots", req, idempotencyKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// CreateGroup calls POST /v1/groups (scope team:manage).
+func (c *DSBotClient) CreateGroup(ctx context.Context, req CreateGroupRequest, idempotencyKey string) (*GroupInfo, error) {
+	if strings.TrimSpace(req.Name) == "" {
+		return nil, errors.New("outbox: group name required")
+	}
+	var out GroupInfo
+	if err := c.postJSON(ctx, "/v1/groups", req, idempotencyKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// SendGroupMessage calls POST /v1/groups/{id}/messages (scope message).
+func (c *DSBotClient) SendGroupMessage(ctx context.Context, groupID string, req GroupMessageRequest, idempotencyKey string) (*MessageReceipt, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, ErrEmptyGroupID
+	}
+	if strings.TrimSpace(req.Text) == "" {
+		return nil, errors.New("outbox: message text required")
+	}
+	path := "/v1/groups/" + url.PathEscape(gid) + "/messages"
+	var out MessageReceipt
+	if err := c.postJSON(ctx, path, req, idempotencyKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// IngestEvent calls POST /v1/events (scope event:ingest) with target: {kind: "group", id: groupID}.
+func (c *DSBotClient) IngestEvent(ctx context.Context, req EventRequest, idempotencyKey string) (*EventReceipt, error) {
+	if req.Target.Kind == "" {
+		req.Target.Kind = "group"
+	}
+	if req.Target.Kind != "group" || strings.TrimSpace(req.Target.ID) == "" {
+		return nil, ErrInvalidEventTarget
+	}
+	req.Target.ID = strings.TrimSpace(req.Target.ID)
+	if strings.TrimSpace(req.Title) == "" && strings.TrimSpace(req.Summary) == "" &&
+		strings.TrimSpace(req.Body) == "" && len(req.Payload) == 0 {
+		return nil, errors.New("outbox: event requires title, summary, body, or payload")
+	}
+	if strings.TrimSpace(req.Source) == "" {
+		req.Source = "vox"
+	}
+	var out EventReceipt
+	if err := c.postJSON(ctx, "/v1/events", req, idempotencyKey, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+func (c *DSBotClient) postJSON(ctx context.Context, path string, body any, idempotencyKey string, dst any) error {
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return fmt.Errorf("outbox: marshal %s: %w", path, err)
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	if err != nil {
+		return fmt.Errorf("outbox: new request %s: %w", path, err)
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Authorization", "Bearer "+c.token)
+	if idem := strings.TrimSpace(idempotencyKey); idem != "" {
+		httpReq.Header.Set("Idempotency-Key", idem)
+	}
+
+	resp, err := c.httpClient.Do(httpReq)
+	if err != nil {
+		return fmt.Errorf("outbox: post %s: %w", path, err)
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGatewayBody))
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		return fmt.Errorf("outbox: read %s response: %w", path, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("outbox: close %s response: %w", path, closeErr)
+	}
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &GatewayError{
+			StatusCode: resp.StatusCode,
+			Body:       strings.TrimSpace(string(raw)),
+		}
+	}
+	if dst != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, dst); err != nil {
+			return fmt.Errorf("outbox: decode %s response: %w", path, err)
+		}
+	}
+	return nil
+}

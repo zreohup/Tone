@@ -1,0 +1,205 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"regexp"
+	"sort"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vox/migrations"
+)
+
+var validRoleIdent = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
+
+// Store encapsulates a PostgreSQL connection pool with mandatory per-transaction RLS scoping.
+// The underlying pgxpool.Pool is unexported so callers cannot bypass WithTx tenant isolation.
+type Store struct {
+	pool *pgxpool.Pool
+}
+
+// New constructs a Store from an initialized pgxpool.Pool.
+func New(pool *pgxpool.Pool) (*Store, error) {
+	if pool == nil {
+		return nil, fmt.Errorf("%w: nil pgxpool", ErrInvalidArgument)
+	}
+	return &Store{pool: pool}, nil
+}
+
+// Open parses dsn, establishes a verified pgxpool.Pool, and returns a Store.
+func Open(ctx context.Context, dsn string) (*Store, error) {
+	if strings.TrimSpace(dsn) == "" {
+		return nil, fmt.Errorf("%w: empty database dsn", ErrInvalidArgument)
+	}
+	cfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		return nil, fmt.Errorf("parse pgxpool config: %w", err)
+	}
+	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect pgxpool: %w", err)
+	}
+	if pingErr := pool.Ping(ctx); pingErr != nil {
+		pool.Close()
+		return nil, fmt.Errorf("ping database: %w", pingErr)
+	}
+	return &Store{pool: pool}, nil
+}
+
+// Close releases all connections held by the underlying pool.
+func (s *Store) Close() {
+	if s != nil && s.pool != nil {
+		s.pool.Close()
+	}
+}
+
+// Ping verifies database connectivity.
+func (s *Store) Ping(ctx context.Context) error {
+	if s == nil || s.pool == nil {
+		return fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	return s.pool.Ping(ctx)
+}
+
+// WithTx executes fn inside a database transaction pinned to tenantID via
+// PostgreSQL session-local configuration app.tenant_id.
+func (s *Store) WithTx(ctx context.Context, tenantID string, fn func(pgx.Tx) error) error {
+	if s == nil || s.pool == nil {
+		return fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return ErrEmptyTenant
+	}
+	if fn == nil {
+		return fmt.Errorf("%w: nil transaction callback", ErrInvalidArgument)
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin tx: %w", err)
+	}
+
+	_, err = tx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tid)
+	if err != nil {
+		return abortTx(ctx, tx, fmt.Errorf("set app.tenant_id: %w", err))
+	}
+
+	if runErr := fn(tx); runErr != nil {
+		return abortTx(ctx, tx, runErr)
+	}
+
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return fmt.Errorf("commit tx: %w", commitErr)
+	}
+	return nil
+}
+
+func abortTx(ctx context.Context, tx pgx.Tx, cause error) error {
+	rbErr := tx.Rollback(ctx)
+	if rbErr != nil && !errors.Is(rbErr, pgx.ErrTxClosed) {
+		return errors.Join(cause, fmt.Errorf("rollback tx: %w", rbErr))
+	}
+	return cause
+}
+
+// Migrate executes embedded SQL migrations in lexical order inside an atomic transaction.
+func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
+	if adminPool == nil {
+		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
+	}
+
+	files, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil {
+		return fmt.Errorf("list embedded migrations: %w", err)
+	}
+	if len(files) == 0 {
+		return fmt.Errorf("%w: no sql migrations found", ErrInvalidArgument)
+	}
+	sort.Strings(files)
+
+	tx, err := adminPool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin migration tx: %w", err)
+	}
+
+	for _, name := range files {
+		raw, readErr := fs.ReadFile(migrations.FS, name)
+		if readErr != nil {
+			return abortTx(ctx, tx, fmt.Errorf("read migration %s: %w", name, readErr))
+		}
+		if _, execErr := tx.Exec(ctx, string(raw)); execErr != nil {
+			return abortTx(ctx, tx, fmt.Errorf("apply migration %s: %w", name, execErr))
+		}
+	}
+
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return fmt.Errorf("commit migrations: %w", commitErr)
+	}
+	return nil
+}
+
+// EnsureAppRole creates or updates a non-superuser NOBYPASSRLS login role and grants
+// DML and sequence privileges across all 15 public tables so RLS policies physically apply.
+func EnsureAppRole(ctx context.Context, adminPool *pgxpool.Pool, roleName, password string) error {
+	if adminPool == nil {
+		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
+	}
+	role := strings.TrimSpace(roleName)
+	if !validRoleIdent.MatchString(role) {
+		return fmt.Errorf("%w: invalid role identifier %q", ErrInvalidArgument, roleName)
+	}
+	if password == "" {
+		return fmt.Errorf("%w: empty role password", ErrInvalidArgument)
+	}
+
+	quotedIdent := pgx.Identifier{role}.Sanitize()
+	escapedRoleLit := strings.ReplaceAll(role, "'", "''")
+	escapedPassLit := strings.ReplaceAll(password, "'", "''")
+
+	tx, err := adminPool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin role setup tx: %w", err)
+	}
+
+	roleDDL := fmt.Sprintf(`
+DO $role$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = '%s') THEN
+        CREATE ROLE %s WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '%s';
+    ELSE
+        ALTER ROLE %s WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD '%s';
+    END IF;
+END
+$role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassLit)
+
+	if _, err := tx.Exec(ctx, roleDDL); err != nil {
+		return abortTx(ctx, tx, fmt.Errorf("ensure role %s: %w", role, err))
+	}
+
+	grants := []string{
+		fmt.Sprintf("GRANT USAGE ON SCHEMA public TO %s", quotedIdent),
+		fmt.Sprintf(`GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+			tenants, trunks, routes, entries, resources,
+			schedules, guards, schemas, records, briefs,
+			speech_cfg, voices, calls, utterances, outbox
+			TO %s`, quotedIdent),
+		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
+	}
+
+	for _, stmt := range grants {
+		if _, err := tx.Exec(ctx, stmt); err != nil {
+			return abortTx(ctx, tx, fmt.Errorf("grant privileges to %s: %w", role, err))
+		}
+	}
+
+	if commitErr := tx.Commit(ctx); commitErr != nil {
+		return fmt.Errorf("commit role setup: %w", commitErr)
+	}
+	return nil
+}

@@ -1,0 +1,51 @@
+# Binaries & build outputs
+bin/
+web/dist/
+ui/dist/
+cmd/voxapp/build/
+deploy/.work/
+/ds-bot/
+ds-bot/dist/
+ds-bot/ds-bot/dist/
+ds-bot/app/dist/
+deploy/dsbot-dist/
+deploy/.dsbot-built
+voxd
+voxd-onprem
+voxd-cloud
+*.test
+*.out
+coverage.txt
+coverage.html
+
+# Dependencies & local caches
+.cache/
+.tmp/
+node_modules/
+
+# Secrets, runtime credentials & DSH state
+.env
+.env.*
+!.env.example
+.credentials.yaml
+secrets.json
+api-tokens.json
+api-endpoint.json
+state.lock
+*.pem
+*.key
+*.crt
+
+# Runtime sockets & telecom captures
+*.sock
+*.pid
+*.wav
+*.pcm
+*.pcap
+
+# OS & editor files
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~

@@ -1,0 +1,84 @@
+code: default
+name: "Vox 通用语音协同基础包"
+version: "3.0.0"
+
+speech_cfg:
+  code: general_voice
+  voice_id: cosy_standard_zh_01
+  sample_rate_hz: 8000
+  asr_chunk_ms: 80
+  vad_hangover_ms: 320
+  barge_in: true
+  welcome_text: "您好，这里是智能语音服务中心，通话已开启双声道合规存证，请问有什么可以帮您？"
+  system_prompt: "你是严谨、精炼的语音业务坐席。仅依据检索到的知识库条目与实时资源排班作答，不得编造未登记的规则或费用。客户提出人工接管或出现合规红线词时，立即触发转接并归档右声道原声证据。"
+
+schemas:
+  - code: service_intake
+    title: "通用服务咨询与预约意向归档"
+    require_right_channel: true
+    schema_json: '{"type":"object","required":["intent","customer_confirmed"],"properties":{"intent":{"type":"string","enum":["booking","reschedule","inquiry","complaint"]},"customer_confirmed":{"type":"boolean"},"preferred_date":{"type":"string"},"preferred_slot":{"type":"string"},"notes":{"type":"string"}}}'
+
+guards:
+  - code: general_redline
+    action: flush_transfer
+    transfer_target: "sofia/internal/1000@127.0.0.1"
+    reply_text: "已收到您的诉求，正在为您即时转接人工专席处理，请不要挂机。"
+    keywords:
+      - "转人工"
+      - "人工坐席"
+      - "人工客服"
+      - "投诉工信部"
+      - "消费者协会"
+      - "媒体曝光"
+      - "法律起诉"
+
+resources:
+  - id: res_desk_01
+    name: "综合业务一号窗口"
+    kind: service_window
+    capacity: 24
+    group_id: grp_general_ops
+  - id: res_desk_02
+    name: "综合业务二号窗口"
+    kind: service_window
+    capacity: 24
+    group_id: grp_general_ops
+
+schedules:
+  - resource_id: res_desk_01
+    slot_date: "2026-12-15"
+    slot_code: AM
+    status: OPEN
+    capacity: 24
+    source_rank: 1
+  - resource_id: res_desk_01
+    slot_date: "2026-12-15"
+    slot_code: PM
+    status: OPEN
+    capacity: 24
+    source_rank: 1
+  - resource_id: res_desk_02
+    slot_date: "2026-12-15"
+    slot_code: AM
+    status: OPEN
+    capacity: 24
+    source_rank: 1
+
+routes:
+  - pattern: "^6000$"
+    direction: inbound
+    preset_code: general_voice
+    guard_code: general_redline
+    schema_code: service_intake
+    group_id: grp_general_ops
+    kb_ids:
+      - kb_general_faq
+
+groups:
+  - id: grp_general_ops
+    name: "综合语音运营协同群"
+    description: "承接排班变更通知、红线预警接管与回访记录复核"
+    bot_name: "运营协同专员"
+    scopes:
+      - "events:write"
+      - "groups:write"

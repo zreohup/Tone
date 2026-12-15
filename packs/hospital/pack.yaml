@@ -1,0 +1,104 @@
+code: hospital
+name: "医疗机构门诊改约与出院随访行业包"
+version: "3.0.0"
+
+speech_cfg:
+  code: hospital_followup_voice
+  voice_id: cosy_warm_care_zh_01
+  sample_rate_hz: 8000
+  asr_chunk_ms: 80
+  vad_hangover_ms: 320
+  barge_in: true
+  welcome_text: "您好，这里是市中心医院患者服务中心，本次通话用于门诊排班通知与康复随访核对，请问您现在方便接听吗？"
+  prompt_file: followup.md
+
+schemas:
+  - code: discharge_followup
+    title: "出院患者康复随访结构化记录"
+    require_right_channel: true
+    schema_json: '{"type":"object","required":["symptom_status","medication_adherence","need_clinic_revisit"],"properties":{"symptom_status":{"type":"string","enum":["stable","mild_discomfort","urgent_symptom"]},"medication_adherence":{"type":"string","enum":["regular","missed_dose","stopped_self"]},"wound_or_vital_note":{"type":"string"},"need_clinic_revisit":{"type":"boolean"},"preferred_revisit_slot":{"type":"string"}}}'
+  - code: clinic_reschedule
+    title: "专家门诊停诊改约确认单"
+    require_right_channel: true
+    schema_json: '{"type":"object","required":["decision","patient_confirmed"],"properties":{"decision":{"type":"string","enum":["accept_new_slot","switch_doctor","cancel_refund","callback_later"]},"target_date":{"type":"string"},"target_slot":{"type":"string"},"patient_confirmed":{"type":"boolean"}}}'
+
+guards:
+  - code: medical_safety_redline
+    action: flush_transfer
+    transfer_target: "sofia/internal/1200@127.0.0.1"
+    reply_text: "您描述的情况涉及紧急医疗安全或专科护士人工评估，正在立即为您转接医院值班护士站，请保持通话畅通；若出现剧烈胸痛或呼吸困难请同步拨打120急救电话。"
+    keywords:
+      - "胸痛"
+      - "呼吸困难"
+      - "大出血"
+      - "昏迷"
+      - "抽搐"
+      - "高烧不退"
+      - "加药"
+      - "减药"
+      - "换药"
+      - "调整剂量"
+      - "医疗事故"
+      - "卫健委投诉"
+      - "转人工护士"
+
+resources:
+  - id: clinic_cardio_01
+    name: "心内科专家门诊一诊室（张主任医师）"
+    kind: specialist_clinic
+    capacity: 30
+    group_id: grp_triage_nurse
+  - id: clinic_ortho_02
+    name: "骨科术后复查门诊二诊室（李副主任医师）"
+    kind: specialist_clinic
+    capacity: 25
+    group_id: grp_triage_nurse
+
+schedules:
+  - resource_id: clinic_cardio_01
+    slot_date: "2026-12-15"
+    slot_code: AM
+    status: OPEN
+    capacity: 30
+    source_rank: 1
+  - resource_id: clinic_cardio_01
+    slot_date: "2026-12-15"
+    slot_code: PM
+    status: OPEN
+    capacity: 20
+    source_rank: 1
+  - resource_id: clinic_ortho_02
+    slot_date: "2026-12-16"
+    slot_code: AM
+    status: OPEN
+    capacity: 25
+    source_rank: 1
+
+routes:
+  - pattern: "^8801$"
+    direction: outbound
+    preset_code: hospital_followup_voice
+    guard_code: medical_safety_redline
+    schema_code: discharge_followup
+    group_id: grp_triage_nurse
+    kb_ids:
+      - kb_hospital_discharge_sop
+      - kb_clinic_preparation
+  - pattern: "^8802$"
+    direction: inbound
+    preset_code: hospital_followup_voice
+    guard_code: medical_safety_redline
+    schema_code: clinic_reschedule
+    group_id: grp_triage_nurse
+    kb_ids:
+      - kb_clinic_preparation
+
+groups:
+  - id: grp_triage_nurse
+    name: "门诊分诊与随访护士站协同群"
+    description: "接收停诊排班变更（OPEN->CLOSED）改约清单、随访异常体征告警与人工专席接管单"
+    bot_name: "分诊随访协同助手"
+    prompt_file: alert.md
+    scopes:
+      - "events:write"
+      - "groups:write"
