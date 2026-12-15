@@ -1,0 +1,485 @@
+package main
+
+import (
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func verifyPoPHeader(t *testing.T, pubDER []byte, r *http.Request, body []byte, expectedCID string) {
+	hdr := r.Header.Get("X-Vox-PoP")
+	if hdr == "" {
+		t.Fatalf("missing X-Vox-PoP header")
+	}
+	parts := strings.Split(hdr, ";")
+	if len(parts) != 5 || parts[0] != "v1" {
+		t.Fatalf("unexpected X-Vox-PoP format: %q", hdr)
+	}
+	kv := make(map[string]string, 4)
+	for _, p := range parts[1:] {
+		sp := strings.SplitN(p, "=", 2)
+		if len(sp) != 2 {
+			t.Fatalf("malformed X-Vox-PoP part: %q", p)
+		}
+		kv[sp[0]] = sp[1]
+	}
+	if kv["cid"] != expectedCID {
+		t.Fatalf("expected cid=%q, got %q", expectedCID, kv["cid"])
+	}
+	tsMillis, err := parseDecimalInt64(kv["ts"])
+	if err != nil {
+		t.Fatalf("invalid ts %q: %v", kv["ts"], err)
+	}
+	canonical := BuildPoPCanonical(r.Method, r.URL.RequestURI(), tsMillis, kv["nonce"], kv["cid"], body)
+	digest := sha256.Sum256([]byte(canonical))
+	sigBytes, err := base64.RawURLEncoding.DecodeString(kv["sig"])
+	if err != nil {
+		t.Fatalf("decode sig: %v", err)
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(pubDER)
+	if err != nil {
+		t.Fatalf("parse pub key: %v", err)
+	}
+	ecPub := pubAny.(*ecdsa.PublicKey)
+	if !ecdsa.VerifyASN1(ecPub, digest[:], sigBytes) {
+		t.Fatalf("X-Vox-PoP ECDSA signature verification failed")
+	}
+}
+
+func parseDecimalInt64(s string) (int64, error) {
+	var n int64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, os.ErrInvalid
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, nil
+}
+
+func TestDiscoverP0Pinning(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/meta" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"edition":"onprem","min_client_ver":"3.0.0","brand":{"name":"Vox","logo_url":""},"vdi_enabled":true}`))
+	}))
+	defer srv.Close()
+
+	leafSum := sha256.Sum256(srv.Certificate().Raw)
+	goodPin := hex.EncodeToString(leafSum[:])
+
+	tmpDir := t.TempDir()
+	epPath := filepath.Join(tmpDir, "endpoint.json")
+	cfgBytes, _ := json.Marshal(EndpointConfig{URL: srv.URL, TenantCode: "local", CASHA256: goodPin})
+	if err := os.WriteFile(epPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	meta, _, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{EndpointFile: epPath, DisableMDNS: true})
+	if err != nil {
+		t.Fatalf("expected pinned discovery to succeed, got %v", err)
+	}
+	if meta.Source != "p0_endpoint_file" || !meta.PinnedCA || !meta.VDIEnabled {
+		t.Fatalf("unexpected meta: %+v", meta)
+	}
+
+	// Tamper 1 hex digit of CA pin -> must fail with tls_pin_mismatch.
+	badPin := "00" + goodPin[2:]
+	if badPin == goodPin {
+		badPin = "ff" + goodPin[2:]
+	}
+	badBytes, _ := json.Marshal(EndpointConfig{URL: srv.URL, TenantCode: "local", CASHA256: badPin})
+	if err := os.WriteFile(epPath, badBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, _, err = DiscoverEndpoint(context.Background(), "", DiscoverOpts{EndpointFile: epPath, DisableMDNS: true})
+	if err == nil || !strings.Contains(err.Error(), "tls_pin_mismatch") {
+		t.Fatalf("expected tls_pin_mismatch error, got %v", err)
+	}
+}
+
+func TestOnpremShortCodeAndMDNS(t *testing.T) {
+	code, err := EncodeOnpremShortCode(net.ParseIP("10.24.8.15"), 8443)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(code) != 8 {
+		t.Fatalf("expected 8-char Base32 code, got %q (len=%d)", code, len(code))
+	}
+	decoded, err := DecodeOnpremShortCode(code)
+	if err != nil {
+		t.Fatalf("decode short code failed: %v", err)
+	}
+	if decoded != "https://10.24.8.15:8443" {
+		t.Fatalf("unexpected decoded URL: %s", decoded)
+	}
+	// Flip first char -> CRC-8/MAXIM must reject.
+	corrupted := "Z" + code[1:]
+	if corrupted == code {
+		corrupted = "A" + code[1:]
+	}
+	if _, err := DecodeOnpremShortCode(corrupted); err == nil {
+		t.Fatalf("expected CRC-8 error on corrupted code %s", corrupted)
+	}
+
+	// Test P3 mDNS minimal responder -> /api/v1/meta.
+	udpConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer udpConn.Close()
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"edition":"onprem","min_client_ver":"3.0.0","brand":{"name":"Vox"},"vdi_enabled":false}`))
+	}))
+	defer srv.Close()
+
+	var srvPort uint16
+	_, portStr, _ := net.SplitHostPort(strings.TrimPrefix(srv.URL, "https://"))
+	p64, _ := parseDecimalInt64(portStr)
+	srvPort = uint16(p64)
+
+	go func() {
+		buf := make([]byte, 512)
+		_, peer, rErr := udpConn.ReadFromUDP(buf)
+		if rErr != nil {
+			return
+		}
+		// Minimal DNS-SD response with SRV marker (type 0x0021, class 0x0001) embedding srvPort.
+		resp := make([]byte, 28)
+		resp[2] = 0x84 // QR=1, AA=1
+		resp[12] = 0x00
+		resp[13] = 0x21 // SRV
+		resp[14] = 0x00
+		resp[15] = 0x01 // IN
+		binary.BigEndian.PutUint16(resp[20:22], 6)
+		binary.BigEndian.PutUint16(resp[26:28], srvPort)
+		_, _ = udpConn.WriteToUDP(resp, peer)
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	mdnsURL, ok := probeMDNS(ctx, udpConn.LocalAddr().String())
+	if !ok || mdnsURL != "https://127.0.0.1:"+portStr {
+		t.Fatalf("expected mDNS URL https://127.0.0.1:%s, got %q (ok=%v)", portStr, mdnsURL, ok)
+	}
+}
+
+func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
+	t.Setenv("VOX_MEM_KEY_ONLY", "1")
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	streamKey := make([]byte, 32)
+	if _, err := rand.Read(streamKey); err != nil {
+		t.Fatal(err)
+	}
+	pcmPlain := make([]byte, 64*1024)
+	for i := range pcmPlain {
+		pcmPlain[i] = byte(i)
+	}
+
+	var mu sync.Mutex
+	seenCIDs := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/login":
+			verifyPoPHeader(t, pubDER, r, body, "BOOTSTRAP")
+			_, _ = w.Write([]byte(`{
+				"access_token":"jwt_secret_in_mem_only",
+				"refresh_token":"rt_secret_in_mem_only",
+				"expires_in":900,
+				"user":{"id":"usr_01","tenant_id":"local","role":"agent","login":"a001","display_name":"Agent One"},
+				"device":{"id":"dev_01","kind":"physical"},
+				"seat_state":"active_ready"
+			}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/bot":
+			if r.Header.Get("Authorization") != "Bearer jwt_secret_in_mem_only" {
+				t.Fatalf("missing bearer token on CallAPI")
+			}
+			verifyPoPHeader(t, pubDER, r, body, "ws_0193c9a0")
+			mu.Lock()
+			seenCIDs = append(seenCIDs, "ws_0193c9a0")
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/api/v1/calls/call_123/stream":
+			verifyPoPHeader(t, pubDER, r, nil, "ws_0193c9a0")
+			blk, _ := aes.NewCipher(streamKey)
+			gcm, _ := cipher.NewGCM(blk)
+			nonce := make([]byte, 12)
+			_, _ = rand.Read(nonce)
+			ct := gcm.Seal(nil, nonce, pcmPlain, nil)
+			w.Header().Set("X-Vox-Stream-Key", base64.StdEncoding.EncodeToString(streamKey))
+			_, _ = w.Write(append(nonce, ct...))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:  signer,
+		BaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	sess, err := bridge.SignIn(LoginInput{
+		TenantCode:        "local",
+		Login:             "a001",
+		PasswordOrSSOCode: "secret",
+	})
+	if err != nil {
+		t.Fatalf("SignIn failed: %v", err)
+	}
+	sessJSON, _ := json.Marshal(sess)
+	if strings.Contains(string(sessJSON), "jwt_secret_in_mem_only") || strings.Contains(string(sessJSON), "rt_secret_in_mem_only") {
+		t.Fatalf("raw tokens leaked in SessionView: %s", string(sessJSON))
+	}
+
+	if err := bridge.HandleWSEvent(`{"type":"ws.ready","conn_id":"ws_0193c9a0"}`); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := bridge.CallAPI(http.MethodPost, "/api/bot", `{"endpoint":"state"}`, true)
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("CallAPI failed: status=%d err=%v", resp.Status, err)
+	}
+
+	decrypted, err := bridge.FetchAudioChunk("call_123", 0)
+	if err != nil {
+		t.Fatalf("FetchAudioChunk failed: %v", err)
+	}
+	if len(decrypted) != len(pcmPlain) || decrypted[1234] != pcmPlain[1234] {
+		t.Fatalf("decrypted PCM mismatch")
+	}
+}
+
+func TestLockDraftZeroizationAndUnlockFailures(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"access_token":"tok1","refresh_token":"rt1","expires_in":900,"user":{"id":"usr_A","tenant_id":"local","role":"agent","login":"a1"},"device":{"id":"d1","kind":"physical"}}`))
+		case "/api/v1/auth/unlock":
+			body, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(body), "good") {
+				_, _ = w.Write([]byte(`{"unlocked":true,"seat_state":"standby_queued"}`))
+				return
+			}
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"invalid_credentials"}}`))
+		case "/api/v1/auth/logout":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{Signer: signer, BaseURL: srv.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := bridge.StashLockDraft("brief_1", strings.Repeat("x", 2049)); err == nil {
+		t.Fatalf("expected >2048 byte draft to be rejected")
+	}
+	if err := bridge.StashLockDraft("brief_1", "follow up note"); err != nil {
+		t.Fatal(err)
+	}
+	// Successful unlock even with standby_queued keeps draft intact.
+	uv, err := bridge.UnlockSession(UnlockInput{CredentialKind: "password", Secret: "good"})
+	if err != nil || !uv.Unlocked || uv.SeatState != "standby_queued" {
+		t.Fatalf("unexpected unlock outcome: %+v, err=%v", uv, err)
+	}
+	got, err := bridge.PopLockDraft("brief_1")
+	if err != nil || got != "follow up note" {
+		t.Fatalf("expected restored draft, got %q err=%v", got, err)
+	}
+
+	// 3 unlock failures -> draft must be wiped.
+	_ = bridge.StashLockDraft("brief_2", "sensitive draft")
+	for i := 0; i < 3; i++ {
+		uv, _ = bridge.UnlockSession(UnlockInput{CredentialKind: "password", Secret: "wrong"})
+	}
+	if !uv.Wiped {
+		t.Fatalf("expected session wipe after 3 unlock failures")
+	}
+	if got, _ := bridge.PopLockDraft("brief_2"); got != "" {
+		t.Fatalf("expected empty draft after wipe, got %q", got)
+	}
+
+	// session.superseded -> draft must be wiped.
+	_, _ = bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"})
+	_ = bridge.StashLockDraft("brief_3", "superseded draft")
+	_ = bridge.HandleWSEvent(`{"type":"session.superseded"}`)
+	if got, _ := bridge.PopLockDraft("brief_3"); got != "" {
+		t.Fatalf("expected empty draft after session.superseded, got %q", got)
+	}
+
+	// SwitchAccount -> draft must be wiped.
+	_, _ = bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"})
+	_ = bridge.StashLockDraft("brief_4", "handoff draft")
+	_ = bridge.SwitchAccount()
+	if got, _ := bridge.PopLockDraft("brief_4"); got != "" {
+		t.Fatalf("expected empty draft after SwitchAccount, got %q", got)
+	}
+}
+
+func TestIdleMonitorCallFreezeAndEmergencyPopLatency(t *testing.T) {
+	var lockCount int
+	now := time.Unix(1700000000, 0)
+	mon := NewIdleMonitor(func(_ string) {
+		lockCount++
+	})
+	mon.nowFn = func() time.Time { return now }
+	mon.probeIdle = func() (float64, error) { return 600, nil }
+
+	// In RINGING and IN_CALL, even 600s idle or OS lock never fires away_locked.
+	mon.SetCallState(CallStateRing)
+	if mon.EvaluateOnce(600, true) {
+		t.Fatalf("idle monitor fired during RINGING")
+	}
+	mon.SetCallState(CallStateInCall)
+	if mon.EvaluateOnce(600, true) || lockCount != 0 {
+		t.Fatalf("idle monitor fired during IN_CALL")
+	}
+
+	// Returning to IDLE resets baseline: immediate check must NOT lock.
+	mon.SetCallState(CallStateIdle)
+	if mon.EvaluateOnce(605, false) {
+		t.Fatalf("idle monitor fired immediately after call end")
+	}
+	// Advance wall clock by 180s and idle delta by 180s -> triggers away_locked.
+	now = now.Add(180 * time.Second)
+	if !mon.EvaluateOnce(780, false) || lockCount != 1 {
+		t.Fatalf("expected away_locked after 180s in IDLE, lockCount=%d", lockCount)
+	}
+
+	// Tray hide keeps WSS & softphone alive; guard.alert pops window in <35ms.
+	tray := NewTrayState()
+	tray.Hide()
+	tray.mu.Lock()
+	tray.minimised = true
+	tray.mu.Unlock()
+	vis, _, _, trayAlive, wssAlive, phoneAlive := tray.Snapshot()
+	if vis || !trayAlive || !wssAlive || !phoneAlive {
+		t.Fatalf("expected hidden window with live tray/wss/phone")
+	}
+
+	signer, _ := NewLockedMemKey("physical")
+	bridge, err := NewBridge(BridgeConfig{Signer: signer, Window: tray})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	start := time.Now()
+	if err := bridge.HandleWSEvent(`{"type":"guard.alert","call_id":"call_urgent"}`); err != nil {
+		t.Fatal(err)
+	}
+	elapsed := time.Since(start)
+	if elapsed > 35*time.Millisecond {
+		t.Fatalf("PopEmergencyTop exceeded 35ms budget: %v", elapsed)
+	}
+	vis, min, top, _, _, _ := tray.Snapshot()
+	if !vis || min || !top {
+		t.Fatalf("expected window unminimised, shown, alwaysOnTop; got vis=%v min=%v top=%v", vis, min, top)
+	}
+}
+
+func TestVDIEphemeralBindAndSlotBusy(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seal := VDIPoolSeal{
+		PoolID:   "pool_vdi_01",
+		VDICIDRs: []string{"10.88.0.0/16"},
+		Exp:      time.Now().Add(24 * time.Hour).Unix(),
+	}
+	sigPayload := "pool_vdi_01|10.88.0.0/16|" + strings.TrimSpace(func() string {
+		b, _ := json.Marshal(seal.Exp)
+		return string(b)
+	}())
+	seal.SigB64 = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(sigPayload)))
+
+	sealPath := filepath.Join(t.TempDir(), "vdi_pool.seal")
+	sealBytes, _ := json.Marshal(seal)
+	if err := os.WriteFile(sealPath, sealBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	slotBusy := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/devices/vdi-bind":
+			if slotBusy {
+				w.WriteHeader(http.StatusConflict)
+				_, _ = w.Write([]byte(`{"error":{"code":"vdi_slot_busy"}}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"bound":true}`))
+		case "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"access_token":"vdi_jwt","refresh_token":"vdi_rt","expires_in":900,"user":{"id":"usr_vdi","tenant_id":"local","role":"agent","login":"v1"},"device":{"id":"dev_vdi","kind":"vdi_ephemeral"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{
+		VDISealPath: sealPath,
+		VDIRootPub:  pub,
+		BaseURL:     srv.URL,
+	})
+	if err != nil {
+		t.Fatalf("NewBridge VDI failed: %v", err)
+	}
+	defer bridge.Close()
+
+	sess, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "v1", PasswordOrSSOCode: "p"})
+	if err != nil || sess.DeviceKind != "vdi_ephemeral" {
+		t.Fatalf("expected vdi_ephemeral SignIn success, got sess=%+v err=%v", sess, err)
+	}
+
+	slotBusy = true
+	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "v1", PasswordOrSSOCode: "p"}); err == nil || !strings.Contains(err.Error(), "vdi_slot_busy") {
+		t.Fatalf("expected vdi_slot_busy conflict, got %v", err)
+	}
+}

@@ -7,7 +7,9 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestClientSearchSuccess(t *testing.T) {
@@ -153,5 +155,88 @@ func TestClientSearchErrorsAndValidation(t *testing.T) {
 	}
 	if apiErr.StatusCode != http.StatusForbidden || apiErr.Code != 1002 || apiErr.Message != "kb scope denied" {
 		t.Fatalf("unexpected APIError fields: %+v", apiErr)
+	}
+}
+
+func TestClientFailOpen60msAndLRUAndKBSpaceID(t *testing.T) {
+	var slow atomic.Bool
+	var gotSpaceHeader atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotSpaceHeader.Store(r.Header.Get("X-KB-Space-ID"))
+		if slow.Load() {
+			time.Sleep(180 * time.Millisecond)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"chk-99","content":"Policy rule A","knowledge_id":"doc-9","score":0.95}]}`))
+	}))
+	defer srv.Close()
+
+	cli, err := NewClient(Config{
+		BaseURL:       srv.URL,
+		APIKey:        "wk_live_test",
+		CacheCapacity: 2,
+	})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+
+	req := SearchRequest{
+		Query:            "policy rule",
+		KnowledgeBaseIDs: []string{"kb-1"},
+		KBSpaceID:        4201,
+		TenantHeader:     "tenant_a",
+	}
+	res, err := cli.SearchFailOpen(context.Background(), req)
+	if err != nil {
+		t.Fatalf("SearchFailOpen warm failed: %v", err)
+	}
+	if res.Degraded || res.FromLRU || len(res.Hits) != 1 || res.Hits[0].ID != "chk-99" {
+		t.Fatalf("unexpected warm result: %+v", res)
+	}
+	if got, _ := gotSpaceHeader.Load().(string); got != "4201" {
+		t.Fatalf("X-KB-Space-ID = %q, want 4201", got)
+	}
+
+	// Simulate upstream latency spike (>60ms) -> must fail-open within ~80ms using LRU cache.
+	slow.Store(true)
+	start := time.Now()
+	fallbackRes, err := cli.SearchFailOpen(context.Background(), req)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("SearchFailOpen degraded failed: %v", err)
+	}
+	if !fallbackRes.Degraded || !fallbackRes.FromLRU || len(fallbackRes.Hits) != 1 {
+		t.Fatalf("expected degraded LRU fallback, got %+v", fallbackRes)
+	}
+	if elapsed > 140*time.Millisecond {
+		t.Fatalf("fail-open took %v, expected <= 60ms timeout bound", elapsed)
+	}
+
+	// Cache miss while upstream is slow -> fail-open empty slice, degraded=true, from_lru=false.
+	missRes, err := cli.SearchFailOpen(context.Background(), SearchRequest{
+		Query:            "uncached query",
+		KnowledgeBaseIDs: []string{"kb-1"},
+		KBSpaceID:        4201,
+	})
+	if err != nil {
+		t.Fatalf("SearchFailOpen cache miss error: %v", err)
+	}
+	if !missRes.Degraded || missRes.FromLRU || len(missRes.Hits) != 0 {
+		t.Fatalf("expected empty degraded miss result, got %+v", missRes)
+	}
+
+	// Verify LRU capacity bound=2.
+	slow.Store(false)
+	for _, q := range []string{"q1", "q2", "q3"} {
+		if _, err := cli.SearchFailOpen(context.Background(), SearchRequest{
+			Query:            q,
+			KnowledgeBaseIDs: []string{"kb-1"},
+		}); err != nil {
+			t.Fatalf("SearchFailOpen(%s): %v", q, err)
+		}
+	}
+	if cli.CacheLen() != 2 {
+		t.Fatalf("CacheLen = %d, want 2", cli.CacheLen())
 	}
 }

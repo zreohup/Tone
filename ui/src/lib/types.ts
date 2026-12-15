@@ -1,0 +1,328 @@
+export type UserRole = 'super_admin' | 'org_admin' | 'supervisor' | 'agent' | 'auditor'
+
+export type Edition = 'onprem' | 'cloud'
+
+export type LicenseLevel = 'L0' | 'L1' | 'L2' | 'L3'
+
+export type SeatState = 'offline' | 'active_ready' | 'standby_queued' | 'away_locked'
+
+export type CallState = 'IDLE' | 'RINGING' | 'IN_CALL'
+
+export type GateState = 'none' | 'locked' | 'verified' | 'manual_unlocked'
+
+export type VoxErrorCode =
+  | 'unauthenticated'
+  | 'forbidden'
+  | 'desktop_client_required'
+  | 'password_change_required'
+  | 'mfa_required'
+  | 'session_revoked'
+  | 'session_superseded'
+  | 'pop_signature_invalid'
+  | 'device_revoked'
+  | 'device_quota_exceeded'
+  | 'vdi_slot_busy'
+  | 'already_bootstrapped'
+  | 'last_org_admin_protected'
+  | 'seat_limit_reached'
+  | 'insufficient_funds'
+  | 'compliance_approval_required'
+  | 'right_channel_evidence_required'
+  | 'schedule_rank_locked'
+  | 'room_access_denied'
+  | 'tenant_privacy_protected'
+  | 'audio_rate_frozen'
+  | 'audit_immutable_violation'
+  | 'step_up_required'
+  | 'rate_limited'
+  | 'conflict'
+
+export interface MetaView {
+  serverUrl: string
+  edition: Edition
+  brandName: string
+  minClientMajor: number
+  clientMajor: number
+  certPinned: boolean
+  certFingerprint: string
+  discoverySource: 'endpoint_json' | 'srv' | 'short_code' | 'mdns' | 'manual'
+}
+
+export interface SessionView {
+  userId: string
+  login: string
+  displayName: string
+  role: UserRole
+  tenantId: string
+  tenantName: string
+  edition: Edition
+  scope: 'full' | 'pwd_reset_only'
+  mustChangePwd: boolean
+  deviceId: string
+  deviceKind: 'physical' | 'vdi_ephemeral'
+  connId: string
+  seatState: SeatState
+  licenseLevel: LicenseLevel
+  licenseDaysLeft: number
+  flagshipCollab: boolean
+  allowedRooms: string[]
+  mfaBound: boolean
+}
+
+export interface UtteranceItem {
+  callId: string
+  seq: number
+  channel: 0 | 1
+  speaker: string
+  text: string
+  startMs: number
+  endMs: number
+  guardHit?: string
+}
+
+export interface RecordFieldItem {
+  key: string
+  label: string
+  value: string
+  utteranceSeq?: number
+  channel?: 0 | 1
+  startMs?: number
+  endMs?: number
+  needEvidence: boolean
+}
+
+export interface GuardAlertEvent {
+  callId: string
+  caller: string
+  entryLabel: string
+  keyword: string
+  guardCode: string
+  recentUtterances: UtteranceItem[]
+  receivedAtMs: number
+  claimedBy?: string
+}
+
+export interface BriefItem {
+  id: string
+  callId: string
+  entryId: string
+  entryLabel: string
+  phone: string
+  risk: 'critical' | 'high' | 'normal'
+  summary: string
+  utteranceSeq: number
+  startMs: number
+  endMs: number
+  claimedBy?: string
+  claimedUntil?: string
+  resolved: boolean
+  createdAt: string
+}
+
+export interface McpApprovalItem {
+  id: string
+  roomId: string
+  toolName: 'queue_calls' | 'put_schedule' | 'send_sms'
+  targetCount: number
+  routeLabel: string
+  estimatedMicros: number
+  expiresAt: string
+  status: 'pending' | 'approved' | 'expired' | 'rejected'
+  summary: string
+}
+
+export interface UserItem {
+  id: string
+  login: string
+  displayName: string
+  dept: string
+  role: UserRole
+  status: 'active' | 'disabled' | 'locked'
+  mfaBound: boolean
+  mustChangePwd: boolean
+  allowedRooms: string[]
+  activeCallId?: string
+  lastLoginAt: string
+}
+
+export interface DeviceItem {
+  id: string
+  kind: 'physical' | 'vdi_ephemeral'
+  label: string
+  fpPrefix: string
+  slotKey?: string
+  status: 'pending' | 'active' | 'revoked'
+  activeUserLogin?: string
+  lastIp: string
+  lastSeenAt: string
+}
+
+export interface TrunkItem {
+  id: string
+  name: string
+  mode: 'byoc_5061' | 'pbx_onprem' | 'carrier_5060'
+  host: string
+  port: number
+  pool?: 'public_service' | 'commercial_outbound'
+  status: 'online' | 'degraded' | 'offline' | 'cooldown'
+  rttMs: number
+  lossPct: number
+  tlsDaysLeft: number
+  cpsLimit: number
+  cooldownEnabled: boolean
+  quietStart: string
+  quietEnd: string
+  holidaySync: boolean
+}
+
+export interface RouteItem {
+  id: string
+  name: string
+  direction: 'inbound' | 'outbound'
+  didOrPrefix: string
+  trunkId: string
+  speechCfgId: string
+  voiceId: string
+  schemaId: string
+  guardGroupId: string
+  collabGroupId: string
+  reviewSig?: string
+  cooldownUntil?: string
+}
+
+export interface VoiceItem {
+  id: string
+  name: string
+  role: 'tts_clone' | 'verify_subject'
+  status: 'ready' | 'sampling' | 'revoked'
+  snrDb: number
+  werAccuracyPct: number
+  authDocHash: string
+  watermarkTag: string
+}
+
+export interface GuardItem {
+  id: string
+  code: string
+  keyword: string
+  aliases: string[]
+  action: 'flush_transfer' | 'alert_only'
+  negationGuard: boolean
+  collisionRisk: number
+  enabled: boolean
+}
+
+export interface SchemaFieldSpec {
+  key: string
+  label: string
+  dataType: 'text' | 'number' | 'enum' | 'datetime'
+  required: boolean
+  needEvidence: boolean
+}
+
+export interface SchemaItem {
+  id: string
+  name: string
+  version: number
+  reviewStatus: 'draft' | 'pending' | 'approved' | 'rejected'
+  reviewSig?: string
+  fields: SchemaFieldSpec[]
+}
+
+export interface ScheduleSlot {
+  id: string
+  resourceId: string
+  resourceName: string
+  date: string
+  slotLabel: string
+  status: 'OPEN' | 'CLOSED'
+  sourceRank: 1 | 2 | 3
+  quotaUsed: number
+  quotaTotal: number
+  locked: boolean
+  closedAt?: string
+  affectedCount: number
+}
+
+export interface KbDocItem {
+  id: string
+  title: string
+  status: 'indexed' | 'parsing' | 'failed'
+  chunks: number
+  updatedAt: string
+}
+
+export interface BatchItem {
+  id: string
+  name: string
+  status: 'running' | 'paused' | 'aborted' | 'completed'
+  concurrency: number
+  total: number
+  queued: number
+  earlyMediaProbe: number
+  connected: number
+  confirmed: number
+  escalated: number
+  filteredDuplicates: number
+  filteredOptOut: number
+  filteredQuiet: number
+}
+
+export interface CallItem {
+  id: string
+  tenantId: string
+  direction: 'inbound' | 'outbound'
+  caller: string
+  callee: string
+  durationSec: number
+  status: 'dialing' | 'active' | 'ended'
+  sealStatus: 'verified' | 'tampered' | 'pending'
+  tamperSeq?: number
+  tamperReason?: string
+  watermarkPayload: string
+  gateState: GateState
+  protectedMeta?: string
+  utterances: UtteranceItem[]
+  records: RecordFieldItem[]
+}
+
+export interface AuditItem {
+  id: string
+  seq: number
+  actor: string
+  role: UserRole
+  action: string
+  target: string
+  authFactor: string
+  summary: string
+  rowHash: string
+  createdAt: string
+}
+
+export interface TenantItem {
+  id: string
+  name: string
+  shortCode: string
+  pack: string
+  tier: 'standard' | 'flagship'
+  status: 'active' | 'suspended' | 'expired'
+  maxDevices: number
+  vdiSlots: number
+  maxSeats: number
+  maxLines: number
+  cpsLimit: number
+  balanceMicros: number
+  frozenMicros: number
+  autoLimitOnExpiry: boolean
+  certExpiresAt: string
+}
+
+export interface SipLadderStep {
+  seq: number
+  ts: string
+  src: string
+  dst: string
+  method: string
+  code: string
+  rttMs: number
+}

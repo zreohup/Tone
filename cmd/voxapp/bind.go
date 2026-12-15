@@ -1,0 +1,828 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/aes"
+	"crypto/cipher"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	maxLockDraftBytes     = 2048
+	maxUnlockFailures     = 3
+	maxAudioCipherBytes   = 128 * 1024
+	defaultRequestTimeout = 10 * time.Second
+)
+
+// BridgeConfig configures the native Bridge shell dependencies.
+type BridgeConfig struct {
+	KeyTag       string
+	VDISealPath  string
+	VDIRootPub   ed25519.PublicKey
+	DiscoverOpts DiscoverOpts
+	Window       WindowCtrl
+	Signer       KeySigner
+	HTTPClient   *http.Client
+	BaseURL      string
+}
+
+// LoginInput represents credentials submitted from the P1 UI (never storing tokens in WebView).
+type LoginInput struct {
+	TenantCode        string `json:"tenant_code"`
+	Login             string `json:"login"`
+	PasswordOrSSOCode string `json:"password_or_sso_code"`
+	TOTPCode          string `json:"totp_code,omitempty"`
+	ShiftPINOptional  string `json:"shift_pin_optional,omitempty"`
+	Endpoint          string `json:"endpoint,omitempty"`
+}
+
+// SessionUser holds public identity fields exposed to WebView.
+type SessionUser struct {
+	ID          string `json:"id"`
+	TenantID    string `json:"tenant_id"`
+	Role        string `json:"role"`
+	Login       string `json:"login"`
+	DisplayName string `json:"display_name,omitempty"`
+}
+
+// SessionView is returned to the frontend with ZERO raw JWT or refresh tokens.
+type SessionView struct {
+	Authenticated      bool        `json:"authenticated"`
+	EnrollmentRequired bool        `json:"enrollment_required,omitempty"`
+	User               SessionUser `json:"user"`
+	DeviceID           string      `json:"device_id,omitempty"`
+	DeviceKind         string      `json:"device_kind,omitempty"`
+	ExpiresIn          int         `json:"expires_in,omitempty"`
+	SeatState          string      `json:"seat_state,omitempty"`
+}
+
+// UnlockInput submits lock-screen unlock credentials to POST /api/v1/auth/unlock.
+type UnlockInput struct {
+	CredentialKind string `json:"credential_kind"`
+	Secret         string `json:"secret"`
+}
+
+// UnlockView describes the unlock outcome without exposing tokens.
+type UnlockView struct {
+	Unlocked  bool   `json:"unlocked"`
+	SeatState string `json:"seat_state"`
+	Wiped     bool   `json:"wiped,omitempty"`
+}
+
+// APIResp wraps an HTTP response returned across the Wails IPC bridge.
+type APIResp struct {
+	Status  int               `json:"status"`
+	Body    string            `json:"body"`
+	Headers map[string]string `json:"headers,omitempty"`
+}
+
+type sealedDraft struct {
+	userID    string
+	nonce     []byte
+	cipherBuf []byte
+}
+
+// Bridge is the single exported struct bound to Wails v2 WebView IPC.
+type Bridge struct {
+	mu             sync.RWMutex
+	cfg            BridgeConfig
+	signer         KeySigner
+	win            WindowCtrl
+	idle           *IdleMonitor
+	httpClient     *http.Client
+	baseURL        string
+	meta           MetaView
+	accessToken    string
+	refreshToken   string
+	sessionUser    SessionUser
+	deviceID       string
+	deviceKind     string
+	activeConnID   string
+	unlockFailures int
+	draftKey       []byte
+	drafts         map[string]*sealedDraft
+	streamKeys     map[string][]byte
+	vdiSealRaw     []byte
+	vdiSeal        *VDIPoolSeal
+}
+
+// NewBridge initializes hardware/VDI key signing, idle monitoring, and memory-only credential storage.
+func NewBridge(cfg BridgeConfig) (*Bridge, error) {
+	signer := cfg.Signer
+	var seal *VDIPoolSeal
+	var sealRaw []byte
+	if signer == nil {
+		if strings.TrimSpace(cfg.VDISealPath) != "" {
+			var err error
+			seal, sealRaw, err = LoadVDISeal(cfg.VDISealPath, cfg.VDIRootPub, time.Now())
+			if err != nil {
+				return nil, err
+			}
+			signer, err = NewLockedMemKey("vdi_ephemeral")
+			if err != nil {
+				return nil, err
+			}
+		} else {
+			var err error
+			signer, err = AcquirePhysicalSigner(cfg.KeyTag)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	client := cfg.HTTPClient
+	if client == nil {
+		var err error
+		client, err = BuildPinnedHTTPClient("", defaultRequestTimeout)
+		if err != nil {
+			return nil, err
+		}
+	}
+	win := cfg.Window
+	if win == nil {
+		win = NewTrayState()
+	}
+	draftKey := make([]byte, 32)
+	if _, err := rand.Read(draftKey); err != nil {
+		return nil, fmt.Errorf("init draft key: %w", err)
+	}
+	b := &Bridge{
+		cfg:        cfg,
+		signer:     signer,
+		win:        win,
+		httpClient: client,
+		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		draftKey:   draftKey,
+		drafts:     make(map[string]*sealedDraft),
+		streamKeys: make(map[string][]byte),
+		vdiSealRaw: sealRaw,
+		vdiSeal:    seal,
+	}
+	b.idle = NewIdleMonitor(func(reason string) {
+		b.handleIdleLock(reason)
+	})
+	return b, nil
+}
+
+// SetWindow updates the WindowCtrl (used by the Wails runtime startup hook).
+func (b *Bridge) SetWindow(w WindowCtrl) {
+	if w == nil {
+		return
+	}
+	b.mu.Lock()
+	b.win = w
+	b.mu.Unlock()
+}
+
+// Close releases hardware/locked key material and zeroizes secrets.
+func (b *Bridge) Close() {
+	b.ClearSession()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.signer != nil {
+		b.signer.Destroy()
+	}
+	clear(b.draftKey)
+}
+
+func (b *Bridge) handleIdleLock(reason string) {
+	b.mu.RLock()
+	hasSession := b.accessToken != ""
+	win := b.win
+	b.mu.RUnlock()
+	if !hasSession {
+		return
+	}
+	if _, err := b.CallAPI(http.MethodPost, "/api/v1/rtc/presence", `{"state":"away_locked"}`, true); err != nil {
+		win.EmitEvent("auth.presence_error", err.Error())
+	}
+	b.mu.Lock()
+	b.activeConnID = ""
+	b.mu.Unlock()
+	win.EmitEvent("auth.away_locked", reason)
+}
+
+// DiscoverAndMeta executes the 4-level discovery chain and caches pinned client + meta.
+func (b *Bridge) DiscoverAndMeta(manualInput string) (MetaView, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	meta, client, err := DiscoverEndpoint(ctx, manualInput, b.cfg.DiscoverOpts)
+	if err != nil {
+		return MetaView{}, err
+	}
+	b.mu.Lock()
+	b.meta = meta
+	b.baseURL = meta.Endpoint
+	if client != nil {
+		b.httpClient = client
+	}
+	b.mu.Unlock()
+	return meta, nil
+}
+
+// BindVDI performs POST /api/v1/devices/vdi-bind for ephemeral VDI workstations.
+func (b *Bridge) BindVDI(hostLabel string) error {
+	b.mu.RLock()
+	seal := b.vdiSeal
+	sealRaw := b.vdiSealRaw
+	signer := b.signer
+	b.mu.RUnlock()
+	if seal == nil || len(sealRaw) == 0 {
+		return errors.New("vdi_pool.seal not loaded")
+	}
+	machineID, err := ReadStableMachineID()
+	if err != nil {
+		return err
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		return err
+	}
+	fp, err := signer.FingerprintSHA256()
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]string{
+		"vdi_pool_seal_b64": base64.StdEncoding.EncodeToString(sealRaw),
+		"slot_key_hex":      ComputeVDISlotKey(seal.PoolID, machineID),
+		"new_pub_der_b64":   base64.StdEncoding.EncodeToString(pubDER),
+		"fp_sha256_hex":     fp,
+		"host_label":        hostLabel,
+	})
+	if err != nil {
+		return err
+	}
+	resp, err := b.CallAPI(http.MethodPost, "/api/v1/devices/vdi-bind", string(payload), false)
+	if err != nil {
+		return err
+	}
+	if resp.Status == http.StatusConflict {
+		return fmt.Errorf("vdi_slot_busy: %s", resp.Body)
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return fmt.Errorf("vdi-bind HTTP %d: %s", resp.Status, resp.Body)
+	}
+	return nil
+}
+
+// SignIn authenticates via hardware PoP, keeping access and refresh tokens exclusively in Go memory.
+func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
+	if strings.TrimSpace(req.Endpoint) != "" {
+		b.mu.Lock()
+		b.baseURL = strings.TrimRight(strings.TrimSpace(req.Endpoint), "/")
+		b.mu.Unlock()
+	}
+	b.mu.RLock()
+	baseURL := b.baseURL
+	client := b.httpClient
+	signer := b.signer
+	vdiSeal := b.vdiSeal
+	b.mu.RUnlock()
+
+	if baseURL == "" {
+		return SessionView{}, errors.New("endpoint not discovered")
+	}
+	if vdiSeal != nil && signer.Kind() == "vdi_ephemeral" {
+		hostLabel, hostErr := os.Hostname()
+		if hostErr != nil {
+			hostLabel = "vdi-node"
+		}
+		if err := b.BindVDI(hostLabel); err != nil {
+			return SessionView{}, err
+		}
+	}
+
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		return SessionView{}, err
+	}
+	fp, err := signer.FingerprintSHA256()
+	if err != nil {
+		return SessionView{}, err
+	}
+	challengeDigest := sha256.Sum256([]byte(req.TenantCode + "|" + req.Login + "|" + fp))
+	challengeSig, err := signer.Sign(challengeDigest)
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	bodyMap := map[string]string{
+		"tenant_code":         req.TenantCode,
+		"login":               req.Login,
+		"password_or_sso_code": req.PasswordOrSSOCode,
+		"totp_code":           req.TOTPCode,
+		"device_pub_der_b64":  base64.StdEncoding.EncodeToString(pubDER),
+		"fp_sha256_hex":       fp,
+		"challenge_sig_b64":   base64.StdEncoding.EncodeToString(challengeSig),
+	}
+	if req.ShiftPINOptional != "" {
+		bodyMap["shift_pin_optional"] = req.ShiftPINOptional
+	}
+	rawBody, err := json.Marshal(bodyMap)
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	popHeader, err := SignPoP(signer, http.MethodPost, "/api/v1/auth/login", "BOOTSTRAP", rawBody, time.Now())
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/v1/auth/login", bytes.NewReader(rawBody))
+	if err != nil {
+		return SessionView{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Vox-PoP", popHeader)
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return SessionView{}, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	if resp.StatusCode == http.StatusAccepted {
+		return SessionView{
+			Authenticated:      false,
+			EnrollmentRequired: true,
+			DeviceKind:         signer.Kind(),
+		}, nil
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return SessionView{}, fmt.Errorf("login HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+
+	var parsed struct {
+		AccessToken  string      `json:"access_token"`
+		RefreshToken string      `json:"refresh_token"`
+		ExpiresIn    int         `json:"expires_in"`
+		User         SessionUser `json:"user"`
+		Device       struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"device"`
+		SeatState string `json:"seat_state"`
+	}
+	if err := json.Unmarshal(respBytes, &parsed); err != nil {
+		return SessionView{}, fmt.Errorf("decode login response: %w", err)
+	}
+	if parsed.AccessToken == "" {
+		return SessionView{}, errors.New("login response missing access_token")
+	}
+
+	b.mu.Lock()
+	// Account change invalidates any leftover draft belonging to another user.
+	if b.sessionUser.ID != "" && b.sessionUser.ID != parsed.User.ID {
+		b.zeroizeDraftsLocked()
+	}
+	b.accessToken = parsed.AccessToken
+	b.refreshToken = parsed.RefreshToken
+	b.sessionUser = parsed.User
+	b.deviceID = parsed.Device.ID
+	if parsed.Device.Kind != "" {
+		b.deviceKind = parsed.Device.Kind
+	} else {
+		b.deviceKind = signer.Kind()
+	}
+	b.unlockFailures = 0
+	b.mu.Unlock()
+	b.idle.ResetUnlocked()
+
+	return SessionView{
+		Authenticated: true,
+		User:          parsed.User,
+		DeviceID:      parsed.Device.ID,
+		DeviceKind:    b.deviceKind,
+		ExpiresIn:     parsed.ExpiresIn,
+		SeatState:     parsed.SeatState,
+	}, nil
+}
+
+// CallAPI proxies REST and /api/bot calls from WebView, attaching Bearer JWT and live X-Vox-PoP.
+func (b *Bridge) CallAPI(method, path, bodyJSON string, needPoP bool) (APIResp, error) {
+	b.mu.RLock()
+	baseURL := b.baseURL
+	client := b.httpClient
+	token := b.accessToken
+	connID := b.activeConnID
+	signer := b.signer
+	b.mu.RUnlock()
+
+	if baseURL == "" {
+		return APIResp{}, errors.New("endpoint not discovered")
+	}
+	cleanMethod := strings.ToUpper(strings.TrimSpace(method))
+	if cleanMethod == "" {
+		cleanMethod = http.MethodGet
+	}
+	cleanPath := strings.TrimSpace(path)
+	if !strings.HasPrefix(cleanPath, "/") {
+		return APIResp{}, errors.New("relative path starting with / required")
+	}
+	parsedPath, err := url.Parse(cleanPath)
+	if err != nil || parsedPath.IsAbs() {
+		return APIResp{}, errors.New("invalid relative path")
+	}
+
+	var bodyBytes []byte
+	var bodyReader io.Reader
+	if bodyJSON != "" {
+		bodyBytes = []byte(bodyJSON)
+		bodyReader = bytes.NewReader(bodyBytes)
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, cleanMethod, baseURL+cleanPath, bodyReader)
+	if err != nil {
+		return APIResp{}, err
+	}
+	if len(bodyBytes) > 0 {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	if needPoP {
+		pop, pErr := SignPoP(signer, cleanMethod, cleanPath, connID, bodyBytes, time.Now())
+		if pErr != nil {
+			return APIResp{}, pErr
+		}
+		req.Header.Set("X-Vox-PoP", pop)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return APIResp{}, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return APIResp{}, err
+	}
+	headers := make(map[string]string, len(resp.Header))
+	for k, vals := range resp.Header {
+		if len(vals) > 0 {
+			headers[k] = vals[0]
+		}
+	}
+	return APIResp{
+		Status:  resp.StatusCode,
+		Body:    string(respBytes),
+		Headers: headers,
+	}, nil
+}
+
+// SetStreamKey registers a 32-byte AES-256-GCM key for a call's encrypted audio chunks.
+func (b *Bridge) SetStreamKey(callID string, key []byte) error {
+	if callID == "" || len(key) != 32 {
+		return errors.New("callID and 32-byte AES key required")
+	}
+	cp := make([]byte, 32)
+	copy(cp, key)
+	b.mu.Lock()
+	if old, ok := b.streamKeys[callID]; ok {
+		clear(old)
+	}
+	b.streamKeys[callID] = cp
+	b.mu.Unlock()
+	return nil
+}
+
+// FetchAudioChunk pulls a 64KB AES-256-GCM encrypted chunk and decrypts PCM strictly in Go memory.
+func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
+	if strings.TrimSpace(callID) == "" || chunkIdx < 0 {
+		return nil, errors.New("invalid callID or chunkIdx")
+	}
+	b.mu.RLock()
+	baseURL := b.baseURL
+	client := b.httpClient
+	token := b.accessToken
+	connID := b.activeConnID
+	signer := b.signer
+	var streamKey []byte
+	if k, ok := b.streamKeys[callID]; ok {
+		streamKey = append([]byte(nil), k...)
+	}
+	b.mu.RUnlock()
+	defer clear(streamKey)
+
+	if baseURL == "" {
+		return nil, errors.New("endpoint not discovered")
+	}
+	pathWithQuery := fmt.Sprintf("/api/v1/calls/%s/stream?chunk=%d", url.PathEscape(callID), chunkIdx)
+	pop, err := SignPoP(signer, http.MethodGet, pathWithQuery, connID, nil, time.Now())
+	if err != nil {
+		return nil, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+pathWithQuery, nil)
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	req.Header.Set("X-Vox-PoP", pop)
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	cipherBuf, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioCipherBytes))
+	defer clear(cipherBuf)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("stream HTTP %d", resp.StatusCode)
+	}
+
+	if hdrKey := strings.TrimSpace(resp.Header.Get("X-Vox-Stream-Key")); hdrKey != "" {
+		decodedKey, decErr := base64.StdEncoding.DecodeString(hdrKey)
+		if decErr != nil {
+			decodedKey, decErr = base64.RawURLEncoding.DecodeString(hdrKey)
+		}
+		if decErr != nil || len(decodedKey) != 32 {
+			clear(decodedKey)
+			return nil, errors.New("invalid stream key header")
+		}
+		clear(streamKey)
+		streamKey = decodedKey
+	}
+	if len(streamKey) != 32 {
+		return nil, errors.New("missing 32-byte AES-256-GCM stream key")
+	}
+
+	var nonce []byte
+	var ct []byte
+	if hdrNonce := strings.TrimSpace(resp.Header.Get("X-Vox-Chunk-Nonce")); hdrNonce != "" {
+		nDec, nErr := base64.StdEncoding.DecodeString(hdrNonce)
+		if nErr != nil {
+			nDec, nErr = base64.RawURLEncoding.DecodeString(hdrNonce)
+		}
+		if nErr != nil || len(nDec) != 12 {
+			return nil, errors.New("invalid chunk nonce header")
+		}
+		nonce = nDec
+		ct = cipherBuf
+	} else {
+		if len(cipherBuf) < 12+16 {
+			return nil, errors.New("encrypted chunk too short")
+		}
+		nonce = cipherBuf[:12]
+		ct = cipherBuf[12:]
+	}
+
+	blk, err := aes.NewCipher(streamKey)
+	if err != nil {
+		return nil, err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return nil, err
+	}
+	plain, err := gcm.Open(nil, nonce, ct, nil)
+	if err != nil {
+		return nil, fmt.Errorf("decrypt audio chunk: %w", err)
+	}
+	return plain, nil
+}
+
+// StashLockDraft seals <2KB unsaved follow-up text into Go process memory with AES-256-GCM.
+func (b *Bridge) StashLockDraft(briefID, text string) error {
+	if strings.TrimSpace(briefID) == "" {
+		return errors.New("briefID required")
+	}
+	if len(text) > maxLockDraftBytes {
+		return fmt.Errorf("draft exceeds %d bytes", maxLockDraftBytes)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if len(b.draftKey) != 32 {
+		return errors.New("draft encryption key unavailable")
+	}
+	uid := b.sessionUser.ID
+	if uid == "" {
+		return errors.New("no active user session")
+	}
+	blk, err := aes.NewCipher(b.draftKey)
+	if err != nil {
+		return err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return err
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, err := rand.Read(nonce); err != nil {
+		return err
+	}
+	aad := []byte(uid + "|" + briefID)
+	ct := gcm.Seal(nil, nonce, []byte(text), aad)
+	if old, ok := b.drafts[briefID]; ok {
+		clear(old.cipherBuf)
+		clear(old.nonce)
+	}
+	b.drafts[briefID] = &sealedDraft{
+		userID:    uid,
+		nonce:     nonce,
+		cipherBuf: ct,
+	}
+	return nil
+}
+
+// PopLockDraft decrypts and returns a stashed draft only for the matching user_id, then erases it.
+func (b *Bridge) PopLockDraft(briefID string) (string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	d, ok := b.drafts[briefID]
+	if !ok {
+		return "", nil
+	}
+	delete(b.drafts, briefID)
+	defer func() {
+		clear(d.cipherBuf)
+		clear(d.nonce)
+	}()
+
+	if b.sessionUser.ID == "" || d.userID != b.sessionUser.ID || len(b.draftKey) != 32 {
+		return "", nil
+	}
+	blk, err := aes.NewCipher(b.draftKey)
+	if err != nil {
+		return "", err
+	}
+	gcm, err := cipher.NewGCM(blk)
+	if err != nil {
+		return "", err
+	}
+	aad := []byte(b.sessionUser.ID + "|" + briefID)
+	plain, err := gcm.Open(nil, d.nonce, d.cipherBuf, aad)
+	if err != nil {
+		return "", err
+	}
+	out := string(plain)
+	clear(plain)
+	return out, nil
+}
+
+func (b *Bridge) zeroizeDraftsLocked() {
+	for id, d := range b.drafts {
+		clear(d.cipherBuf)
+		clear(d.nonce)
+		delete(b.drafts, id)
+	}
+	for id, k := range b.streamKeys {
+		clear(k)
+		delete(b.streamKeys, id)
+	}
+}
+
+// ZeroizeDrafts physically overwrites all sealed drafts and stream keys in Go memory.
+func (b *Bridge) ZeroizeDrafts() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.zeroizeDraftsLocked()
+}
+
+// ClearSession wipes tokens, conn_id, drafts, and stream keys from Go memory.
+func (b *Bridge) ClearSession() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.zeroizeDraftsLocked()
+	b.accessToken = ""
+	b.refreshToken = ""
+	b.activeConnID = ""
+	b.sessionUser = SessionUser{}
+	b.deviceID = ""
+	b.unlockFailures = 0
+}
+
+// SwitchAccount clears all drafts and tokens for shift handoff.
+func (b *Bridge) SwitchAccount() error {
+	b.mu.RLock()
+	hasToken := b.accessToken != ""
+	b.mu.RUnlock()
+	if hasToken {
+		_, err := b.CallAPI(http.MethodPost, "/api/v1/auth/logout", "{}", true)
+		if err != nil {
+			b.win.EmitEvent("auth.logout_warn", err.Error())
+		}
+	}
+	b.ClearSession()
+	b.idle.ResetUnlocked()
+	return nil
+}
+
+// UnlockSession verifies lock-screen credentials and wipes drafts after 3 consecutive failures.
+func (b *Bridge) UnlockSession(req UnlockInput) (UnlockView, error) {
+	rawBody, err := json.Marshal(req)
+	if err != nil {
+		return UnlockView{}, err
+	}
+	resp, err := b.CallAPI(http.MethodPost, "/api/v1/auth/unlock", string(rawBody), true)
+	if err != nil {
+		return UnlockView{}, err
+	}
+	var parsed struct {
+		Unlocked  bool   `json:"unlocked"`
+		SeatState string `json:"seat_state"`
+	}
+	if resp.Status >= 200 && resp.Status < 300 {
+		if jErr := json.Unmarshal([]byte(resp.Body), &parsed); jErr == nil && parsed.Unlocked {
+			b.mu.Lock()
+			b.unlockFailures = 0
+			b.mu.Unlock()
+			b.idle.ResetUnlocked()
+			return UnlockView{Unlocked: true, SeatState: parsed.SeatState}, nil
+		}
+	}
+
+	b.mu.Lock()
+	b.unlockFailures++
+	failures := b.unlockFailures
+	b.mu.Unlock()
+	if failures >= maxUnlockFailures {
+		b.ClearSession()
+		b.win.EmitEvent("auth.lock_reset", "max_unlock_failures")
+		return UnlockView{Unlocked: false, Wiped: true}, fmt.Errorf("unlock failed %d times: session wiped", failures)
+	}
+	return UnlockView{Unlocked: false}, fmt.Errorf("unlock rejected (attempt %d/%d)", failures, maxUnlockFailures)
+}
+
+// PopEmergencyTop raises and pins the desktop window above fullscreen external software in <35ms.
+func (b *Bridge) PopEmergencyTop(enable bool) error {
+	b.mu.RLock()
+	win := b.win
+	b.mu.RUnlock()
+	if win == nil {
+		return errors.New("window controller unavailable")
+	}
+	if enable {
+		win.Unminimise()
+		win.Show()
+	}
+	win.SetAlwaysOnTop(enable)
+	return nil
+}
+
+// SetCallState updates the active call state ("IDLE", "RINGING", "IN_CALL") on the idle monitor.
+func (b *Bridge) SetCallState(state string) {
+	b.idle.SetCallState(state)
+}
+
+// SetConnID stores the live WSS conn_id received from ws.ready.
+func (b *Bridge) SetConnID(connID string) {
+	b.mu.Lock()
+	b.activeConnID = strings.TrimSpace(connID)
+	b.mu.Unlock()
+}
+
+// HandleWSEvent processes authoritative WebSocket control frames from /api/v1/ws.
+func (b *Bridge) HandleWSEvent(frameJSON string) error {
+	var frame struct {
+		Type   string `json:"type"`
+		ConnID string `json:"conn_id"`
+	}
+	if err := json.Unmarshal([]byte(frameJSON), &frame); err != nil {
+		return err
+	}
+	switch frame.Type {
+	case "ws.ready":
+		b.SetConnID(frame.ConnID)
+	case "guard.alert":
+		if err := b.PopEmergencyTop(true); err != nil {
+			return err
+		}
+		b.win.EmitEvent("guard.alert", frameJSON)
+	case "session.superseded":
+		b.ClearSession()
+		b.win.EmitEvent("session.superseded", frameJSON)
+	}
+	return nil
+}

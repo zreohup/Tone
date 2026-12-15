@@ -1,0 +1,303 @@
+import { Field, FieldLabel } from '@ui-sdk/react/field'
+import { useMemo, useState } from 'react'
+import { VoxSwitch } from '../../components/controls-gate'
+import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
+import { GlassSearch } from '../../components/liquid-glass/glass-search'
+import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { callVoxApi } from '../../lib/bridge'
+import { useVoxStore } from '../../lib/store'
+import type { UserItem, UserRole } from '../../lib/types'
+
+const INITIAL_USERS: UserItem[] = [
+  {
+    id: 'usr_01',
+    login: 'admin01',
+    displayName: '陈明',
+    dept: '信息技术部',
+    role: 'org_admin',
+    status: 'active',
+    mfaBound: true,
+    mustChangePwd: false,
+    allowedRooms: ['room-ops', 'room-qa'],
+    lastLoginAt: '2026-12-15 09:00:12',
+  },
+  {
+    id: 'usr_02',
+    login: 'sup01',
+    displayName: '林雪',
+    dept: '一线服务组',
+    role: 'supervisor',
+    status: 'active',
+    mfaBound: true,
+    mustChangePwd: false,
+    allowedRooms: ['room-ops', 'room-qa'],
+    lastLoginAt: '2026-12-15 09:12:40',
+  },
+  {
+    id: 'usr_03',
+    login: 'agent01',
+    displayName: '王涛',
+    dept: '一线服务组',
+    role: 'agent',
+    status: 'active',
+    mfaBound: true,
+    mustChangePwd: false,
+    allowedRooms: ['room-ops'],
+    activeCallId: '0193c9a0-1000-7000-8000-000000000001',
+    lastLoginAt: '2026-12-15 09:18:05',
+  },
+]
+
+export function UsersPage() {
+  const { navigate, openModal, notify } = useVoxStore()
+  const [users, setUsers] = useState<UserItem[]>(INITIAL_USERS)
+  const [deptFilter, setDeptFilter] = useState('all')
+  const [query, setQuery] = useState('')
+  const [autoSync, setAutoSync] = useState(true)
+  const [selectedId, setSelectedId] = useState<string>(INITIAL_USERS[2].id)
+  const [newLogin, setNewLogin] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newRole, setNewRole] = useState<UserRole>('agent')
+
+  const filtered = useMemo(() => {
+    return users.filter(
+      (u) =>
+        (deptFilter === 'all' || u.dept === deptFilter) &&
+        (!query || u.displayName.includes(query) || u.login.includes(query)),
+    )
+  }, [users, deptFilter, query])
+
+  const selected = users.find((u) => u.id === selectedId) ?? users[0]
+
+  const createOrSyncMember = async () => {
+    if (newLogin.trim() && newName.trim()) {
+      const created: UserItem = {
+        id: `usr_${Date.now()}`,
+        login: newLogin.trim(),
+        displayName: newName.trim(),
+        dept: deptFilter === 'all' ? '一线服务组' : deptFilter,
+        role: newRole,
+        status: 'active',
+        mfaBound: false,
+        mustChangePwd: true,
+        allowedRooms: ['room-ops'],
+        lastLoginAt: '未登录',
+      }
+      await callVoxApi('POST', '/api/v1/users', created, true).catch(() => {})
+      setUsers((prev) => [created, ...prev])
+      setNewLogin('')
+      setNewName('')
+      notify('成员已创建', `初始随机口令 24h 有效，首次登录强制改密`, 'success')
+      return
+    }
+    await callVoxApi('POST', '/api/v1/users/sync-idp', {}, true).catch(() => {})
+    notify('组织目录同步完成', '已校验成员在职状态并联动座席权限', 'success')
+  }
+
+  const requestFreeze = (user: UserItem) => {
+    const activeAdmins = users.filter((u) => u.role === 'org_admin' && u.status === 'active')
+    if (user.role === 'org_admin' && activeAdmins.length <= 1) {
+      notify('操作被安全策略拦截', 'last_org_admin_protected：不能冻结最后一个有效管理员', 'error')
+      return
+    }
+    openModal({
+      kind: 'confirm_slide',
+      title: `离职秒冻成员 ${user.displayName}`,
+      description: user.activeCallId
+        ? '该坐席当前正在通话中，可于挂机后立即踢出或涉密违纪立即强拆并 50ms 内抹除 SIP 注册。'
+        : '确认后立即递增 auth_ver、回收并发席位并在 50ms 内下发 WSS 断连与 ul.rm。',
+      confirmLabel: '向右滑动确认秒级冻结',
+      danger: true,
+      onConfirm: async () => {
+        await callVoxApi('PATCH', `/api/v1/users/${user.id}`, { status: 'disabled' }, true).catch(() => {})
+        setUsers((prev) =>
+          prev.map((item) => (item.id === user.id ? { ...item, status: 'disabled' } : item)),
+        )
+        notify('成员已冻结清退', `${user.login} 会话与软电话已实时注销`, 'success')
+      },
+    })
+  }
+
+  return (
+    <div data-testid="page-p4-1-users" className="space-y-4">
+      <div className="flex h-12 items-center justify-between gap-3">
+        <div className="flex items-center gap-2">
+          <h1 className="text-base font-semibold text-white">部门成员与终端台账</h1>
+          <button
+            type="button"
+            onClick={() => navigate('/admin/devices')}
+            className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-xs text-sky-300 hover:bg-white/[0.1]"
+          >
+            切换硬件与 VDI 台账
+          </button>
+        </div>
+
+        <div className="flex items-center gap-3">
+          <GlassSearch
+            label="检索成员姓名或工号"
+            hintText="检索成员姓名或工号"
+            onQueryChange={setQuery}
+            layers={[
+              {
+                value: 'users',
+                label: '成员',
+                icon: <span className="text-xs">@</span>,
+                items: users.map((u) => ({ value: u.id, label: `${u.displayName} (${u.login})` })),
+              },
+            ]}
+            onAction={(item) => setSelectedId(item.value)}
+            className="w-72"
+          />
+
+          <GlassSelect
+            label="部门筛选"
+            value={deptFilter}
+            onValueChange={(v) => setDeptFilter(v ?? 'all')}
+            options={[
+              { value: 'all', label: '全部部门' },
+              { value: '信息技术部', label: '信息技术部' },
+              { value: '一线服务组', label: '一线服务组' },
+            ]}
+            className="w-44"
+          />
+
+          <GlassActionButton
+            size="lg"
+            material="tinted"
+            className="bg-sky-600 text-white"
+            pendingLabel="同步中"
+            successLabel="已完成"
+            resetAfter={1000}
+            onAction={createOrSyncMember}
+          >
+            新建或同步成员
+          </GlassActionButton>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-12 gap-4">
+        <aside className="col-span-2 rounded-2xl border border-white/10 bg-[#0d1424] p-3 text-xs">
+          <div className="mb-2 font-semibold text-slate-300">组织部门树</div>
+          {['all', '信息技术部', '一线服务组'].map((d) => (
+            <button
+              key={d}
+              type="button"
+              onClick={() => setDeptFilter(d)}
+              className={`mb-1 block w-full rounded-lg px-2.5 py-2 text-left ${
+                deptFilter === d ? 'bg-sky-500/20 text-sky-200' : 'text-slate-300 hover:bg-white/[0.05]'
+              }`}
+            >
+              {d === 'all' ? '全机构成员' : d}
+            </button>
+          ))}
+          <div className="mt-4 border-t border-white/10 pt-3">
+            <VoxSwitch label="自动同步目录" checked={autoSync} onCheckedChange={setAutoSync} />
+          </div>
+        </aside>
+
+        <section className="col-span-6 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+          <table className="w-full text-left text-xs">
+            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <tr className="h-9">
+                <th className="px-3">工号</th>
+                <th className="px-3">姓名</th>
+                <th className="px-3">角色</th>
+                <th className="px-3">状态</th>
+                <th className="px-3">操作</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {filtered.map((u) => (
+                <tr
+                  key={u.id}
+                  onClick={() => setSelectedId(u.id)}
+                  className={`h-9 cursor-pointer ${
+                    selected?.id === u.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                  }`}
+                >
+                  <td className="px-3 font-mono text-slate-200">{u.login}</td>
+                  <td className="px-3 text-white">{u.displayName}</td>
+                  <td className="px-3 text-slate-300">{u.role}</td>
+                  <td className="px-3">
+                    <span className={u.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
+                      {u.status === 'active' ? '在职' : '已冻结'}
+                    </span>
+                  </td>
+                  <td className="px-3">
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        requestFreeze(u)
+                      }}
+                      className="text-rose-300 hover:underline"
+                    >
+                      离职冻结
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </section>
+
+        <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <div className="font-semibold text-white">成员详情与新增表单</div>
+          {selected && (
+            <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
+              <div>当前选中：{selected.displayName}（{selected.login}）</div>
+              <div>授权协同群：{selected.allowedRooms.join(', ') || '无'}</div>
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await callVoxApi('POST', `/api/v1/users/${selected.id}/reset-credentials`, {}, true).catch(() => {})
+                    notify('已签发 15m 临时口令', '旧会话已全局踢除，下次登录强制改密', 'success')
+                  }}
+                  className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-amber-200"
+                >
+                  签发临时重置码
+                </button>
+              </div>
+            </div>
+          )}
+
+          <div className="space-y-2.5 border-t border-white/10 pt-3">
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">新建成员工号</FieldLabel>
+              <input
+                aria-label="新建成员工号"
+                value={newLogin}
+                onChange={(e) => setNewLogin(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">新建成员姓名</FieldLabel>
+              <input
+                aria-label="新建成员姓名"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">分配权限角色</FieldLabel>
+              <select
+                aria-label="分配权限角色"
+                value={newRole}
+                onChange={(e) => setNewRole(e.target.value as UserRole)}
+                className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="agent">agent 一线专席</option>
+                <option value="supervisor">supervisor 业务主管</option>
+                <option value="auditor">auditor 合规审计员</option>
+                <option value="org_admin">org_admin 机构管理员</option>
+              </select>
+            </Field>
+          </div>
+        </aside>
+      </div>
+    </div>
+  )
+}

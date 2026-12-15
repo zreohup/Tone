@@ -1,0 +1,61 @@
+package api
+
+import "net/http"
+
+func (p *Portal) buildMainHandler() http.Handler {
+	mux := http.NewServeMux()
+
+	// Public / Pre-auth routes
+	mux.HandleFunc("/api/v1/meta", p.handleMeta)
+	mux.HandleFunc("/api/v1/auth/bootstrap", p.handleBootstrap)
+	mux.HandleFunc("/api/v1/auth/login", p.handleLogin)
+	mux.HandleFunc("/api/v1/auth/reset-request", p.handleResetRequest)
+	mux.HandleFunc("/api/v1/devices/vdi-bind", p.handleVDIBind)
+	mux.HandleFunc("/internal/v1/tenants/provision", p.handleInternalProvision)
+
+	// Authenticated routes (with pwd_reset_only allowed ONLY on password/change)
+	mux.HandleFunc("/api/v1/auth/password/change", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true, allowPwdResetOnly: true}, p.handlePasswordChange))
+	mux.HandleFunc("/api/v1/auth/unlock", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleUnlock))
+	mux.HandleFunc("/api/v1/auth/logout", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleLogout))
+
+	mux.HandleFunc("/api/v1/devices/enroll", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleDeviceEnroll))
+	mux.HandleFunc("/api/v1/devices/status", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleDevicesStatus))
+	mux.HandleFunc("/api/v1/devices/activation-code", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleActivationCode))
+	mux.HandleFunc("/api/v1/devices/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleDeviceSubroute))
+
+	mux.HandleFunc("/api/v1/rtc/credentials", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRTCCredentials))
+	mux.HandleFunc("/api/v1/rtc/presence", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleRTCPresence))
+
+	mux.HandleFunc("/api/v1/ws", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleWS))
+
+	mux.HandleFunc("/api/bot", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleBotProxy))
+	mux.HandleFunc("/api/bot/file/", p.requireAuth(authOpts{requirePoP: false}, p.handleBotFile))
+
+	mux.HandleFunc("/api/v1/calls/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsSubroute))
+	mux.HandleFunc("/api/v1/seal/verify", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSealVerify))
+
+	mux.HandleFunc("/api/v1/users", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleUsers))
+	mux.HandleFunc("/api/v1/trunks", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleTrunks))
+	mux.HandleFunc("/api/v1/routes", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRoutes))
+	mux.HandleFunc("/api/v1/voices", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleVoices))
+	mux.HandleFunc("/api/v1/voices/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleVoicesSubroute))
+	mux.HandleFunc("/api/v1/guards", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleGuards))
+	mux.HandleFunc("/api/v1/guards/test", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleGuardsTest))
+	mux.HandleFunc("/api/v1/schemas", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSchemas))
+	mux.HandleFunc("/api/v1/schemas/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSchemasSubroute))
+	mux.HandleFunc("/api/v1/kb/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleKBSubroute))
+	mux.HandleFunc("/api/v1/resources", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleResources))
+	mux.HandleFunc("/api/v1/schedules", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSchedules))
+	mux.HandleFunc("/api/v1/batches", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleBatches))
+	mux.HandleFunc("/api/v1/briefs", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleBriefs))
+	mux.HandleFunc("/api/v1/briefs/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleBriefsSubroute))
+	mux.HandleFunc("/api/v1/audits", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleAudits))
+	mux.HandleFunc("/api/v1/audits/export", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleAuditsExport))
+	mux.HandleFunc("/api/v1/license/status", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleLicenseStatus))
+	mux.HandleFunc("/api/v1/license/import", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true}, p.handleLicenseImport))
+	mux.HandleFunc("/api/v1/mcp/approvals/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleMCPApprovalConfirm))
+	mux.HandleFunc("/api/v1/ops/", p.requireAuth(authOpts{requirePoP: false}, p.handleCloudOpsSubroute))
+
+	// First middleware rejects /29 sandbox source IPs!
+	return p.rejectSandboxCIDR(p.requestIDMiddleware(mux))
+}

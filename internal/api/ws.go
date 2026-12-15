@@ -1,0 +1,460 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+)
+
+const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+// GuardAlertPayload carries the <35ms red-line alert payload for WSS broadcast.
+type GuardAlertPayload struct {
+	CallID                string   `json:"call_id"`
+	MatchedCode           string   `json:"matched_code"`
+	MatchedPhrase         string   `json:"matched_phrase"`
+	Brief                 string   `json:"brief"`
+	RecentRightUtterances []string `json:"recent_right_utterances"`
+}
+
+type wsClient struct {
+	connID   string
+	tenantID string
+	userID   string
+	deviceID string
+	role     string
+	ip       string
+	conn     net.Conn
+	writeMu  sync.Mutex
+	sendCh   chan []byte
+	doneCh   chan struct{}
+	once     sync.Once
+}
+
+func (c *wsClient) writeFrameLocked(opcode byte, payload []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
+	return writeWSFrame(c.conn, opcode, payload)
+}
+
+func (c *wsClient) closeWithJSON(v any) {
+	if raw, err := json.Marshal(v); err == nil {
+		_ = c.conn.SetWriteDeadline(time.Now().Add(20 * time.Millisecond))
+		_ = c.writeFrameLocked(0x1, raw)
+		_ = c.writeFrameLocked(0x8, nil)
+	}
+	c.close()
+}
+
+func (c *wsClient) close() {
+	c.once.Do(func() {
+		close(c.doneCh)
+		_ = c.conn.Close()
+	})
+}
+
+// WSHub manages active :8080/api/v1/ws connections, <35ms alert fanout, and <50ms session eviction.
+type WSHub struct {
+	kv    KVStore
+	nowFn func() time.Time
+
+	mu      sync.RWMutex
+	byConn  map[string]*wsClient
+	byDev   map[string]string            // uid|did -> connID
+	byTen   map[string]map[string]struct{} // tid -> set of connID
+}
+
+// NewWSHub constructs a WebSocket hub backed by KVStore for 5s passive reconnect grace.
+func NewWSHub(kv KVStore, nowFn func() time.Time) *WSHub {
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	return &WSHub{
+		kv:     kv,
+		nowFn:  nowFn,
+		byConn: make(map[string]*wsClient),
+		byDev:  make(map[string]string),
+		byTen:  make(map[string]map[string]struct{}),
+	}
+}
+
+// ActiveConnID returns the currently active WSS conn_id for (userID, deviceID), if any.
+func (h *WSHub) ActiveConnID(userID, deviceID string) string {
+	h.mu.RLock()
+	cid := h.byDev[userID+"|"+deviceID]
+	h.mu.RUnlock()
+	return cid
+}
+
+func newConnID() string {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "ws_0000000000000000"
+	}
+	return "ws_" + hex.EncodeToString(b[:])
+}
+
+func (h *WSHub) register(c *wsClient) {
+	h.mu.Lock()
+	oldID := h.byDev[c.userID+"|"+c.deviceID]
+	var oldCli *wsClient
+	if oldID != "" {
+		oldCli = h.byConn[oldID]
+		delete(h.byConn, oldID)
+		if set := h.byTen[c.tenantID]; set != nil {
+			delete(set, oldID)
+		}
+	}
+	h.byConn[c.connID] = c
+	h.byDev[c.userID+"|"+c.deviceID] = c.connID
+	if h.byTen[c.tenantID] == nil {
+		h.byTen[c.tenantID] = make(map[string]struct{})
+	}
+	h.byTen[c.tenantID][c.connID] = struct{}{}
+	h.mu.Unlock()
+
+	if oldCli != nil {
+		oldCli.closeWithJSON(map[string]any{
+			"type":   "session.superseded",
+			"reason": "reconnected",
+		})
+	}
+}
+
+func (h *WSHub) unregisterPassive(c *wsClient) {
+	h.mu.Lock()
+	cur, ok := h.byConn[c.connID]
+	if ok && cur == c {
+		delete(h.byConn, c.connID)
+		if h.byDev[c.userID+"|"+c.deviceID] == c.connID {
+			delete(h.byDev, c.userID+"|"+c.deviceID)
+		}
+		if set := h.byTen[c.tenantID]; set != nil {
+			delete(set, c.connID)
+		}
+	}
+	h.mu.Unlock()
+
+	if ok && h.kv != nil {
+		graceKey := "vox:ws_grace:" + c.userID + ":" + c.deviceID + ":" + c.ip
+		_ = h.kv.Set(context.Background(), graceKey, c.connID, 5000*time.Millisecond)
+	}
+	c.close()
+}
+
+// EvictDevice immediately invalidates any active WSS and 5s grace window (<50ms) and sends session.superseded.
+func (h *WSHub) EvictDevice(ctx context.Context, tenantID, userID, deviceID, reason string) {
+	h.mu.Lock()
+	var targets []*wsClient
+	for _, c := range h.byConn {
+		if c.tenantID != tenantID {
+			continue
+		}
+		if (userID != "" && c.userID == userID) || (deviceID != "" && c.deviceID == deviceID) {
+			targets = append(targets, c)
+		}
+	}
+	for _, c := range targets {
+		delete(h.byConn, c.connID)
+		if h.byDev[c.userID+"|"+c.deviceID] == c.connID {
+			delete(h.byDev, c.userID+"|"+c.deviceID)
+		}
+		if set := h.byTen[c.tenantID]; set != nil {
+			delete(set, c.connID)
+		}
+	}
+	h.mu.Unlock()
+
+	for _, c := range targets {
+		if h.kv != nil {
+			_ = h.kv.Del(ctx, "vox:ws_grace:"+c.userID+":"+c.deviceID+":"+c.ip)
+		}
+		c.closeWithJSON(map[string]any{
+			"type":   "session.superseded",
+			"reason": reason,
+		})
+	}
+}
+
+func (c *wsClient) trySend(v any) {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return
+	}
+	select {
+	case <-c.doneCh:
+	case c.sendCh <- raw:
+	default:
+	}
+}
+
+func (h *WSHub) broadcastTenant(tenantID string, v any) {
+	h.mu.RLock()
+	set := h.byTen[tenantID]
+	clients := make([]*wsClient, 0, len(set))
+	for cid := range set {
+		if c := h.byConn[cid]; c != nil {
+			clients = append(clients, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range clients {
+		c.trySend(v)
+	}
+}
+
+// EmitGuardAlert pushes guard.alert across tenant sessions in <35ms.
+func (h *WSHub) EmitGuardAlert(tenantID string, alert GuardAlertPayload) {
+	if alert.RecentRightUtterances == nil {
+		alert.RecentRightUtterances = []string{}
+	}
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":                    "guard.alert",
+		"call_id":                 alert.CallID,
+		"matched_code":            alert.MatchedCode,
+		"matched_phrase":          alert.MatchedPhrase,
+		"brief":                   alert.Brief,
+		"recent_right_utterances": alert.RecentRightUtterances,
+		"server_ts":               h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (h *WSHub) EmitGuardClaimed(tenantID, callID, claimedBy string) {
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":       "guard.claimed",
+		"call_id":    callID,
+		"claimed_by": claimedBy,
+		"server_ts":  h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (h *WSHub) EmitCallUtterance(tenantID, callID string, seq int, channel int16, text string) {
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":      "call.utterance",
+		"call_id":   callID,
+		"seq":       seq,
+		"channel":   channel,
+		"text":      text,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (h *WSHub) EmitCallLevel(tenantID, callID string, level float64) {
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":      "call.level",
+		"call_id":   callID,
+		"level":     level,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (h *WSHub) EmitSeatPromoted(tenantID, userID, deviceID string) {
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":      "seat.promoted",
+		"user_id":   userID,
+		"device_id": deviceID,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (h *WSHub) EmitDeviceApproved(tenantID, deviceID string) {
+	h.broadcastTenant(tenantID, map[string]any{
+		"type":      "device.approved",
+		"device_id": deviceID,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	})
+}
+
+func (p *Portal) handleWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")
+		return
+	}
+	wsKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	if wsKey == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "missing Sec-WebSocket-Key")
+		return
+	}
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "websocket hijack unsupported")
+		return
+	}
+
+	accept := computeWSAccept(wsKey)
+	conn, rw, err := hijacker.Hijack()
+	if err != nil {
+		return
+	}
+
+	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+	if _, wErr := rw.WriteString(resp); wErr != nil {
+		_ = conn.Close()
+		return
+	}
+	if fErr := rw.Flush(); fErr != nil {
+		_ = conn.Close()
+		return
+	}
+
+	cid := newConnID()
+	cli := &wsClient{
+		connID:   cid,
+		tenantID: ac.Claims.TID,
+		userID:   ac.Claims.UID,
+		deviceID: ac.Claims.DID,
+		role:     ac.Claims.Role,
+		ip:       clientIPFromRequest(r),
+		conn:     conn,
+		sendCh:   make(chan []byte, 64),
+		doneCh:   make(chan struct{}),
+	}
+	p.hub.register(cli)
+
+	cli.trySend(map[string]any{
+		"type":      "ws.ready",
+		"conn_id":   cid,
+		"server_ts": p.nowFn().UTC().UnixMilli(),
+	})
+
+	go wsWriteLoop(cli)
+	wsReadLoop(p.hub, cli, rw.Reader)
+}
+
+func computeWSAccept(key string) string {
+	h := sha1.New()
+	h.Write([]byte(key + wsGUID))
+	return base64.StdEncoding.EncodeToString(h.Sum(nil))
+}
+
+func wsWriteLoop(c *wsClient) {
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-c.doneCh:
+			return
+		case msg := <-c.sendCh:
+			if err := c.writeFrameLocked(0x1, msg); err != nil {
+				c.close()
+				return
+			}
+		case <-ticker.C:
+			if err := c.writeFrameLocked(0x9, []byte("ping")); err != nil {
+				c.close()
+				return
+			}
+		}
+	}
+}
+
+func wsReadLoop(hub *WSHub, c *wsClient, br *bufio.Reader) {
+	defer hub.unregisterPassive(c)
+	for {
+		op, payload, err := readWSFrame(br)
+		if err != nil {
+			return
+		}
+		switch op {
+		case 0x8: // close
+			_ = c.writeFrameLocked(0x8, nil)
+			return
+		case 0x9: // ping
+			if wErr := c.writeFrameLocked(0xA, payload); wErr != nil {
+				return
+			}
+		case 0xA: // pong
+		case 0x1, 0x2:
+			// Client heartbeat or ack frame; no action needed.
+		}
+	}
+}
+
+func writeWSFrame(w io.Writer, opcode byte, payload []byte) error {
+	var hdr [10]byte
+	hdr[0] = 0x80 | (opcode & 0x0F)
+	n := len(payload)
+	hdrLen := 2
+	switch {
+	case n <= 125:
+		hdr[1] = byte(n)
+	case n <= 65535:
+		hdr[1] = 126
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(n))
+		hdrLen = 4
+	default:
+		hdr[1] = 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(n))
+		hdrLen = 10
+	}
+	if _, err := w.Write(hdr[:hdrLen]); err != nil {
+		return err
+	}
+	if n > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func readWSFrame(r *bufio.Reader) (byte, []byte, error) {
+	var b [2]byte
+	if _, err := io.ReadFull(r, b[:]); err != nil {
+		return 0, nil, err
+	}
+	opcode := b[0] & 0x0F
+	masked := (b[1] & 0x80) != 0
+	length := uint64(b[1] & 0x7F)
+	switch length {
+	case 126:
+		var ext [2]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = uint64(binary.BigEndian.Uint16(ext[:]))
+	case 127:
+		var ext [8]byte
+		if _, err := io.ReadFull(r, ext[:]); err != nil {
+			return 0, nil, err
+		}
+		length = binary.BigEndian.Uint64(ext[:])
+	}
+	if length > 4<<20 {
+		return 0, nil, errors.New("ws frame too large")
+	}
+	var mask [4]byte
+	if masked {
+		if _, err := io.ReadFull(r, mask[:]); err != nil {
+			return 0, nil, err
+		}
+	}
+	payload := make([]byte, length)
+	if length > 0 {
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return 0, nil, err
+		}
+		if masked {
+			for i := range payload {
+				payload[i] ^= mask[i%4]
+			}
+		}
+	}
+	return opcode, payload, nil
+}

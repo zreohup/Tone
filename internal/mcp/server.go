@@ -2,13 +2,20 @@ package mcp
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -25,6 +32,11 @@ const (
 	ScheduleClosed = "CLOSED"
 
 	RightEvidenceChannel = 1
+
+	DefaultApprovalTTL = 30 * time.Minute
+	TurnHeader         = "X-Vox-Turn-Source"
+	TurnCallIDHeader   = "X-Vox-Call-ID"
+	TurnUntrustedVoice = "untrusted_voice"
 )
 
 var (
@@ -35,11 +47,23 @@ var (
 	ErrInvalidEvidenceSpan  = errors.New("mcp: save_record requires 0 <= start_ms < end_ms")
 	ErrScheduleRankLocked   = errors.New("mcp: put_schedule rejected by higher existing source_rank")
 	ErrInvalidScheduleState = errors.New("mcp: schedule status must be OPEN or CLOSED")
+	ErrApprovalRequired     = errors.New("403 mcp_approval_required")
+	ErrApprovalNotFound     = errors.New("mcp: pending approval not found")
+	ErrApprovalExpired      = errors.New("mcp: pending approval expired")
+	ErrApprovalForbidden    = errors.New("mcp: supervisor or org_admin role required to confirm")
 )
 
 var tenantSlugPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$`)
 
 type tenantCtxKey struct{}
+type untrustedCtxKey struct{}
+
+// TurnMeta carries untrusted turn attribution injected by HTTP middleware or caller context.
+type TurnMeta struct {
+	Untrusted bool
+	Source    string
+	CallID    string
+}
 
 // WithTenant attaches a verified tenant ID to ctx.
 func WithTenant(ctx context.Context, tenantID string) context.Context {
@@ -53,6 +77,21 @@ func TenantFromContext(ctx context.Context) (string, bool) {
 		return "", false
 	}
 	return v, true
+}
+
+// WithUntrustedTurn marks ctx as executing inside an untrusted external voice-triggered turn.
+func WithUntrustedTurn(ctx context.Context, source, callID string) context.Context {
+	return context.WithValue(ctx, untrustedCtxKey{}, TurnMeta{
+		Untrusted: true,
+		Source:    strings.TrimSpace(source),
+		CallID:    strings.TrimSpace(callID),
+	})
+}
+
+// UntrustedTurnFromContext reports whether ctx originates from an untrusted external event.
+func UntrustedTurnFromContext(ctx context.Context) (TurnMeta, bool) {
+	v, ok := ctx.Value(untrustedCtxKey{}).(TurnMeta)
+	return v, ok && v.Untrusted
 }
 
 // All10Tools returns the exact ordered list of 10 registered MCP tool names.
@@ -172,13 +211,13 @@ type PutScheduleOutput struct {
 }
 
 type SaveRecordInput struct {
-	CallID      string         `json:"call_id" jsonschema:"active call UUID"`
-	SchemaCode  string         `json:"schema_code" jsonschema:"extraction schema code"`
-	Payload     map[string]any `json:"payload" jsonschema:"structured extracted fields"`
-	Channel     int            `json:"channel" jsonschema:"audio track index; must be 1 for customer right channel"`
-	StartMS     int64          `json:"start_ms" jsonschema:"evidence start offset in milliseconds"`
-	EndMS       int64          `json:"end_ms" jsonschema:"evidence end offset in milliseconds"`
-	Quote       string         `json:"quote,omitempty" jsonschema:"verbatim customer transcript span"`
+	CallID       string         `json:"call_id" jsonschema:"active call UUID"`
+	SchemaCode   string         `json:"schema_code" jsonschema:"extraction schema code"`
+	Payload      map[string]any `json:"payload" jsonschema:"structured extracted fields"`
+	Channel      int            `json:"channel" jsonschema:"audio track index; must be 1 for customer right channel"`
+	StartMS      int64          `json:"start_ms" jsonschema:"evidence start offset in milliseconds"`
+	EndMS        int64          `json:"end_ms" jsonschema:"evidence end offset in milliseconds"`
+	Quote        string         `json:"quote,omitempty" jsonschema:"verbatim customer transcript span"`
 	UtteranceSeq int            `json:"utterance_seq,omitempty" jsonschema:"zero-based utterance sequence index on right channel"`
 	UtteranceID  string         `json:"utterance_id,omitempty" jsonschema:"utterance UUID"`
 }
@@ -245,31 +284,87 @@ type Backend interface {
 	QueueCalls(ctx context.Context, tenantID string, in QueueCallsInput) (QueueCallsOutput, error)
 }
 
+// SandboxBinding binds a dynamic vst_<tid>_<nonce> token to a tenant and sandbox IP.
+type SandboxBinding struct {
+	Token      string
+	TenantID   string
+	ExpectedIP string
+}
+
+// PendingApproval captures an intercepted high-risk MCP call awaiting supervisor/org_admin confirmation.
+type PendingApproval struct {
+	ID          string          `json:"id"`
+	TenantID    string          `json:"tenant_id"`
+	ToolName    string          `json:"tool_name"`
+	CallID      string          `json:"call_id,omitempty"`
+	Source      string          `json:"source,omitempty"`
+	ArgsJSON    json.RawMessage `json:"args_json"`
+	Status      string          `json:"status"`
+	CreatedAt   time.Time       `json:"created_at"`
+	ExpiresAt   time.Time       `json:"expires_at"`
+	ConfirmedBy string          `json:"confirmed_by,omitempty"`
+	AuthFactor  string          `json:"auth_factor,omitempty"`
+	ConfirmedAt *time.Time      `json:"confirmed_at,omitempty"`
+}
+
+// SandboxAuthorizer resolves a Bearer vst_ token and its expected source sandbox IP.
+type SandboxAuthorizer func(r *http.Request, bearerToken string) (tenantID string, expectedIP string, ok bool)
+
 // Config configures the stateless MCP Streamable HTTP gateway.
 type Config struct {
-	Edition        string
-	Backend        Backend
-	TenantHeader   string
-	BearerToken    string
-	TenantResolver func(r *http.Request) (string, error)
-	InjectContext  func(ctx context.Context, tenantID string) context.Context
-	ExtractContext func(ctx context.Context) (string, bool)
+	Edition           string
+	Backend           Backend
+	TenantHeader      string
+	BearerToken       string
+	RequireDualFactor bool
+	SandboxAuthorizer SandboxAuthorizer
+	RemoteIPFunc      func(r *http.Request) string
+	ApprovalTTL       time.Duration
+	Now               func() time.Time
+	OnApprovalCreated func(ctx context.Context, approval PendingApproval)
+	TenantResolver    func(r *http.Request) (string, error)
+	InjectContext     func(ctx context.Context, tenantID string) context.Context
+	ExtractContext    func(ctx context.Context) (string, bool)
 }
 
 // Gateway mounts the official stateless MCP Streamable HTTP handler with HTTP tenant middleware.
 type Gateway struct {
-	edition        string
-	backend        Backend
-	tenantHeader   string
-	bearerToken    string
-	tenantResolver func(r *http.Request) (string, error)
-	injectCtx      func(ctx context.Context, tenantID string) context.Context
-	extractCtx     func(ctx context.Context) (string, bool)
+	edition           string
+	backend           Backend
+	tenantHeader      string
+	bearerToken       string
+	requireDualFactor bool
+	sandboxAuth       SandboxAuthorizer
+	remoteIPFn        func(r *http.Request) string
+	approvalTTL       time.Duration
+	nowFn             func() time.Time
+	onApprovalCreated func(ctx context.Context, approval PendingApproval)
+	tenantResolver    func(r *http.Request) (string, error)
+	injectCtx         func(ctx context.Context, tenantID string) context.Context
+	extractCtx        func(ctx context.Context) (string, bool)
+
+	sbMu      sync.RWMutex
+	sandboxes map[string]SandboxBinding
+	aprMu     sync.Mutex
+	approvals map[string]*PendingApproval
 
 	localServer   *mcp.Server
 	tenantServers sync.Map // map[string]*mcp.Server
 	streamHandler *mcp.StreamableHTTPHandler
 	mux           *http.ServeMux
+}
+
+// GenerateSandboxToken creates a dynamic vst_<tid>_<24B_base64url> token.
+func GenerateSandboxToken(tenantID string) (string, error) {
+	tid := strings.TrimSpace(tenantID)
+	if !tenantSlugPattern.MatchString(tid) {
+		return "", ErrMissingTenant
+	}
+	raw := make([]byte, 24)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("mcp: generate sandbox token: %w", err)
+	}
+	return "vst_" + tid + "_" + base64.RawURLEncoding.EncodeToString(raw), nil
 }
 
 // NewGateway constructs a stateless MCP gateway ready to serve :8090/mcp.
@@ -288,15 +383,35 @@ func NewGateway(cfg Config) (*Gateway, error) {
 	if hdr == "" {
 		hdr = "X-Tenant-ID"
 	}
+	aprTTL := cfg.ApprovalTTL
+	if aprTTL <= 0 {
+		aprTTL = DefaultApprovalTTL
+	}
+	nowFn := cfg.Now
+	if nowFn == nil {
+		nowFn = time.Now
+	}
+	remoteIPFn := cfg.RemoteIPFunc
+	if remoteIPFn == nil {
+		remoteIPFn = extractRemoteIP
+	}
 
 	g := &Gateway{
-		edition:        ed,
-		backend:        cfg.Backend,
-		tenantHeader:   hdr,
-		bearerToken:    strings.TrimSpace(cfg.BearerToken),
-		tenantResolver: cfg.TenantResolver,
-		injectCtx:      cfg.InjectContext,
-		extractCtx:     cfg.ExtractContext,
+		edition:           ed,
+		backend:           cfg.Backend,
+		tenantHeader:      hdr,
+		bearerToken:       strings.TrimSpace(cfg.BearerToken),
+		requireDualFactor: cfg.RequireDualFactor,
+		sandboxAuth:       cfg.SandboxAuthorizer,
+		remoteIPFn:        remoteIPFn,
+		approvalTTL:       aprTTL,
+		nowFn:             nowFn,
+		onApprovalCreated: cfg.OnApprovalCreated,
+		tenantResolver:    cfg.TenantResolver,
+		injectCtx:         cfg.InjectContext,
+		extractCtx:        cfg.ExtractContext,
+		sandboxes:         make(map[string]SandboxBinding),
+		approvals:         make(map[string]*PendingApproval),
 	}
 
 	g.localServer = g.buildMCPServer(LocalTenantID)
@@ -321,34 +436,145 @@ func NewGateway(cfg Config) (*Gateway, error) {
 	mux := http.NewServeMux()
 	mux.Handle(MountPath, g.authMiddleware(g.streamHandler))
 	mux.Handle(MountPath+"/", g.authMiddleware(g.streamHandler))
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
 	g.mux = mux
 	return g, nil
 }
 
-// Handler returns the HTTP mux mounting /mcp.
+// RegisterSandbox registers a dynamic vst_ token bound to tenantID and expectedIP.
+func (g *Gateway) RegisterSandbox(token, tenantID, expectedIP string) error {
+	tok := strings.TrimSpace(token)
+	tid := strings.TrimSpace(tenantID)
+	ip := strings.TrimSpace(expectedIP)
+	if !strings.HasPrefix(tok, "vst_") || !tenantSlugPattern.MatchString(tid) || net.ParseIP(ip) == nil {
+		return errors.New("mcp: invalid sandbox binding parameters")
+	}
+	g.sbMu.Lock()
+	g.sandboxes[tok] = SandboxBinding{
+		Token:      tok,
+		TenantID:   tid,
+		ExpectedIP: ip,
+	}
+	g.sbMu.Unlock()
+	return nil
+}
+
+// RevokeSandbox removes a sandbox token binding.
+func (g *Gateway) RevokeSandbox(token string) {
+	g.sbMu.Lock()
+	delete(g.sandboxes, strings.TrimSpace(token))
+	g.sbMu.Unlock()
+}
+
+// Handler returns the HTTP mux mounting /mcp and /healthz.
 func (g *Gateway) Handler() http.Handler {
 	return g.mux
 }
 
+func (g *Gateway) lookupSandbox(token string) (SandboxBinding, bool) {
+	g.sbMu.RLock()
+	defer g.sbMu.RUnlock()
+	if len(g.sandboxes) == 0 {
+		return SandboxBinding{}, false
+	}
+	var matched SandboxBinding
+	var found bool
+	for k, v := range g.sandboxes {
+		if subtle.ConstantTimeCompare([]byte(token), []byte(k)) == 1 {
+			matched = v
+			found = true
+		}
+	}
+	return matched, found
+}
+
+func (g *Gateway) hasSandboxMode() bool {
+	if g.requireDualFactor || g.sandboxAuth != nil {
+		return true
+	}
+	g.sbMu.RLock()
+	n := len(g.sandboxes)
+	g.sbMu.RUnlock()
+	return n > 0
+}
+
 func (g *Gateway) authMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if g.bearerToken != "" {
-			gotAuth := strings.TrimSpace(r.Header.Get("Authorization"))
-			wantAuth := "Bearer " + g.bearerToken
-			if subtle.ConstantTimeCompare([]byte(gotAuth), []byte(wantAuth)) != 1 {
-				http.Error(w, "unauthorized bearer credential", http.StatusUnauthorized)
+		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+		bearer := ""
+		if len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+			bearer = strings.TrimSpace(rawAuth[7:])
+		}
+
+		var tenantID string
+		if g.hasSandboxMode() {
+			if !strings.HasPrefix(bearer, "vst_") {
+				http.Error(w, "unauthorized vst sandbox token", http.StatusUnauthorized)
+				return
+			}
+			remoteIP := normalizeIP(g.remoteIPFn(r))
+			var expectedIP string
+			var ok bool
+			if g.sandboxAuth != nil {
+				tenantID, expectedIP, ok = g.sandboxAuth(r, bearer)
+			} else {
+				var sb SandboxBinding
+				sb, ok = g.lookupSandbox(bearer)
+				tenantID = sb.TenantID
+				expectedIP = sb.ExpectedIP
+			}
+			if !ok || !tenantSlugPattern.MatchString(strings.TrimSpace(tenantID)) {
+				http.Error(w, "unauthorized sandbox credential", http.StatusUnauthorized)
+				return
+			}
+			if remoteIP == "" || subtle.ConstantTimeCompare([]byte(remoteIP), []byte(normalizeIP(expectedIP))) != 1 {
+				http.Error(w, "sandbox source ip mismatch", http.StatusUnauthorized)
+				return
+			}
+		} else {
+			if g.bearerToken != "" {
+				wantAuth := "Bearer " + g.bearerToken
+				if subtle.ConstantTimeCompare([]byte(rawAuth), []byte(wantAuth)) != 1 {
+					http.Error(w, "unauthorized bearer credential", http.StatusUnauthorized)
+					return
+				}
+			}
+			var err error
+			tenantID, err = g.resolveRequestTenant(r)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusUnauthorized)
 				return
 			}
 		}
 
-		tenantID, err := g.resolveRequestTenant(r)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusUnauthorized)
-			return
-		}
 		ctx := g.writeTenant(r.Context(), tenantID)
+		if src := strings.TrimSpace(r.Header.Get(TurnHeader)); src != "" {
+			if strings.EqualFold(src, TurnUntrustedVoice) || strings.HasPrefix(strings.ToLower(src), "untrusted") {
+				ctx = WithUntrustedTurn(ctx, src, r.Header.Get(TurnCallIDHeader))
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func extractRemoteIP(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func normalizeIP(raw string) string {
+	ip := net.ParseIP(strings.TrimSpace(raw))
+	if ip == nil {
+		return ""
+	}
+	return ip.String()
 }
 
 func (g *Gateway) resolveRequestTenant(r *http.Request) (string, error) {
@@ -402,6 +628,141 @@ func (g *Gateway) prepareToolContext(ctx context.Context, boundTenant string) (c
 		return ctx, "", ErrMissingTenant
 	}
 	return g.writeTenant(ctx, tid), tid, nil
+}
+
+func (g *Gateway) enqueuePendingApproval(ctx context.Context, tenantID, toolName string, args any) (PendingApproval, error) {
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return PendingApproval{}, fmt.Errorf("mcp: marshal approval args: %w", err)
+	}
+	idBytes := make([]byte, 8)
+	if _, rErr := rand.Read(idBytes); rErr != nil {
+		return PendingApproval{}, fmt.Errorf("mcp: generate approval id: %w", rErr)
+	}
+	now := g.nowFn().UTC()
+	meta, _ := UntrustedTurnFromContext(ctx)
+	apr := &PendingApproval{
+		ID:        "apr_" + hex.EncodeToString(idBytes),
+		TenantID:  tenantID,
+		ToolName:  toolName,
+		CallID:    meta.CallID,
+		Source:    meta.Source,
+		ArgsJSON:  rawArgs,
+		Status:    "pending",
+		CreatedAt: now,
+		ExpiresAt: now.Add(g.approvalTTL),
+	}
+	g.aprMu.Lock()
+	g.approvals[tenantID+"|"+apr.ID] = apr
+	g.aprMu.Unlock()
+
+	if g.onApprovalCreated != nil {
+		g.onApprovalCreated(ctx, *apr)
+	}
+	return *apr, nil
+}
+
+// ListApprovals returns approval requests for tenantID, marking expired entries cleanly.
+func (g *Gateway) ListApprovals(tenantID string) []PendingApproval {
+	now := g.nowFn().UTC()
+	g.aprMu.Lock()
+	defer g.aprMu.Unlock()
+	out := make([]PendingApproval, 0)
+	prefix := strings.TrimSpace(tenantID) + "|"
+	for k, apr := range g.approvals {
+		if !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if apr.Status == "pending" && !now.Before(apr.ExpiresAt) {
+			apr.Status = "expired"
+		}
+		out = append(out, *apr)
+	}
+	return out
+}
+
+// ConfirmApproval verifies supervisor/org_admin role and 30m TTL, then executes the deferred tool.
+func (g *Gateway) ConfirmApproval(ctx context.Context, tenantID, approvalID, actorID, actorRole, authFactor string) (PendingApproval, any, error) {
+	role := strings.TrimSpace(actorRole)
+	if role != "supervisor" && role != "org_admin" {
+		return PendingApproval{}, nil, ErrApprovalForbidden
+	}
+	tid := strings.TrimSpace(tenantID)
+	aid := strings.TrimSpace(approvalID)
+	key := tid + "|" + aid
+
+	g.aprMu.Lock()
+	apr, ok := g.approvals[key]
+	if !ok {
+		g.aprMu.Unlock()
+		return PendingApproval{}, nil, ErrApprovalNotFound
+	}
+	now := g.nowFn().UTC()
+	if apr.Status == "pending" && !now.Before(apr.ExpiresAt) {
+		apr.Status = "expired"
+	}
+	if apr.Status == "expired" {
+		g.aprMu.Unlock()
+		return *apr, nil, ErrApprovalExpired
+	}
+	if apr.Status != "pending" {
+		snap := *apr
+		g.aprMu.Unlock()
+		return snap, nil, fmt.Errorf("mcp: approval already %s", snap.Status)
+	}
+	apr.Status = "approved"
+	apr.ConfirmedBy = strings.TrimSpace(actorID)
+	apr.AuthFactor = strings.TrimSpace(authFactor)
+	apr.ConfirmedAt = &now
+	snap := *apr
+	g.aprMu.Unlock()
+
+	execCtx := g.writeTenant(ctx, tid)
+	switch snap.ToolName {
+	case "queue_calls":
+		var in QueueCallsInput
+		if err := json.Unmarshal(snap.ArgsJSON, &in); err != nil {
+			return snap, nil, err
+		}
+		out, err := g.backend.QueueCalls(execCtx, tid, in)
+		return snap, out, err
+	case "put_schedule":
+		var in PutScheduleInput
+		if err := json.Unmarshal(snap.ArgsJSON, &in); err != nil {
+			return snap, nil, err
+		}
+		out, err := g.backend.PutSchedule(execCtx, tid, in)
+		return snap, out, err
+	case "send_sms":
+		var in SendSMSInput
+		if err := json.Unmarshal(snap.ArgsJSON, &in); err != nil {
+			return snap, nil, err
+		}
+		out, err := g.backend.SendSMS(execCtx, tid, in)
+		return snap, out, err
+	default:
+		return snap, nil, fmt.Errorf("mcp: unsupported deferred tool %q", snap.ToolName)
+	}
+}
+
+func isBatchSMS(in SendSMSInput) bool {
+	if strings.ContainsAny(in.Recipient, ",;") {
+		return true
+	}
+	if len(in.Params) > 0 {
+		if v := strings.TrimSpace(in.Params["batch"]); v == "true" || v == "1" {
+			return true
+		}
+		if strings.TrimSpace(in.Params["recipients"]) != "" {
+			return true
+		}
+		if cntStr := strings.TrimSpace(in.Params["count"]); cntStr != "" {
+			if n, err := strconv.Atoi(cntStr); err == nil && n > 1 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
@@ -510,6 +871,13 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 			return nil, PutScheduleOutput{}, errors.New("mcp: source_rank must be positive")
 		}
 		in.Status = status
+		if _, untrusted := UntrustedTurnFromContext(ctx); untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "put_schedule", in)
+			if aErr != nil {
+				return nil, PutScheduleOutput{}, aErr
+			}
+			return nil, PutScheduleOutput{}, fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
 		out, err := g.backend.PutSchedule(ctx, tid, in)
 		return nil, out, err
 	})
@@ -546,6 +914,13 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 		if strings.TrimSpace(in.Recipient) == "" || strings.TrimSpace(in.TemplateCode) == "" {
 			return nil, SendSMSOutput{}, errors.New("mcp: recipient and template_code are required")
 		}
+		if _, untrusted := UntrustedTurnFromContext(ctx); untrusted && isBatchSMS(in) {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "send_sms", in)
+			if aErr != nil {
+				return nil, SendSMSOutput{}, aErr
+			}
+			return nil, SendSMSOutput{}, fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
 		out, err := g.backend.SendSMS(ctx, tid, in)
 		return nil, out, err
 	})
@@ -575,6 +950,13 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 		}
 		if strings.TrimSpace(in.RoutePattern) == "" || len(in.Targets) == 0 {
 			return nil, QueueCallsOutput{}, errors.New("mcp: route_pattern and non-empty targets are required")
+		}
+		if _, untrusted := UntrustedTurnFromContext(ctx); untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "queue_calls", in)
+			if aErr != nil {
+				return nil, QueueCallsOutput{}, aErr
+			}
+			return nil, QueueCallsOutput{}, fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
 		}
 		out, err := g.backend.QueueCalls(ctx, tid, in)
 		return nil, out, err

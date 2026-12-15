@@ -1,0 +1,21 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "voxapp",
+  "outputfilename": "voxapp",
+  "frontend:dir": "../../ui",
+  "frontend:install": "npm ci",
+  "frontend:build": "VITE_TARGET=desktop npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "wailsjsdir": "../../ui/src/wailsjs",
+  "author": {
+    "name": "Vox"
+  },
+  "info": {
+    "companyName": "Vox",
+    "productName": "Vox Desktop",
+    "productVersion": "3.0.0",
+    "copyright": "Vox",
+    "comments": "Vox Native Desktop Shell"
+  }
+}

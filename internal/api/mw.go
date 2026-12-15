@@ -1,0 +1,310 @@
+package api
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"vox/internal/store"
+)
+
+type authCtxKey struct{}
+
+type authCtx struct {
+	Claims       *Claims
+	Device       store.Device
+	AllowedRooms []string
+	UserName     string
+	UserLogin    string
+	RawBody      []byte
+	AuthFactor   string
+}
+
+type authOpts struct {
+	requirePoP        bool
+	allowBootstrap    bool
+	allowPwdResetOnly bool
+	roles             []string
+}
+
+func withAuthCtx(ctx context.Context, ac *authCtx) context.Context {
+	return context.WithValue(ctx, authCtxKey{}, ac)
+}
+
+func authCtxFrom(ctx context.Context) (*authCtx, bool) {
+	v, ok := ctx.Value(authCtxKey{}).(*authCtx)
+	return v, ok && v != nil
+}
+
+func clientIPFromRequest(r *http.Request) string {
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
+}
+
+func (p *Portal) requestIDMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rid := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+		if rid == "" || !strings.HasPrefix(rid, "req_") {
+			rid = newRequestID()
+		}
+		w.Header().Set("X-Request-ID", rid)
+		next.ServeHTTP(w, r.WithContext(withRequestID(r.Context(), rid)))
+	})
+}
+
+func (p *Portal) rejectSandboxCIDR(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ip := clientIPFromRequest(r)
+		if isValidCIDRMatch(ip, p.sandboxNets) {
+			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "sandbox container IP forbidden on main portal")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func isWebClientRequest(r *http.Request) bool {
+	clientHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Vox-Client")))
+	if clientHdr == "web" || clientHdr == "browser" {
+		return true
+	}
+	if clientHdr == "desktop" || clientHdr == "voxapp" {
+		return false
+	}
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" && strings.TrimSpace(r.Header.Get("X-Vox-PoP")) == "" {
+		return true
+	}
+	return false
+}
+
+func extractBearer(r *http.Request) string {
+	raw := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(raw) > 7 && strings.EqualFold(raw[:7], "Bearer ") {
+		return strings.TrimSpace(raw[7:])
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("access_token")); q != "" {
+		return q
+	}
+	if q := strings.TrimSpace(r.URL.Query().Get("token")); q != "" {
+		return q
+	}
+	return ""
+}
+
+func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims) (store.Device, []string, string, string, int, string, bool) {
+	var dev store.Device
+	var allowedRooms []string
+	var userName, userLogin string
+
+	// Fast Redis hot cache for revocations (<50ms propagation when invalidated).
+	if p.kv != nil {
+		if verStr, ok, err := p.kv.Get(ctx, "vox:uver:"+claims.TID+":"+claims.UID); err == nil && ok {
+			if v, pErr := strconv.Atoi(verStr); pErr == nil && v != claims.UVer {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+		}
+		if dverStr, ok, err := p.kv.Get(ctx, "vox:dver:"+claims.TID+":"+claims.DID); err == nil && ok {
+			if v, pErr := strconv.Atoi(dverStr); pErr == nil && v != claims.DVer {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+		}
+		if st, ok, err := p.kv.Get(ctx, "vox:tstatus:"+claims.TID); err == nil && ok && st != "active" {
+			return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+		}
+	}
+
+	if p.store != nil {
+		var err error
+		if claims.DID != "" {
+			dev, err = p.store.VerifyDevice(ctx, claims.TID, claims.DID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+				}
+				return dev, nil, "", "", http.StatusInternalServerError, ErrCodeInternalError, false
+			}
+			if dev.Status == "revoked" {
+				return dev, nil, "", "", http.StatusForbidden, ErrCodeDeviceRevoked, false
+			}
+			if dev.Status != "active" {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+			if dev.SessVer != claims.DVer {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+		}
+
+		t, tErr := p.store.GetTenant(ctx, claims.TID)
+		if tErr == nil && t.Status != "active" {
+			return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+		}
+
+		users, uErr := p.store.ListUsers(ctx, claims.TID, store.UserFilter{Limit: 500})
+		if uErr == nil {
+			for _, u := range users {
+				if u.ID == claims.UID {
+					if u.Status != "active" || u.AuthVer != claims.UVer {
+						return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+					}
+					allowedRooms = u.AllowedRooms
+					userName = u.Name
+					userLogin = u.Login
+					break
+				}
+			}
+		}
+	} else {
+		// When running without PG store in isolated unit tests, check in-memory KV for pubkey/rooms.
+		if p.kv != nil {
+			if pubB64, ok, err := p.kv.Get(ctx, "vox:devpub:"+claims.TID+":"+claims.DID); err == nil && ok {
+				dev.ID = claims.DID
+				dev.TenantID = claims.TID
+				dev.Status = "active"
+				dev.SessVer = claims.DVer
+				dev.PubKey = decodeB64Any(pubB64)
+			}
+			if roomsRaw, ok, err := p.kv.Get(ctx, "vox:urooms:"+claims.TID+":"+claims.UID); err == nil && ok && roomsRaw != "" {
+				allowedRooms = strings.Split(roomsRaw, ",")
+			}
+			if nameRaw, ok, err := p.kv.Get(ctx, "vox:uname:"+claims.TID+":"+claims.UID); err == nil && ok {
+				parts := strings.SplitN(nameRaw, "|", 2)
+				userName = parts[0]
+				if len(parts) == 2 {
+					userLogin = parts[1]
+				}
+			}
+		}
+	}
+
+	return dev, allowedRooms, userName, userLogin, 0, "", true
+}
+
+func (p *Portal) requireAuth(opts authOpts, fn func(http.ResponseWriter, *http.Request, *authCtx)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		tok := extractBearer(r)
+		if tok == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "missing bearer token")
+			return
+		}
+		claims, err := p.auth.VerifyJWT(r.Context(), tok)
+		if err != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "invalid or expired token")
+			return
+		}
+
+		if isWebClientRequest(r) && (claims.Role == "agent" || claims.Role == "supervisor") {
+			writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "agent and supervisor must use voxapp desktop client")
+			return
+		}
+
+		if claims.Scope == "pwd_reset_only" && !opts.allowPwdResetOnly {
+			writeError(w, r, http.StatusForbidden, ErrCodePasswordChangeRequired, "password change required before accessing portal")
+			return
+		}
+
+		if len(opts.roles) > 0 && !roleAllowed(claims.Role, opts.roles) {
+			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "insufficient role privileges")
+			return
+		}
+
+		dev, allowedRooms, userName, userLogin, errStatus, errCode, ok := p.loadDeviceAndCheckVersions(r.Context(), claims)
+		if !ok {
+			writeError(w, r, errStatus, errCode, "session invalid or device revoked")
+			return
+		}
+
+		var rawBody []byte
+		if r.Body != nil {
+			rawBody, err = io.ReadAll(io.LimitReader(r.Body, 4<<20))
+			if err != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "failed to read request body")
+				return
+			}
+		}
+
+		if opts.requirePoP {
+			activeCID := p.hub.ActiveConnID(claims.UID, claims.DID)
+			if popErr := p.auth.CheckPoP(r.Context(), r, claims, dev, rawBody, activeCID, opts.allowBootstrap); popErr != nil {
+				var pe *PoPError
+				if errors.As(popErr, &pe) {
+					writeError(w, r, pe.Status, pe.Code, pe.Message)
+					return
+				}
+				writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, popErr.Error())
+				return
+			}
+		}
+
+		ac := &authCtx{
+			Claims:       claims,
+			Device:       dev,
+			AllowedRooms: allowedRooms,
+			UserName:     nonEmptyOr(userName, claims.UID),
+			UserLogin:    nonEmptyOr(userLogin, claims.UID),
+			RawBody:      rawBody,
+			AuthFactor:   "pop",
+		}
+		fn(w, r.WithContext(withAuthCtx(r.Context(), ac)), ac)
+	}
+}
+
+func roleAllowed(role string, allowed []string) bool {
+	for _, a := range allowed {
+		if role == a {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Portal) revokeSessionImmediate(ctx context.Context, tenantID, userID, deviceID, reason string) {
+	if p.kv != nil {
+		if userID != "" {
+			_, _ = p.kv.IncrWithWindow(ctx, "vox:uver_bump:"+tenantID+":"+userID, 60*time.Second)
+			_ = p.kv.Del(ctx, "vox:uver:"+tenantID+":"+userID)
+		}
+		if deviceID != "" {
+			_ = p.kv.Del(ctx, "vox:dver:"+tenantID+":"+deviceID)
+		}
+	}
+	p.hub.EvictDevice(ctx, tenantID, userID, deviceID, reason)
+	if p.seats != nil && userID != "" && deviceID != "" {
+		_ = p.seats.ReleaseSeat(ctx, tenantID, userID, deviceID)
+	}
+	if p.media != nil && userID != "" && deviceID != "" {
+		_ = p.media.KickSIPUser(ctx, tenantID, userID, deviceID)
+	}
+}
+
+func decodeB64Any(s string) []byte {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return nil
+	}
+	if b, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
+		return b
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+		return b
+	}
+	if b, err := base64.RawURLEncoding.DecodeString(trimmed); err == nil {
+		return b
+	}
+	return nil
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return fmt.Sprintf("%x", sum[:])
+}

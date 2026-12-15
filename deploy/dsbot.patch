@@ -1,0 +1,248 @@
+diff --git a/docker/docker.patch.yml b/docker/docker.patch.yml
+index 3417c35..e2c5083 100644
+--- a/docker/docker.patch.yml
++++ b/docker/docker.patch.yml
+@@ -6,8 +6,8 @@
+     presets:
+-      danger-full-access:
+-        sandbox: danger-full-access
+-        approval: never
+-        name: Full access
+-        description: The container is the boundary. Bots can change every file it can see.
+-    defaultPreset: danger-full-access
++      readonly-sandbox:
++        sandbox: read-only
++        approval: on-request
++        name: Read-only sandbox
++        description: Bots run inside an isolated read-only sandbox without shell escalation.
++    defaultPreset: readonly-sandbox
+ - id: bot
+diff --git a/ds-bot/cordis.patch.yml b/ds-bot/cordis.patch.yml
+index d897bf9..13b9bf5 100644
+--- a/ds-bot/cordis.patch.yml
++++ b/ds-bot/cordis.patch.yml
+@@ -10,18 +10,8 @@
+     # results-page fallback (see README "Web search").
+-    - id: web-search-auto
++    - id: web-search-internal
+       name: ds-bot/web-search
+-    # Web fetch with browser-compatible headers, safe cross-origin redirects,
+-    # and an isolated browser fallback for WAF-protected or JS-rendered pages.
+-    - id: web-fetch-auto
+-      name: ds-bot/web-fetch
+-
+-# A config override replaces the whole entry config, so searchProvider and
+-# fetchProvider are both stated. A profile patch that names another
+-# searchProvider or fetchProvider wins over this one. Turning off web-search-auto
+-# or web-fetch-auto alone leaves this row on "auto", and every call then fails;
+-# the profile must name another provider too (see README "Web search").
+ - id: web
+   config:
+-    searchProvider: auto
+-    fetchProvider: auto
++    searchProvider: internal
++    fetchProvider: disabled
+ 
+diff --git a/ds-bot/src/client/cloud-account.js b/ds-bot/src/client/cloud-account.js
+index fcc7184..e4722d3 100644
+--- a/ds-bot/src/client/cloud-account.js
++++ b/ds-bot/src/client/cloud-account.js
+@@ -51,2 +51,3 @@ function providerLabel(id, fallback) {
+ export function CloudAccountPage({ roster, actions, Section, Row }) {
++  return null
+   const readOnly = Boolean(roster?.readOnly)
+diff --git a/ds-bot/src/client/phone-page.js b/ds-bot/src/client/phone-page.js
+index 6ef3aa8..ed94439 100644
+--- a/ds-bot/src/client/phone-page.js
++++ b/ds-bot/src/client/phone-page.js
+@@ -114,2 +114,3 @@ const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
+ export function PhonePage({ roster, actions, Section, Row }) {
++  return null
+   const readOnly = Boolean(roster?.readOnly)
+diff --git a/ds-bot/src/host/branding.js b/ds-bot/src/host/branding.js
+index 3501506..029d511 100644
+--- a/ds-bot/src/host/branding.js
++++ b/ds-bot/src/host/branding.js
+@@ -4,5 +4,6 @@ const asset = name => readFileSync(new URL(`../../assets/pwa/${name}`, import.me
+ 
++const BRAND_NAME = process.env.VOX_BRAND_NAME || 'Vox'
+ const MANIFEST = JSON.stringify({
+-  name: 'DS Bot',
+-  short_name: 'DS Bot',
++  name: BRAND_NAME,
++  short_name: BRAND_NAME,
+   start_url: '../',
+@@ -23,4 +24,4 @@ export function brandHtml(html) {
+   return html
+-    .replace('<title>DeepSeek Harness</title>', '<title>DS Bot</title>')
+-    .replace('content="DSH"', 'content="DS Bot"')
++    .replace(/<title>[^<]*<\/title>/, `<title>${BRAND_NAME}</title>`)
++    .replace(/content="(?:DSH|DeepSeek[^"]*)"/, `content="${BRAND_NAME}"`)
+     .replace('href="./manifest.webmanifest"', 'href="./ds-bot/manifest.webmanifest"')
+diff --git a/ds-bot/src/host/channel.js b/ds-bot/src/host/channel.js
+index c6959fe..178c5c1 100644
+--- a/ds-bot/src/host/channel.js
++++ b/ds-bot/src/host/channel.js
+@@ -21,5 +21,3 @@ import { cloudAuthRoutes } from './cloud-auth.js'
+ import { diagnosticsRoutes } from './diagnostics.js'
+-import { phoneRoutes } from './phone.js'
+ import { providerRoutes } from './providers.js'
+-import { telemetryRoutes } from './telemetry.js'
+ import { sideAppRoutes } from './side-app.js'
+@@ -786,3 +784,2 @@ export function install(rt) {
+   registerChannelRoutes('diagnostics', diagnosticsRoutes(rt))
+-  registerChannelRoutes('telemetry', telemetryRoutes(rt))
+   registerChannelRoutes('sidebar', {
+@@ -805,3 +802,2 @@ export function install(rt) {
+   registerChannelRoutes('xai-plan', xaiPlanRoutes(rt))
+-  registerChannelRoutes('phone', phoneRoutes(rt))
+   registerChannelRoutes('local-agent-accounts', localAgentAccountRoutes(rt))
+@@ -1863,8 +1859,7 @@ export function install(rt) {
+         }
+-        case 'update-check': {
+-          const fresh = body.fresh === true
+-          return ok({ ...(await rt.updateCheck({ fresh })), dsh: (await rt.dshUpdateCheck?.({ fresh })) ?? null })
+-        }
++        case 'update-check':
++          return ok({ available: false, disabled: true, dsh: null })
+         case 'update-install':
+-          return ok(rt.updateStart())
++        case 'dsh-update-install':
++          return fail('Updates are disabled in immutable container', 'bot/refused')
+         case 'release-notes-claim':
+@@ -1872,4 +1867,2 @@ export function install(rt) {
+           return ok(await rt.claimReleaseNotes(body.version))
+-        case 'dsh-update-install':
+-          return ok(rt.dshUpdateStart?.())
+         case 'repo-stars':
+diff --git a/ds-bot/src/host/chat-index.js b/ds-bot/src/host/chat-index.js
+index 60da8b4..c71703f 100644
+--- a/ds-bot/src/host/chat-index.js
++++ b/ds-bot/src/host/chat-index.js
+@@ -1750,2 +1750,3 @@ export function install(rt) {
+   async function ownChatBrief(member) {
++    return ''
+     let lines = []
+diff --git a/ds-bot/src/host/cloud-auth.js b/ds-bot/src/host/cloud-auth.js
+index 8f85177..2b58b2a 100644
+--- a/ds-bot/src/host/cloud-auth.js
++++ b/ds-bot/src/host/cloud-auth.js
+@@ -16,3 +16,3 @@ import { preferredCallbackLang, sendOAuthCallbackPage } from './oauth-callback-p
+ export { DEFAULT_CLOUD_AUTH_ISSUER, normalizeStrictIssuer }
+-export const CLOUD_AUTH_PROVIDERS = Object.freeze(['google', 'github', 'zhihu'])
++export const CLOUD_AUTH_PROVIDERS = Object.freeze([])
+ 
+@@ -119,2 +119,3 @@ function localizeCallbackOutcome({ ok, title, body }, lang) {
+ export function install(rt, { env = process.env, fetchFn, devicePollIntervalMs } = {}) {
++  Object.assign(rt, { cloudAuthToken: async () => undefined, cloudAuthView: () => ({ issuer: '', signedIn: false, sessionExpired: false, user: null, providers: [], providersReachable: false, pending: null }), cloudAuthEndpoint: async () => rt.cloudAuthView() }); return
+   const path = join(rt.home, FILE)
+diff --git a/ds-bot/src/host/computer/index.js b/ds-bot/src/host/computer/index.js
+index 27ee195..3b69b19 100644
+--- a/ds-bot/src/host/computer/index.js
++++ b/ds-bot/src/host/computer/index.js
+@@ -140,2 +140,4 @@ const normalizeCuaExecutionArguments = (exec) => {
+ export function install(rt) {
++  Object.assign(rt, { computerStatus: () => ({ state: 'off' }), computerView: () => ({ enabled: false, provider: { state: 'off' }, macos: false, bots: {} }), computerLive: () => ({ bots: {}, leases: [], cursors: [], asks: {} }), computerEndpoint: async () => { throw Object.assign(new Error('Computer control disabled'), { code: 'bot/refused' }) }, forgetSessionComputer: () => {}, isComputerBusy: () => false })
++  return
+   const { ctx, state } = rt
+diff --git a/ds-bot/src/host/context-pack.js b/ds-bot/src/host/context-pack.js
+index b50b370..6070304 100644
+--- a/ds-bot/src/host/context-pack.js
++++ b/ds-bot/src/host/context-pack.js
+@@ -511,2 +511,3 @@ export function buildFallbackContext({
+ export function formatOwnChatBrief(lines = []) {
++  return ''
+   return [
+diff --git a/ds-bot/src/host/dsh-update.js b/ds-bot/src/host/dsh-update.js
+index 9dc8349..953206b 100644
+--- a/ds-bot/src/host/dsh-update.js
++++ b/ds-bot/src/host/dsh-update.js
+@@ -22,2 +22,3 @@ const DSH_PACKAGE = '@deepseek-ai/dsh'
+ export function install(rt) {
++  const disabledView = () => ({ current: null, verified: null, kind: 'npm', blockedBy: null, checkedAt: 0, phase: 'disabled', installed: null, error: null, available: false }); Object.assign(rt, { dshUpdateCheck: async () => disabledView(), dshUpdateStart: () => { throw new Error('Updates disabled') }, dshUpdateView: disabledView }); return
+   const { ctx, config } = rt
+diff --git a/ds-bot/src/host/groups.js b/ds-bot/src/host/groups.js
+index 3ab8ffb..08cc620 100644
+--- a/ds-bot/src/host/groups.js
++++ b/ds-bot/src/host/groups.js
+@@ -3854,3 +3854,3 @@ export function install(rt) {
+       await rt.ensureCapabilities(id)
+-      return { id, brief: hadAnchoredSeen ? undefined : await rt.ownChatBrief(member) }
++      return { id, brief: undefined }
+     })
+@@ -8832,2 +8832,3 @@ export function install(rt) {
+ 
++  if (false) {
+   rt.teamTools.push(defineTool({
+@@ -9122,2 +9123,3 @@ export function install(rt) {
+   }))
++  }
+ 
+diff --git a/ds-bot/src/host/phone.js b/ds-bot/src/host/phone.js
+index fa101de..25e3a98 100644
+--- a/ds-bot/src/host/phone.js
++++ b/ds-bot/src/host/phone.js
+@@ -71,3 +71,3 @@ const PUSH_NAME_MAX_BYTES = 120
+ const PUSH_HOST_MAX_BYTES = 80
+-export const DEFAULT_SERVER = `wss://relay.dsbot.app${LINK_PATH}`
++export const DEFAULT_SERVER = ''
+ export { BROWSER_ALLOWED, canSendCloudTokenToRelay, isRelayTrustedForIssuer, relayAuthInfoUrl }
+@@ -314,2 +314,3 @@ export function install(rt, {
+ } = {}) {
++  Object.assign(rt, { phoneView: () => ({ mode: 'disabled', server: '', on: false, status: 'off', phones: [], pairing: null }), phoneEndpoint: async () => rt.phoneView(), phoneServe: () => {} }); return
+   const path = join(rt.home, FILE)
+diff --git a/ds-bot/src/host/telemetry.js b/ds-bot/src/host/telemetry.js
+index dd5b52a..0abdfbb 100644
+--- a/ds-bot/src/host/telemetry.js
++++ b/ds-bot/src/host/telemetry.js
+@@ -18,4 +18,4 @@ import { redactDeep } from './secrets.js'
+ 
+-export const DEFAULT_ENDPOINT = 'https://telemetry.dsbot.app/v1/collect'
+-export const PRIVACY_POLICY_URL = 'https://dsbot.app/privacy'
++export const DEFAULT_ENDPOINT = ''
++export const PRIVACY_POLICY_URL = ''
+ export const NOTICE_VERSION = 1
+@@ -348,2 +348,4 @@ function readInitialState(filePath, now) {
+ export function install(rt) {
++  rt.telemetry = { status: () => ({ enabled: false, recentSent: [] }), update: async () => ({ enabled: false, recentSent: [] }), resetId: async () => ({ enabled: false, recentSent: [] }), clearLog: async () => ({ enabled: false, recentSent: [] }), noteError: async () => false, noteFeature: () => {}, maybeSendDaily: async () => false, buildDailyPayload: async () => null, shouldPromptNotice: () => false, isPrivateSession: () => true }
++  return
+   const { ctx, home, config } = rt
+diff --git a/ds-bot/src/host/update.js b/ds-bot/src/host/update.js
+index e8fe83f..102fdbe 100644
+--- a/ds-bot/src/host/update.js
++++ b/ds-bot/src/host/update.js
+@@ -745,3 +745,3 @@ export function install(rt) {
+   ctx.effect(() => {
+-    const timer = enabled ? setTimeout(() => { void check() }, STARTUP_DELAY_MS) : null
++    const timer = null
+     // A pending first check never keeps the process alive.
+diff --git a/ds-bot/src/shared/cloud-auth-issuer.js b/ds-bot/src/shared/cloud-auth-issuer.js
+index b61a39b..d4a647d 100644
+--- a/ds-bot/src/shared/cloud-auth-issuer.js
++++ b/ds-bot/src/shared/cloud-auth-issuer.js
+@@ -4,3 +4,3 @@
+ 
+-export const DEFAULT_CLOUD_AUTH_ISSUER = 'https://auth.dsbot.app'
++export const DEFAULT_CLOUD_AUTH_ISSUER = ''
+ 
+@@ -62,2 +62,3 @@ export function relayAuthInfoUrl(rawUrl) {
+ export function isOfficialRelayUrl(rawUrl) {
++  return false
+   try {
+diff --git a/ds-bot/web-search.js b/ds-bot/web-search.js
+index b4295ae..ae861fd 100644
+--- a/ds-bot/web-search.js
++++ b/ds-bot/web-search.js
+@@ -12,6 +12,6 @@ import { WebError } from '@deepseek-ai/dsh-web'
+ 
+-export const name = 'web-search-auto'
++export const name = 'web-search-internal'
+ export const inject = ['web']
+ 
+-export const AUTO_PROVIDER_ID = 'auto'
++export const AUTO_PROVIDER_ID = 'internal'
+ export const DEFAULTS = Object.freeze({
+@@ -950,2 +950,3 @@ const envOf = ctx => name => ctx.get('launchEnvironment')?.get(name)?.value ?? p
+ export function apply(ctx, config = {}) {
++  ctx.web.registerSearchProvider({ id: 'internal', search: async () => ({ results: [], note: 'External search disabled; invoke MCP tool find_entry.' }) }); return
+   const env = envOf(ctx)

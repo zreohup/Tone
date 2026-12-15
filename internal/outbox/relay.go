@@ -16,6 +16,9 @@ const (
 	TopicScheduleClosed = "schedule_closed"
 	TopicSMS            = "sms"
 	TopicCallQueue      = "call_queue"
+	TopicCallTranscript = "call_transcript"
+	TopicSettleLease    = "settle_lease"
+	TopicSettleLeaseDot = "lease.settle"
 
 	defaultPollInterval = 500 * time.Millisecond
 	defaultBatchSize    = 32
@@ -43,21 +46,35 @@ type Store interface {
 // TopicFunc handles delivery for a specific outbox topic.
 type TopicFunc func(ctx context.Context, rec Record) error
 
+// LeaseSettler settles an active call lease against actual usage micros.
+type LeaseSettler func(ctx context.Context, tenantID, callID string, actualMicros int64) error
+
+// SandboxWaker wakes a tenant's sandbox container before dispatching events.
+type SandboxWaker interface {
+	Wake(ctx context.Context, tenantID string) (SandboxStatus, error)
+}
+
 // RelayConfig configures the asynchronous ticker-driven outbox Relay.
 type RelayConfig struct {
-	Store        Store
-	BotClient    *DSBotClient
-	PollInterval time.Duration
-	BatchSize    int
-	BaseBackoff  time.Duration
-	Now          func() time.Time
-	OnCycleError func(err error)
+	Store            Store
+	BotClient        *DSBotClient
+	Runner           SandboxWaker
+	LeaseSettler     LeaseSettler
+	SMSHandler       TopicFunc
+	CallQueueHandler TopicFunc
+	PollInterval     time.Duration
+	BatchSize        int
+	BaseBackoff      time.Duration
+	Now              func() time.Time
+	OnCycleError     func(err error)
 }
 
 // Relay asynchronously drains pending outbox records using a periodic time.Ticker and wake channel.
 type Relay struct {
 	store        Store
 	botClient    *DSBotClient
+	runner       SandboxWaker
+	leaseSettler LeaseSettler
 	pollInterval time.Duration
 	batchSize    int
 	baseBackoff  time.Duration
@@ -94,6 +111,8 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 	r := &Relay{
 		store:        cfg.Store,
 		botClient:    cfg.BotClient,
+		runner:       cfg.Runner,
+		leaseSettler: cfg.LeaseSettler,
 		pollInterval: interval,
 		batchSize:    batch,
 		baseBackoff:  backoff,
@@ -107,6 +126,17 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 		r.RegisterTopic(TopicAlertEvent, r.deliverGroupEvent)
 		r.RegisterTopic(TopicScheduleClosed, r.deliverGroupEvent)
 		r.RegisterTopic("schedule.closed", r.deliverGroupEvent)
+		r.RegisterTopic(TopicCallTranscript, r.deliverTranscriptEvent)
+	}
+	if cfg.LeaseSettler != nil {
+		r.RegisterTopic(TopicSettleLease, r.deliverSettleLease)
+		r.RegisterTopic(TopicSettleLeaseDot, r.deliverSettleLease)
+	}
+	if cfg.SMSHandler != nil {
+		r.RegisterTopic(TopicSMS, cfg.SMSHandler)
+	}
+	if cfg.CallQueueHandler != nil {
+		r.RegisterTopic(TopicCallQueue, cfg.CallQueueHandler)
 	}
 	return r, nil
 }
@@ -218,7 +248,22 @@ type groupMessageEnvelope struct {
 	WaitSeconds int      `json:"wait_seconds,omitempty"`
 }
 
+func (r *Relay) wakeSandboxIfNeeded(ctx context.Context, tenantID string) error {
+	if r.runner == nil {
+		return nil
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" || tid == "local" {
+		return nil
+	}
+	_, err := r.runner.Wake(ctx, tid)
+	return err
+}
+
 func (r *Relay) deliverGroupMessage(ctx context.Context, rec Record) error {
+	if err := r.wakeSandboxIfNeeded(ctx, rec.TenantID); err != nil {
+		return fmt.Errorf("wake sandbox for group_message: %w", err)
+	}
 	var env groupMessageEnvelope
 	if err := json.Unmarshal(rec.Payload, &env); err != nil {
 		return fmt.Errorf("decode group_message payload: %w", err)
@@ -242,6 +287,9 @@ type groupEventEnvelope struct {
 }
 
 func (r *Relay) deliverGroupEvent(ctx context.Context, rec Record) error {
+	if err := r.wakeSandboxIfNeeded(ctx, rec.TenantID); err != nil {
+		return fmt.Errorf("wake sandbox for group_event: %w", err)
+	}
 	var env groupEventEnvelope
 	if err := json.Unmarshal(rec.Payload, &env); err != nil {
 		return fmt.Errorf("decode event payload: %w", err)
@@ -264,4 +312,38 @@ func (r *Relay) deliverGroupEvent(ctx context.Context, rec Record) error {
 		Payload: env.Payload,
 	}, rec.IdempotencyKey)
 	return err
+}
+
+type transcriptEventEnvelope struct {
+	GroupID    string `json:"group_id"`
+	CallID     string `json:"call_id"`
+	Transcript string `json:"transcript"`
+}
+
+func (r *Relay) deliverTranscriptEvent(ctx context.Context, rec Record) error {
+	if err := r.wakeSandboxIfNeeded(ctx, rec.TenantID); err != nil {
+		return fmt.Errorf("wake sandbox for transcript: %w", err)
+	}
+	var env transcriptEventEnvelope
+	if err := json.Unmarshal(rec.Payload, &env); err != nil {
+		return fmt.Errorf("decode transcript payload: %w", err)
+	}
+	_, err := r.botClient.IngestTranscriptEvent(ctx, env.GroupID, env.CallID, env.Transcript, rec.IdempotencyKey)
+	return err
+}
+
+type settleLeaseEnvelope struct {
+	CallID       string `json:"call_id"`
+	ActualMicros int64  `json:"actual_micros"`
+}
+
+func (r *Relay) deliverSettleLease(ctx context.Context, rec Record) error {
+	var env settleLeaseEnvelope
+	if err := json.Unmarshal(rec.Payload, &env); err != nil {
+		return fmt.Errorf("decode settle_lease payload: %w", err)
+	}
+	if strings.TrimSpace(env.CallID) == "" || env.ActualMicros < 0 {
+		return errors.New("outbox: settle_lease requires call_id and non-negative actual_micros")
+	}
+	return r.leaseSettler(ctx, rec.TenantID, env.CallID, env.ActualMicros)
 }
