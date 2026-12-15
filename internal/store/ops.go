@@ -649,7 +649,7 @@ func (s *Store) FindEntries(ctx context.Context, tenantID string, q EntryQuery) 
 		)
 		if kw == "" {
 			rows, qErr = tx.Query(ctx, `
-				SELECT tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, created_at, updated_at
+				SELECT tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, timezone, gate_mode, COALESCE(voice_id, ''), created_at, updated_at
 				FROM entries
 				WHERE tenant_id = $1
 				  AND ($2 = '' OR region = $2)
@@ -660,7 +660,7 @@ func (s *Store) FindEntries(ctx context.Context, tenantID string, q EntryQuery) 
 		} else {
 			likePat := "%" + escapeLike(kw) + "%"
 			rows, qErr = tx.Query(ctx, `
-				SELECT tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, created_at, updated_at
+				SELECT tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, timezone, gate_mode, COALESCE(voice_id, ''), created_at, updated_at
 				FROM entries
 				WHERE tenant_id = $1
 				  AND ($2 = '' OR region = $2)
@@ -694,7 +694,7 @@ func (s *Store) FindEntries(ctx context.Context, tenantID string, q EntryQuery) 
 			)
 			if sErr := rows.Scan(
 				&item.TenantID, &item.ID, &item.ExtID, &item.Name, &item.Phone,
-				&item.Region, &item.Tags, &attrsRaw, &item.OptOut, &item.CreatedAt, &item.UpdatedAt,
+				&item.Region, &item.Tags, &attrsRaw, &item.OptOut, &item.Timezone, &item.GateMode, &item.VoiceID, &item.CreatedAt, &item.UpdatedAt,
 			); sErr != nil {
 				return fmt.Errorf("scan entry: %w", sErr)
 			}
@@ -1157,6 +1157,10 @@ func (s *Store) SaveBrief(ctx context.Context, tenantID string, in Brief) (Brief
 	if level == "" {
 		level = "normal"
 	}
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "postcall"
+	}
 	tagsJSON, err := marshalStringSlice(in.Tags)
 	if err != nil {
 		return Brief{}, err
@@ -1167,21 +1171,24 @@ func (s *Store) SaveBrief(ctx context.Context, tenantID string, in Brief) (Brief
 		var tagsRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO briefs (
-				tenant_id, id, call_id, title, summary, level, tags, group_id
+				tenant_id, id, call_id, entry_id, kind, title, summary, level, tags, group_id
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7::text::jsonb, $8
+				$1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
+				entry_id = COALESCE(EXCLUDED.entry_id, briefs.entry_id),
+				kind = EXCLUDED.kind,
 				title = EXCLUDED.title,
 				summary = EXCLUDED.summary,
 				level = EXCLUDED.level,
 				tags = EXCLUDED.tags,
 				group_id = EXCLUDED.group_id
-			RETURNING tenant_id, id, call_id, title, summary, level, tags::text, group_id, created_at
-		`, strings.TrimSpace(tenantID), in.ID, in.CallID, in.Title, in.Summary, level, tagsJSON, in.GroupID,
+			RETURNING tenant_id, id, call_id, COALESCE(entry_id, ''), kind, title, summary, level, tags::text, group_id,
+			          COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at
+		`, strings.TrimSpace(tenantID), in.ID, in.CallID, nullIfEmpty(in.EntryID), kind, in.Title, in.Summary, level, tagsJSON, in.GroupID,
 		).Scan(
-			&out.TenantID, &out.ID, &out.CallID, &out.Title,
-			&out.Summary, &out.Level, &tagsRaw, &out.GroupID, &out.CreatedAt,
+			&out.TenantID, &out.ID, &out.CallID, &out.EntryID, &out.Kind, &out.Title,
+			&out.Summary, &out.Level, &tagsRaw, &out.GroupID, &out.ClaimedBy, &out.ClaimedUntil, &out.ResolvedAt, &out.CreatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("save brief: %w", qErr)

@@ -12,6 +12,8 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
   const [token, setToken] = useState('')
   const [licContent, setLicContent] = useState('')
   const [adminLogin, setAdminLogin] = useState('orgadmin')
+  const [adminName, setAdminName] = useState('机构管理员')
+  const [totpSecret] = useState('JBSWY3DPEHPK3PXP')
   const [oldPassword, setOldPassword] = useState('')
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -45,40 +47,50 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
       return
     }
 
-    if (mode === 'bootstrap') {
-      if (!token.trim()) {
-        setErrMsg('请输入宿主机 bootstrap.token 引导令牌')
+    try {
+      if (mode === 'bootstrap') {
+        if (!token.trim()) {
+          setErrMsg('请输入宿主机 bootstrap.token 引导令牌')
+          return
+        }
+        await callVoxApi<{ bootstrapped: boolean; tenant_id: string }>(
+          'POST',
+          '/api/v1/auth/bootstrap',
+          {
+            bootstrap_token: token.trim(),
+            lic_base64: licContent.trim(),
+            admin_login: adminLogin.trim(),
+            admin_name: adminName.trim() || adminLogin.trim(),
+            admin_pwd: newPassword,
+            totp_secret: totpSecret,
+            totp_code: totpCode.trim(),
+          },
+          false,
+        )
+        notify('首启激活成功', '引导令牌已物理销毁并创建首任机构管理员，请登录', 'success')
+        navigate('/login')
         return
       }
-      const res = await callVoxApi<SessionView>(
-        'POST',
-        '/api/v1/auth/bootstrap',
-        {
-          bootstrapToken: token.trim(),
-          licensePayload: licContent.trim(),
-          login: adminLogin.trim(),
-          password: newPassword,
-          totpCode: totpCode.trim(),
-        },
-        false,
-      )
-      setSession(res)
-      notify('首启激活成功', '引导令牌已物理销毁并激活首任机构管理员', 'success')
-      return
-    }
 
-    const res = await callVoxApi<SessionView>(
-      'POST',
-      '/api/v1/auth/password/change',
-      {
-        oldPassword,
-        newPassword,
-        totpCode: totpCode.trim() || undefined,
-      },
-      true,
-    )
-    setSession({ ...res, scope: 'full', mustChangePwd: false })
-    notify('口令强制更新完成', '已签发正式业务会话令牌', 'success')
+      await callVoxApi<{ password_changed: boolean }>(
+        'POST',
+        '/api/v1/auth/password/change',
+        {
+          old_password: oldPassword,
+          new_password: newPassword,
+          totp_code: totpCode.trim() || undefined,
+        },
+        true,
+      )
+      if (session) {
+        setSession({ ...session, scope: 'full', mustChangePwd: false })
+      }
+      notify('口令强制更新完成', '已签发正式业务会话令牌', 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '操作失败，请核对输入参数'
+      setErrMsg(msg)
+      notify('操作失败', msg, 'error')
+    }
   }
 
   return (
@@ -112,15 +124,26 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                   className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm font-mono text-white outline-none focus:border-sky-400"
                 />
               </Field>
-              <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-xs text-slate-300">首任机构管理员工号</FieldLabel>
-                <input
-                  aria-label="首任机构管理员工号"
-                  value={adminLogin}
-                  onChange={(e) => setAdminLogin(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
-                />
-              </Field>
+              <div className="grid grid-cols-2 gap-3">
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-xs text-slate-300">首任机构管理员工号</FieldLabel>
+                  <input
+                    aria-label="首任机构管理员工号"
+                    value={adminLogin}
+                    onChange={(e) => setAdminLogin(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-xs text-slate-300">首任管理员姓名</FieldLabel>
+                  <input
+                    aria-label="首任管理员姓名"
+                    value={adminName}
+                    onChange={(e) => setAdminName(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+              </div>
               <Field className="flex flex-col gap-1">
                 <FieldLabel className="text-xs text-slate-300">离线许可证内容（.lic）</FieldLabel>
                 <textarea

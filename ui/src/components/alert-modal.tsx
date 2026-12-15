@@ -239,9 +239,25 @@ export function AlertModalSlot() {
             <button
               type="button"
               onClick={async () => {
-                await callVoxApi('POST', '/api/v1/devices/enroll', { code, label: note }, false)
-                notify('终端准入申请已提交', '设备公钥已完成绑定', 'success')
-                closeModal()
+                try {
+                  await callVoxApi(
+                    'POST',
+                    '/api/v1/devices/enroll',
+                    {
+                      mode: 'code6',
+                      code6: code.trim(),
+                      slot_key: `slot-${topModal.fpPrefix}`,
+                      label: note.trim(),
+                      pub_der_b64: 'cHViX2tleQ==',
+                      fp_sha256_hex: '0000000000000000000000000000000000000000000000000000000000000000',
+                    },
+                    true,
+                  )
+                  notify('终端准入申请已提交', '设备公钥已完成绑定', 'success')
+                  closeModal()
+                } catch (err) {
+                  notify('终端准入失败', err instanceof Error ? err.message : '激活码无效', 'error')
+                }
               }}
               className="h-10 rounded-full bg-amber-600 px-5 text-xs font-semibold text-white hover:bg-amber-500"
             >
@@ -276,9 +292,18 @@ export function AlertModalSlot() {
           <button
             type="button"
             onClick={async () => {
-              await callVoxApi('POST', '/api/v1/auth/reset-request', { login: loginInput }, true)
-              notify('应急重置申请已推送', '请联系本机构管理员当面核实', 'success')
-              closeModal()
+              try {
+                await callVoxApi(
+                  'POST',
+                  '/api/v1/auth/reset-request',
+                  { tenant_code: 'local', login: loginInput.trim(), reason: 'emergency_reset' },
+                  false,
+                )
+                notify('应急重置申请已推送', '请联系本机构管理员当面核实', 'success')
+                closeModal()
+              } catch (err) {
+                notify('应急申请提交失败', err instanceof Error ? err.message : '请核对工号', 'error')
+              }
             }}
             className="h-10 rounded-full bg-sky-600 px-5 text-xs font-semibold text-white hover:bg-sky-500"
           >

@@ -10,7 +10,7 @@ RELEASE_SEED ?= $(shell printf '%s' "$(VERSION)" | shasum -a 256 | awk '{print s
 LDFLAGS_BASE := -s -w -X main.version=$(VERSION)
 LDFLAGS_ONPREM := $(LDFLAGS_BASE) -X main.defaultEdition=onprem
 LDFLAGS_CLOUD := $(LDFLAGS_BASE) -X main.defaultEdition=cloud
-HARDEN_PKGS ?= vox/internal/auth,vox/internal/seed,vox/internal/seal
+HARDEN_PKGS ?= vox/internal/auth,vox/internal/seed
 
 .PHONY: all lint vet test build build-onprem build-cloud build-hardened clean
 

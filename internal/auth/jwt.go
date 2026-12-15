@@ -329,7 +329,7 @@ func NewTokenGate(auth *TokenAuthority, kv KV, backend StateBackend) *TokenGate 
 
 func userVerCacheKey(tid, uid string) string { return "vox:uver:" + tid + ":" + uid }
 func devVerCacheKey(tid, did string) string  { return "vox:dver:" + tid + ":" + did }
-func tenantStatKey(tid string) string        { return "vox:tstat:" + tid }
+func tenantStatKey(tid string) string        { return "vox:tstatus:" + tid }
 
 // VerifyAccessToken validates signature, scope gate, uver, dver, and tenant status.
 func (g *TokenGate) VerifyAccessToken(ctx context.Context, token, requestPath string) (Claims, error) {
@@ -478,13 +478,20 @@ type verStat struct {
 }
 
 func parseVerStat(raw string) (verStat, bool) {
-	vStr, st, ok := strings.Cut(raw, ":")
+	vStr, st, ok := strings.Cut(strings.TrimSpace(raw), ":")
 	if !ok {
-		return verStat{}, false
+		v, err := strconv.Atoi(strings.TrimSpace(raw))
+		if err != nil {
+			return verStat{}, false
+		}
+		return verStat{ver: v, status: "active"}, true
 	}
 	v, err := strconv.Atoi(vStr)
 	if err != nil {
 		return verStat{}, false
+	}
+	if st == "" {
+		st = "active"
 	}
 	return verStat{ver: v, status: st}, true
 }

@@ -288,28 +288,29 @@ func VerifyEmergencyStepUp(ctx context.Context, hdr, totpSecret string, webAuthn
 
 // VDIPoolClaims defines the signed master image seal claims for ephemeral VDI pools.
 type VDIPoolClaims struct {
-	PoolID    string   `json:"pool_id"`
-	TenantID  string   `json:"tenant_id"`
-	CIDRs     []string `json:"cidrs"`
-	IssuedAt  int64    `json:"issued_at"`
-	ExpiresAt int64    `json:"expires_at"`
+	Exp      int64    `json:"exp"`
+	PoolID   string   `json:"pool_id"`
+	TenantID string   `json:"tenant_id,omitempty"`
+	IssuedAt int64    `json:"iat,omitempty"`
+	VDICIDRs []string `json:"vdi_cidrs"`
 }
 
-// VDIPoolSeal wraps VDIPoolClaims with an Ed25519 signature.
+// VDIPoolSeal wraps VDIPoolClaims in canonical {"claims":...,"sig":"<b64>"} format.
 type VDIPoolSeal struct {
-	Claims     json.RawMessage `json:"claims"`
-	SigEd25519 []byte          `json:"sig_ed25519"`
+	RawClaims json.RawMessage `json:"claims"`
+	Sig       string          `json:"sig"`
+	Parsed    VDIPoolClaims   `json:"-"`
 }
 
-// SignVDIPoolSeal canonicalizes and signs vdi_pool.seal.
+// SignVDIPoolSeal canonicalizes claims via RFC 8785 and signs with Ed25519.
 func SignVDIPoolSeal(priv ed25519.PrivateKey, claims VDIPoolClaims) ([]byte, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, fmt.Errorf("invalid ed25519 private key")
 	}
-	if strings.TrimSpace(claims.PoolID) == "" || len(claims.CIDRs) == 0 {
-		return nil, fmt.Errorf("pool_id and cidrs are required")
+	if strings.TrimSpace(claims.PoolID) == "" || len(claims.VDICIDRs) == 0 {
+		return nil, fmt.Errorf("pool_id and vdi_cidrs are required")
 	}
-	for _, c := range claims.CIDRs {
+	for _, c := range claims.VDICIDRs {
 		if _, err := netip.ParsePrefix(strings.TrimSpace(c)); err != nil {
 			return nil, fmt.Errorf("invalid cidr %q: %w", c, err)
 		}
@@ -323,39 +324,79 @@ func SignVDIPoolSeal(priv ed25519.PrivateKey, claims VDIPoolClaims) ([]byte, err
 		return nil, err
 	}
 	sig := ed25519.Sign(priv, canon)
-	return json.Marshal(VDIPoolSeal{
-		Claims:     json.RawMessage(canon),
-		SigEd25519: sig,
+	return json.Marshal(struct {
+		Claims json.RawMessage `json:"claims"`
+		Sig    string          `json:"sig"`
+	}{
+		Claims: json.RawMessage(canon),
+		Sig:    base64.StdEncoding.EncodeToString(sig),
 	})
 }
 
-// VerifyVDIPoolSeal validates the Ed25519 signature and expiration of vdi_pool.seal.
-func VerifyVDIPoolSeal(pub ed25519.PublicKey, raw []byte, now time.Time) (VDIPoolClaims, error) {
+// VerifyVDIPoolSeal validates the Ed25519 signature and expiration of vdi_pool.seal against current time.
+func VerifyVDIPoolSeal(pub ed25519.PublicKey, raw []byte) (VDIPoolSeal, error) {
+	return VerifyVDIPoolSealAt(pub, raw, time.Now())
+}
+
+// VerifyVDIPoolSealAt validates the Ed25519 signature and expiration of vdi_pool.seal at now.
+func VerifyVDIPoolSealAt(pub ed25519.PublicKey, raw []byte, now time.Time) (VDIPoolSeal, error) {
 	if len(pub) != ed25519.PublicKeySize {
-		return VDIPoolClaims{}, NewDomainError(CodePoPSignatureInvalid, "invalid seal public key")
+		return VDIPoolSeal{}, NewDomainError(CodePoPSignatureInvalid, "invalid seal public key")
 	}
-	var env VDIPoolSeal
+	var env struct {
+		Claims    json.RawMessage `json:"claims"`
+		Sig       string          `json:"sig"`
+		SigLegacy []byte          `json:"sig_ed25519"`
+	}
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return VDIPoolClaims{}, WrapDomainError(CodePoPSignatureInvalid, "malformed vdi_pool.seal", err)
+		return VDIPoolSeal{}, WrapDomainError(CodePoPSignatureInvalid, "malformed vdi_pool.seal", err)
 	}
 	canon, err := CanonicalizeJSON(env.Claims)
 	if err != nil {
-		return VDIPoolClaims{}, WrapDomainError(CodePoPSignatureInvalid, "canonicalize vdi_pool.seal claims", err)
+		return VDIPoolSeal{}, WrapDomainError(CodePoPSignatureInvalid, "canonicalize vdi_pool.seal claims", err)
 	}
-	if !ed25519.Verify(pub, canon, env.SigEd25519) {
-		return VDIPoolClaims{}, NewDomainError(CodePoPSignatureInvalid, "vdi_pool.seal signature invalid")
+	var sigBytes []byte
+	sigStr := strings.TrimSpace(env.Sig)
+	if sigStr != "" {
+		sigBytes, err = decodeBase64Flexible(sigStr)
+		if err != nil {
+			return VDIPoolSeal{}, WrapDomainError(CodePoPSignatureInvalid, "decode vdi_pool.seal signature", err)
+		}
+	} else {
+		sigBytes = env.SigLegacy
+	}
+	if !ed25519.Verify(pub, canon, sigBytes) {
+		return VDIPoolSeal{}, NewDomainError(CodePoPSignatureInvalid, "vdi_pool.seal signature invalid")
 	}
 	var claims VDIPoolClaims
 	if err := json.Unmarshal(canon, &claims); err != nil {
-		return VDIPoolClaims{}, WrapDomainError(CodePoPSignatureInvalid, "decode vdi_pool.seal claims", err)
+		return VDIPoolSeal{}, WrapDomainError(CodePoPSignatureInvalid, "decode vdi_pool.seal claims", err)
 	}
 	if now.IsZero() {
 		now = time.Now()
 	}
-	if claims.ExpiresAt > 0 && now.UTC().Unix() > claims.ExpiresAt {
-		return VDIPoolClaims{}, NewDomainError(CodePoPSignatureInvalid, "vdi_pool.seal expired")
+	if claims.Exp > 0 && now.UTC().Unix() > claims.Exp {
+		return VDIPoolSeal{}, NewDomainError(CodePoPSignatureInvalid, "vdi_pool.seal expired")
 	}
-	return claims, nil
+	return VDIPoolSeal{
+		RawClaims: json.RawMessage(canon),
+		Sig:       sigStr,
+		Parsed:    claims,
+	}, nil
+}
+
+func decodeBase64Flexible(s string) ([]byte, error) {
+	for _, enc := range []*base64.Encoding{
+		base64.StdEncoding,
+		base64.RawStdEncoding,
+		base64.URLEncoding,
+		base64.RawURLEncoding,
+	} {
+		if b, err := enc.DecodeString(s); err == nil {
+			return b, nil
+		}
+	}
+	return nil, fmt.Errorf("invalid base64 payload")
 }
 
 // ComputeVDISlotKey deterministically hashes pool_id and hardware/VM ID into Hex(SHA256(pool_id + "|" + hw_id)).
@@ -433,14 +474,15 @@ func (g *PoPGuard) BindVDISlot(ctx context.Context, st *store.Store, in VDIBindI
 	if g != nil && g.NowFn != nil {
 		now = g.NowFn()
 	}
-	claims, err := VerifyVDIPoolSeal(in.SealPub, in.SealBytes, now)
+	sealEnv, err := VerifyVDIPoolSealAt(in.SealPub, in.SealBytes, now)
 	if err != nil {
 		return store.Device{}, err
 	}
+	claims := sealEnv.Parsed
 	if claims.TenantID != "" && claims.TenantID != in.TenantID {
 		return store.Device{}, NewDomainError(CodePoPSignatureInvalid, "vdi_pool.seal tenant mismatch")
 	}
-	if !CheckIPInCIDRs(in.ClientIP, claims.CIDRs) {
+	if !CheckIPInCIDRs(in.ClientIP, claims.VDICIDRs) {
 		return store.Device{}, NewDomainError(CodePoPSignatureInvalid, "client IP outside sealed vdi_cidrs")
 	}
 	if len(in.TenantCIDRs) > 0 && !CheckIPInCIDRs(in.ClientIP, in.TenantCIDRs) {

@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -314,20 +315,26 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 	if err != nil {
 		return SessionView{}, err
 	}
-	challengeDigest := sha256.Sum256([]byte(req.TenantCode + "|" + req.Login + "|" + fp))
+	tenantCode := strings.TrimSpace(req.TenantCode)
+	if tenantCode == "" {
+		tenantCode = "local"
+	}
+	challengeStr := tenantCode + "|" + req.Login + "|" + fp
+	challengeDigest := sha256.Sum256([]byte(challengeStr))
 	challengeSig, err := signer.Sign(challengeDigest)
 	if err != nil {
 		return SessionView{}, err
 	}
 
 	bodyMap := map[string]string{
-		"tenant_code":         req.TenantCode,
-		"login":               req.Login,
+		"tenant_code":          tenantCode,
+		"login":                req.Login,
 		"password_or_sso_code": req.PasswordOrSSOCode,
-		"totp_code":           req.TOTPCode,
-		"device_pub_der_b64":  base64.StdEncoding.EncodeToString(pubDER),
-		"fp_sha256_hex":       fp,
-		"challenge_sig_b64":   base64.StdEncoding.EncodeToString(challengeSig),
+		"totp_code":            req.TOTPCode,
+		"device_pub_der_b64":   base64.StdEncoding.EncodeToString(pubDER),
+		"fp_sha256_hex":        fp,
+		"challenge":            challengeStr,
+		"challenge_sig_b64":    base64.RawURLEncoding.EncodeToString(challengeSig),
 	}
 	if req.ShiftPINOptional != "" {
 		bodyMap["shift_pin_optional"] = req.ShiftPINOptional
@@ -420,6 +427,11 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 
 // CallAPI proxies REST and /api/bot calls from WebView, attaching Bearer JWT and live X-Vox-PoP.
 func (b *Bridge) CallAPI(method, path, bodyJSON string, needPoP bool) (APIResp, error) {
+	return b.CallAPIWithHeaders(method, path, bodyJSON, needPoP, nil)
+}
+
+// CallAPIWithHeaders proxies REST calls with optional extra headers (such as X-Vox-StepUp).
+func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool, extraHeaders map[string]string) (APIResp, error) {
 	b.mu.RLock()
 	baseURL := b.baseURL
 	client := b.httpClient
@@ -462,6 +474,11 @@ func (b *Bridge) CallAPI(method, path, bodyJSON string, needPoP bool) (APIResp, 
 	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(k) != "" && v != "" {
+			req.Header.Set(k, v)
+		}
 	}
 	if needPoP {
 		pop, pErr := SignPoP(signer, cleanMethod, cleanPath, connID, bodyBytes, time.Now())
@@ -509,7 +526,29 @@ func (b *Bridge) SetStreamKey(callID string, key []byte) error {
 	return nil
 }
 
-// FetchAudioChunk pulls a 64KB AES-256-GCM encrypted chunk and decrypts PCM strictly in Go memory.
+func decodeB64Flexible(s string) ([]byte, error) {
+	trimmed := strings.TrimSpace(s)
+	if trimmed == "" {
+		return nil, errors.New("empty base64 value")
+	}
+	if b, err := base64.StdEncoding.DecodeString(trimmed); err == nil {
+		return b, nil
+	}
+	if b, err := base64.RawStdEncoding.DecodeString(trimmed); err == nil {
+		return b, nil
+	}
+	return base64.RawURLEncoding.DecodeString(trimmed)
+}
+
+func zeroizeBytes(b []byte) {
+	if len(b) == 0 {
+		return
+	}
+	clear(b)
+	runtime.KeepAlive(b)
+}
+
+// FetchAudioChunk pulls an AES-256-GCM encrypted JSON chunk and decrypts PCM strictly in Go memory.
 func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 	if strings.TrimSpace(callID) == "" || chunkIdx < 0 {
 		return nil, errors.New("invalid callID or chunkIdx")
@@ -525,7 +564,9 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 		streamKey = append([]byte(nil), k...)
 	}
 	b.mu.RUnlock()
-	defer clear(streamKey)
+	defer func() {
+		zeroizeBytes(streamKey)
+	}()
 
 	if baseURL == "" {
 		return nil, errors.New("endpoint not discovered")
@@ -553,8 +594,8 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 	}
 	defer resp.Body.Close()
 
-	cipherBuf, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioCipherBytes))
-	defer clear(cipherBuf)
+	respBuf, err := io.ReadAll(io.LimitReader(resp.Body, maxAudioCipherBytes))
+	defer zeroizeBytes(respBuf)
 	if err != nil {
 		return nil, err
 	}
@@ -562,40 +603,59 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 		return nil, fmt.Errorf("stream HTTP %d", resp.StatusCode)
 	}
 
-	if hdrKey := strings.TrimSpace(resp.Header.Get("X-Vox-Stream-Key")); hdrKey != "" {
-		decodedKey, decErr := base64.StdEncoding.DecodeString(hdrKey)
-		if decErr != nil {
-			decodedKey, decErr = base64.RawURLEncoding.DecodeString(hdrKey)
-		}
+	var chunkEnv struct {
+		CallID        string `json:"call_id"`
+		ChunkIdx      int    `json:"chunk_idx"`
+		NonceB64      string `json:"nonce_b64"`
+		CiphertextB64 string `json:"ciphertext_b64"`
+		StreamKeyB64  string `json:"stream_key_b64"`
+	}
+	if err := json.Unmarshal(respBuf, &chunkEnv); err != nil {
+		return nil, fmt.Errorf("decode audio chunk json: %w", err)
+	}
+	if chunkEnv.StreamKeyB64 != "" {
+		decodedKey, decErr := decodeB64Flexible(chunkEnv.StreamKeyB64)
 		if decErr != nil || len(decodedKey) != 32 {
-			clear(decodedKey)
+			zeroizeBytes(decodedKey)
+			return nil, errors.New("invalid stream_key_b64")
+		}
+		zeroizeBytes(streamKey)
+		streamKey = decodedKey
+	} else if hdrKey := strings.TrimSpace(resp.Header.Get("X-Vox-Stream-Key")); hdrKey != "" {
+		decodedKey, decErr := decodeB64Flexible(hdrKey)
+		if decErr != nil || len(decodedKey) != 32 {
+			zeroizeBytes(decodedKey)
 			return nil, errors.New("invalid stream key header")
 		}
-		clear(streamKey)
+		zeroizeBytes(streamKey)
 		streamKey = decodedKey
 	}
 	if len(streamKey) != 32 {
 		return nil, errors.New("missing 32-byte AES-256-GCM stream key")
 	}
 
+	ctBuf, err := decodeB64Flexible(chunkEnv.CiphertextB64)
+	defer zeroizeBytes(ctBuf)
+	if err != nil {
+		return nil, fmt.Errorf("decode ciphertext_b64: %w", err)
+	}
+
 	var nonce []byte
 	var ct []byte
-	if hdrNonce := strings.TrimSpace(resp.Header.Get("X-Vox-Chunk-Nonce")); hdrNonce != "" {
-		nDec, nErr := base64.StdEncoding.DecodeString(hdrNonce)
-		if nErr != nil {
-			nDec, nErr = base64.RawURLEncoding.DecodeString(hdrNonce)
-		}
+	if strings.TrimSpace(chunkEnv.NonceB64) != "" {
+		nDec, nErr := decodeB64Flexible(chunkEnv.NonceB64)
+		defer zeroizeBytes(nDec)
 		if nErr != nil || len(nDec) != 12 {
-			return nil, errors.New("invalid chunk nonce header")
+			return nil, errors.New("invalid nonce_b64")
 		}
 		nonce = nDec
-		ct = cipherBuf
+		ct = ctBuf
 	} else {
-		if len(cipherBuf) < 12+16 {
+		if len(ctBuf) < 12+16 {
 			return nil, errors.New("encrypted chunk too short")
 		}
-		nonce = cipherBuf[:12]
-		ct = cipherBuf[12:]
+		nonce = ctBuf[:12]
+		ct = ctBuf[12:]
 	}
 
 	blk, err := aes.NewCipher(streamKey)

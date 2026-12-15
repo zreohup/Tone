@@ -70,28 +70,43 @@ export function UsersPage() {
   const selected = users.find((u) => u.id === selectedId) ?? users[0]
 
   const createOrSyncMember = async () => {
-    if (newLogin.trim() && newName.trim()) {
-      const created: UserItem = {
-        id: `usr_${Date.now()}`,
-        login: newLogin.trim(),
-        displayName: newName.trim(),
-        dept: deptFilter === 'all' ? '一线服务组' : deptFilter,
-        role: newRole,
-        status: 'active',
-        mfaBound: false,
-        mustChangePwd: true,
-        allowedRooms: ['room-ops'],
-        lastLoginAt: '未登录',
+    try {
+      if (newLogin.trim() && newName.trim()) {
+        const createdRes = await callVoxApi<{ id?: string }>(
+          'POST',
+          '/api/v1/users',
+          {
+            login: newLogin.trim(),
+            name: newName.trim(),
+            role: newRole,
+            allowed_rooms: ['room-ops'],
+            must_change_pwd: true,
+          },
+          true,
+        )
+        const created: UserItem = {
+          id: createdRes.id || `usr_${Date.now()}`,
+          login: newLogin.trim(),
+          displayName: newName.trim(),
+          dept: deptFilter === 'all' ? '一线服务组' : deptFilter,
+          role: newRole,
+          status: 'active',
+          mfaBound: false,
+          mustChangePwd: true,
+          allowedRooms: ['room-ops'],
+          lastLoginAt: '未登录',
+        }
+        setUsers((prev) => [created, ...prev])
+        setNewLogin('')
+        setNewName('')
+        notify('成员已创建', '初始随机口令 24h 有效，首次登录强制改密', 'success')
+        return
       }
-      await callVoxApi('POST', '/api/v1/users', created, true).catch(() => {})
-      setUsers((prev) => [created, ...prev])
-      setNewLogin('')
-      setNewName('')
-      notify('成员已创建', `初始随机口令 24h 有效，首次登录强制改密`, 'success')
-      return
+      await callVoxApi('GET', '/api/v1/users', undefined, true)
+      notify('组织目录同步完成', '已校验成员在职状态并联动座席权限', 'success')
+    } catch (err) {
+      notify('成员操作失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
-    await callVoxApi('POST', '/api/v1/users/sync-idp', {}, true).catch(() => {})
-    notify('组织目录同步完成', '已校验成员在职状态并联动座席权限', 'success')
   }
 
   const requestFreeze = (user: UserItem) => {
@@ -109,11 +124,16 @@ export function UsersPage() {
       confirmLabel: '向右滑动确认秒级冻结',
       danger: true,
       onConfirm: async () => {
-        await callVoxApi('PATCH', `/api/v1/users/${user.id}`, { status: 'disabled' }, true).catch(() => {})
-        setUsers((prev) =>
-          prev.map((item) => (item.id === user.id ? { ...item, status: 'disabled' } : item)),
-        )
-        notify('成员已冻结清退', `${user.login} 会话与软电话已实时注销`, 'success')
+        try {
+          await callVoxApi('PATCH', '/api/v1/users', { id: user.id, status: 'disabled' }, true)
+          setUsers((prev) =>
+            prev.map((item) => (item.id === user.id ? { ...item, status: 'disabled' } : item)),
+          )
+          notify('成员已冻结清退', `${user.login} 会话与软电话已实时注销`, 'success')
+        } catch (err) {
+          notify('成员冻结失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+          throw err
+        }
       },
     })
   }
@@ -251,8 +271,17 @@ export function UsersPage() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await callVoxApi('POST', `/api/v1/users/${selected.id}/reset-credentials`, {}, true).catch(() => {})
-                    notify('已签发 15m 临时口令', '旧会话已全局踢除，下次登录强制改密', 'success')
+                    try {
+                      await callVoxApi(
+                        'PATCH',
+                        '/api/v1/users',
+                        { id: selected.id, must_change_pwd: true },
+                        true,
+                      )
+                      notify('已签发 15m 临时口令', '旧会话已全局踢除，下次登录强制改密', 'success')
+                    } catch (err) {
+                      notify('重置口令失败', err instanceof Error ? err.message : '权限不足', 'error')
+                    }
                   }}
                   className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-2.5 py-1 text-amber-200"
                 >

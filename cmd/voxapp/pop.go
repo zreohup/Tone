@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -12,8 +13,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"math/big"
 	"os"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,12 +32,17 @@ type KeySigner interface {
 	Destroy()
 }
 
-// VDIPoolSeal represents a signed golden-image VDI pool authorization artifact.
+// VDIPoolSeal represents the signed claims inside vdi_pool.seal.
 type VDIPoolSeal struct {
+	Exp      int64    `json:"exp"`
 	PoolID   string   `json:"pool_id"`
 	VDICIDRs []string `json:"vdi_cidrs"`
-	Exp      int64    `json:"exp"`
-	SigB64   string   `json:"sig,omitempty"`
+}
+
+// VDIPoolEnvelope matches {"claims":{"exp":...,"pool_id":...,"vdi_cidrs":[...]},"sig":"<b64>"}.
+type VDIPoolEnvelope struct {
+	Claims json.RawMessage `json:"claims"`
+	SigB64 string          `json:"sig"`
 }
 
 // LockedMemKey holds an ephemeral P-256 private scalar inside locked memory pages.
@@ -177,34 +186,151 @@ func SignPoP(signer KeySigner, method, pathWithQuery, connID string, body []byte
 	return fmt.Sprintf("v1;ts=%d;nonce=%s;cid=%s;sig=%s", tsMillis, nonceB64, cid, sigB64), nil
 }
 
-// LoadVDISeal reads the 0600 vdi_pool.seal file, verifies its signature when rootPub is provided, and checks expiry.
+// CanonicalizeJSON implements RFC 8785 JCS canonicalization (recursive sorted keys, zero whitespace).
+func CanonicalizeJSON(raw []byte) ([]byte, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var v any
+	if err := dec.Decode(&v); err != nil {
+		return nil, fmt.Errorf("jcs decode: %w", err)
+	}
+	if err := dec.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		return nil, errors.New("jcs trailing tokens")
+	}
+	var buf bytes.Buffer
+	if err := writeJCSValue(&buf, v); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func writeJCSValue(buf *bytes.Buffer, v any) error {
+	switch val := v.(type) {
+	case nil:
+		buf.WriteString("null")
+	case bool:
+		if val {
+			buf.WriteString("true")
+		} else {
+			buf.WriteString("false")
+		}
+	case json.Number:
+		s := val.String()
+		if f, err := strconv.ParseFloat(s, 64); err == nil {
+			if i, iErr := val.Int64(); iErr == nil && float64(i) == f {
+				buf.WriteString(strconv.FormatInt(i, 10))
+				return nil
+			}
+			buf.WriteString(strconv.FormatFloat(f, 'f', -1, 64))
+			return nil
+		}
+		buf.WriteString(s)
+	case string:
+		enc, err := json.Marshal(val)
+		if err != nil {
+			return err
+		}
+		buf.Write(enc)
+	case []any:
+		buf.WriteByte('[')
+		for i, item := range val {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			if err := writeJCSValue(buf, item); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(val))
+		for k := range val {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			kEnc, err := json.Marshal(k)
+			if err != nil {
+				return err
+			}
+			buf.Write(kEnc)
+			buf.WriteByte(':')
+			if err := writeJCSValue(buf, val[k]); err != nil {
+				return err
+			}
+		}
+		buf.WriteByte('}')
+	default:
+		return fmt.Errorf("unsupported json value %T", v)
+	}
+	return nil
+}
+
+// SignVDIPoolSeal canonicalizes claims via RFC 8785 and signs them with Ed25519.
+func SignVDIPoolSeal(priv ed25519.PrivateKey, claims VDIPoolSeal) ([]byte, error) {
+	if len(priv) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid ed25519 private key")
+	}
+	if strings.TrimSpace(claims.PoolID) == "" {
+		return nil, errors.New("vdi_pool.seal missing pool_id")
+	}
+	rawClaims, err := json.Marshal(claims)
+	if err != nil {
+		return nil, err
+	}
+	canon, err := CanonicalizeJSON(rawClaims)
+	if err != nil {
+		return nil, err
+	}
+	sig := ed25519.Sign(priv, canon)
+	return json.Marshal(VDIPoolEnvelope{
+		Claims: json.RawMessage(canon),
+		SigB64: base64.StdEncoding.EncodeToString(sig),
+	})
+}
+
+// LoadVDISeal reads the 0600 vdi_pool.seal file, verifies Ed25519 signature over RFC 8785 canonical claims, and checks expiry.
 func LoadVDISeal(sealPath string, rootPub ed25519.PublicKey, now time.Time) (*VDIPoolSeal, []byte, error) {
 	raw, err := os.ReadFile(sealPath)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read vdi_pool.seal: %w", err)
 	}
-	var seal VDIPoolSeal
-	if err := json.Unmarshal(raw, &seal); err != nil {
+	var env VDIPoolEnvelope
+	if err := json.Unmarshal(raw, &env); err != nil {
 		return nil, nil, fmt.Errorf("parse vdi_pool.seal: %w", err)
+	}
+	if len(env.Claims) == 0 {
+		return nil, nil, errors.New("vdi_pool.seal missing claims")
+	}
+	canon, err := CanonicalizeJSON(env.Claims)
+	if err != nil {
+		return nil, nil, fmt.Errorf("canonicalize vdi_pool.seal claims: %w", err)
+	}
+	if len(rootPub) == ed25519.PublicKeySize {
+		sig, decErr := base64.StdEncoding.DecodeString(strings.TrimSpace(env.SigB64))
+		if decErr != nil {
+			sig, decErr = base64.RawURLEncoding.DecodeString(strings.TrimSpace(env.SigB64))
+		}
+		if decErr != nil || len(sig) != ed25519.SignatureSize {
+			return nil, nil, errors.New("vdi_pool.seal invalid signature encoding")
+		}
+		if !ed25519.Verify(rootPub, canon, sig) {
+			return nil, nil, errors.New("vdi_pool.seal signature verification failed")
+		}
+	}
+	var seal VDIPoolSeal
+	if err := json.Unmarshal(canon, &seal); err != nil {
+		return nil, nil, fmt.Errorf("decode vdi_pool.seal claims: %w", err)
 	}
 	if strings.TrimSpace(seal.PoolID) == "" {
 		return nil, nil, errors.New("vdi_pool.seal missing pool_id")
 	}
 	if seal.Exp > 0 && now.UTC().Unix() > seal.Exp {
 		return nil, nil, errors.New("vdi_pool.seal expired")
-	}
-	if len(rootPub) == ed25519.PublicKeySize {
-		sig, decErr := base64.RawURLEncoding.DecodeString(strings.TrimSpace(seal.SigB64))
-		if decErr != nil {
-			sig, decErr = base64.StdEncoding.DecodeString(strings.TrimSpace(seal.SigB64))
-		}
-		if decErr != nil || len(sig) != ed25519.SignatureSize {
-			return nil, nil, errors.New("vdi_pool.seal invalid signature encoding")
-		}
-		payload := fmt.Sprintf("%s|%s|%d", seal.PoolID, strings.Join(seal.VDICIDRs, ","), seal.Exp)
-		if !ed25519.Verify(rootPub, []byte(payload), sig) {
-			return nil, nil, errors.New("vdi_pool.seal signature verification failed")
-		}
 	}
 	return &seal, raw, nil
 }

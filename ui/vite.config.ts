@@ -70,7 +70,8 @@ export const SOFTPHONE_AVAILABLE = false;
 export function createSoftphoneController() {
   return {
     available: false,
-    register: async () => ({ seatState: 'offline' }),
+    getSession: () => ({ registered: false, activeTarget: '', muted: false, held: false, dtmfHistory: [] }),
+    register: async () => ({ seatState: 'offline', expiresInSec: 0 }),
     unregister: async () => {},
     dial: async () => {},
     hangup: async () => {},

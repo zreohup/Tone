@@ -36,13 +36,11 @@ func runCLI(args []string, stdout io.Writer) error {
 }
 
 func cliFingerprint(stdout io.Writer) error {
-	host, _ := os.Hostname()
-	anchors := auth.HostAnchors{
-		BoardID:    host,
-		SystemUUID: host,
-		DataFSUUID: os.Getenv("VOX_DATA_UUID"),
-		PGSystemID: os.Getenv("VOX_PG_SYSID"),
+	profile := "baremetal"
+	if v := strings.TrimSpace(os.Getenv("VOX_LIC_PROFILE")); v != "" {
+		profile = v
 	}
+	anchors := auth.CollectHostAnchors(profile)
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
 	return enc.Encode(anchors)
@@ -169,6 +167,19 @@ func cliBootstrap(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("read license: %w", err)
 	}
+	var pubKey []byte
+	if pkHex := strings.TrimSpace(os.Getenv("VOX_LICENSE_PUBKEY_HEX")); pkHex != "" {
+		decodedPK, decErr := hex.DecodeString(pkHex)
+		if decErr != nil || len(decodedPK) != 32 {
+			return fmt.Errorf("invalid VOX_LICENSE_PUBKEY_HEX")
+		}
+		pubKey = decodedPK
+	}
+	licB64 := base64.StdEncoding.EncodeToString(licBytes)
+	claims, env, err := auth.ParseAndVerifyLicense(pubKey, licB64)
+	if err != nil {
+		return fmt.Errorf("verify license: %w", err)
+	}
 	hash, err := auth.HashPassword(*pwd)
 	if err != nil {
 		return err
@@ -183,14 +194,18 @@ func cliBootstrap(args []string, stdout io.Writer) error {
 	defer st.Close()
 
 	lic := store.License{
-		SerialNo:   fmt.Sprintf("LIC-BOOT-%d", time.Now().Unix()),
-		Profile:    "baremetal",
-		MaxDevices: 20,
-		MaxSeats:   10,
-		MaxLines:   30,
-		RawBlob:    []byte(base64.StdEncoding.EncodeToString(licBytes)),
-		IssuedAt:   time.Now().UTC(),
-		ExpiresAt:  time.Now().UTC().Add(365 * 24 * time.Hour),
+		SerialNo:   claims.LicID,
+		Profile:    claims.Profile,
+		Tag16:      claims.Tag16,
+		MaxDevices: claims.MaxDevices,
+		VDISlots:   claims.VDISlots,
+		MaxSeats:   claims.MaxSeats,
+		MaxLines:   claims.MaxLines,
+		Packs:      claims.Packs,
+		RawBlob:    licBytes,
+		SigEd25519: env.SigEd25519,
+		IssuedAt:   time.Unix(claims.IssuedAt, 0).UTC(),
+		ExpiresAt:  time.Unix(claims.ExpiresAt, 0).UTC(),
 		Status:     "active",
 	}
 	if err := st.BootstrapFirstAdmin(ctx, "local", store.User{

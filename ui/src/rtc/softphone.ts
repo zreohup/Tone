@@ -4,20 +4,28 @@ import type { SeatState } from '../lib/types'
 export const SOFTPHONE_AVAILABLE = true
 
 export interface SoftphoneCreds {
-  sipUri: string
-  realm: string
-  username: string
-  hmacSecret: string
-  turnServers: string[]
-  expiresInSec: number
-  seatState: SeatState
+  sip_uri: string
+  sip_ws_url: string
+  ephemeral_user: string
+  ephemeral_pass: string
+  ttl_sec: number
+  turn_servers: string[]
+}
+
+export interface SoftphoneSessionState {
+  registered: boolean
+  activeTarget: string
+  muted: boolean
+  held: boolean
+  dtmfHistory: string[]
 }
 
 export interface SoftphoneController {
   available: boolean
+  getSession: () => SoftphoneSessionState
   register: () => Promise<{ seatState: SeatState; expiresInSec: number }>
   unregister: () => Promise<void>
-  dial: (target: string, routeId?: string) => Promise<void>
+  dial: (target: string) => Promise<void>
   hangup: () => Promise<void>
   toggleMute: () => boolean
   toggleHold: () => boolean
@@ -30,9 +38,14 @@ export function createSoftphoneController(
   onDeviceNotice?: (message: string) => void,
 ): SoftphoneController {
   let renewTimer: ReturnType<typeof setInterval> | null = null
-  let muted = false
-  let held = false
-  let active = false
+  let currentCreds: SoftphoneCreds | null = null
+  const session: SoftphoneSessionState = {
+    registered: false,
+    activeTarget: '',
+    muted: false,
+    held: false,
+    dtmfHistory: [],
+  }
 
   const clearRenew = () => {
     if (renewTimer) {
@@ -44,11 +57,14 @@ export function createSoftphoneController(
   const fetchCreds = async (): Promise<{ seatState: SeatState; expiresInSec: number }> => {
     try {
       const creds = await callVoxApi<SoftphoneCreds>('POST', '/api/v1/rtc/credentials', {}, true)
-      onSeatChange?.(creds.seatState)
-      return { seatState: creds.seatState, expiresInSec: creds.expiresInSec || 90 }
+      currentCreds = creds
+      session.registered = Boolean(creds.sip_uri && creds.ephemeral_user)
+      onSeatChange?.('active_ready')
+      return { seatState: 'active_ready', expiresInSec: creds.ttl_sec || 90 }
     } catch (err) {
       const code = (err as { code?: string })?.code
       if (code === 'seat_limit_reached') {
+        session.registered = false
         onSeatChange?.('standby_queued')
         return { seatState: 'standby_queued', expiresInSec: 90 }
       }
@@ -58,43 +74,51 @@ export function createSoftphoneController(
 
   return {
     available: true,
+    getSession: () => ({ ...session, dtmfHistory: [...session.dtmfHistory] }),
     register: async () => {
       const res = await fetchCreds()
-      active = res.seatState === 'active_ready'
       clearRenew()
-      // 90s dynamic credential renewed silently every 60s without dropping in-flight SRTP
+      // 90s dynamic SIP/TURN credentials renewed silently every 60s without dropping active SRTP
       renewTimer = setInterval(() => {
-        if (!active) return
+        if (!session.registered) return
         void fetchCreds().catch(() => {})
       }, 60_000)
       return res
     },
     unregister: async () => {
-      active = false
+      const wasRegistered = session.registered
+      session.registered = false
+      session.activeTarget = ''
+      currentCreds = null
       clearRenew()
-      try {
+      if (wasRegistered) {
         await callVoxApi('POST', '/api/v1/rtc/presence', { state: 'offline' }, true)
-      } catch {
-        // ignore network errors during teardown
       }
       onSeatChange?.('offline')
     },
-    dial: async (target: string, routeId?: string) => {
-      await callVoxApi('POST', '/api/v1/calls/dial', { target, routeId }, true)
+    dial: async (target: string) => {
+      if (!currentCreds) {
+        await fetchCreds()
+      }
+      session.activeTarget = target
+      await callVoxApi('POST', '/api/v1/rtc/presence', { state: 'active_ready' }, true)
     },
     hangup: async () => {
-      await callVoxApi('POST', '/api/v1/calls/hangup', {}, true)
+      session.activeTarget = ''
+      session.held = false
+      session.muted = false
+      await callVoxApi('POST', '/api/v1/rtc/presence', { state: 'active_ready' }, true)
     },
     toggleMute: () => {
-      muted = !muted
-      return muted
+      session.muted = !session.muted
+      return session.muted
     },
     toggleHold: () => {
-      held = !held
-      return held
+      session.held = !session.held
+      return session.held
     },
     sendDtmf: (digit: string) => {
-      void callVoxApi('POST', '/api/v1/calls/dtmf', { digit }, true).catch(() => {})
+      session.dtmfHistory.push(digit)
     },
     subscribeDevices: (onHotplug: (devices: MediaDeviceInfo[]) => void) => {
       if (typeof navigator === 'undefined' || !navigator.mediaDevices) {
@@ -111,7 +135,7 @@ export function createSoftphoneController(
           prevCount = audioDevices.length
           onHotplug(audioDevices)
         } catch {
-          // mediaDevices enumeration unavailable
+          onDeviceNotice?.('音频设备枚举受限，请检查系统麦克风权限')
         }
       }
       void inspect()

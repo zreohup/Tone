@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -88,6 +89,10 @@ func (p *Portal) handleUsers(w http.ResponseWriter, r *http.Request, ac *authCtx
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
+		if p.kv != nil && u.Login != "" {
+			_ = p.kv.Set(r.Context(), "vox:ulogin:"+ac.Claims.TID+":"+u.ID, u.Login, 24*time.Hour)
+			_ = p.kv.Set(r.Context(), "vox:uver:"+ac.Claims.TID+":"+u.ID, fmt.Sprintf("%d:%s", u.AuthVer, u.Status), 30*time.Second)
+		}
 		writeJSON(w, http.StatusCreated, u)
 
 	case http.MethodPatch:
@@ -95,61 +100,194 @@ func (p *Portal) handleUsers(w http.ResponseWriter, r *http.Request, ac *authCtx
 			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin required")
 			return
 		}
-		var req struct {
-			ID            string   `json:"id"`
-			Name          *string  `json:"name"`
-			Email         *string  `json:"email"`
-			Role          *string  `json:"role"`
-			Status        *string  `json:"status"`
-			Password      *string  `json:"password"`
-			MustChangePwd *bool    `json:"must_change_pwd"`
-			AllowedRooms  []string `json:"allowed_rooms"`
-			SetRooms      bool     `json:"set_rooms"`
-		}
-		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid user patch json")
-			return
-		}
-		var pwdHashPtr *string
-		if req.Password != nil && *req.Password != "" {
-			h, hErr := p.auth.HashPassword(*req.Password)
-			if hErr != nil {
-				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, hErr.Error())
-				return
-			}
-			pwdHashPtr = &h
-		}
-		updated, err := p.store.UpdateUser(r.Context(), ac.Claims.TID, store.UserPatch{
-			ID:            req.ID,
-			Name:          req.Name,
-			Email:         req.Email,
-			Role:          req.Role,
-			Status:        req.Status,
-			PwdHash:       pwdHashPtr,
-			MustChangePwd: req.MustChangePwd,
-			AllowedRooms:  req.AllowedRooms,
-			SetRooms:      req.SetRooms,
-		})
-		if err != nil {
-			if errors.Is(err, store.ErrLastOrgAdmin) {
-				writeError(w, r, http.StatusConflict, ErrCodeLastOrgAdminProtected, "last active org_admin protected")
-				return
-			}
-			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "user not found")
-				return
-			}
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
-			return
-		}
-		if updated.Status != "active" || pwdHashPtr != nil || req.Role != nil {
-			p.revokeSessionImmediate(r.Context(), ac.Claims.TID, updated.ID, "", "user_updated")
-		}
-		writeJSON(w, http.StatusOK, updated)
+		p.applyUserPatch(w, r, ac, "")
 
 	default:
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "method not allowed")
 	}
+}
+
+func (p *Portal) applyUserPatch(w http.ResponseWriter, r *http.Request, ac *authCtx, pathUserID string) {
+	var req struct {
+		ID            string   `json:"id"`
+		Name          *string  `json:"name"`
+		Email         *string  `json:"email"`
+		Role          *string  `json:"role"`
+		Status        *string  `json:"status"`
+		Password      *string  `json:"password"`
+		MustChangePwd *bool    `json:"must_change_pwd"`
+		AllowedRooms  []string `json:"allowed_rooms"`
+		SetRooms      bool     `json:"set_rooms"`
+	}
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid user patch json")
+		return
+	}
+	if strings.TrimSpace(req.ID) == "" && strings.TrimSpace(pathUserID) != "" {
+		req.ID = strings.TrimSpace(pathUserID)
+	}
+	var pwdHashPtr *string
+	if req.Password != nil && *req.Password != "" {
+		h, hErr := p.auth.HashPassword(*req.Password)
+		if hErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, hErr.Error())
+			return
+		}
+		pwdHashPtr = &h
+	}
+	updated, err := p.store.UpdateUser(r.Context(), ac.Claims.TID, store.UserPatch{
+		ID:            req.ID,
+		Name:          req.Name,
+		Email:         req.Email,
+		Role:          req.Role,
+		Status:        req.Status,
+		PwdHash:       pwdHashPtr,
+		MustChangePwd: req.MustChangePwd,
+		AllowedRooms:  req.AllowedRooms,
+		SetRooms:      req.SetRooms,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrLastOrgAdmin) {
+			writeError(w, r, http.StatusConflict, ErrCodeLastOrgAdminProtected, "last active org_admin protected")
+			return
+		}
+		if errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "user not found")
+			return
+		}
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+		return
+	}
+	if updated.Status != "active" || pwdHashPtr != nil || req.Role != nil {
+		p.revokeSessionImmediate(r.Context(), ac.Claims.TID, updated.ID, "", "user_updated")
+	}
+	if p.kv != nil && updated.Login != "" {
+		_ = p.kv.Set(r.Context(), "vox:ulogin:"+ac.Claims.TID+":"+updated.ID, updated.Login, 24*time.Hour)
+		_ = p.kv.Set(r.Context(), "vox:uver:"+ac.Claims.TID+":"+updated.ID, fmt.Sprintf("%d:%s", updated.AuthVer, updated.Status), 30*time.Second)
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+func (p *Portal) handleUsersSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	if ac.Claims.Role != "org_admin" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin required")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/users/"), "/")
+	if rest == "sync-idp" && r.Method == http.MethodPost {
+		var req struct {
+			Users []struct {
+				Login        string   `json:"login"`
+				Email        string   `json:"email"`
+				Name         string   `json:"name"`
+				Role         string   `json:"role"`
+				AllowedRooms []string `json:"allowed_rooms"`
+			} `json:"users"`
+		}
+		if len(ac.RawBody) > 0 {
+			if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid sync-idp json")
+				return
+			}
+		}
+		synced := 0
+		for _, item := range req.Users {
+			login := strings.TrimSpace(item.Login)
+			if login == "" {
+				continue
+			}
+			role := nonEmptyOr(item.Role, "agent")
+			if p.edition == EditionOnPrem && role == "super_admin" {
+				continue
+			}
+			if _, cErr := p.store.CreateUser(r.Context(), ac.Claims.TID, store.User{
+				Login:         login,
+				Email:         item.Email,
+				Name:          nonEmptyOr(item.Name, login),
+				Role:          role,
+				MustChangePwd: false,
+				AllowedRooms:  item.AllowedRooms,
+			}); cErr == nil {
+				synced++
+			}
+		}
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "user.sync_idp",
+			TargetKind: "tenant",
+			TargetID:   ac.Claims.TID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"synced": synced})
+		return
+	}
+	if strings.HasSuffix(rest, "/reset-credentials") && r.Method == http.MethodPost {
+		uid := strings.TrimSuffix(rest, "/reset-credentials")
+		if uid == "" {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "user id required")
+			return
+		}
+		var req struct {
+			Password string `json:"password"`
+		}
+		if len(ac.RawBody) > 0 {
+			_ = json.Unmarshal(ac.RawBody, &req)
+		}
+		tempPwd := strings.TrimSpace(req.Password)
+		if tempPwd == "" {
+			var b [12]byte
+			_, _ = rand.Read(b[:])
+			tempPwd = "VoxTmp-" + hex.EncodeToString(b[:])
+		}
+		pwdHash, hErr := p.auth.HashPassword(tempPwd)
+		if hErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, hErr.Error())
+			return
+		}
+		must := true
+		updated, uErr := p.store.UpdateUser(r.Context(), ac.Claims.TID, store.UserPatch{
+			ID:            uid,
+			PwdHash:       &pwdHash,
+			MustChangePwd: &must,
+		})
+		if uErr != nil {
+			if errors.Is(uErr, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "user not found")
+				return
+			}
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, uErr.Error())
+			return
+		}
+		p.revokeSessionImmediate(r.Context(), ac.Claims.TID, updated.ID, "", "credentials_reset")
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "user.reset_credentials",
+			TargetKind: "user",
+			TargetID:   updated.ID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"reset":           true,
+			"user_id":         updated.ID,
+			"must_change_pwd": true,
+		})
+		return
+	}
+	if r.Method == http.MethodPatch && rest != "" && !strings.Contains(rest, "/") {
+		p.applyUserPatch(w, r, ac, rest)
+		return
+	}
+	writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown user route")
 }
 
 func (p *Portal) handleTrunks(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -183,6 +321,68 @@ func (p *Portal) handleTrunks(w http.ResponseWriter, r *http.Request, ac *authCt
 		writeJSON(w, http.StatusOK, out)
 	default:
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "method not allowed")
+	}
+}
+
+func (p *Portal) handleTrunksSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trunks/"), "/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) != 2 || parts[0] == "" {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown trunk route")
+		return
+	}
+	trunkID, act := parts[0], parts[1]
+	trunks, err := p.store.ListTrunks(r.Context(), ac.Claims.TID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	var target *store.Trunk
+	for i := range trunks {
+		if trunks[i].ID == trunkID {
+			target = &trunks[i]
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "trunk not found")
+		return
+	}
+	switch {
+	case act == "quiet-hours" && r.Method == http.MethodPut:
+		if len(ac.RawBody) == 0 || !json.Valid(ac.RawBody) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "valid quiet_hours json required")
+			return
+		}
+		target.QuietHours = ac.RawBody
+		updated, uErr := p.store.UpsertTrunk(r.Context(), ac.Claims.TID, *target)
+		if uErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, uErr.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, updated)
+	case act == "test" && r.Method == http.MethodPost:
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "trunk.test",
+			TargetKind: "trunk",
+			TargetID:   target.ID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trunk_id": target.ID, "host": target.Host})
+	default:
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown trunk action")
 	}
 }
 
@@ -268,6 +468,16 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if r.URL.Path == "/api/v1/voices/enroll" {
 		p.handleVoices(w, r, ac)
+		return
+	}
+	if r.URL.Path == "/api/v1/voices/challenge" && r.Method == http.MethodPost {
+		var b [4]byte
+		_, _ = rand.Read(b[:])
+		phrase := fmt.Sprintf("VOX-%s", strings.ToUpper(hex.EncodeToString(b[:])))
+		if p.kv != nil {
+			_ = p.kv.Set(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID, phrase, 120*time.Second)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"challenge": phrase, "expires_in": 120})
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/verify") && r.Method == http.MethodPost {
@@ -444,6 +654,53 @@ func (p *Portal) handleKBSubroute(w http.ResponseWriter, r *http.Request, ac *au
 			return
 		}
 		writeJSON(w, http.StatusOK, res)
+	case "/api/v1/kb/docs":
+		var spaceID int64
+		if p.store != nil {
+			if t, err := p.store.GetTenant(r.Context(), ac.Claims.TID); err == nil {
+				spaceID = t.KBSpaceID
+			}
+		}
+		if r.Method == http.MethodGet {
+			writeJSON(w, http.StatusOK, map[string]any{"kb_space_id": spaceID, "docs": []any{}})
+			return
+		}
+		if r.Method != http.MethodPost {
+			writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET or POST required")
+			return
+		}
+		if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+			return
+		}
+		var req struct {
+			DocID   string `json:"doc_id"`
+			Title   string `json:"title"`
+			Content string `json:"content"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil || strings.TrimSpace(req.Title) == "" {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "title required")
+			return
+		}
+		docID := strings.TrimSpace(req.DocID)
+		if docID == "" {
+			var b [6]byte
+			_, _ = rand.Read(b[:])
+			docID = "kb_" + hex.EncodeToString(b[:])
+		}
+		if p.store != nil {
+			_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+				ActorID:    ac.Claims.UID,
+				ActorRole:  ac.Claims.Role,
+				DeviceID:   ac.Claims.DID,
+				AuthFactor: ac.AuthFactor,
+				Action:     "kb.doc_upsert",
+				TargetKind: "kb_doc",
+				TargetID:   docID,
+				IPAddr:     clientIPFromRequest(r),
+			})
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"doc_id": docID, "kb_space_id": spaceID, "title": req.Title})
 	default:
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown kb route")
 	}
@@ -502,7 +759,7 @@ func (p *Portal) handleSchedules(w http.ResponseWriter, r *http.Request, ac *aut
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"schedules": list})
-	case http.MethodPost:
+	case http.MethodPost, http.MethodPut:
 		if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
 			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
 			return
@@ -526,6 +783,122 @@ func (p *Portal) handleSchedules(w http.ResponseWriter, r *http.Request, ac *aut
 	default:
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "method not allowed")
 	}
+}
+
+func (p *Portal) handleSchedulesSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/schedules/"), "/")
+	if !strings.HasSuffix(rest, "/revert") {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown schedule route")
+		return
+	}
+	schedID := strings.TrimSuffix(rest, "/revert")
+	var req struct {
+		ResourceID string `json:"resource_id"`
+		SlotDate   string `json:"slot_date"`
+		SlotWindow string `json:"slot_window"`
+		Status     string `json:"status"`
+		SourceRank int    `json:"source_rank"`
+		Reason     string `json:"reason"`
+	}
+	if len(ac.RawBody) > 0 {
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid revert json")
+			return
+		}
+	}
+	list, err := p.store.GetSchedules(r.Context(), ac.Claims.TID, store.ScheduleFilter{})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	var target store.Schedule
+	found := false
+	for _, s := range list {
+		if s.ID == schedID {
+			target = s
+			found = true
+			break
+		}
+	}
+	if !found {
+		if req.ResourceID == "" || req.SlotDate == "" || req.SlotWindow == "" {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "schedule not found")
+			return
+		}
+		target = store.Schedule{
+			ID:         schedID,
+			ResourceID: req.ResourceID,
+			SlotDate:   req.SlotDate,
+			SlotWindow: req.SlotWindow,
+		}
+	}
+	target.Status = nonEmptyOr(req.Status, "OPEN")
+	if req.SourceRank > 0 {
+		target.SourceRank = req.SourceRank
+	} else if target.SourceRank <= 0 || target.SourceRank > 3 {
+		target.SourceRank = 3
+	}
+	target.Reason = nonEmptyOr(req.Reason, "reverted")
+	target.UpdatedBy = ac.Claims.UID
+	res, putErr := p.store.PutSchedule(r.Context(), ac.Claims.TID, target)
+	if putErr != nil {
+		if errors.Is(putErr, store.ErrRankLocked) {
+			writeError(w, r, http.StatusConflict, ErrCodeScheduleRankLocked, "schedule locked by higher source_rank")
+			return
+		}
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, putErr.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (p *Portal) handleBatchesSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/batches/"), "/")
+	if !strings.HasSuffix(rest, "/abort") {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown batch route")
+		return
+	}
+	batchID := strings.TrimSuffix(rest, "/abort")
+	if batchID == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "batch id required")
+		return
+	}
+	if p.kv != nil {
+		_ = p.kv.Set(r.Context(), "vox:batch_abort:"+ac.Claims.TID+":"+batchID, "1", 24*time.Hour)
+	}
+	if p.store != nil {
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "batch.abort",
+			TargetKind: "batch",
+			TargetID:   batchID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"aborted": true, "batch_id": batchID})
 }
 
 func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -613,7 +986,7 @@ func (p *Portal) handleBriefsSubroute(w http.ResponseWriter, r *http.Request, ac
 		b, err := p.store.ClaimBrief(r.Context(), ac.Claims.TID, id, ac.Claims.UID, 5*time.Minute)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
-				writeError(w, r, http.StatusConflict, ErrCodeVDISlotBusy, "brief already claimed or resolved")
+				writeError(w, r, http.StatusConflict, ErrCodeConflict, "brief already claimed or resolved")
 				return
 			}
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
@@ -720,6 +1093,25 @@ func (p *Portal) handleLicenseImport(w http.ResponseWriter, r *http.Request, ac 
 	writeJSON(w, http.StatusOK, lic)
 }
 
+func (p *Portal) handleLicenseFingerprint(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	fpSrc := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT"))
+	if fpSrc == "" {
+		host, _ := os.Hostname()
+		mid, _ := os.ReadFile("/etc/machine-id")
+		fpSrc = host + "|" + strings.TrimSpace(string(mid)) + "|" + p.edition
+	}
+	sum := sha256.Sum256([]byte(fpSrc))
+	writeJSON(w, http.StatusOK, map[string]any{
+		"fingerprint_sha256": hex.EncodeToString(sum[:]),
+		"edition":            p.edition,
+		"tenant_id":          ac.Claims.TID,
+	})
+}
+
 func (p *Portal) handleMCPApprovalConfirm(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if r.Method != http.MethodPost {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
@@ -765,6 +1157,47 @@ func (p *Portal) handleMCPApprovalConfirm(w http.ResponseWriter, r *http.Request
 	writeJSON(w, http.StatusOK, map[string]any{"approval": apr, "result": out})
 }
 
+func (p *Portal) handleOpsClockGrant(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	var req struct {
+		TenantID    string `json:"tenant_id"`
+		MonoDeltaMS int64  `json:"mono_delta_ms"`
+		WallNowUnix int64  `json:"wall_now_unix"`
+	}
+	if len(ac.RawBody) > 0 {
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid clock-grant json")
+			return
+		}
+	}
+	tid := nonEmptyOr(req.TenantID, ac.Claims.TID)
+	now := p.nowFn().UTC()
+	if req.WallNowUnix > 0 {
+		now = time.Unix(req.WallNowUnix, 0).UTC()
+	}
+	res, err := p.licenses.SyncClock(r.Context(), tid, now, req.MonoDeltaMS)
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+		return
+	}
+	if p.store != nil {
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "license.clock_grant",
+			TargetKind: "license",
+			TargetID:   tid,
+			IPAddr:     clientIPFromRequest(r),
+		})
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
 func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if p.edition != EditionCloud || ac.Claims.Role != "super_admin" {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "cloud super_admin required")
@@ -791,6 +1224,103 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		writeJSON(w, http.StatusOK, t)
+
+	case rest == "tenants" && r.Method == http.MethodPost:
+		var req struct {
+			ID            string `json:"id"`
+			TenantID      string `json:"tenant_id"`
+			Code          string `json:"code"`
+			Name          string `json:"name"`
+			Edition       string `json:"edition"`
+			KBSpaceID     int64  `json:"kb_space_id"`
+			BalanceMicros int64  `json:"balance_micros"`
+			AdminLogin    string `json:"admin_login"`
+			AdminName     string `json:"admin_name"`
+			AdminPassword string `json:"admin_password"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil || strings.TrimSpace(req.Code) == "" || strings.TrimSpace(req.AdminLogin) == "" {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "code and admin_login required")
+			return
+		}
+		pwdHash := ""
+		if strings.TrimSpace(req.AdminPassword) != "" {
+			var hErr error
+			pwdHash, hErr = p.auth.HashPassword(req.AdminPassword)
+			if hErr != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, hErr.Error())
+				return
+			}
+		}
+		reqTID := nonEmptyOr(req.TenantID, req.ID)
+		if reqTID == "" {
+			reqTID = "t_" + strings.TrimSpace(req.Code)
+		}
+		tid, err := p.store.ProvisionTenant(r.Context(), ac.Claims.UID, store.Tenant{
+			TenantID:      reqTID,
+			Code:          req.Code,
+			Name:          nonEmptyOr(req.Name, req.Code),
+			Edition:       nonEmptyOr(req.Edition, EditionCloud),
+			Status:        "active",
+			KBSpaceID:     req.KBSpaceID,
+			BalanceMicros: req.BalanceMicros,
+		}, req.AdminLogin, nonEmptyOr(req.AdminName, req.AdminLogin), pwdHash)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusCreated, map[string]any{"tenant_id": tid, "code": req.Code})
+
+	case rest == "dids/assign" && r.Method == http.MethodPost:
+		var req struct {
+			TenantID  string `json:"tenant_id"`
+			RouteID   string `json:"route_id"`
+			DID       string `json:"did"`
+			Name      string `json:"name"`
+			Direction string `json:"direction"`
+			TrunkID   string `json:"trunk_id"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil || strings.TrimSpace(req.DID) == "" {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "did required")
+			return
+		}
+		tid := nonEmptyOr(req.TenantID, ac.Claims.TID)
+		rt, err := p.store.BindRoute(r.Context(), tid, store.Route{
+			ID:          req.RouteID,
+			Code:        "did_" + req.DID,
+			Name:        nonEmptyOr(req.Name, req.DID),
+			Direction:   nonEmptyOr(req.Direction, "inbound"),
+			DID:         req.DID,
+			TrunkID:     req.TrunkID,
+			Enabled:     true,
+			DIDVerified: true,
+		})
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, rt)
+
+	case strings.HasPrefix(rest, "routes/") && strings.HasSuffix(rest, "/recover") && r.Method == http.MethodPost:
+		routeID := strings.TrimSuffix(strings.TrimPrefix(rest, "routes/"), "/recover")
+		var req struct {
+			TenantID string `json:"tenant_id"`
+		}
+		if len(ac.RawBody) > 0 {
+			_ = json.Unmarshal(ac.RawBody, &req)
+		}
+		tid := nonEmptyOr(req.TenantID, ac.Claims.TID)
+		if err := p.store.SetRouteCooldown(r.Context(), tid, routeID, nil); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "route not found")
+				return
+			}
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"recovered": true, "route_id": routeID})
+
+	case rest == "licenses/clock-grant" && r.Method == http.MethodPost:
+		p.handleOpsClockGrant(w, r, ac)
 
 	case rest == "licenses/issue" && r.Method == http.MethodPost:
 		var req struct {

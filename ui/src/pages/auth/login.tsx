@@ -9,6 +9,7 @@ import { useVoxStore } from '../../lib/store'
 
 export function LoginPage() {
   const { meta, setSession, navigate, openModal, notify } = useVoxStore()
+  const [tenantCode, setTenantCode] = useState(meta?.tenantCode ?? 'local')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
   const [totpCode, setTotpCode] = useState('')
@@ -24,11 +25,12 @@ export function LoginPage() {
     }
     try {
       const view = await signInSession({
+        tenantCode: tenantCode.trim() || 'local',
         login: login.trim(),
         password,
         totpCode: totpCode.trim() || undefined,
         unlockPin: unlockPin.trim() || undefined,
-        trustDevice,
+        endpoint: meta?.serverUrl,
       })
       setSession(view)
       notify('身份核验通过', `${view.displayName} 已安全接入`, 'success')
@@ -38,7 +40,7 @@ export function LoginPage() {
           setErrMsg('一线专席与主管仅允许在桌面端登录，Web 端已物理拦截')
           return
         }
-        if (err.code === 'device_not_enrolled' || err.code === 'device_quota_exceeded') {
+        if (err.code === 'device_enrollment_required' || err.code === 'device_not_enrolled' || err.code === 'device_quota_exceeded') {
           openModal({ kind: 'enroll', fpPrefix: 'FP-8A2C-91F0' })
           return
         }
@@ -65,6 +67,16 @@ export function LoginPage() {
         </div>
 
         <div className="space-y-3.5">
+          <Field className="flex flex-col gap-1.5">
+            <FieldLabel className="text-xs font-medium text-slate-300">机构空间码</FieldLabel>
+            <input
+              aria-label="机构空间码"
+              value={tenantCode}
+              onChange={(e) => setTenantCode(e.target.value)}
+              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+
           <Field className="flex flex-col gap-1.5">
             <FieldLabel className="text-xs font-medium text-slate-300">机构工号</FieldLabel>
             <input

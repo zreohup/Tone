@@ -206,6 +206,7 @@ BEGIN
             gate_state      TEXT NOT NULL DEFAULT 'open' CHECK (gate_state IN ('open', 'locked', 'verified')),
             protected_meta  JSONB NOT NULL DEFAULT '{}'::jsonb,
             lease_id        TEXT NOT NULL DEFAULT '',
+            lease_renewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             reserved_micros BIGINT NOT NULL DEFAULT 0,
             cost_micros     BIGINT NOT NULL DEFAULT 0,
             seal_bits       BIGINT NOT NULL DEFAULT 0,
@@ -270,6 +271,8 @@ BEGIN
     END IF;
 END
 $$;
+
+ALTER TABLE public.calls ADD COLUMN IF NOT EXISTS lease_renewed_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
 
 -- 5. Four new governance tables: users, devices, licenses, audits
 CREATE TABLE IF NOT EXISTS public.users (
@@ -993,7 +996,7 @@ BEGIN
           FROM public.calls c
          WHERE c.reserved_micros > 0
            AND c.status IN ('queued', 'dialing', 'active')
-           AND COALESCE(c.started_at, c.created_at) < NOW() - (GREATEST(p_stale_sec, 30) || ' seconds')::interval
+           AND COALESCE(c.lease_renewed_at, c.started_at, c.created_at) < NOW() - (GREATEST(p_stale_sec, 30) || ' seconds')::interval
          FOR UPDATE OF c SKIP LOCKED
     LOOP
         UPDATE public.tenants

@@ -39,6 +39,7 @@ export type VoxErrorCode =
 
 export interface MetaView {
   serverUrl: string
+  tenantCode: string
   edition: Edition
   brandName: string
   minClientMajor: number

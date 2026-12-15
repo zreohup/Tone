@@ -1,8 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -23,7 +26,6 @@ import (
 	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/seed"
-	"vox/internal/sip"
 	"vox/internal/store"
 	"vox/internal/tenant"
 )
@@ -63,6 +65,21 @@ type Config struct {
 	BootstrapPath   string
 	AudioDir        string
 	BrandName       string
+	KamailioRPCURL  string
+	LicensePubKey   ed25519.PublicKey
+	VDISealPubKey   ed25519.PublicKey
+	ProvisionKey    []byte
+	SIPSecret       []byte
+	SealSecret      []byte
+}
+
+func firstNonEmptyEnv(lookup EnvLookup, keys ...string) string {
+	for _, k := range keys {
+		if v := strings.TrimSpace(lookup(k)); v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 // LoadConfig parses process environment according to EDITION=onprem|cloud rules.
@@ -89,19 +106,19 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		return Config{}, fmt.Errorf("voxd: invalid VOX_ROLE %q (must be daemon or runner)", role)
 	}
 
-	portalAddr := strings.TrimSpace(lookup("VOX_PORTAL_ADDR"))
+	portalAddr := firstNonEmptyEnv(lookup, "VOX_PORTAL_ADDR", "VOX_LISTEN_ADDR")
 	if portalAddr == "" {
 		portalAddr = ":8080"
 	}
-	opsAddr := strings.TrimSpace(lookup("VOX_OPS_ADDR"))
+	opsAddr := firstNonEmptyEnv(lookup, "VOX_OPS_ADDR", "VOX_MGMT_ADDR")
 	if opsAddr == "" {
 		opsAddr = "127.0.0.1:8081"
 	}
-	proxyAddr := strings.TrimSpace(lookup("VOX_PROXY_ADDR"))
+	proxyAddr := firstNonEmptyEnv(lookup, "VOX_PROXY_ADDR", "VOX_GATEWAY_ADDR")
 	if proxyAddr == "" {
 		proxyAddr = ":18080"
 	}
-	mcpAddr := strings.TrimSpace(lookup("MCP_ADDR"))
+	mcpAddr := firstNonEmptyEnv(lookup, "MCP_ADDR", "VOX_MCP_ADDR")
 	if mcpAddr == "" {
 		mcpAddr = mcp.DefaultListenAddr
 	}
@@ -121,9 +138,22 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 	if dockerSock == "" {
 		dockerSock = defaultDockerSock
 	}
-	bootPath := strings.TrimSpace(lookup("VOX_BOOTSTRAP_TOKEN_PATH"))
+	bootPath := firstNonEmptyEnv(lookup, "VOX_BOOTSTRAP_TOKEN_PATH", "VOX_BOOTSTRAP_TOKEN_FILE")
 	if bootPath == "" {
 		bootPath = api.DefaultBootstrapTokenPath
+	}
+
+	var licPub ed25519.PublicKey
+	if pkHex := strings.TrimSpace(lookup("VOX_LICENSE_PUBKEY_HEX")); pkHex != "" {
+		if raw, decErr := hex.DecodeString(pkHex); decErr == nil && len(raw) == ed25519.PublicKeySize {
+			licPub = ed25519.PublicKey(raw)
+		}
+	}
+	var vdiPub ed25519.PublicKey
+	if pkHex := strings.TrimSpace(lookup("VOX_VDI_SEAL_PUBKEY_HEX")); pkHex != "" {
+		if raw, decErr := hex.DecodeString(pkHex); decErr == nil && len(raw) == ed25519.PublicKeySize {
+			vdiPub = ed25519.PublicKey(raw)
+		}
 	}
 
 	cfg := Config{
@@ -143,12 +173,18 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		DSHHome:         strings.TrimSpace(lookup("DSH_HOME")),
 		DSBotURL:        strings.TrimSpace(lookup("DSBOT_URL")),
 		DSBotToken:      strings.TrimSpace(lookup("DSBOT_TOKEN")),
-		PlatformGateway: strings.TrimSpace(lookup("PLATFORM_GATEWAY_URL")),
+		PlatformGateway: firstNonEmptyEnv(lookup, "PLATFORM_GATEWAY_URL", "VOX_PLATFORM_GATEWAY_URL"),
 		RunnerSock:      runnerSock,
 		DockerSock:      dockerSock,
 		BootstrapPath:   bootPath,
 		AudioDir:        strings.TrimSpace(lookup("VOX_AUDIO_DIR")),
 		BrandName:       strings.TrimSpace(lookup("VOX_BRAND_NAME")),
+		KamailioRPCURL:  strings.TrimSpace(lookup("VOX_KAMAILIO_RPC")),
+		LicensePubKey:   licPub,
+		VDISealPubKey:   vdiPub,
+		ProvisionKey:    []byte(strings.TrimSpace(lookup("VOX_PROVISION_HMAC_KEY"))),
+		SIPSecret:       []byte(strings.TrimSpace(lookup("VOX_SIP_SECRET"))),
+		SealSecret:      []byte(strings.TrimSpace(lookup("VOX_SEAL_SECRET"))),
 	}
 
 	if role == "daemon" && ed == string(tenant.ModeCloud) && cfg.PlatformGateway == "" {
@@ -354,12 +390,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 
 	sealVer := deps.SealVerifier
 	if sealVer == nil {
-		sealVer = &sealPortalVerifier{pgStore: pgStore}
-	}
-
-	mediaBr := deps.MediaBridge
-	if mediaBr == nil {
-		mediaBr = &sipPortalBridge{}
+		sealVer = &sealPortalVerifier{pgStore: pgStore, secret: cfg.SealSecret}
 	}
 
 	var billingGate api.BillingGate
@@ -372,7 +403,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Store:              pgStore,
 		KV:                 kv,
 		Billing:            billingGate,
-		Media:              mediaBr,
+		Media:              deps.MediaBridge,
 		Seal:               sealVer,
 		MCP:                mcpGW,
 		KB:                 kbCli,
@@ -382,8 +413,13 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		BrandName:          cfg.BrandName,
 		BootstrapTokenPath: cfg.BootstrapPath,
 		DSBotWebBaseURL:    cfg.DSBotURL,
+		ProvisionHMACKey:   cfg.ProvisionKey,
 		WeKnoraBaseURL:     cfg.WeKnoraURL,
 		WeKnoraAPIKey:      cfg.WeKnoraAPIKey,
+		VDISealPubKey:      cfg.VDISealPubKey,
+		LicensePubKey:      cfg.LicensePubKey,
+		SIPSecret:          cfg.SIPSecret,
+		KamailioRPCURL:     cfg.KamailioRPCURL,
 		AudioBaseDir:       cfg.AudioDir,
 	})
 	if err != nil {
@@ -598,6 +634,7 @@ func (b *billingPortalAdapter) SettleCallLease(ctx context.Context, tenantID, ca
 
 type sealPortalVerifier struct {
 	pgStore *store.Store
+	secret  []byte
 }
 
 func (v *sealPortalVerifier) VerifyRecording(_ context.Context, _ string, wavBytes []byte, manifestRaw json.RawMessage) (api.SealVerifyResult, error) {
@@ -608,8 +645,10 @@ func (v *sealPortalVerifier) VerifyRecording(_ context.Context, _ string, wavByt
 	if err := json.Unmarshal(manifestRaw, &env); err != nil {
 		return api.SealVerifyResult{Valid: false, Reason: "invalid seal envelope"}, nil
 	}
-	secret := []byte("vox.seal.v2")
-	if err := seal.VerifyWAV(secret, wavBytes, env); err != nil {
+	if len(v.secret) == 0 {
+		return api.SealVerifyResult{Valid: false, Reason: "seal verification secret not configured"}, nil
+	}
+	if err := seal.VerifyWAV(v.secret, wavBytes, env); err != nil {
 		return api.SealVerifyResult{Valid: false, Reason: err.Error()}, nil
 	}
 	return api.SealVerifyResult{
@@ -618,45 +657,8 @@ func (v *sealPortalVerifier) VerifyRecording(_ context.Context, _ string, wavByt
 	}, nil
 }
 
-type sipPortalBridge struct {
-	esl       *sip.ESLClient
-	sipSecret []byte
-}
-
-func (s *sipPortalBridge) BridgeCall(ctx context.Context, _, callID, agentUserID string) error {
-	if strings.TrimSpace(callID) == "" || strings.TrimSpace(agentUserID) == "" {
-		return fmt.Errorf("call_id and agent_user_id required")
-	}
-	if s.esl != nil {
-		return s.esl.UUIDBridge(ctx, callID, "user/"+agentUserID)
-	}
-	return nil
-}
-
-func (s *sipPortalBridge) KickSIPUser(_ context.Context, tenantID, userID, deviceID string) error {
-	if strings.TrimSpace(tenantID) == "" || strings.TrimSpace(userID) == "" || strings.TrimSpace(deviceID) == "" {
-		return fmt.Errorf("tenant_id, user_id, and device_id required")
-	}
-	return nil
-}
-
-func (s *sipPortalBridge) IssueRTCCreds(_ context.Context, tenantID, userID, deviceID string, ttl time.Duration) (api.RTCCreds, error) {
-	if ttl <= 0 {
-		ttl = 90 * time.Second
-	}
-	sec := s.sipSecret
-	if len(sec) == 0 {
-		sec = []byte("vox-sip-ephemeral-secret")
-	}
-	creds := auth.IssueSIPCredentials(sec, tenantID, userID, deviceID, time.Now())
-	return api.RTCCreds{
-		SIPURI:        "sip:" + userID + "@vox.internal",
-		SIPWSURL:      "wss://vox.internal:7443",
-		EphemeralUser: creds.Username,
-		EphemeralPass: creds.Password,
-		TTLSec:        int(ttl.Seconds()),
-	}, nil
-}
+var _ = bytes.Compare
+var _ = auth.RoleOrgAdmin
 
 func main() {
 	if err := hardenProcessDumpable(); err != nil {

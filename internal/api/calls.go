@@ -1,6 +1,8 @@
 package api
 
 import (
+	"crypto/aes"
+	"crypto/cipher"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -75,7 +77,7 @@ func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *aut
 		return
 	}
 	if !won {
-		writeError(w, r, http.StatusConflict, ErrCodeVDISlotBusy, "call already claimed")
+		writeError(w, r, http.StatusConflict, ErrCodeConflict, "call already claimed")
 		return
 	}
 	if err := p.media.BridgeCall(r.Context(), ac.Claims.TID, callID, ac.Claims.UID); err != nil {
@@ -163,7 +165,11 @@ func (p *Portal) handleCallStream(w http.ResponseWriter, r *http.Request, ac *au
 		chunkIdx = v
 	}
 
-	wailsFocused := !strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Vox-Window-Focused")), "false")
+	foc := strings.TrimSpace(r.Header.Get("X-Vox-Focused"))
+	if foc == "" {
+		foc = strings.TrimSpace(r.Header.Get("X-Vox-Window-Focused"))
+	}
+	wailsFocused := foc == "1" || strings.EqualFold(foc, "true")
 	var call store.Call
 	if p.store != nil {
 		var err error
@@ -200,19 +206,39 @@ func (p *Portal) handleCallStream(w http.ResponseWriter, r *http.Request, ac *au
 	defer clear(streamKey)
 
 	chunkBuf := p.readAudioChunk(call.WAVPath, chunkIdx)
-	sealed, err := encryptAESGCM(streamKey, chunkBuf)
-	clear(chunkBuf)
+	block, err := aes.NewCipher(streamKey)
 	if err != nil {
+		clear(chunkBuf)
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
+	gcm, err := cipher.NewGCM(block)
+	if err != nil {
+		clear(chunkBuf)
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	nonce := make([]byte, gcm.NonceSize())
+	if _, rErr := rand.Read(nonce); rErr != nil {
+		clear(chunkBuf)
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, rErr.Error())
+		return
+	}
+	ct := gcm.Seal(nil, nonce, chunkBuf, nil)
+	clear(chunkBuf)
 
+	keyB64 := base64.StdEncoding.EncodeToString(streamKey)
+	nonceB64 := base64.StdEncoding.EncodeToString(nonce)
+	w.Header().Set("X-Vox-Stream-Key", keyB64)
+	w.Header().Set("X-Vox-Chunk-Nonce", nonceB64)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"call_id":        callID,
-		"chunk":          chunkIdx,
+		"chunk_idx":      chunkIdx,
 		"chunk_bytes":    StreamChunkBytes,
 		"alg":            "AES-256-GCM",
-		"ciphertext_b64": base64.StdEncoding.EncodeToString(sealed),
+		"nonce_b64":      nonceB64,
+		"ciphertext_b64": base64.StdEncoding.EncodeToString(ct),
+		"stream_key_b64": keyB64,
 	})
 }
 
@@ -347,8 +373,8 @@ func (p *Portal) handleCallExportEvidence(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
 		return
 	}
-	if ac.Claims.Role == "agent" {
-		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "agent cannot export judicial evidence")
+	if ac.Claims.Role != "supervisor" && ac.Claims.Role != "auditor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "only supervisor or auditor can export judicial evidence")
 		return
 	}
 	if !p.checkCallPrivacyAccess(r, ac, callID) {

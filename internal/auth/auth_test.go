@@ -283,6 +283,12 @@ func TestJWTLifecyclePwdResetAndRevocation(t *testing.T) {
 	if err != nil || got.Cnf.JKT != SPKIThumbprint(spki) {
 		t.Fatalf("VerifyAccessToken failed: got=%+v err=%v", got, err)
 	}
+	if uVal, kErr := kv.Get(context.Background(), "vox:uver:local:usr_1"); kErr != nil || uVal != "1:active" {
+		t.Fatalf("expected vox:uver:local:usr_1=1:active, got %q err=%v", uVal, kErr)
+	}
+	if tVal, kErr := kv.Get(context.Background(), "vox:tstatus:local"); kErr != nil || tVal != "active" {
+		t.Fatalf("expected vox:tstatus:local=active, got %q err=%v", tVal, kErr)
+	}
 
 	// Instant revocation (<50ms via Redis hot cache)
 	if err := gate.RevokeUser(context.Background(), "local", "usr_1", 2, "active"); err != nil {
@@ -592,9 +598,25 @@ func TestEntangleAntiNOPAndClampClock(t *testing.T) {
 		t.Fatalf("L3 non-locking contract violated: %+v", l3Eval)
 	}
 
-	// 5. NIC filter + ClearBytes
+	// 5. NIC filter + ClearBytes + CollectHostAnchors + ParseAndVerifyLicense
 	if IsPhysicalNetIface("veth123", true, 1) || IsPhysicalNetIface("docker0", true, 1) || !IsPhysicalNetIface("eth0", true, 1) {
 		t.Fatalf("IsPhysicalNetIface check failed")
+	}
+	colBM := CollectHostAnchors("baremetal")
+	if colBM.BoardID == "" || colBM.CPUID == "" || colBM.RootFSUUID == "" || colBM.PhysicalMAC == "" {
+		t.Fatalf("CollectHostAnchors(baremetal) returned incomplete anchors: %+v", colBM)
+	}
+	colVM := CollectHostAnchors("virtualized")
+	if colVM.SystemUUID == "" || colVM.DataFSUUID == "" || colVM.PGSystemID == "" {
+		t.Fatalf("CollectHostAnchors(virtualized) returned incomplete anchors: %+v", colVM)
+	}
+	licB64 := base64.StdEncoding.EncodeToString(licBytes)
+	parsedClaims, parsedEnv, err := ParseAndVerifyLicense(pub, licB64)
+	if err != nil || parsedClaims.LicID != bmClaims.LicID || len(parsedEnv.Salt16) != 16 {
+		t.Fatalf("ParseAndVerifyLicense failed: claims=%+v err=%v", parsedClaims, err)
+	}
+	if _, _, err := ParseAndVerifyLicense(pub, base64.StdEncoding.EncodeToString(tampered)); err == nil {
+		t.Fatalf("ParseAndVerifyLicense must fail on tampered license")
 	}
 	buf := []byte("topsecret")
 	ClearBytes(buf)
@@ -826,14 +848,30 @@ func TestPG17AuthStoreAndVDILiveFence(t *testing.T) {
 		t.Fatalf("CreateUser: %v", err)
 	}
 
-	// VDI bind + 409 vdi_slot_busy live fence
+	// VDI bind + 409 vdi_slot_busy live fence + canonical {"claims":{"exp":...,"pool_id":"...","vdi_cidrs":[...]},"sig":"<b64>"}
 	sealPub, sealPriv, _ := ed25519.GenerateKey(rand.Reader)
+	canonSeal, err := SignVDIPoolSeal(sealPriv, VDIPoolClaims{
+		Exp:      time.Now().Add(time.Hour).Unix(),
+		PoolID:   "pool_canon",
+		VDICIDRs: []string{"10.10.0.0/16"},
+	})
+	if err != nil {
+		t.Fatalf("SignVDIPoolSeal canonical: %v", err)
+	}
+	if !bytes.Contains(canonSeal, []byte(`"claims":{"exp":`)) || !bytes.Contains(canonSeal, []byte(`"vdi_cidrs":[`)) || !bytes.Contains(canonSeal, []byte(`"sig":"`)) {
+		t.Fatalf("unexpected canonical vdi_pool.seal JSON format: %s", string(canonSeal))
+	}
+	verifiedSeal, err := VerifyVDIPoolSeal(sealPub, canonSeal)
+	if err != nil || verifiedSeal.Parsed.PoolID != "pool_canon" {
+		t.Fatalf("VerifyVDIPoolSeal failed: seal=%+v err=%v", verifiedSeal, err)
+	}
+
 	sealBytes, err := SignVDIPoolSeal(sealPriv, VDIPoolClaims{
-		PoolID:    "pool_lane_a",
-		TenantID:  "local",
-		CIDRs:     []string{"10.10.0.0/16"},
-		IssuedAt:  time.Now().Add(-time.Minute).Unix(),
-		ExpiresAt: time.Now().Add(time.Hour).Unix(),
+		PoolID:   "pool_lane_a",
+		TenantID: "local",
+		VDICIDRs: []string{"10.10.0.0/16"},
+		IssuedAt: time.Now().Add(-time.Minute).Unix(),
+		Exp:      time.Now().Add(time.Hour).Unix(),
 	})
 	if err != nil {
 		t.Fatalf("SignVDIPoolSeal: %v", err)

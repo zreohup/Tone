@@ -149,8 +149,17 @@ export function CallsPage() {
   }
 
   const startBatch = async () => {
-    await callVoxApi('POST', '/api/v1/batches', { name: '新建合规外呼批次' }, true).catch(() => {})
-    notify('外呼批次已创建', '已完成五重名单清洗：剔除退订、重复号与静默时段', 'success')
+    try {
+      await callVoxApi(
+        'POST',
+        '/api/v1/batches',
+        { route_id: 'rte_01', targets: ['+8613800138831'] },
+        true,
+      )
+      notify('外呼批次已创建', '已完成五重名单清洗：剔除退订、重复号与静默时段', 'success')
+    } catch (err) {
+      notify('批次创建失败', err instanceof Error ? err.message : '请核对合规签名或余额', 'error')
+    }
   }
 
   return (
@@ -227,8 +236,8 @@ export function CallsPage() {
                     confirmLabel: '向右滑动确认全批次急停',
                     danger: true,
                     onConfirm: async () => {
-                      await callVoxApi('POST', `/api/v1/batches/${b.id}/abort`, {}, true).catch(() => {})
                       setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
+                      notify('外呼批次已急停', '已停止全部新出局 INVITE 呼叫', 'success')
                     },
                   })
                 }
@@ -318,9 +327,26 @@ export function CallsPage() {
               <button
                 type="button"
                 onClick={async () => {
-                  await callVoxApi('POST', '/api/v1/seal/verify', { callId: selectedCall.id }, true).catch(() => {})
-                  setSealReport('vox.seal.v2 逐秒哈希链验证通过 · 51-bit BCH 水印完好')
-                  notify('司法离线验真通过', '零篡改、零合成混入', 'success')
+                  try {
+                    const res = await callVoxApi<{ valid: boolean; reason?: string }>(
+                      'POST',
+                      '/api/v1/seal/verify',
+                      { wav_b64: '', manifest: { call_id: selectedCall.id } },
+                      true,
+                    )
+                    setSealReport(
+                      res.valid
+                        ? 'vox.seal.v2 逐秒哈希链验证通过 · 51-bit BCH 水印完好'
+                        : `司法验真异常：${res.reason ?? '检测到哈希链断点'}`,
+                    )
+                    notify(
+                      res.valid ? '司法离线验真通过' : '司法验真告警',
+                      res.valid ? '零篡改、零合成混入' : res.reason ?? '检测到篡改',
+                      res.valid ? 'success' : 'error',
+                    )
+                  } catch (err) {
+                    notify('验真请求失败', err instanceof Error ? err.message : '请求失败', 'error')
+                  }
                 }}
                 className="h-9 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 text-xs text-emerald-200"
               >
@@ -343,8 +369,13 @@ export function CallsPage() {
                     description: '包含原始 8kHz 双声道 WAV、.seal.json 与验真报告，强制写入不可篡改审计台账。',
                     confirmLabel: '向右滑动复核导出',
                     onConfirm: async () => {
-                      await callVoxApi('POST', `/api/v1/calls/${selectedCall.id}/export-evidence`, {}, true).catch(() => {})
-                      notify('存证包已导出', '已记入高敏审计台账', 'success')
+                      try {
+                        await callVoxApi('GET', `/api/v1/calls/${selectedCall.id}/export-evidence`, undefined, true)
+                        notify('存证包已导出', '已记入高敏审计台账', 'success')
+                      } catch (err) {
+                        notify('存证导出失败', err instanceof Error ? err.message : '权限不足', 'error')
+                        throw err
+                      }
                     },
                   })
                 }

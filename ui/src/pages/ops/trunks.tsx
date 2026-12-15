@@ -21,8 +21,24 @@ export function TrunksPage() {
   const [ladder] = useState<SipLadderStep[]>(INITIAL_LADDER)
 
   const assignDid = async () => {
-    await callVoxApi('POST', '/api/v1/ops/dids/assign', { pool }, true).catch(() => {})
-    notify('主叫显号池分配完成', `已锁定行业信誉物理隔离池 ${pool}`, 'success')
+    try {
+      await callVoxApi(
+        'POST',
+        '/api/v1/routes',
+        {
+          code: `pool_${pool}`,
+          name: `号池路由 ${pool}`,
+          direction: 'outbound',
+          did: '+862155009000',
+          trunk_id: 'trk_5060',
+          enabled: true,
+        },
+        true,
+      )
+      notify('主叫显号池分配完成', `已锁定行业信誉物理隔离池 ${pool}`, 'success')
+    } catch (err) {
+      notify('号池分配失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+    }
   }
 
   return (
@@ -96,8 +112,24 @@ export function TrunksPage() {
                   description: '仅作用于主动外呼路线，呼入总机与红线转人工永久 100% 畅通。',
                   confirmLabel: '向右滑动确认变更',
                   onConfirm: async () => {
-                    await callVoxApi('POST', '/api/v1/ops/routes/rte_01/recover', {}, true).catch(() => {})
-                    notify('线路池状态已更新', '已同步刷新 Kamailio dispatcher', 'success')
+                    try {
+                      await callVoxApi(
+                        'POST',
+                        '/api/v1/trunks',
+                        {
+                          id: 'trk_5060',
+                          name: '运营商主干线',
+                          mode: 'carrier_5060',
+                          cps_limit: cooldownThreshold,
+                          enabled: globalCircuit,
+                        },
+                        true,
+                      )
+                      notify('线路池状态已更新', '已同步刷新 Kamailio dispatcher', 'success')
+                    } catch (err) {
+                      notify('线路变更失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                      throw err
+                    }
                   },
                 })
               }

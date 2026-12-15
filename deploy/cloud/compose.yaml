@@ -47,11 +47,15 @@ services:
     environment:
       EDITION: cloud
       VOX_ROLE: daemon
-      VOX_LISTEN_ADDR: 0.0.0.0:8080
-      VOX_MCP_ADDR: 0.0.0.0:8090
-      VOX_GATEWAY_ADDR: 0.0.0.0:18080
+      DATABASE_URL: postgres://vox_app:${VOX_PG_APP_PASSWORD:-vox_app}@postgres:5432/vox?sslmode=disable
+      REDIS_ADDR: redis:6379
+      VOX_PORTAL_ADDR: 0.0.0.0:8080
+      VOX_OPS_ADDR: 127.0.0.1:8081
+      MCP_ADDR: 0.0.0.0:8090
+      VOX_PROXY_ADDR: 0.0.0.0:18080
       VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_PLATFORM_GATEWAY_URL: ${VOX_PLATFORM_GATEWAY_URL}
+      VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
+      PLATFORM_GATEWAY_URL: ${PLATFORM_GATEWAY_URL}
       VOX_KAMAILIO_RPC: http://kamailio:5062/RPC
     volumes:
       - runner_sock:/run/vox-runner

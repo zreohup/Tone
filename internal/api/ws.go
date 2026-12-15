@@ -126,10 +126,17 @@ func (h *WSHub) register(c *wsClient) {
 	h.mu.Unlock()
 
 	if oldCli != nil {
+		if h.kv != nil {
+			_ = h.kv.Set(context.Background(), "vox:wss_revoked:"+oldCli.connID, "1", 60*time.Second)
+		}
 		oldCli.closeWithJSON(map[string]any{
 			"type":   "session.superseded",
 			"reason": "reconnected",
 		})
+	}
+	if h.kv != nil {
+		_ = h.kv.Set(context.Background(), "vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID, c.connID, 24*time.Hour)
+		_ = h.kv.Del(context.Background(), "vox:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID)
 	}
 }
 
@@ -148,8 +155,9 @@ func (h *WSHub) unregisterPassive(c *wsClient) {
 	h.mu.Unlock()
 
 	if ok && h.kv != nil {
-		graceKey := "vox:ws_grace:" + c.userID + ":" + c.deviceID + ":" + c.ip
-		_ = h.kv.Set(context.Background(), graceKey, c.connID, 5000*time.Millisecond)
+		_ = h.kv.Del(context.Background(), "vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID)
+		graceKey := "vox:wss_grace:" + c.tenantID + ":" + c.userID + ":" + c.deviceID
+		_ = h.kv.Set(context.Background(), graceKey, c.connID+"|"+c.ip, 5000*time.Millisecond)
 	}
 	c.close()
 }
@@ -177,9 +185,19 @@ func (h *WSHub) EvictDevice(ctx context.Context, tenantID, userID, deviceID, rea
 	}
 	h.mu.Unlock()
 
+	if h.kv != nil && userID != "" && deviceID != "" {
+		_ = h.kv.Del(ctx,
+			"vox:wss:"+tenantID+":"+userID+":"+deviceID,
+			"vox:wss_grace:"+tenantID+":"+userID+":"+deviceID,
+		)
+	}
 	for _, c := range targets {
 		if h.kv != nil {
-			_ = h.kv.Del(ctx, "vox:ws_grace:"+c.userID+":"+c.deviceID+":"+c.ip)
+			_ = h.kv.Del(ctx,
+				"vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID,
+				"vox:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID,
+			)
+			_ = h.kv.Set(ctx, "vox:wss_revoked:"+c.connID, "1", 60*time.Second)
 		}
 		c.closeWithJSON(map[string]any{
 			"type":   "session.superseded",

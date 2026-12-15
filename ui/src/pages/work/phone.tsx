@@ -110,7 +110,9 @@ export function PhonePage() {
     })
     return () => {
       unsub()
-      void ctrl.unregister()
+      void ctrl.unregister().catch((err) => {
+        notify('下线状态同步提示', err instanceof Error ? err.message : '连接已断开', 'info')
+      })
     }
   }, [setSeatState, notify])
 
@@ -129,13 +131,17 @@ export function PhonePage() {
 
   const handlePresenceSelect = async (next: string | null) => {
     if (!next) return
-    if (next === 'active_ready') {
-      await softphoneRef.current?.register()
-      notify('席位状态更新', '已完成 90s 动态 SIP 凭证注册', 'success')
-    } else if (next === 'offline') {
-      await softphoneRef.current?.unregister()
-    } else {
-      setSeatState('offline')
+    try {
+      if (next === 'active_ready') {
+        await softphoneRef.current?.register()
+        notify('席位状态更新', '已完成 90s 动态 SIP 凭证注册', 'success')
+      } else if (next === 'offline') {
+        await softphoneRef.current?.unregister()
+      } else {
+        setSeatState('offline')
+      }
+    } catch (err) {
+      notify('席位切换失败', err instanceof Error ? err.message : '无法获取软电话凭证', 'error')
     }
   }
 
@@ -160,13 +166,37 @@ export function PhonePage() {
       notify('缺少客户右声道证据', `请先点选右侧字幕中的客户原声为「${missing.label}」绑定证据锚点`, 'error')
       return
     }
-    await callVoxApi(
-      'PUT',
-      `/api/v1/calls/${INITIAL_UTTERANCES[0].callId}/record`,
-      { records },
-      true,
-    )
-    notify('采集记录已入库', '已通过右声道证据锁核验', 'success')
+    const primary = records.find((r) => r.channel === 1) ?? records[0]
+    const matchedUtt = utterances.find((u) => u.seq === primary?.utteranceSeq) ?? utterances.find((u) => u.channel === 1)
+    const payload = Object.fromEntries(records.map((r) => [r.key, r.value]))
+    try {
+      await callVoxApi(
+        'POST',
+        `/api/v1/calls/${INITIAL_UTTERANCES[0].callId}/record`,
+        {
+          schema_id: 'sch_01',
+          schema_code: 'default_confirm',
+          payload,
+          data: payload,
+          channel: 1,
+          utterance_seq: matchedUtt?.seq ?? primary?.utteranceSeq ?? 2,
+          start_ms: matchedUtt?.startMs ?? primary?.startMs ?? 0,
+          end_ms: matchedUtt?.endMs ?? primary?.endMs ?? 0,
+          quote: matchedUtt?.text ?? '',
+          evidence: records
+            .filter((r) => r.utteranceSeq !== undefined)
+            .map((r) => ({
+              field: r.key,
+              utterance_seq: r.utteranceSeq,
+              quote: utterances.find((u) => u.seq === r.utteranceSeq)?.text ?? r.value,
+            })),
+        },
+        true,
+      )
+      notify('采集记录已入库', '已通过右声道证据锁核验', 'success')
+    } catch (err) {
+      notify('采集记录保存失败', err instanceof Error ? err.message : '右声道证据校验未通过', 'error')
+    }
   }
 
   const claimAndDialBrief = async () => {
@@ -226,8 +256,12 @@ export function PhonePage() {
               disabled={seatState === 'standby_queued'}
               onClick={async () => {
                 if (!dialQuery.trim()) return
-                await softphoneRef.current?.dial(dialQuery.trim())
-                setCallState('IN_CALL')
+                try {
+                  await softphoneRef.current?.dial(dialQuery.trim())
+                  setCallState('IN_CALL')
+                } catch (err) {
+                  notify('发起外呼失败', err instanceof Error ? err.message : '软电话未就绪', 'error')
+                }
               }}
               className="h-10 rounded-xl bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
             >
@@ -258,8 +292,12 @@ export function PhonePage() {
           </GlassButtonGroupItem>
           <GlassButtonGroupItem
             onClick={async () => {
-              await softphoneRef.current?.hangup()
-              setCallState('IDLE')
+              try {
+                await softphoneRef.current?.hangup()
+                setCallState('IDLE')
+              } catch (err) {
+                notify('挂断失败', err instanceof Error ? err.message : '请重试', 'error')
+              }
             }}
           >
             挂断
@@ -506,12 +544,16 @@ export function PhonePage() {
                 type="button"
                 onClick={async () => {
                   if (!activeBrief) return
-                  await callVoxApi('POST', `/api/v1/briefs/${activeBrief.id}/resolve`, { note: draftText }, true)
-                  setBriefs((prev) =>
-                    prev.map((item) => (item.id === activeBrief.id ? { ...item, resolved: true } : item)),
-                  )
-                  setDraftText('')
-                  notify('简报已归档办结', activeBrief.entryLabel, 'success')
+                  try {
+                    await callVoxApi('POST', `/api/v1/briefs/${activeBrief.id}/resolve`, { note: draftText }, true)
+                    setBriefs((prev) =>
+                      prev.map((item) => (item.id === activeBrief.id ? { ...item, resolved: true } : item)),
+                    )
+                    setDraftText('')
+                    notify('简报已归档办结', activeBrief.entryLabel, 'success')
+                  } catch (err) {
+                    notify('归档办结失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                  }
                 }}
                 className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1]"
               >

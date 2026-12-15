@@ -129,13 +129,23 @@ func resolveDSHHome(explicit string, envLookup func(string) (string, bool)) (str
 		if fromEnv, ok := envLookup("DSH_HOME"); ok {
 			candidate = strings.TrimSpace(fromEnv)
 		}
+		if candidate == "" {
+			if fromBotEnv, ok := envLookup("DS_BOT_HOME"); ok {
+				candidate = strings.TrimSpace(fromBotEnv)
+			}
+		}
 	}
 	if candidate == "" {
 		userHome, err := os.UserHomeDir()
 		if err != nil {
 			return "", fmt.Errorf("llm: resolve user home dir: %w", err)
 		}
-		candidate = filepath.Join(userHome, ".dsh")
+		dsBotDir := filepath.Join(userHome, ".ds-bot")
+		if info, statErr := os.Stat(dsBotDir); statErr == nil && info.IsDir() {
+			candidate = dsBotDir
+		} else {
+			candidate = filepath.Join(userHome, ".dsh")
+		}
 	}
 	return filepath.Clean(candidate), nil
 }
@@ -401,13 +411,22 @@ func loadDSHCredentials(dshHome string) (dshCredentials, error) {
 	for i := 0; i+1 < len(root.Content); i += 2 {
 		kNode := root.Content[i]
 		vNode := root.Content[i+1]
-		if kNode.Value == "refs" && vNode.Kind == yaml.MappingNode {
+		if (kNode.Value == "refs" || kNode.Value == "records") && vNode.Kind == yaml.MappingNode {
 			hasRefsBlock = true
 			for j := 0; j+1 < len(vNode.Content); j += 2 {
 				rk := strings.TrimSpace(vNode.Content[j].Value)
 				rv := vNode.Content[j+1]
 				if rk != "" && rv.Kind == yaml.ScalarNode && rv.Tag != "!!null" {
 					creds.refs[rk] = strings.TrimSpace(rv.Value)
+				} else if rk != "" && rv.Kind == yaml.MappingNode {
+					for m := 0; m+1 < len(rv.Content); m += 2 {
+						mk := strings.TrimSpace(rv.Content[m].Value)
+						mv := rv.Content[m+1]
+						if (mk == "secret" || mk == "value" || mk == "apiKey") && mv.Kind == yaml.ScalarNode && mv.Tag != "!!null" {
+							creds.refs[rk] = strings.TrimSpace(mv.Value)
+							break
+						}
+					}
 				}
 			}
 		}
@@ -558,6 +577,7 @@ type cordisEntryYAML struct {
 type modelSelector struct {
 	provider string
 	model    string
+	raw      string
 }
 
 func parseModelRef(provider, model string) modelSelector {
@@ -571,15 +591,16 @@ func parseModelRef(provider, model string) modelSelector {
 		if strings.HasPrefix(m, prefix) {
 			m = strings.TrimSpace(strings.TrimPrefix(m, prefix))
 		}
-		return modelSelector{provider: p, model: m}
+		return modelSelector{provider: p, model: m, raw: model}
 	}
 	if left, right, ok := strings.Cut(m, "/"); ok {
 		return modelSelector{
 			provider: strings.TrimSpace(left),
 			model:    strings.TrimSpace(right),
+			raw:      m,
 		}
 	}
-	return modelSelector{model: m}
+	return modelSelector{model: m, raw: m}
 }
 
 func discoverCordisFiles(dshHome string) ([]string, error) {
@@ -724,6 +745,32 @@ func loadDSHBotState(dshHome string) ([]modelSelector, error) {
 	return selectors, nil
 }
 
+func loadDSHBotSecrets(dshHome string) map[string]string {
+	out := make(map[string]string)
+	secPath := filepath.Join(dshHome, "bot", "secrets.json")
+	raw, err := os.ReadFile(secPath)
+	if err != nil {
+		return out
+	}
+	var parsed map[string]any
+	if err := json.Unmarshal(bytes.TrimSpace(raw), &parsed); err != nil {
+		return out
+	}
+	for k, v := range parsed {
+		if sv, ok := v.(string); ok && strings.TrimSpace(sv) != "" {
+			out[strings.TrimSpace(k)] = strings.TrimSpace(sv)
+		}
+	}
+	if nested, ok := parsed["secrets"].(map[string]any); ok {
+		for k, v := range nested {
+			if sv, ok := v.(string); ok && strings.TrimSpace(sv) != "" {
+				out[strings.TrimSpace(k)] = strings.TrimSpace(sv)
+			}
+		}
+	}
+	return out
+}
+
 func (s *DSHSource) buildSnapshot() (*dshSnapshot, error) {
 	creds, err := loadDSHCredentials(s.dshHome)
 	if err != nil {
@@ -734,26 +781,44 @@ func (s *DSHSource) buildSnapshot() (*dshSnapshot, error) {
 		return nil, err
 	}
 
+	botSecrets := loadDSHBotSecrets(s.dshHome)
+	resolveSecretRef := func(val string) string {
+		if strings.HasPrefix(val, "${DSH_SECRET_") && strings.HasSuffix(val, "}") {
+			inner := strings.TrimSuffix(strings.TrimPrefix(val, "${DSH_SECRET_"), "}")
+			if sVal := strings.TrimSpace(botSecrets[inner]); sVal != "" {
+				return sVal
+			}
+			if sVal := strings.TrimSpace(botSecrets["DSH_SECRET_"+inner]); sVal != "" {
+				return sVal
+			}
+		}
+		return val
+	}
+
 	lookupSecret := func(ref string) string {
 		key := strings.TrimSpace(ref)
 		if key == "" {
 			return ""
 		}
-		if v := strings.TrimSpace(creds.refs[key]); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(creds.flat[key]); v != "" {
-			return v
-		}
-		if v := strings.TrimSpace(dotEnv[key]); v != "" {
-			return v
-		}
+		// Precedence: process env > .env > .credentials.yaml > bot/secrets.json
 		if s.opts.envLookup != nil {
 			if v, ok := s.opts.envLookup(key); ok {
 				if tv := strings.TrimSpace(v); tv != "" {
-					return tv
+					return resolveSecretRef(tv)
 				}
 			}
+		}
+		if v := strings.TrimSpace(dotEnv[key]); v != "" {
+			return resolveSecretRef(v)
+		}
+		if v := strings.TrimSpace(creds.refs[key]); v != "" {
+			return resolveSecretRef(v)
+		}
+		if v := strings.TrimSpace(creds.flat[key]); v != "" {
+			return resolveSecretRef(v)
+		}
+		if v := strings.TrimSpace(botSecrets[key]); v != "" {
+			return resolveSecretRef(v)
 		}
 		return ""
 	}
@@ -883,10 +948,33 @@ func (s *DSHSource) buildSnapshot() (*dshSnapshot, error) {
 	hasPrimary := false
 
 	for _, sel := range selectors {
-		if sel.model == "" {
+		if sel.model == "" && sel.raw == "" {
 			continue
 		}
+		// Match registered providers prefix first to preserve slashes inside model IDs (e.g. Qwen/Qwen4-35B-A3B).
+		if sel.raw != "" {
+			for _, pid := range readyOrder {
+				if strings.HasPrefix(sel.raw, pid+"/") {
+					sel.provider = pid
+					sel.model = strings.TrimSpace(strings.TrimPrefix(sel.raw, pid+"/"))
+					break
+				}
+			}
+		}
 		if sel.provider != "" {
+			if _, isRegistered := readyMap[sel.provider]; !isRegistered && sel.raw != "" {
+				// If sel.provider wasn't a registered provider, check exact model match on raw string.
+				for _, cand := range candidates {
+					if cand.meta.Model == sel.raw {
+						primary = cloneTarget(cand, false)
+						hasPrimary = true
+						break
+					}
+				}
+				if hasPrimary {
+					break
+				}
+			}
 			matched := false
 			for _, cand := range candidates {
 				if (cand.meta.Provider == sel.provider || strings.EqualFold(cand.meta.Provider, sel.provider)) && cand.meta.Model == sel.model {
@@ -1006,7 +1094,7 @@ func applyCordisPatchFile(
 					return fmt.Errorf("llm: decode llm-pi-ai in %q: %w", path, mergeErr)
 				}
 
-			case "llm-deepseek":
+			case "llm-deepseek", "llm-deepseek-account":
 				var cfg rawDeepSeekYAML
 				if entry.Config.Kind == yaml.MappingNode {
 					if decErr := entry.Config.Decode(&cfg); decErr != nil {
@@ -1052,6 +1140,23 @@ func applyCordisPatchFile(
 				parsed := parseModelRef(cfg.Provider, cfg.Model)
 				if parsed.model != "" {
 					*agentDefault = parsed
+				}
+			case "agent-preset-registry":
+				var reg struct {
+					DefaultModel string `yaml:"defaultModel"`
+					Provider     string `yaml:"provider"`
+					Model        string `yaml:"model"`
+				}
+				if entry.Config.Kind == yaml.MappingNode {
+					if decErr := entry.Config.Decode(&reg); decErr == nil {
+						m := strings.TrimSpace(reg.Model)
+						if m == "" {
+							m = strings.TrimSpace(reg.DefaultModel)
+						}
+						if m != "" && agentDefault.model == "" {
+							*agentDefault = parseModelRef(reg.Provider, m)
+						}
+					}
 				}
 			}
 		}

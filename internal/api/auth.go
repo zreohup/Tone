@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -205,7 +206,10 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 	}
 
 	pwdOK := cand.PwdHash != "" && p.auth.VerifyPassword(secret, cand.PwdHash)
-	totpOK := p.auth.VerifyTOTP(cand.TOTPEnc, req.TOTPCode)
+	totpOK := true
+	if len(cand.TOTPEnc) > 0 {
+		totpOK = p.auth.VerifyTOTP(cand.TOTPEnc, req.TOTPCode)
+	}
 	if !pwdOK || !totpOK {
 		cnt, _ := p.store.RecordAuthFailure(r.Context(), cand.TenantID, cand.UserID, 900)
 		if cnt >= 5 {
@@ -242,12 +246,18 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 			writeError(w, r, http.StatusForbidden, ErrCodeDeviceRevoked, "device revoked")
 			return
 		}
-		if req.ChallengeSigB64 != "" {
-			ch := nonEmptyOr(req.Challenge, req.FPSHA256Hex)
-			if cErr := p.auth.VerifyChallengeSig(matchedDev.PubKey, ch, req.ChallengeSigB64); cErr != nil {
-				writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "device challenge signature invalid")
-				return
-			}
+		fpHex := strings.TrimSpace(req.FPSHA256Hex)
+		if fpHex == "" && len(matchedDev.FPSHA256) > 0 {
+			fpHex = hex.EncodeToString(matchedDev.FPSHA256)
+		}
+		ch := tc + "|" + strings.TrimSpace(req.Login) + "|" + fpHex
+		if strings.TrimSpace(req.ChallengeSigB64) == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "device challenge signature required")
+			return
+		}
+		if cErr := p.auth.VerifyChallengeSig(matchedDev.PubKey, ch, req.ChallengeSigB64); cErr != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "device challenge signature invalid")
+			return
 		}
 		sum := sha256.Sum256(matchedDev.PubKey)
 		jkt = base64.RawURLEncoding.EncodeToString(sum[:])
@@ -284,7 +294,8 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if p.kv != nil {
-		_ = p.kv.Set(r.Context(), "vox:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d", cand.AuthVer), 30*time.Second)
+		_ = p.kv.Set(r.Context(), "vox:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
+		_ = p.kv.Set(r.Context(), "vox:ulogin:"+cand.TenantID+":"+cand.UserID, strings.TrimSpace(req.Login), 24*time.Hour)
 		if matchedDev.ID != "" {
 			_ = p.kv.Set(r.Context(), "vox:dver:"+cand.TenantID+":"+matchedDev.ID, fmt.Sprintf("%d", matchedDev.SessVer), 30*time.Second)
 		}
@@ -347,7 +358,15 @@ func (p *Portal) handleUnlock(w http.ResponseWriter, r *http.Request, ac *authCt
 		ok, err := p.seats.VerifyUnlockPIN(r.Context(), ac.Claims.TID, ac.Claims.DID, ac.Claims.UID, req.Secret)
 		verified = err == nil && ok
 	case "sso_ticket":
-		verified = strings.TrimSpace(req.Secret) != ""
+		ticket := strings.TrimSpace(req.Secret)
+		if ticket != "" && p.kv != nil {
+			key := "vox:sso_ticket:" + ac.Claims.TID + ":" + ac.Claims.UID
+			if stored, ok, kErr := p.kv.Get(r.Context(), key); kErr == nil && ok && stored != "" &&
+				subtle.ConstantTimeCompare([]byte(stored), []byte(ticket)) == 1 {
+				_ = p.kv.Del(r.Context(), key)
+				verified = true
+			}
+		}
 	default:
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported credential_kind")
 		return
@@ -591,19 +610,49 @@ func (p *Portal) handleVDIBind(w http.ResponseWriter, r *http.Request) {
 	if len(p.cfg.VDISealPubKey) > 0 {
 		sealBytes := decodeB64Any(req.VDIPoolSealB64)
 		var sealEnv struct {
-			PoolID string `json:"pool_id"`
-			Exp    int64  `json:"exp"`
-			SigB64 string `json:"sig_ed25519"`
+			Claims json.RawMessage `json:"claims"`
+			Sig    string          `json:"sig"`
+			SigAlt string          `json:"sig_ed25519"`
 		}
-		if err := json.Unmarshal(sealBytes, &sealEnv); err != nil {
+		if err := json.Unmarshal(sealBytes, &sealEnv); err != nil || len(sealEnv.Claims) == 0 {
 			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "invalid vdi_pool.seal")
 			return
 		}
-		sig := decodeB64Any(sealEnv.SigB64)
-		msg := fmt.Sprintf("%s|%d", sealEnv.PoolID, sealEnv.Exp)
-		if !ed25519.Verify(p.cfg.VDISealPubKey, []byte(msg), sig) || p.nowFn().UTC().Unix() > sealEnv.Exp {
+		var sealClaims struct {
+			PoolID   string   `json:"pool_id"`
+			Exp      int64    `json:"exp"`
+			VDICIDRs []string `json:"vdi_cidrs"`
+			CIDRs    []string `json:"cidrs"`
+		}
+		if err := json.Unmarshal(sealEnv.Claims, &sealClaims); err != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "invalid vdi_pool.seal claims")
+			return
+		}
+		canonClaims, err := canonicalizeJSONBytes(sealEnv.Claims)
+		if err != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "invalid vdi_pool.seal canonical json")
+			return
+		}
+		sig := decodeB64Any(nonEmptyOr(sealEnv.Sig, sealEnv.SigAlt))
+		if len(sig) != ed25519.SignatureSize || !ed25519.Verify(p.cfg.VDISealPubKey, canonClaims, sig) || p.nowFn().UTC().Unix() > sealClaims.Exp {
 			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "invalid or expired vdi_pool.seal signature")
 			return
+		}
+		cidrs := sealClaims.VDICIDRs
+		if len(cidrs) == 0 {
+			cidrs = sealClaims.CIDRs
+		}
+		if len(cidrs) > 0 {
+			var claimNets []*net.IPNet
+			for _, rawCIDR := range cidrs {
+				if _, ipNet, cErr := net.ParseCIDR(strings.TrimSpace(rawCIDR)); cErr == nil {
+					claimNets = append(claimNets, ipNet)
+				}
+			}
+			if len(claimNets) > 0 && !isValidCIDRMatch(srcIP, claimNets) {
+				writeError(w, r, http.StatusForbidden, ErrCodeVDIPoolDisabledOnCloud, "source IP outside vdi_pool.seal CIDRs")
+				return
+			}
 		}
 	}
 
@@ -703,7 +752,18 @@ func (p *Portal) handleDeviceSubroute(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "device id required")
 		return
 	}
+	var activeUserID string
 	if p.store != nil {
+		dev, vErr := p.store.VerifyDevice(r.Context(), ac.Claims.TID, devID)
+		if vErr != nil {
+			if errors.Is(vErr, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "device not found")
+				return
+			}
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, vErr.Error())
+			return
+		}
+		activeUserID = dev.ActiveUserID
 		if err := p.store.RevokeDevice(r.Context(), ac.Claims.TID, devID, ac.Claims.UID); err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "device not found")
@@ -713,7 +773,7 @@ func (p *Portal) handleDeviceSubroute(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 	}
-	p.revokeSessionImmediate(r.Context(), ac.Claims.TID, "", devID, "device_revoked")
+	p.revokeSessionImmediate(r.Context(), ac.Claims.TID, activeUserID, devID, "device_revoked")
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "device_id": devID})
 }
 

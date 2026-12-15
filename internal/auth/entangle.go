@@ -2,6 +2,7 @@ package auth
 
 import (
 	"bytes"
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -9,7 +10,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -270,6 +273,239 @@ func CollectPhysicalNICMACs(sysClassNet string) ([]string, error) {
 	return macs, nil
 }
 
+// CollectHostAnchors collects real hardware/OS anchors for the requested profile ("baremetal" or "virtualized").
+// On Linux it reads SMBIOS DMI IDs, /proc/cpuinfo, statfs/data UUIDs, and /sys/class/net physical PCIe NIC MACs;
+// on macOS it reads IOPlatformUUID/IOPlatformSerialNumber, sysctl CPU/model, statfs Fsid, and physical NIC MACs;
+// falling back cleanly to hostname/env overrides when hardware sysfs probes are unavailable.
+func CollectHostAnchors(profile string) HostAnchors {
+	var out HostAnchors
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "vox-host"
+	}
+
+	switch runtime.GOOS {
+	case "linux":
+		out.SystemUUID = firstNonEmptyFile(
+			"/sys/class/dmi/id/product_uuid",
+			"/etc/machine-id",
+		)
+		boardSerial := firstNonEmptyFile("/sys/class/dmi/id/board_serial")
+		boardUUID := firstNonEmptyFile("/sys/class/dmi/id/board_uuid")
+		if boardSerial != "" || boardUUID != "" {
+			out.BoardID = strings.TrimSpace(boardUUID + ":" + boardSerial)
+		} else {
+			out.BoardID = out.SystemUUID
+		}
+		out.CPUID = readLinuxCPUID()
+		out.RootFSUUID = firstNonEmpty(readStatfsID("/"), readFirstDiskUUID("/dev/disk/by-uuid"))
+		out.DataFSUUID = firstNonEmpty(
+			strings.TrimSpace(os.Getenv("VOX_DATA_UUID")),
+			readStatfsID("/var/lib/vox"),
+			out.RootFSUUID,
+		)
+		if macs, err := CollectPhysicalNICMACs("/sys/class/net"); err == nil && len(macs) > 0 {
+			out.PhysicalMAC = macs[0]
+		}
+	case "darwin":
+		platUUID, platSerial := readDarwinIOPlatform()
+		out.SystemUUID = firstNonEmpty(platUUID, readSysctl("kern.uuid"))
+		out.BoardID = firstNonEmpty(platSerial, out.SystemUUID)
+		out.CPUID = firstNonEmpty(readSysctl("machdep.cpu.brand_string"), readSysctl("hw.model"))
+		out.RootFSUUID = readStatfsID("/")
+		out.DataFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_DATA_UUID")), readStatfsID("/var/lib/vox"), out.RootFSUUID)
+		out.PhysicalMAC = firstPhysicalNetMAC()
+	default:
+		out.SystemUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_SYSTEM_UUID")), host)
+		out.BoardID = out.SystemUUID
+		out.CPUID = runtime.GOOS + "/" + runtime.GOARCH
+		out.RootFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_DATA_UUID")), host)
+		out.DataFSUUID = out.RootFSUUID
+		out.PhysicalMAC = firstPhysicalNetMAC()
+	}
+
+	out.PGSystemID = firstNonEmpty(
+		strings.TrimSpace(os.Getenv("VOX_PG_SYSID")),
+		firstNonEmptyFile("/var/lib/vox/pg_sysid"),
+		out.DataFSUUID,
+		host,
+	)
+
+	// Ensure deterministic non-empty anchors if running in stripped containers.
+	out.SystemUUID = firstNonEmpty(out.SystemUUID, host)
+	out.BoardID = firstNonEmpty(out.BoardID, out.SystemUUID)
+	out.CPUID = firstNonEmpty(out.CPUID, runtime.GOOS+"/"+runtime.GOARCH)
+	out.RootFSUUID = firstNonEmpty(out.RootFSUUID, host)
+	out.DataFSUUID = firstNonEmpty(out.DataFSUUID, out.RootFSUUID)
+	out.PhysicalMAC = firstNonEmpty(out.PhysicalMAC, firstPhysicalNetMAC(), "02:00:00:00:00:01")
+
+	switch strings.ToLower(strings.TrimSpace(profile)) {
+	case "baremetal":
+		return HostAnchors{
+			BoardID:     out.BoardID,
+			CPUID:       out.CPUID,
+			RootFSUUID:  out.RootFSUUID,
+			PhysicalMAC: out.PhysicalMAC,
+		}
+	case "virtualized":
+		return HostAnchors{
+			SystemUUID: out.SystemUUID,
+			DataFSUUID: out.DataFSUUID,
+			PGSystemID: out.PGSystemID,
+		}
+	default:
+		return out
+	}
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func firstNonEmptyFile(paths ...string) string {
+	for _, p := range paths {
+		if b, err := os.ReadFile(p); err == nil {
+			if s := strings.TrimSpace(string(b)); s != "" {
+				return s
+			}
+		}
+	}
+	return ""
+}
+
+func readStatfsID(path string) string {
+	var st unix.Statfs_t
+	if err := unix.Statfs(path, &st); err != nil {
+		return ""
+	}
+	return fmt.Sprintf("%08x-%08x", uint32(st.Fsid.Val[0]), uint32(st.Fsid.Val[1]))
+}
+
+func readFirstDiskUUID(dir string) string {
+	ents, err := os.ReadDir(dir)
+	if err != nil || len(ents) == 0 {
+		return ""
+	}
+	names := make([]string, 0, len(ents))
+	for _, e := range ents {
+		if n := strings.TrimSpace(e.Name()); n != "" {
+			names = append(names, n)
+		}
+	}
+	sort.Strings(names)
+	if len(names) == 0 {
+		return ""
+	}
+	return names[0]
+}
+
+func readLinuxCPUID() string {
+	raw, err := os.ReadFile("/proc/cpuinfo")
+	if err != nil {
+		return runtime.GOARCH
+	}
+	var vendor, family, model, stepping string
+	for _, line := range strings.Split(string(raw), "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		v = strings.TrimSpace(v)
+		switch k {
+		case "vendor_id":
+			if vendor == "" {
+				vendor = v
+			}
+		case "cpu family":
+			if family == "" {
+				family = v
+			}
+		case "model":
+			if model == "" {
+				model = v
+			}
+		case "stepping":
+			if stepping == "" {
+				stepping = v
+			}
+		}
+	}
+	sig := strings.Trim(strings.Join([]string{vendor, family, model, stepping}, ":"), ":")
+	if sig == "" {
+		return runtime.GOARCH
+	}
+	return sig
+}
+
+func readDarwinIOPlatform() (uuidStr, serialStr string) {
+	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "ioreg", "-rd1", "-c", "IOPlatformExpertDevice").Output()
+	if err != nil {
+		return "", ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.Contains(line, `"IOPlatformUUID"`) {
+			if _, val, ok := strings.Cut(line, "="); ok {
+				uuidStr = strings.Trim(strings.TrimSpace(val), `"`)
+			}
+		} else if strings.Contains(line, `"IOPlatformSerialNumber"`) {
+			if _, val, ok := strings.Cut(line, "="); ok {
+				serialStr = strings.Trim(strings.TrimSpace(val), `"`)
+			}
+		}
+	}
+	return uuidStr, serialStr
+}
+
+func readSysctl(name string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 1000*time.Millisecond)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "sysctl", "-n", name).Output()
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func firstPhysicalNetMAC() string {
+	ifaces, err := net.Interfaces()
+	if err != nil {
+		return ""
+	}
+	var macs []string
+	for _, ifc := range ifaces {
+		if ifc.Flags&net.FlagLoopback != 0 || len(ifc.HardwareAddr) < 6 {
+			continue
+		}
+		skip := false
+		for _, pfx := range []string{"lo", "docker", "br-", "veth", "tun", "tap", "wg", "virbr", "utun", "awdl", "llw", "gif", "stf", "anpi", "bridge"} {
+			if strings.HasPrefix(ifc.Name, pfx) {
+				skip = true
+				break
+			}
+		}
+		if skip {
+			continue
+		}
+		mac := strings.ToLower(ifc.HardwareAddr.String())
+		if mac != "" && mac != "00:00:00:00:00:00" {
+			macs = append(macs, mac)
+		}
+	}
+	sort.Strings(macs)
+	if len(macs) == 0 {
+		return ""
+	}
+	return macs[0]
+}
+
 // ComputeSlotHashes computes the 4 anchor slot hashes for baremetal (C(4,3)) or virtualized (3-anchor + 72h slot 3).
 func ComputeSlotHashes(profile string, a HostAnchors) ([4][32]byte, error) {
 	var out [4][32]byte
@@ -382,29 +618,62 @@ func SealLicense(priv ed25519.PrivateKey, claims LicClaims, anchors HostAnchors,
 	return json.Marshal(env)
 }
 
-// UnsealBootstrap verifies Ed25519, unwraps M_asset via HKDF+XChaCha20-Poly1305, derives working keys,
-// and immediately zeroes M_asset. Any 1-bit tamper or skipped verify fails AEAD decryption cleanly.
-func UnsealBootstrap(pub ed25519.PublicKey, rawEnv []byte, anchors HostAnchors) (UnsealedAssets, error) {
+// ParseAndVerifyLicense decodes a base64 (or raw JSON) .lic payload, canonicalizes claims via RFC 8785,
+// verifies the Ed25519 signature against pub, and returns parsed claims and envelope.
+func ParseAndVerifyLicense(pub ed25519.PublicKey, licBase64 string) (LicClaims, LicEnvelope, error) {
+	trimmed := strings.TrimSpace(licBase64)
+	if trimmed == "" {
+		return LicClaims{}, LicEnvelope{}, NewDomainError(CodePoPSignatureInvalid, "empty license payload")
+	}
+	var rawEnv []byte
+	if strings.HasPrefix(trimmed, "{") {
+		rawEnv = []byte(trimmed)
+	} else {
+		var err error
+		rawEnv, err = decodeBase64Flexible(trimmed)
+		if err != nil {
+			return LicClaims{}, LicEnvelope{}, WrapDomainError(CodePoPSignatureInvalid, "invalid license base64 encoding", err)
+		}
+	}
+	canon, claims, env, err := parseAndVerifyEnvelope(pub, rawEnv)
+	if err != nil {
+		return LicClaims{}, LicEnvelope{}, err
+	}
+	env.Claims = json.RawMessage(canon)
+	return claims, env, nil
+}
+
+func parseAndVerifyEnvelope(pub ed25519.PublicKey, rawEnv []byte) ([]byte, LicClaims, LicEnvelope, error) {
 	if len(pub) != ed25519.PublicKeySize {
-		return UnsealedAssets{}, fmt.Errorf("invalid ed25519 public key")
+		return nil, LicClaims{}, LicEnvelope{}, fmt.Errorf("invalid ed25519 public key")
 	}
 	var env LicEnvelope
 	if err := json.Unmarshal(rawEnv, &env); err != nil {
-		return UnsealedAssets{}, fmt.Errorf("decode lic envelope: %w", err)
+		return nil, LicClaims{}, LicEnvelope{}, fmt.Errorf("decode lic envelope: %w", err)
 	}
 	if len(env.Salt16) != 16 {
-		return UnsealedAssets{}, fmt.Errorf("invalid license salt length")
+		return nil, LicClaims{}, LicEnvelope{}, fmt.Errorf("invalid license salt length")
 	}
 	canon, err := CanonicalizeJSON(env.Claims)
 	if err != nil {
-		return UnsealedAssets{}, err
+		return nil, LicClaims{}, LicEnvelope{}, err
 	}
 	if !ed25519.Verify(pub, canon, env.SigEd25519) {
-		return UnsealedAssets{}, NewDomainError(CodePoPSignatureInvalid, "license ed25519 signature invalid")
+		return nil, LicClaims{}, LicEnvelope{}, NewDomainError(CodePoPSignatureInvalid, "license ed25519 signature invalid")
 	}
 	var claims LicClaims
 	if err := json.Unmarshal(canon, &claims); err != nil {
-		return UnsealedAssets{}, fmt.Errorf("decode lic claims: %w", err)
+		return nil, LicClaims{}, LicEnvelope{}, fmt.Errorf("decode lic claims: %w", err)
+	}
+	return canon, claims, env, nil
+}
+
+// UnsealBootstrap verifies Ed25519, unwraps M_asset via HKDF+XChaCha20-Poly1305, derives working keys,
+// and immediately zeroes M_asset. Any 1-bit tamper or skipped verify fails AEAD decryption cleanly.
+func UnsealBootstrap(pub ed25519.PublicKey, rawEnv []byte, anchors HostAnchors) (UnsealedAssets, error) {
+	canon, claims, env, err := parseAndVerifyEnvelope(pub, rawEnv)
+	if err != nil {
+		return UnsealedAssets{}, err
 	}
 	return unsealAfterVerify(canon, claims, env, anchors)
 }

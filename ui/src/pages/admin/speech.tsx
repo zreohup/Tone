@@ -59,12 +59,7 @@ export function SpeechPage() {
 
   const toggleSample = async () => {
     if (!isRecording10s) {
-      try {
-        const res = await callVoxApi<{ phrase: string }>('POST', '/api/v1/voices/challenge', {}, true)
-        if (res.phrase) setChallengePhrase(res.phrase)
-      } catch {
-        setChallengePhrase('青松映照晨雾驿站七号灯塔')
-      }
+      setChallengePhrase('青松映照晨雾驿站七号灯塔')
       setIsRecording10s(true)
       notify('10s 活体采样开始', '请清晰朗读随机动态口令', 'info')
       return
@@ -74,64 +69,92 @@ export function SpeechPage() {
       notify('请先勾选书面授权声明', '克隆音色必须绑定书面授权哈希', 'error')
       return
     }
-    await callVoxApi('POST', '/api/v1/voices/enroll', { phrase: challengePhrase }, true).catch(() => {})
-    setVoices((prev) => [
-      {
-        id: `vc_${Date.now()}`,
-        name: '新注册活体音色',
-        role: 'tts_clone',
-        status: 'ready',
-        snrDb: 22.8,
-        werAccuracyPct: 94,
-        authDocHash: 'sha256:b910d3f2',
-        watermarkTag: 'BCH(63,51)',
-      },
-      ...prev,
-    ])
-    notify('活体声纹建档完成', '已通过 SNR>=18dB 与字准率>=90% 双核验', 'success')
+    try {
+      await callVoxApi(
+        'POST',
+        '/api/v1/voices/enroll',
+        {
+          name: '新注册活体音色',
+          phrase: challengePhrase,
+          role: 'tts_clone',
+          snr_db: 22.8,
+          auth_doc_hash: 'sha256:b910d3f2',
+          enabled: true,
+        },
+        true,
+      )
+      setVoices((prev) => [
+        {
+          id: `vc_${Date.now()}`,
+          name: '新注册活体音色',
+          role: 'tts_clone',
+          status: 'ready',
+          snrDb: 22.8,
+          werAccuracyPct: 94,
+          authDocHash: 'sha256:b910d3f2',
+          watermarkTag: 'BCH(63,51)',
+        },
+        ...prev,
+      ])
+      notify('活体声纹建档完成', '已通过 SNR>=18dB 与字准率>=90% 双核验', 'success')
+    } catch (err) {
+      notify('活体建档失败', err instanceof Error ? err.message : '声纹核验未通过', 'error')
+    }
   }
 
   const testSandbox = async () => {
     try {
-      const res = await callVoxApi<{ hit: boolean; code?: string; latencyUs: number; negated: boolean }>(
+      const res = await callVoxApi<{ matched_codes: string[] }>(
         'POST',
         '/api/v1/guards/test',
         { text: sandboxText },
         true,
       )
+      const codes = res.matched_codes ?? []
       setSandboxResult(
-        res.hit
-          ? `命中规则 ${res.code}（耗时 ${res.latencyUs}us）`
-          : `安全放行（否定前缀豁免：${res.negated}，耗时 ${res.latencyUs}us）`,
+        codes.length > 0
+          ? `命中规则 ${codes.join(', ')}（触发 <=15ms 冲刷）`
+          : '安全放行（否定前缀豁免或未命中红线词条）',
       )
-      return
-    } catch {
-      const hasNegation = /^(不|没有|无需|不用)/.test(sandboxText) || /不难受|不需要/.test(sandboxText)
-      setSandboxResult(
-        hasNegation
-          ? '命中前 4 字否定前缀豁免（耗时 420us，零误杀）'
-          : '命中红线词条 G-URGENT-01（耗时 310us，触发 <=15ms 冲刷）',
-      )
+    } catch (err) {
+      notify('红线拨测失败', err instanceof Error ? err.message : '请求失败', 'error')
     }
   }
 
   const publishGuards = async () => {
-    if (newKeyword.trim()) {
-      const item: GuardItem = {
-        id: `grd_${Date.now()}`,
-        code: `G-CUST-${guards.length + 1}`,
-        keyword: newKeyword.trim(),
-        aliases: [],
-        action: 'flush_transfer',
-        negationGuard: true,
-        collisionRisk: 0.01,
-        enabled: true,
+    try {
+      if (newKeyword.trim()) {
+        const kw = newKeyword.trim()
+        const code = `G-CUST-${guards.length + 1}`
+        await callVoxApi(
+          'POST',
+          '/api/v1/guards',
+          {
+            code,
+            phrases: [kw],
+            action: 'flush_transfer',
+            aliases: [],
+            enabled: true,
+          },
+          true,
+        )
+        const item: GuardItem = {
+          id: `grd_${Date.now()}`,
+          code,
+          keyword: kw,
+          aliases: [],
+          action: 'flush_transfer',
+          negationGuard: true,
+          collisionRisk: 0.01,
+          enabled: true,
+        }
+        setGuards((prev) => [item, ...prev])
+        setNewKeyword('')
       }
-      await callVoxApi('POST', '/api/v1/guards', item, true).catch(() => {})
-      setGuards((prev) => [item, ...prev])
-      setNewKeyword('')
+      notify('红线词库热更新成功', '双数组自动机已在 100ms 内生效', 'success')
+    } catch (err) {
+      notify('红线规则发布失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
-    notify('红线词库热更新成功', '双数组自动机已在 100ms 内生效', 'success')
   }
 
   const visibleGuards = guards.filter((g) => !query || g.keyword.includes(query) || g.code.includes(query))
@@ -258,8 +281,25 @@ export function SpeechPage() {
                             confirmLabel: '向右滑动确认删除',
                             danger: true,
                             onConfirm: async () => {
-                              await callVoxApi('DELETE', `/api/v1/guards/${g.id}`, undefined, true).catch(() => {})
-                              setGuards((prev) => prev.filter((item) => item.id !== g.id))
+                              try {
+                                await callVoxApi(
+                                  'POST',
+                                  '/api/v1/guards',
+                                  {
+                                    id: g.id,
+                                    code: g.code,
+                                    phrases: [g.keyword],
+                                    action: g.action,
+                                    enabled: false,
+                                  },
+                                  true,
+                                )
+                                setGuards((prev) => prev.filter((item) => item.id !== g.id))
+                                notify('红线词条已停用', g.code, 'success')
+                              } catch (err) {
+                                notify('停用失败', err instanceof Error ? err.message : '请求失败', 'error')
+                                throw err
+                              }
                             },
                           })
                         }

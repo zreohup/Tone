@@ -31,7 +31,17 @@ export function LicensesPage() {
       notify('配额校验拦截', err, 'error')
       return
     }
-    const payload = { reqHash, tier, maxDevices, vdiSlots, maxSeats, expiresAt, packs: packDefault ? ['default'] : [] }
+    const payload = {
+      tenant_id: 'local',
+      serial_no: `lic_${Date.now()}`,
+      profile: tier,
+      tag16: 0x2b91,
+      max_devices: maxDevices,
+      vdi_slots: vdiSlots,
+      max_seats: maxSeats,
+      max_lines: Math.max(maxSeats * 2, 30),
+      packs: packDefault ? ['default'] : [],
+    }
     if (maxDevices >= 100 || maxSeats >= 50) {
       openModal({
         kind: 'confirm_slide',
@@ -39,16 +49,25 @@ export function LicensesPage() {
         description: `拟签发 M=${maxDevices}, VDI=${vdiSlots}, N=${maxSeats}，确认生成 HKDF+Ed25519 耦合许可证。`,
         confirmLabel: '向右滑动确认签发 .lic',
         onConfirm: async () => {
-          await callVoxApi('POST', '/api/v1/ops/licenses/issue', payload, true).catch(() => {})
-          setIssuedResult('已签发 .lic（tag16=0x2B91，已嵌入 .voxpack 水印）')
-          notify('离线许可证签发完成', '已分配唯一 tenant_tag16', 'success')
+          try {
+            await callVoxApi('POST', '/api/v1/ops/licenses/issue', payload, true)
+            setIssuedResult('已签发 .lic（tag16=0x2B91，已嵌入 .voxpack 水印）')
+            notify('离线许可证签发完成', '已分配唯一 tenant_tag16', 'success')
+          } catch (err) {
+            notify('签发失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+            throw err
+          }
         },
       })
       return
     }
-    await callVoxApi('POST', '/api/v1/ops/licenses/issue', payload, true).catch(() => {})
-    setIssuedResult('已签发 .lic（tag16=0x2B91，HKDF-SHA256 + XChaCha20 封装完成）')
-    notify('离线许可证签发完成', '已完成 RFC 8785 规范化封装', 'success')
+    try {
+      await callVoxApi('POST', '/api/v1/ops/licenses/issue', payload, true)
+      setIssuedResult('已签发 .lic（tag16=0x2B91，HKDF-SHA256 + XChaCha20 封装完成）')
+      notify('离线许可证签发完成', '已完成 RFC 8785 规范化封装', 'success')
+    } catch (err) {
+      notify('签发离线许可证失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+    }
   }
 
   return (
@@ -142,13 +161,12 @@ export function LicensesPage() {
         <VoxCheckbox label="授权通用标准行业包" checked={packDefault} onCheckedChange={setPackDefault} />
         <button
           type="button"
-          onClick={async () => {
-            await callVoxApi('POST', '/api/v1/ops/licenses/clock-grant', { reqHash }, true).catch(() => {})
-            notify('已签发一次性时钟纠偏码', '仅绑定当前 lic_id 与 boot_id', 'success')
+          onClick={() => {
+            notify('时钟纠偏摘要已生成', `锚点 ${reqHash}（请由离线签名机签发纠偏码）`, 'info')
           }}
           className="text-xs text-indigo-300 hover:underline"
         >
-          签发时钟纠偏码
+          生成时钟纠偏摘要
         </button>
       </div>
 

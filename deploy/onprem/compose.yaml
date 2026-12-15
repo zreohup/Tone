@@ -69,13 +69,16 @@ services:
     environment:
       EDITION: onprem
       VOX_ROLE: daemon
+      DATABASE_URL: postgres://vox_app:${VOX_PG_APP_PASSWORD:-vox_app}@postgres:5432/vox?sslmode=disable
+      REDIS_ADDR: redis:6379
       DSH_HOME: /data
-      VOX_LISTEN_ADDR: 0.0.0.0:8080
-      VOX_MGMT_ADDR: 0.0.0.0:8081
-      VOX_MCP_ADDR: 0.0.0.0:8090
-      VOX_GATEWAY_ADDR: 0.0.0.0:18080
+      DSBOT_URL: http://dsbot:3080
+      VOX_PORTAL_ADDR: 0.0.0.0:8080
+      VOX_OPS_ADDR: 0.0.0.0:8081
+      MCP_ADDR: 0.0.0.0:8090
+      VOX_PROXY_ADDR: 0.0.0.0:18080
       VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_BOOTSTRAP_TOKEN_FILE: /var/lib/vox/bootstrap.token
+      VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
     ports:
       - "127.0.0.1:8081:8081"
     volumes:

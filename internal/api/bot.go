@@ -351,18 +351,17 @@ func (p *Portal) handleBotProxy(w http.ResponseWriter, r *http.Request, ac *auth
 	}
 
 	if req.Endpoint == "file-download" || req.Endpoint == "image" || req.Endpoint == "markdown-image" {
-		if rid := extractRoomIDFromPayload(req.Payload); rid != "" && !roomAuthorized(rid, ac.Claims.Role, roomSet, false) {
+		if rid := extractRoomID(req.Payload, false); rid != "" && !roomAuthorized(rid, ac.Claims.Role, roomSet, false) {
 			writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "access denied to attachment room")
 			return
 		}
-		if sig, _ := req.Payload["sig"].(string); sig != "" {
-			attID, _ := req.Payload["attachmentId"].(string)
-			rid := extractRoomIDFromPayload(req.Payload)
-			expStr := fmt.Sprint(req.Payload["exp"])
-			if !p.verifyAttachmentSig(attID, rid, expStr, sig) {
-				writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "invalid attachment signature")
-				return
-			}
+		sig, _ := req.Payload["sig"].(string)
+		attID, _ := req.Payload["attachmentId"].(string)
+		rid := extractRoomID(req.Payload, false)
+		expStr := fmt.Sprint(req.Payload["exp"])
+		if strings.TrimSpace(sig) == "" || !p.verifyAttachmentSig(attID, rid, expStr, sig) {
+			writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "invalid or missing attachment signature")
+			return
 		}
 	}
 
@@ -474,6 +473,20 @@ func (p *Portal) handleBotFile(w http.ResponseWriter, r *http.Request, ac *authC
 	}
 
 	upstreamURL := strings.TrimRight(p.cfg.DSBotWebBaseURL, "/") + "/api/bot"
+	if p.edition == EditionCloud && p.runner != nil {
+		sb, wErr := p.runner.Wake(r.Context(), ac.Claims.TID)
+		if wErr != nil {
+			writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, "sandbox wake failed")
+			return
+		}
+		if sb.IP != "" {
+			port := sb.Port
+			if port <= 0 {
+				port = 3080
+			}
+			upstreamURL = fmt.Sprintf("http://%s:%d/api/bot", sb.IP, port)
+		}
+	}
 	payload, _ := json.Marshal(botWireReq{
 		Endpoint: "file-download",
 		Payload: map[string]any{
@@ -514,7 +527,15 @@ func makeRoomSet(rooms []string) map[string]bool {
 }
 
 func extractRoomIDFromPayload(payload map[string]any) string {
-	for _, k := range []string{"roomId", "room_id", "sessionId", "session_id", "id"} {
+	return extractRoomID(payload, true)
+}
+
+func extractRoomID(payload map[string]any, allowIDFallback bool) string {
+	keys := []string{"roomId", "room_id", "groupId", "group_id", "sessionId", "session_id"}
+	if allowIDFallback {
+		keys = append(keys, "id")
+	}
+	for _, k := range keys {
 		if v, ok := payload[k].(string); ok && strings.TrimSpace(v) != "" {
 			return strings.TrimSpace(v)
 		}
@@ -582,8 +603,8 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 					if !ok {
 						continue
 					}
-					rid := extractRoomIDFromPayload(m)
-					if rid == "" || roomAuthorized(rid, role, roomSet, false) {
+					rid := extractRoomID(m, false)
+					if rid != "" && roomAuthorized(rid, role, roomSet, false) {
 						kept = append(kept, m)
 					}
 				}
@@ -595,7 +616,7 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 				for k, v := range mp {
 					rid := k
 					if sub, isMap := v.(map[string]any); isMap {
-						if r2 := extractRoomIDFromPayload(sub); r2 != "" {
+						if r2 := extractRoomID(sub, false); r2 != "" {
 							rid = r2
 						}
 					}
@@ -613,8 +634,8 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 					if !ok {
 						continue
 					}
-					rid := extractRoomIDFromPayload(m)
-					if rid == "" || roomAuthorized(rid, role, roomSet, false) {
+					rid := extractRoomID(m, false)
+					if rid != "" && roomAuthorized(rid, role, roomSet, false) {
 						kept = append(kept, m)
 					}
 				}

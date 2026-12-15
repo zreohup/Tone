@@ -9,6 +9,16 @@
         <param name="sessions-per-second" value="50"/>
         <param name="rtp-enable-zrtp" value="false"/>
       </settings>
+      <variables>
+        <variable name="RECORD_STEREO" value="true"/>
+        <variable name="RECORD_STEREO_SWAP" value="true"/>
+        <variable name="RECORD_READ_ONLY" value="false"/>
+        <variable name="RECORD_WRITE_ONLY" value="false"/>
+        <variable name="media_bug_answer_req" value="true"/>
+        <variable name="recording_follow_transfer" value="true"/>
+        <variable name="RECORD_MIN_SEC" value="0"/>
+        <variable name="vox_call_id" value=""/>
+      </variables>
     </configuration>
     <configuration name="event_socket.conf" description="ESL Socket">
       <settings>
@@ -51,5 +61,21 @@
         </profile>
       </profiles>
     </configuration>
+  </section>
+  <section name="dialplan" description="Customer-Leg Stereo Recording Lock">
+    <context name="default">
+      <extension name="vox_stereo_record_lock" continue="true">
+        <condition field="destination_number" expression="^.*$">
+          <action application="set" data="RECORD_STEREO=true"/>
+          <action application="set" data="RECORD_STEREO_SWAP=true"/>
+          <action application="set" data="RECORD_READ_ONLY=false"/>
+          <action application="set" data="RECORD_WRITE_ONLY=false"/>
+          <action application="set" data="media_bug_answer_req=true"/>
+          <action application="set" data="recording_follow_transfer=true"/>
+          <action application="set" data="RECORD_MIN_SEC=0"/>
+          <action application="set" data="vox_call_id=${uuid}"/>
+        </condition>
+      </extension>
+    </context>
   </section>
 </document>

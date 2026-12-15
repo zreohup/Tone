@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
@@ -22,6 +23,8 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -226,6 +229,9 @@ type Config struct {
 	SIPDomain          string
 	SIPWSURL           string
 	TURNServers        []string
+	KamailioRPCURL     string
+	LicensePubKey      ed25519.PublicKey
+	WebAuthnVerifier   func(context.Context, string) bool
 	AudioBaseDir       string
 	Now                func() time.Time
 }
@@ -350,7 +356,10 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Auth != nil {
 		p.auth = cfg.Auth
 	} else {
-		p.auth = NewDefaultAuthGate(cfg.JWTSigningPriv, cfg.TOTPEncKey, kv, nowFn)
+		ag := NewDefaultAuthGate(cfg.JWTSigningPriv, cfg.TOTPEncKey, kv, nowFn)
+		ag.store = cfg.Store
+		ag.webAuthnVerifier = cfg.WebAuthnVerifier
+		p.auth = ag
 	}
 	if cfg.Seats != nil {
 		p.seats = cfg.Seats
@@ -365,7 +374,11 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Licenses != nil {
 		p.licenses = cfg.Licenses
 	} else {
-		p.licenses = &defaultLicenseGate{store: cfg.Store, nowFn: nowFn}
+		p.licenses = &defaultLicenseGate{
+			store:  cfg.Store,
+			pubKey: cfg.LicensePubKey,
+			nowFn:  nowFn,
+		}
 	}
 	if cfg.Billing != nil {
 		p.billing = cfg.Billing
@@ -376,11 +389,13 @@ func NewPortal(cfg Config) (*Portal, error) {
 		p.media = cfg.Media
 	} else {
 		p.media = &defaultMediaBridge{
-			sipSecret:   cfg.SIPSecret,
-			sipDomain:   nonEmptyOr(cfg.SIPDomain, "vox.internal"),
-			sipWSURL:    nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
-			turnServers: cfg.TURNServers,
-			nowFn:       nowFn,
+			sipSecret:      cfg.SIPSecret,
+			sipDomain:      nonEmptyOr(cfg.SIPDomain, "vox.internal"),
+			sipWSURL:       nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
+			turnServers:    cfg.TURNServers,
+			kamailioRPCURL: nonEmptyOr(cfg.KamailioRPCURL, os.Getenv("VOX_KAMAILIO_RPC")),
+			rpcClient:      &http.Client{Timeout: 50 * time.Millisecond},
+			nowFn:          nowFn,
 		}
 	}
 	if cfg.Seal != nil {
@@ -424,11 +439,13 @@ func nonEmptyOr(v, fallback string) string {
 // --- DefaultAuthGate ---
 
 type DefaultAuthGate struct {
-	priv    ed25519.PrivateKey
-	pub     ed25519.PublicKey
-	totpKey []byte
-	kv      KVStore
-	nowFn   func() time.Time
+	priv             ed25519.PrivateKey
+	pub              ed25519.PublicKey
+	totpKey          []byte
+	kv               KVStore
+	store            *store.Store
+	webAuthnVerifier func(context.Context, string) bool
+	nowFn            func() time.Time
 }
 
 // NewDefaultAuthGate creates a production Ed25519 + Argon2id + P-256 X-Vox-PoP AuthGate.
@@ -599,7 +616,7 @@ func (a *DefaultAuthGate) decryptTOTP(enc []byte) (string, error) {
 
 func (a *DefaultAuthGate) VerifyTOTP(secretEnc []byte, code string) bool {
 	if len(secretEnc) == 0 {
-		return true
+		return false
 	}
 	secret, err := a.decryptTOTP(secretEnc)
 	if err != nil || secret == "" {
@@ -641,7 +658,7 @@ func computeHOTP(key []byte, counter uint64) string {
 	return fmt.Sprintf("%06d", bin%1000000)
 }
 
-func (a *DefaultAuthGate) VerifyStepUp(_ context.Context, _, _, headerVal string) (string, bool) {
+func (a *DefaultAuthGate) VerifyStepUp(ctx context.Context, tenantID, userID, headerVal string) (string, bool) {
 	trimmed := strings.TrimSpace(headerVal)
 	if trimmed == "" {
 		return "", false
@@ -651,10 +668,45 @@ func (a *DefaultAuthGate) VerifyStepUp(_ context.Context, _, _, headerVal string
 		return "", false
 	}
 	kind := strings.ToLower(strings.TrimSpace(parts[0]))
-	if kind == "totp" || kind == "webauthn" {
+	cred := strings.TrimSpace(parts[1])
+	switch kind {
+	case "totp":
+		var secretEnc []byte
+		if a.store != nil {
+			if a.kv != nil {
+				if login, ok, err := a.kv.Get(ctx, "vox:ulogin:"+tenantID+":"+userID); err == nil && ok && login != "" {
+					if cand, lErr := a.store.AuthLookup(ctx, tenantID, login); lErr == nil && cand.UserID == userID && cand.Status == "active" {
+						secretEnc = cand.TOTPEnc
+					}
+				}
+			}
+			if len(secretEnc) == 0 {
+				if users, uErr := a.store.ListUsers(ctx, tenantID, store.UserFilter{Limit: 500}); uErr == nil {
+					for _, u := range users {
+						if u.ID == userID && u.Status == "active" {
+							secretEnc = u.TOTPEnc
+							break
+						}
+					}
+				}
+			}
+		} else if a.kv != nil {
+			if encB64, ok, err := a.kv.Get(ctx, "vox:totp:"+tenantID+":"+userID); err == nil && ok && encB64 != "" {
+				secretEnc, _ = base64.StdEncoding.DecodeString(encB64)
+			}
+		}
+		if len(secretEnc) == 0 || !a.VerifyTOTP(secretEnc, cred) {
+			return "", false
+		}
 		return "web_emergency_mfa", true
+	case "webauthn":
+		if a.webAuthnVerifier != nil && a.webAuthnVerifier(ctx, cred) {
+			return "web_emergency_mfa", true
+		}
+		return "", false
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 func (a *DefaultAuthGate) VerifyChallengeSig(pubDER []byte, challenge, sigB64 string) error {
@@ -753,12 +805,26 @@ func (a *DefaultAuthGate) CheckPoP(ctx context.Context, r *http.Request, claims 
 			return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "live WSS conn_id required"}
 		}
 	} else {
+		if a.kv != nil {
+			if revoked, ok, rErr := a.kv.Get(ctx, "vox:wss_revoked:"+cid); rErr == nil && ok && revoked != "" {
+				return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "conn_id revoked"}
+			}
+		}
 		matched := activeConnID != "" && cid == activeConnID
 		if !matched && a.kv != nil {
-			ip := clientIPFromRequest(r)
-			graceKey := fmt.Sprintf("vox:ws_grace:%s:%s:%s", claims.UID, claims.DID, ip)
-			if graceCID, ok, gErr := a.kv.Get(ctx, graceKey); gErr == nil && ok && graceCID == cid {
+			wssKey := fmt.Sprintf("vox:wss:%s:%s:%s", claims.TID, claims.UID, claims.DID)
+			if liveCID, ok, wErr := a.kv.Get(ctx, wssKey); wErr == nil && ok && liveCID == cid {
 				matched = true
+			}
+		}
+		if !matched && a.kv != nil {
+			ip := clientIPFromRequest(r)
+			graceKey := fmt.Sprintf("vox:wss_grace:%s:%s:%s", claims.TID, claims.UID, claims.DID)
+			if graceVal, ok, gErr := a.kv.Get(ctx, graceKey); gErr == nil && ok && graceVal != "" {
+				parts := strings.SplitN(graceVal, "|", 2)
+				if parts[0] == cid && (len(parts) < 2 || parts[1] == "" || parts[1] == ip) {
+					matched = true
+				}
 			}
 		}
 		if !matched {
@@ -861,7 +927,7 @@ func (g *DefaultSeatGate) AcquireOrRenewSeat(ctx context.Context, tenantID, user
 		res.SeatState = "active_ready"
 		return res, nil
 	}
-	_ = g.kv.RPush(ctx, waitKey, member)
+	_ = g.kv.ZAdd(ctx, waitKey, member, nowMS)
 	res.SeatState = "standby_queued"
 	return res, nil
 }
@@ -874,7 +940,10 @@ func (g *DefaultSeatGate) ReleaseSeat(ctx context.Context, tenantID, userID, dev
 	if err != nil {
 		return err
 	}
-	prefix := userID + ":" + deviceID + ":"
+	prefix := userID + ":"
+	if deviceID != "" {
+		prefix = userID + ":" + deviceID + ":"
+	}
 	for _, m := range members {
 		if strings.HasPrefix(m.Member, prefix) {
 			if err := g.kv.ZRem(ctx, seatKey, m.Member); err != nil {
@@ -886,12 +955,12 @@ func (g *DefaultSeatGate) ReleaseSeat(ctx context.Context, tenantID, userID, dev
 }
 
 func (g *DefaultSeatGate) IsSlotLive(ctx context.Context, tenantID, slotKey string) (bool, error) {
-	_, ok, err := g.kv.Get(ctx, "vox:vdi_live:"+tenantID+":"+slotKey)
+	_, ok, err := g.kv.Get(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey)
 	return ok, err
 }
 
 func (g *DefaultSeatGate) MarkSlotHeartbeat(ctx context.Context, tenantID, slotKey string) error {
-	return g.kv.Set(ctx, "vox:vdi_live:"+tenantID+":"+slotKey, "1", 90*time.Second)
+	return g.kv.Set(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey, "1", 90*time.Second)
 }
 
 func (g *DefaultSeatGate) ClaimCall(ctx context.Context, callID, userID string, ttl time.Duration) (bool, error) {
@@ -1086,8 +1155,82 @@ func (s *DefaultStreamGuard) RecordStepUpResult(ctx context.Context, tenantID, u
 // --- DefaultLicenseGate / BillingGate / MediaBridge / SealVerifier / SandboxGate ---
 
 type defaultLicenseGate struct {
-	store *store.Store
-	nowFn func() time.Time
+	store  *store.Store
+	pubKey ed25519.PublicKey
+	nowFn  func() time.Time
+}
+
+type licensePayload struct {
+	SerialNo   string   `json:"serial_no"`
+	LicID      string   `json:"lic_id"`
+	Profile    string   `json:"profile"`
+	Tag16      int      `json:"tag16"`
+	MaxDevices int      `json:"max_devices"`
+	VDISlots   int      `json:"vdi_slots"`
+	MaxSeats   int      `json:"max_seats"`
+	MaxLines   int      `json:"max_lines"`
+	Packs      []string `json:"packs"`
+	IssuedAt   int64    `json:"issued_at"`
+	ExpiresAt  int64    `json:"expires_at"`
+	SigB64     string   `json:"sig_ed25519"`
+	SigAltB64  string   `json:"sig"`
+}
+
+func canonicalizeJSONBytes(raw []byte) ([]byte, error) {
+	var v any
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
+		return nil, err
+	}
+	return canonicalJSONValue(v)
+}
+
+func canonicalJSONValue(v any) ([]byte, error) {
+	switch x := v.(type) {
+	case map[string]any:
+		keys := make([]string, 0, len(x))
+		for k := range x {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		var buf bytes.Buffer
+		buf.WriteByte('{')
+		for i, k := range keys {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			kb, _ := json.Marshal(k)
+			vb, err := canonicalJSONValue(x[k])
+			if err != nil {
+				return nil, err
+			}
+			buf.Write(kb)
+			buf.WriteByte(':')
+			buf.Write(vb)
+		}
+		buf.WriteByte('}')
+		return buf.Bytes(), nil
+	case []any:
+		var buf bytes.Buffer
+		buf.WriteByte('[')
+		for i, item := range x {
+			if i > 0 {
+				buf.WriteByte(',')
+			}
+			vb, err := canonicalJSONValue(item)
+			if err != nil {
+				return nil, err
+			}
+			buf.Write(vb)
+		}
+		buf.WriteByte(']')
+		return buf.Bytes(), nil
+	case json.Number:
+		return []byte(x.String()), nil
+	default:
+		return json.Marshal(x)
+	}
 }
 
 func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, error) {
@@ -1098,23 +1241,70 @@ func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, e
 			return store.License{}, fmt.Errorf("invalid base64 license: %w", err)
 		}
 	}
-	var env struct {
-		SerialNo   string   `json:"serial_no"`
-		LicID      string   `json:"lic_id"`
-		Profile    string   `json:"profile"`
-		Tag16      int      `json:"tag16"`
-		MaxDevices int      `json:"max_devices"`
-		VDISlots   int      `json:"vdi_slots"`
-		MaxSeats   int      `json:"max_seats"`
-		MaxLines   int      `json:"max_lines"`
-		Packs      []string `json:"packs"`
-		IssuedAt   int64    `json:"issued_at"`
-		ExpiresAt  int64    `json:"expires_at"`
-		SigB64     string   `json:"sig_ed25519"`
-	}
-	if err := json.Unmarshal(raw, &env); err != nil {
+	var rawMap map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &rawMap); err != nil {
 		return store.License{}, fmt.Errorf("invalid license json: %w", err)
 	}
+
+	var env licensePayload
+	var signedPayload []byte
+	if claimsRaw, hasClaims := rawMap["claims"]; hasClaims && len(claimsRaw) > 0 {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return store.License{}, fmt.Errorf("invalid license envelope: %w", err)
+		}
+		sigB64, sigAlt := env.SigB64, env.SigAltB64
+		if err := json.Unmarshal(claimsRaw, &env); err != nil {
+			return store.License{}, fmt.Errorf("invalid license claims: %w", err)
+		}
+		if env.SigB64 == "" {
+			env.SigB64 = sigB64
+		}
+		if env.SigAltB64 == "" {
+			env.SigAltB64 = sigAlt
+		}
+		signedPayload, err = canonicalizeJSONBytes(claimsRaw)
+		if err != nil {
+			return store.License{}, fmt.Errorf("canonicalize license claims: %w", err)
+		}
+	} else {
+		if err := json.Unmarshal(raw, &env); err != nil {
+			return store.License{}, fmt.Errorf("invalid license json: %w", err)
+		}
+		unsignedMap := make(map[string]json.RawMessage, len(rawMap))
+		for k, v := range rawMap {
+			if k == "sig_ed25519" || k == "sig" {
+				continue
+			}
+			unsignedMap[k] = v
+		}
+		unsignedBytes, mErr := json.Marshal(unsignedMap)
+		if mErr != nil {
+			return store.License{}, fmt.Errorf("marshal unsigned license: %w", mErr)
+		}
+		signedPayload, err = canonicalizeJSONBytes(unsignedBytes)
+		if err != nil {
+			return store.License{}, fmt.Errorf("canonicalize license payload: %w", err)
+		}
+	}
+
+	sigStr := strings.TrimSpace(env.SigB64)
+	if sigStr == "" {
+		sigStr = strings.TrimSpace(env.SigAltB64)
+	}
+	if sigStr == "" {
+		return store.License{}, errors.New("missing license ed25519 signature")
+	}
+	sigBytes, sErr := base64.StdEncoding.DecodeString(sigStr)
+	if sErr != nil {
+		sigBytes, sErr = base64.RawURLEncoding.DecodeString(sigStr)
+	}
+	if sErr != nil || len(sigBytes) != ed25519.SignatureSize {
+		return store.License{}, errors.New("malformed license ed25519 signature")
+	}
+	if len(l.pubKey) == ed25519.PublicKeySize && !ed25519.Verify(l.pubKey, signedPayload, sigBytes) {
+		return store.License{}, errors.New("invalid license ed25519 signature")
+	}
+
 	serial := strings.TrimSpace(env.SerialNo)
 	if serial == "" {
 		serial = strings.TrimSpace(env.LicID)
@@ -1130,10 +1320,6 @@ func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, e
 	expiresAt := now.Add(365 * 24 * time.Hour)
 	if env.ExpiresAt > 0 {
 		expiresAt = time.Unix(env.ExpiresAt, 0).UTC()
-	}
-	var sigBytes []byte
-	if env.SigB64 != "" {
-		sigBytes, _ = base64.StdEncoding.DecodeString(env.SigB64)
 	}
 	return store.License{
 		TenantID:   tenantID,
@@ -1204,11 +1390,13 @@ func (b *defaultBillingGate) SettleCallLease(ctx context.Context, tenantID, call
 }
 
 type defaultMediaBridge struct {
-	sipSecret   []byte
-	sipDomain   string
-	sipWSURL    string
-	turnServers []string
-	nowFn       func() time.Time
+	sipSecret      []byte
+	sipDomain      string
+	sipWSURL       string
+	turnServers    []string
+	kamailioRPCURL string
+	rpcClient      *http.Client
+	nowFn          func() time.Time
 }
 
 func (m *defaultMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserID string) error {
@@ -1218,11 +1406,56 @@ func (m *defaultMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserI
 	return nil
 }
 
-func (m *defaultMediaBridge) KickSIPUser(_ context.Context, _, userID, deviceID string) error {
+func (m *defaultMediaBridge) callKamailioRPC(ctx context.Context, method string, params []any, id int) error {
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+		"id":      id,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, m.kamailioRPCURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	cli := m.rpcClient
+	if cli == nil {
+		cli = &http.Client{Timeout: 50 * time.Millisecond}
+	}
+	resp, err := cli.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("kamailio rpc %s failed: status %d", method, resp.StatusCode)
+	}
+	var rpcResp struct {
+		Error any `json:"error"`
+	}
+	if decErr := json.NewDecoder(resp.Body).Decode(&rpcResp); decErr == nil && rpcResp.Error != nil {
+		return fmt.Errorf("kamailio rpc %s error: %v", method, rpcResp.Error)
+	}
+	return nil
+}
+
+func (m *defaultMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceID string) error {
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(deviceID) == "" {
 		return errors.New("api: user_id and device_id required for ul.rm")
 	}
-	return nil
+	if strings.TrimSpace(m.kamailioRPCURL) == "" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	aor := userID + "@" + nonEmptyOr(m.sipDomain, "vox.internal")
+	if err := m.callKamailioRPC(callCtx, "ul.rm", []any{"location", aor}, 1); err != nil {
+		return err
+	}
+	return m.callKamailioRPC(callCtx, "dlg.end_dlg", []any{userID, deviceID}, 2)
 }
 
 func (m *defaultMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceID string, ttl time.Duration) (RTCCreds, error) {

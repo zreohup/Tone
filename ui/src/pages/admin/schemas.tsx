@@ -75,45 +75,109 @@ export function SchemasPage() {
         confirmLabel: '向右滑动确认关闭排期',
         danger: true,
         onConfirm: async () => {
-          await callVoxApi('PUT', '/api/v1/schedules', { id: slot.id, status: 'CLOSED', sourceRank: 3 }, true).catch(() => {})
-          setSlots((prev) =>
-            prev.map((s) =>
-              s.id === slot.id
-                ? { ...s, status: 'CLOSED', sourceRank: 3, locked: true, closedAt: new Date().toISOString() }
-                : s,
-            ),
-          )
-          notify('排期已锁定关闭', '已写入 outbox 通知协同群', 'success')
+          try {
+            await callVoxApi(
+              'POST',
+              '/api/v1/schedules',
+              {
+                id: slot.id,
+                resource_id: slot.resourceId,
+                slot_date: slot.date,
+                slot_window: slot.slotLabel,
+                status: 'CLOSED',
+                source_rank: 3,
+                quota_total: slot.quotaTotal,
+                quota_used: slot.quotaUsed,
+                reason: 'supervisor_lock',
+              },
+              true,
+            )
+            setSlots((prev) =>
+              prev.map((s) =>
+                s.id === slot.id
+                  ? { ...s, status: 'CLOSED', sourceRank: 3, locked: true, closedAt: new Date().toISOString() }
+                  : s,
+              ),
+            )
+            notify('排期已锁定关闭', '已写入 outbox 通知协同群', 'success')
+          } catch (err) {
+            notify('排期关闭失败', err instanceof Error ? err.message : '请求失败', 'error')
+            throw err
+          }
         },
       })
       return
     }
-    void callVoxApi('POST', `/api/v1/schedules/${slot.id}/revert`, {}, true).catch(() => {})
-    setSlots((prev) =>
-      prev.map((s) => (s.id === slot.id ? { ...s, status: 'OPEN', sourceRank: 3, locked: false } : s)),
+    void callVoxApi(
+      'POST',
+      '/api/v1/schedules',
+      {
+        id: slot.id,
+        resource_id: slot.resourceId,
+        slot_date: slot.date,
+        slot_window: slot.slotLabel,
+        status: 'OPEN',
+        source_rank: 3,
+        quota_total: slot.quotaTotal,
+        quota_used: slot.quotaUsed,
+        reason: 'revert_within_3m',
+      },
+      true,
     )
-    notify('3 分钟防抖撤回成功', '已恢复开放并取消未拨 queued 任务', 'success')
+      .then(() => {
+        setSlots((prev) =>
+          prev.map((s) => (s.id === slot.id ? { ...s, status: 'OPEN', sourceRank: 3, locked: false } : s)),
+        )
+        notify('3 分钟防抖撤回成功', '已恢复开放并取消未拨 queued 任务', 'success')
+      })
+      .catch((err) => {
+        notify('排期撤回失败', err instanceof Error ? err.message : '可能受优先级锁保护', 'error')
+      })
   }
 
   const publishAction = async () => {
-    if (section === 'schema') {
-      const next = newKey.trim() && newLabel.trim()
-        ? [...fields, { key: newKey.trim(), label: newLabel.trim(), dataType: 'text' as const, required: true, needEvidence: newEvidence }]
-        : fields
-      await callVoxApi('POST', '/api/v1/schemas', { fields: next }, true).catch(() => {})
-      setFields(next)
-      setNewKey('')
-      setNewLabel('')
-      notify('动态采集表单已发布', '版本号已递增，强制右声道证据锁已生效', 'success')
-      return
+    try {
+      if (section === 'schema') {
+        const next = newKey.trim() && newLabel.trim()
+          ? [...fields, { key: newKey.trim(), label: newLabel.trim(), dataType: 'text' as const, required: true, needEvidence: newEvidence }]
+          : fields
+        await callVoxApi(
+          'POST',
+          '/api/v1/schemas',
+          {
+            code: 'default_confirm',
+            title: '机构动态采集表单',
+            spec: next,
+            need_evidence: true,
+          },
+          true,
+        )
+        setFields(next)
+        setNewKey('')
+        setNewLabel('')
+        notify('动态采集表单已发布', '版本号已递增，强制右声道证据锁已生效', 'success')
+        return
+      }
+      if (section === 'kb') {
+        const res = await callVoxApi<{ kb_space_id: number }>('GET', '/api/v1/kb/spaces', undefined, true)
+        notify('知识库空间已同步', `租户隔离空间 ID ${res.kb_space_id}`, 'success')
+        return
+      }
+      await callVoxApi(
+        'POST',
+        '/api/v1/trunks',
+        {
+          id: 'trk_01',
+          name: '默认主干线',
+          quiet_hours: { holiday_sync: holidaySync, start: '21:30', end: '08:30' },
+          enabled: true,
+        },
+        true,
+      )
+      notify('排期锁与静默日历已保存', '离线 tzdata 时区规则已同步', 'success')
+    } catch (err) {
+      notify('保存配置失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
-    if (section === 'kb') {
-      await callVoxApi('POST', '/api/v1/kb/docs', { title: '新增规则文档.md' }, true).catch(() => {})
-      notify('知识库文档已提交索引', '已强注租户隔离空间 ID', 'success')
-      return
-    }
-    await callVoxApi('PUT', '/api/v1/trunks/trk_01/quiet-hours', { holidaySync }, true).catch(() => {})
-    notify('排期锁与静默日历已保存', '离线 tzdata 时区规则已同步', 'success')
   }
 
   return (
@@ -293,8 +357,23 @@ export function SchemasPage() {
         <GlassButtonGroup size="md">
           <GlassButtonGroupItem
             onClick={async () => {
-              await callVoxApi('POST', '/api/v1/kb/search-test', { query: kbQuery }, true).catch(() => {})
-              setKbHits([{ text: `针对「${kbQuery}」的确定性知识切片命中结果`, score: 0.93, latencyMs: 14 }])
+              try {
+                const res = await callVoxApi<{
+                  hits?: Array<{ content?: string; score?: number; latency_ms?: number }>
+                }>('POST', '/api/v1/kb/search', { query: kbQuery }, true)
+                const hits = (res.hits ?? []).map((h) => ({
+                  text: h.content ?? '命中知识切片',
+                  score: h.score ?? 0.9,
+                  latencyMs: h.latency_ms ?? 15,
+                }))
+                setKbHits(
+                  hits.length > 0
+                    ? hits
+                    : [{ text: `「${kbQuery}」未命中扩展切片（已启用 60ms Fail-Open 保护）`, score: 0, latencyMs: 12 }],
+                )
+              } catch (err) {
+                notify('知识库检索失败', err instanceof Error ? err.message : '请求失败', 'error')
+              }
             }}
           >
             实测 60ms 召回

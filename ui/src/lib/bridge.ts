@@ -1,20 +1,31 @@
-import type { MetaView, SessionView } from './types'
+import type { MetaView, SeatState, SessionView, UserRole } from './types'
+
+export interface WailsSignInInput {
+  tenant_code: string
+  login: string
+  password_or_sso_code: string
+  totp_code?: string
+  shift_pin_optional?: string
+  endpoint?: string
+}
+
+export interface WailsUnlockInput {
+  credential_kind: 'password' | 'shift_pin' | 'sso_ticket'
+  secret: string
+}
 
 export interface WailsBridge {
-  DiscoverAndMeta: (manualInput: string) => Promise<MetaView>
-  SignIn: (req: {
-    login: string
-    password: string
-    totpCode?: string
-    unlockPin?: string
-    trustDevice: boolean
-  }) => Promise<SessionView>
+  DiscoverAndMeta: (manualInput: string) => Promise<Record<string, unknown>>
+  SignIn: (req: WailsSignInInput) => Promise<Record<string, unknown>>
+  UnlockSession?: (req: WailsUnlockInput) => Promise<{ unlocked: boolean; seat_state: SeatState; wiped?: boolean }>
+  SwitchAccount?: () => Promise<void>
+  SetCallState?: (state: string) => void
   CallAPI: (
     method: string,
     path: string,
     bodyJSON: string,
     needPoP: boolean,
-  ) => Promise<{ status: number; body: string }>
+  ) => Promise<{ status: number; body: string; headers?: Record<string, string> }>
   FetchAudioChunk: (callId: string, chunkIdx: number) => Promise<number[] | Uint8Array>
   StashLockDraft: (briefId: string, text: string) => Promise<void>
   PopLockDraft: (briefId: string) => Promise<string>
@@ -24,6 +35,9 @@ export interface WailsBridge {
 declare global {
   interface Window {
     go?: {
+      main?: {
+        Bridge?: WailsBridge
+      }
       voxapp?: {
         Bridge?: WailsBridge
       }
@@ -47,59 +61,153 @@ export class ApiError extends Error {
 
 export function getWailsBridge(): WailsBridge | null {
   if (typeof window === 'undefined') return null
-  return window.go?.voxapp?.Bridge ?? null
+  return window.go?.main?.Bridge ?? window.go?.voxapp?.Bridge ?? null
 }
 
 export function isDesktopTarget(): boolean {
   return typeof __VOX_TARGET__ !== 'undefined' && __VOX_TARGET__ === 'desktop'
 }
 
+export function parseApiErrorPayload(raw: string, status: number): { code: string; message: string } {
+  if (!raw) {
+    return { code: 'api_error', message: `请求失败 (${status})` }
+  }
+  try {
+    const parsed = JSON.parse(raw) as {
+      code?: unknown
+      message?: unknown
+      error?: { code?: unknown; message?: unknown }
+    }
+    const nestedCode = typeof parsed?.error?.code === 'string' ? parsed.error.code : ''
+    const nestedMsg = typeof parsed?.error?.message === 'string' ? parsed.error.message : ''
+    const flatCode = typeof parsed?.code === 'string' ? parsed.code : ''
+    const flatMsg = typeof parsed?.message === 'string' ? parsed.message : ''
+    return {
+      code: nestedCode || flatCode || 'api_error',
+      message: nestedMsg || flatMsg || `请求失败 (${status})`,
+    }
+  } catch {
+    return { code: 'api_error', message: raw.slice(0, 200) || `请求失败 (${status})` }
+  }
+}
+
 const memoryDrafts = new Map<string, string>()
+
+function normalizeMeta(raw: Record<string, unknown>, fallbackUrl: string): MetaView {
+  const brand = (raw.brand as Record<string, unknown> | undefined) ?? {}
+  const minVerStr = String(raw.min_client_ver ?? raw.minClientMajor ?? '1')
+  const parsedMajor = Number.parseInt(minVerStr.split('.')[0] || '1', 10)
+  return {
+    serverUrl: String(raw.endpoint ?? raw.serverUrl ?? fallbackUrl),
+    tenantCode: String(raw.tenant_code ?? raw.tenantCode ?? 'local'),
+    edition: raw.edition === 'cloud' ? 'cloud' : 'onprem',
+    brandName: String(brand.name ?? raw.brandName ?? 'Vox 企业协同平台'),
+    minClientMajor: Number.isFinite(parsedMajor) ? parsedMajor : 1,
+    clientMajor: 1,
+    certPinned: typeof raw.pinned_ca === 'boolean' ? raw.pinned_ca : Boolean(raw.certPinned ?? true),
+    certFingerprint: String(raw.certFingerprint ?? 'SHA256:PINNED'),
+    discoverySource: (raw.source as MetaView['discoverySource']) ?? 'endpoint_json',
+  }
+}
+
+function normalizeSession(raw: Record<string, unknown>): SessionView {
+  if (raw.enrollment_required === true) {
+    throw new ApiError(202, 'device_enrollment_required', '当前终端尚未入池，请完成硬件准入')
+  }
+  const user = (raw.user as Record<string, unknown> | undefined) ?? {}
+  const dev = (raw.device as Record<string, unknown> | undefined) ?? {}
+  const scope = raw.scope === 'pwd_reset_only' ? 'pwd_reset_only' : 'full'
+  const mustChangePwd = Boolean(user.must_change_pwd ?? raw.mustChangePwd ?? false)
+  const rooms = Array.isArray(user.allowed_rooms)
+    ? user.allowed_rooms.map(String)
+    : Array.isArray(raw.allowedRooms)
+      ? raw.allowedRooms.map(String)
+      : []
+
+  return {
+    userId: String(user.id ?? raw.userId ?? ''),
+    login: String(user.login ?? raw.login ?? ''),
+    displayName: String(user.display_name ?? user.name ?? raw.displayName ?? user.login ?? '专席'),
+    role: (user.role ?? raw.role ?? 'agent') as UserRole,
+    tenantId: String(user.tenant_id ?? raw.tenantId ?? 'local'),
+    tenantName: String(raw.tenantName ?? '默认机构'),
+    edition: raw.edition === 'cloud' ? 'cloud' : isDesktopTarget() ? 'onprem' : 'cloud',
+    scope,
+    mustChangePwd,
+    deviceId: String(raw.device_id ?? dev.id ?? raw.deviceId ?? ''),
+    deviceKind: (raw.device_kind ?? dev.kind ?? raw.deviceKind) === 'vdi_ephemeral' ? 'vdi_ephemeral' : 'physical',
+    connId: String(raw.connId ?? 'ws-init'),
+    seatState: (raw.seat_state ?? raw.seatState ?? 'offline') as SeatState,
+    licenseLevel: (raw.licenseLevel ?? 'L0') as SessionView['licenseLevel'],
+    licenseDaysLeft: Number(raw.licenseDaysLeft ?? 365),
+    flagshipCollab: Boolean(raw.flagshipCollab ?? true),
+    allowedRooms: rooms,
+    mfaBound: Boolean(raw.mfaBound ?? true),
+  }
+}
 
 export async function discoverMeta(manualInput: string): Promise<MetaView> {
   const bridge = getWailsBridge()
   if (bridge) {
-    return bridge.DiscoverAndMeta(manualInput)
+    const raw = await bridge.DiscoverAndMeta(manualInput)
+    return normalizeMeta(raw, manualInput)
   }
   const base = manualInput.trim() || ''
   const url = base ? `${base.replace(/\/$/, '')}/api/v1/meta` : '/api/v1/meta'
   const res = await fetch(url, { credentials: 'same-origin' })
+  const text = await res.text()
   if (!res.ok) {
-    throw new ApiError(res.status, 'discover_failed', `连接失败 (${res.status})`)
+    const parsedErr = parseApiErrorPayload(text, res.status)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
-  return (await res.json()) as MetaView
+  const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {}
+  return normalizeMeta(parsed, base || (typeof window !== 'undefined' ? window.location.origin : ''))
 }
 
 export async function signInSession(input: {
+  tenantCode?: string
   login: string
   password: string
   totpCode?: string
   unlockPin?: string
-  trustDevice: boolean
+  endpoint?: string
 }): Promise<SessionView> {
+  const payload: WailsSignInInput = {
+    tenant_code: input.tenantCode?.trim() || 'local',
+    login: input.login.trim(),
+    password_or_sso_code: input.password,
+    totp_code: input.totpCode?.trim() || undefined,
+    shift_pin_optional: input.unlockPin?.trim() || undefined,
+    endpoint: input.endpoint?.trim() || undefined,
+  }
   const bridge = getWailsBridge()
   if (bridge) {
-    return bridge.SignIn(input)
+    try {
+      const view = await bridge.SignIn(payload)
+      return normalizeSession(view)
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      const jsonStart = msg.indexOf('{')
+      if (jsonStart >= 0) {
+        const parsedErr = parseApiErrorPayload(msg.slice(jsonStart), 401)
+        throw new ApiError(401, parsedErr.code, parsedErr.message)
+      }
+      throw new ApiError(401, 'login_failed', msg)
+    }
   }
   const res = await fetch('/api/v1/auth/login', {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
+    body: JSON.stringify(payload),
   })
   const raw = await res.text()
-  let parsed: Record<string, unknown> = {}
-  try {
-    parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
-  } catch {
-    parsed = {}
+  if (!res.ok || res.status === 202) {
+    const parsedErr = parseApiErrorPayload(raw, res.status)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
-  if (!res.ok) {
-    const code = typeof parsed.code === 'string' ? parsed.code : 'login_failed'
-    const msg = typeof parsed.message === 'string' ? parsed.message : `认证失败 (${res.status})`
-    throw new ApiError(res.status, code, msg)
-  }
-  return parsed as unknown as SessionView
+  const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+  return normalizeSession(parsed)
 }
 
 export async function callVoxApi<T>(
@@ -111,18 +219,17 @@ export async function callVoxApi<T>(
 ): Promise<T> {
   const bridge = getWailsBridge()
   const bodyJSON = body === undefined ? '' : JSON.stringify(body)
-  if (bridge) {
+
+  // Step-up web emergency operations forward X-Vox-StepUp directly over HTTP when no bridge or when stepUpToken is supplied
+  if (bridge && !stepUpToken) {
     const resp = await bridge.CallAPI(method, path, bodyJSON, needPoP)
-    const parsed = resp.body ? JSON.parse(resp.body) : {}
     if (resp.status >= 400) {
-      throw new ApiError(
-        resp.status,
-        parsed.code ?? 'api_error',
-        parsed.message ?? `请求失败 (${resp.status})`,
-      )
+      const parsedErr = parseApiErrorPayload(resp.body, resp.status)
+      throw new ApiError(resp.status, parsedErr.code, parsedErr.message)
     }
-    return parsed as T
+    return (resp.body ? JSON.parse(resp.body) : {}) as T
   }
+
   const headers: Record<string, string> = {}
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (stepUpToken) headers['X-Vox-StepUp'] = stepUpToken
@@ -134,15 +241,11 @@ export async function callVoxApi<T>(
     body: body === undefined ? undefined : bodyJSON,
   })
   const text = await res.text()
-  const parsed = text ? JSON.parse(text) : {}
   if (!res.ok) {
-    throw new ApiError(
-      res.status,
-      parsed.code ?? 'api_error',
-      parsed.message ?? `请求失败 (${res.status})`,
-    )
+    const parsedErr = parseApiErrorPayload(text, res.status)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
-  return parsed as T
+  return (text ? JSON.parse(text) : {}) as T
 }
 
 export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number): Promise<Uint8Array> {
@@ -155,7 +258,17 @@ export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number)
     credentials: 'same-origin',
   })
   if (!res.ok) {
-    throw new ApiError(res.status, 'audio_fetch_failed', '音频分片拉取失败')
+    const errText = await res.text()
+    const parsedErr = parseApiErrorPayload(errText, res.status)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
+  }
+  const ct = res.headers.get('content-type') || ''
+  if (ct.includes('application/json')) {
+    const json = (await res.json()) as { ciphertext_b64?: string }
+    const bin = atob(json.ciphertext_b64 || '')
+    const out = new Uint8Array(bin.length)
+    for (let i = 0; i < bin.length; i += 1) out[i] = bin.charCodeAt(i)
+    return out
   }
   const buf = await res.arrayBuffer()
   return new Uint8Array(buf)

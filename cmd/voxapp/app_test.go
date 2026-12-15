@@ -215,6 +215,29 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/login":
 			verifyPoPHeader(t, pubDER, r, body, "BOOTSTRAP")
+			var loginReq struct {
+				TenantCode      string `json:"tenant_code"`
+				Login           string `json:"login"`
+				FPSHA256Hex     string `json:"fp_sha256_hex"`
+				Challenge       string `json:"challenge"`
+				ChallengeSigB64 string `json:"challenge_sig_b64"`
+			}
+			if err := json.Unmarshal(body, &loginReq); err != nil {
+				t.Fatalf("unmarshal login body: %v", err)
+			}
+			wantChallenge := loginReq.TenantCode + "|" + loginReq.Login + "|" + loginReq.FPSHA256Hex
+			if loginReq.Challenge != wantChallenge {
+				t.Fatalf("expected challenge %q, got %q", wantChallenge, loginReq.Challenge)
+			}
+			chDigest := sha256.Sum256([]byte(wantChallenge))
+			chSig, err := base64.RawURLEncoding.DecodeString(loginReq.ChallengeSigB64)
+			if err != nil {
+				t.Fatalf("decode challenge_sig_b64: %v", err)
+			}
+			pubAny, _ := x509.ParsePKIXPublicKey(pubDER)
+			if !ecdsa.VerifyASN1(pubAny.(*ecdsa.PublicKey), chDigest[:], chSig) {
+				t.Fatalf("challenge_sig_b64 verification failed")
+			}
 			_, _ = w.Write([]byte(`{
 				"access_token":"jwt_secret_in_mem_only",
 				"refresh_token":"rt_secret_in_mem_only",
@@ -226,6 +249,9 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 		case r.Method == http.MethodPost && r.URL.Path == "/api/bot":
 			if r.Header.Get("Authorization") != "Bearer jwt_secret_in_mem_only" {
 				t.Fatalf("missing bearer token on CallAPI")
+			}
+			if r.Header.Get("X-Vox-StepUp") != "totp;123456" {
+				t.Fatalf("expected X-Vox-StepUp pass-through, got %q", r.Header.Get("X-Vox-StepUp"))
 			}
 			verifyPoPHeader(t, pubDER, r, body, "ws_0193c9a0")
 			mu.Lock()
@@ -239,8 +265,14 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 			nonce := make([]byte, 12)
 			_, _ = rand.Read(nonce)
 			ct := gcm.Seal(nil, nonce, pcmPlain, nil)
-			w.Header().Set("X-Vox-Stream-Key", base64.StdEncoding.EncodeToString(streamKey))
-			_, _ = w.Write(append(nonce, ct...))
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"call_id":        "call_123",
+				"chunk_idx":      0,
+				"nonce_b64":      base64.StdEncoding.EncodeToString(nonce),
+				"ciphertext_b64": base64.StdEncoding.EncodeToString(ct),
+				"stream_key_b64": base64.StdEncoding.EncodeToString(streamKey),
+			})
 		default:
 			http.NotFound(w, r)
 		}
@@ -272,7 +304,9 @@ func TestSignInPoPCallAPIAndAudioChunk(t *testing.T) {
 	if err := bridge.HandleWSEvent(`{"type":"ws.ready","conn_id":"ws_0193c9a0"}`); err != nil {
 		t.Fatal(err)
 	}
-	resp, err := bridge.CallAPI(http.MethodPost, "/api/bot", `{"endpoint":"state"}`, true)
+	resp, err := bridge.CallAPIWithHeaders(http.MethodPost, "/api/bot", `{"endpoint":"state"}`, true, map[string]string{
+		"X-Vox-StepUp": "totp;123456",
+	})
 	if err != nil || resp.Status != 200 {
 		t.Fatalf("CallAPI failed: status=%d err=%v", resp.Status, err)
 	}
@@ -431,20 +465,34 @@ func TestVDIEphemeralBindAndSlotBusy(t *testing.T) {
 		t.Fatal(err)
 	}
 	seal := VDIPoolSeal{
+		Exp:      time.Now().Add(24 * time.Hour).Unix(),
 		PoolID:   "pool_vdi_01",
 		VDICIDRs: []string{"10.88.0.0/16"},
-		Exp:      time.Now().Add(24 * time.Hour).Unix(),
 	}
-	sigPayload := "pool_vdi_01|10.88.0.0/16|" + strings.TrimSpace(func() string {
-		b, _ := json.Marshal(seal.Exp)
-		return string(b)
-	}())
-	seal.SigB64 = base64.RawURLEncoding.EncodeToString(ed25519.Sign(priv, []byte(sigPayload)))
+	sealBytes, err := SignVDIPoolSeal(priv, seal)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	sealPath := filepath.Join(t.TempDir(), "vdi_pool.seal")
-	sealBytes, _ := json.Marshal(seal)
 	if err := os.WriteFile(sealPath, sealBytes, 0o600); err != nil {
 		t.Fatal(err)
+	}
+	// Verify unsorted claim key order also validates cleanly against RFC 8785 canonical signature.
+	var envCheck VDIPoolEnvelope
+	if err := json.Unmarshal(sealBytes, &envCheck); err != nil {
+		t.Fatal(err)
+	}
+	unsortedPath := filepath.Join(t.TempDir(), "vdi_pool_unsorted.seal")
+	unsortedRaw := []byte(`{"claims":{"vdi_cidrs":["10.88.0.0/16"],"pool_id":"pool_vdi_01","exp":` + strings.TrimSpace(func() string {
+		b, _ := json.Marshal(seal.Exp)
+		return string(b)
+	}()) + `},"sig":"` + envCheck.SigB64 + `"}`)
+	if err := os.WriteFile(unsortedPath, unsortedRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadVDISeal(unsortedPath, pub, time.Now()); err != nil {
+		t.Fatalf("expected RFC 8785 verification to accept unsorted input JSON: %v", err)
 	}
 
 	slotBusy := false

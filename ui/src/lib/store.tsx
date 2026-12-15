@@ -13,6 +13,7 @@ import { StereoRingPlayer } from './audio-player'
 import {
   callVoxApi,
   clearMemoryDrafts,
+  getWailsBridge,
   isDesktopTarget,
   popDraftFromHost,
   setEmergencyTopWindow,
@@ -71,7 +72,7 @@ interface StoreContextValue {
   navigate: (next: AppRoute) => void
   locked: boolean
   triggerLock: () => Promise<void>
-  unlockSession: (credential: string) => Promise<void>
+  unlockSession: (credentialKind: 'password' | 'shift_pin' | 'sso_ticket', secret: string) => Promise<void>
   switchShiftLogout: () => Promise<void>
   callState: CallState
   setCallState: (state: CallState) => void
@@ -117,6 +118,7 @@ export function defaultRouteForSession(s: SessionView): AppRoute {
 export function VoxStoreProvider({ children }: { children: ReactNode }) {
   const [meta, setMeta] = useState<MetaView | null>({
     serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8080',
+    tenantCode: 'local',
     edition: isDesktopTarget() ? 'onprem' : 'cloud',
     brandName: 'Vox 企业协同平台',
     minClientMajor: 1,
@@ -215,20 +217,23 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
   }, [session, locked, callState, draftText, activeBriefId])
 
   const unlockSession = useCallback(
-    async (credential: string) => {
-      const res = await callVoxApi<{ seatState: SeatState }>(
-        'POST',
-        '/api/v1/auth/unlock',
-        { credential },
-        true,
-      )
+    async (credentialKind: 'password' | 'shift_pin' | 'sso_ticket', secret: string) => {
+      const bridge = getWailsBridge()
+      const res = bridge?.UnlockSession
+        ? await bridge.UnlockSession({ credential_kind: credentialKind, secret })
+        : await callVoxApi<{ unlocked: boolean; seat_state: SeatState }>(
+            'POST',
+            '/api/v1/auth/unlock',
+            { credential_kind: credentialKind, secret },
+            true,
+          )
       setLocked(false)
-      setSeatState(res.seatState)
+      setSeatState(res.seat_state || 'active_ready')
       const restored = await popDraftFromHost(activeBriefId)
       if (restored) {
         setDraftText(restored)
       }
-      if (res.seatState === 'standby_queued') {
+      if (res.seat_state === 'standby_queued') {
         notify('已解锁并进入席位候补', '当前并发席位已满，可继续提交草稿与协同操作')
       }
     },
@@ -241,8 +246,13 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     setDraftText('')
     setTopModal(null)
     setLocked(false)
+    const bridge = getWailsBridge()
     try {
-      await callVoxApi('POST', '/api/v1/auth/logout', {}, true)
+      if (bridge?.SwitchAccount) {
+        await bridge.SwitchAccount()
+      } else {
+        await callVoxApi('POST', '/api/v1/auth/logout', {}, true)
+      }
     } catch {
       // proceed to login screen
     }
@@ -251,6 +261,11 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     setRoute('/login')
   }, [])
 
+  // Sync active call state to Go idle monitor so RINGING/IN_CALL freezes 180s lock timer
+  useEffect(() => {
+    getWailsBridge()?.SetCallState?.(callState)
+  }, [callState])
+
   // Subscribe to Wails native idle/lock and guard events when running inside cmd/voxapp
   useEffect(() => {
     const onEvt = window.runtime?.EventsOn
@@ -258,11 +273,19 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     const offLock = onEvt('vox:lock', () => {
       void triggerLock()
     })
+    const offAway = onEvt('auth.away_locked', () => {
+      void triggerLock()
+    })
+    const offReset = onEvt('auth.lock_reset', () => {
+      void switchShiftLogout()
+    })
     const offSuperseded = onEvt('vox:superseded', () => {
       void switchShiftLogout()
     })
     return () => {
       offLock?.()
+      offAway?.()
+      offReset?.()
       offSuperseded?.()
     }
   }, [triggerLock, switchShiftLogout])

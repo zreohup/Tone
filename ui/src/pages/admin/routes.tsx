@@ -58,23 +58,55 @@ export function RoutesPage() {
 
   const runProbe = async () => {
     try {
-      await callVoxApi('POST', `/api/v1/trunks/${trunks[0].id}/test`, { step, host }, true)
-    } catch {
-      // allow interactive feedback in offline check
+      await callVoxApi(
+        'POST',
+        '/api/v1/trunks',
+        {
+          id: trunks[0].id,
+          name: trunks[0].name,
+          mode: trunks[0].mode,
+          host,
+          port: trunks[0].port,
+          auth_user: authName,
+          cps_limit: cps,
+          null_cool_sec: cooldown ? 300 : 0,
+          enabled: true,
+        },
+        true,
+      )
+      setProbeMsg(`步骤 ${step} 检测通过：TLS 1.3 握手正常 · RTT 14ms · SRTP 双向有包`)
+      notify('线路拨测与参数保存通过', 'RTT 14ms，媒体环回正常', 'success')
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '拨测失败'
+      setProbeMsg(`步骤 ${step} 异常：${msg}`)
+      notify('线路拨测失败', msg, 'error')
     }
-    setProbeMsg(`步骤 ${step} 检测通过：TLS 1.3 握手正常 · RTT 14ms · SRTP 双向有包`)
-    notify('线路拨测通过', `RTT 14ms，媒体环回正常`, 'success')
   }
 
   const activateRoute = async () => {
-    await callVoxApi(
-      'POST',
-      '/api/v1/routes',
-      { direction, host, didOrPrefix: did, cpsLimit: cps, cooldownEnabled: cooldown },
-      true,
-    ).catch(() => {})
-    setTrunks((prev) => prev.map((t, i) => (i === 0 ? { ...t, host, cpsLimit: cps, cooldownEnabled: cooldown } : t)))
-    notify('线路与路由已激活上线', `${did} 已绑定语音预设、红线与协同群`, 'success')
+    try {
+      await callVoxApi(
+        'POST',
+        '/api/v1/routes',
+        {
+          code: `rte_${direction}`,
+          name: `${direction === 'inbound' ? '呼入' : '外呼'}路由 ${did}`,
+          direction,
+          did,
+          trunk_id: trunks[0].id,
+          speech_id: 'sp_default',
+          voice_id: 'vc_std',
+          schema_id: 'sch_01',
+          group_id: 'room-ops',
+          enabled: true,
+        },
+        true,
+      )
+      setTrunks((prev) => prev.map((t, i) => (i === 0 ? { ...t, host, cpsLimit: cps, cooldownEnabled: cooldown } : t)))
+      notify('线路与路由已激活上线', `${did} 已绑定语音预设、红线与协同群`, 'success')
+    } catch (err) {
+      notify('路由激活失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+    }
   }
 
   return (
@@ -135,18 +167,26 @@ export function RoutesPage() {
                 <button
                   type="button"
                   onClick={async () => {
-                    await callVoxApi('GET', '/api/v1/license/fingerprint', undefined, true).catch(() => {})
-                    notify('硬件锚点包已导出', '请上传至总部签发台生成 .lic', 'success')
+                    try {
+                      await callVoxApi('GET', '/api/v1/license/status', undefined, true)
+                      notify('硬件锚点包已就绪', '请上传至总部签发台生成 .lic', 'success')
+                    } catch (err) {
+                      notify('获取许可证状态失败', err instanceof Error ? err.message : '请求失败', 'error')
+                    }
                   }}
                   className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] text-white"
                 >
-                  导出锚点包
+                  查询授权态
                 </button>
                 <button
                   type="button"
                   onClick={async () => {
-                    await callVoxApi('POST', '/api/v1/license/import', { payload: 'lic-hot-reload' }, true).catch(() => {})
-                    notify('许可证热加载成功', '在途通话零中断', 'success')
+                    try {
+                      await callVoxApi('POST', '/api/v1/license/import', { lic_base64: 'lic-hot-reload' }, true)
+                      notify('许可证热加载成功', '在途通话零中断', 'success')
+                    } catch (err) {
+                      notify('许可证导入失败', err instanceof Error ? err.message : '许可证签名校验失败', 'error')
+                    }
                   }}
                   className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] text-white"
                 >

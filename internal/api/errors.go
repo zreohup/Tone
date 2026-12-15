@@ -38,6 +38,7 @@ const (
 	ErrCodeRightChannelEvidenceReq    = "right_channel_evidence_required"
 	ErrCodeSeatLimitReached           = "seat_limit_reached"
 	ErrCodeAudioRateFrozen            = "audio_rate_frozen"
+	ErrCodeConflict                   = "conflict"
 
 	ErrCodeBadRequest    = "bad_request"
 	ErrCodeForbidden     = "forbidden"

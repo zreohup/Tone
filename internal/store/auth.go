@@ -1056,7 +1056,8 @@ func (s *Store) AcquireCallLease(ctx context.Context, tenantID, callID string, r
 		if _, cErr := tx.Exec(ctx, `
 			UPDATE calls
 			SET reserved_micros = reserved_micros + $3,
-			    lease_id = CASE WHEN lease_id = '' THEN $2 ELSE lease_id END
+			    lease_id = CASE WHEN lease_id = '' THEN $2 ELSE lease_id END,
+			    lease_renewed_at = NOW()
 			WHERE tenant_id = $1 AND id = $2
 		`, tid, callID, reserveMicros); cErr != nil {
 			return fmt.Errorf("record call reserved_micros: %w", cErr)

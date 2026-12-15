@@ -109,8 +109,12 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 
 	// Fast Redis hot cache for revocations (<50ms propagation when invalidated).
 	if p.kv != nil {
-		if verStr, ok, err := p.kv.Get(ctx, "vox:uver:"+claims.TID+":"+claims.UID); err == nil && ok {
-			if v, pErr := strconv.Atoi(verStr); pErr == nil && v != claims.UVer {
+		if verStr, ok, err := p.kv.Get(ctx, "vox:uver:"+claims.TID+":"+claims.UID); err == nil && ok && verStr != "" {
+			parts := strings.SplitN(verStr, ":", 2)
+			if v, pErr := strconv.Atoi(parts[0]); pErr == nil && v != claims.UVer {
+				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+			}
+			if len(parts) == 2 && parts[1] != "active" {
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 			}
 		}
@@ -150,8 +154,25 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 			return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 		}
 
-		users, uErr := p.store.ListUsers(ctx, claims.TID, store.UserFilter{Limit: 500})
-		if uErr == nil {
+		userFound := false
+		if p.kv != nil {
+			if login, ok, kErr := p.kv.Get(ctx, "vox:ulogin:"+claims.TID+":"+claims.UID); kErr == nil && ok && login != "" {
+				if cand, lErr := p.store.AuthLookup(ctx, claims.TID, login); lErr == nil && cand.UserID == claims.UID {
+					if cand.Status != "active" || cand.AuthVer != claims.UVer {
+						return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+					}
+					allowedRooms = cand.AllowedRooms
+					userName = cand.UserName
+					userLogin = login
+					userFound = true
+				}
+			}
+		}
+		if !userFound {
+			users, uErr := p.store.ListUsers(ctx, claims.TID, store.UserFilter{Limit: 500})
+			if uErr != nil {
+				return dev, nil, "", "", http.StatusInternalServerError, ErrCodeInternalError, false
+			}
 			for _, u := range users {
 				if u.ID == claims.UID {
 					if u.Status != "active" || u.AuthVer != claims.UVer {
@@ -160,9 +181,16 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 					allowedRooms = u.AllowedRooms
 					userName = u.Name
 					userLogin = u.Login
+					userFound = true
+					if p.kv != nil && u.Login != "" {
+						_ = p.kv.Set(ctx, "vox:ulogin:"+claims.TID+":"+claims.UID, u.Login, 24*time.Hour)
+					}
 					break
 				}
 			}
+		}
+		if !userFound {
+			return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 		}
 	} else {
 		// When running without PG store in isolated unit tests, check in-memory KV for pubkey/rooms.

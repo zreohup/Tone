@@ -6,12 +6,16 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"vox/internal/outbox"
 	"vox/internal/store"
 )
 
@@ -33,6 +37,9 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 					],
 					"inbox": [
 						{"roomId": "room-allowed", "text": "allowed msg"},
+						{"groupId": "room-allowed", "text": "allowed group msg"},
+						{"groupId": "room-secret-dept", "text": "LEAKED_GROUP_TEXT"},
+						{"id": "msg_roomless", "text": "ROOMLESS_LEAK"},
 						{"roomId": "room-secret-dept", "text": "LEAKED_INBOX_TEXT"}
 					],
 					"chats": {
@@ -55,10 +62,47 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPortal onprem: %v", err)
 	}
+	cloudSandbox := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var wire botWireReq
+		_ = json.Unmarshal(raw, &wire)
+		w.Header().Set("Content-Type", "application/json")
+		if wire.Endpoint == "file-download" {
+			_, _ = w.Write([]byte("CLOUD_SANDBOX_FILE_BYTES"))
+			return
+		}
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer cloudSandbox.Close()
+	sbHost, sbPortStr, _ := net.SplitHostPort(strings.TrimPrefix(cloudSandbox.URL, "http://"))
+	var sbPort int
+	for _, ch := range sbPortStr {
+		sbPort = sbPort*10 + int(ch-'0')
+	}
+	sockDir, err := os.MkdirTemp("", "voxsb-*")
+	if err != nil {
+		t.Fatalf("mkdir short sock dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "r.sock")
+	unixLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix sock: %v", err)
+	}
+	defer unixLn.Close()
+	go func() {
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tenant_id":"local","ip":"` + sbHost + `","port":` + strconvI64(int64(sbPort)) + `}`))
+		})}
+		_ = srv.Serve(unixLn)
+	}()
+
 	cloudPortal, err := NewPortal(Config{
 		Edition:         EditionCloud,
 		KV:              kv,
 		DSBotWebBaseURL: dsBotMock.URL,
+		Runner:          outbox.NewRunnerClient(sockPath),
 	})
 	if err != nil {
 		t.Fatalf("NewPortal cloud: %v", err)
@@ -70,9 +114,9 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 	_ = kv.Set(context.Background(), "vox:devpub:local:dev_bot", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 	_ = kv.Set(context.Background(), "vox:urooms:local:usr_agent", "room-allowed", time.Hour)
 	_ = kv.Set(context.Background(), "vox:uname:local:usr_agent", "Alice|alice01", time.Hour)
-	_ = kv.Set(context.Background(), "vox:ws_grace:usr_agent:dev_bot:192.168.10.20", "ws_bot_1", time.Minute)
-	_ = kv.Set(context.Background(), "vox:ws_grace:usr_auditor:dev_bot:192.168.10.20", "ws_bot_2", time.Minute)
-	_ = kv.Set(context.Background(), "vox:ws_grace:usr_admin:dev_bot:192.168.10.20", "ws_bot_3", time.Minute)
+	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_agent:dev_bot", "ws_bot_1|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_auditor:dev_bot", "ws_bot_2|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_admin:dev_bot", "ws_bot_3|192.168.10.20", time.Minute)
 
 	issueFor := func(p *Portal, uid, role string) string {
 		toks, tErr := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
@@ -170,12 +214,31 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 		t.Fatalf("state status=%d body=%s", rrState.Code, rrState.Body.String())
 	}
 	bodyStr := rrState.Body.String()
-	for _, forbidden := range []string{"room-secret-dept", "TOP_SECRET_ROOM_DATA", "LEAKED_INBOX_TEXT", "LEAKED_DM"} {
+	for _, forbidden := range []string{"room-secret-dept", "TOP_SECRET_ROOM_DATA", "LEAKED_INBOX_TEXT", "LEAKED_GROUP_TEXT", "ROOMLESS_LEAK", "LEAKED_DM"} {
 		if strings.Contains(bodyStr, forbidden) {
 			t.Fatalf("unauthorized room data %q leaked in state response: %s", forbidden, bodyStr)
 		}
 	}
+	if !strings.Contains(bodyStr, "allowed group msg") {
+		t.Fatalf("expected authorized groupId item kept in state response: %s", bodyStr)
+	}
 	if !strings.Contains(bodyStr, "/api/bot/file/att-1?rid=room-allowed") || !strings.Contains(bodyStr, "sig=") {
 		t.Fatalf("expected signed attachment url rewrite in state response: %s", bodyStr)
+	}
+
+	// 7. file-download / image without sig MUST return 403!
+	rrNoFileSig := doJSONReq(t, onpremPortal.Handler(), http.MethodPost, "/api/bot", agentTok, priv, "ws_bot_1", map[string]any{
+		"endpoint": "file-download",
+		"payload":  map[string]any{"attachmentId": "att-1", "roomId": "room-allowed"},
+	}, nil)
+	if rrNoFileSig.Code != http.StatusForbidden {
+		t.Fatalf("unsigned file-download status=%d, want 403", rrNoFileSig.Code)
+	}
+
+	// 8. Cloud handleBotFile MUST wake sandbox via RunnerClient instead of calling DSBotWebBaseURL!
+	signedPath := cloudPortal.signAttachmentURL("att-1", "room-allowed")
+	rrCloudFile := doJSONReq(t, cloudPortal.Handler(), http.MethodGet, signedPath, adminCloudTok, priv, "ws_bot_3", nil, nil)
+	if rrCloudFile.Code != http.StatusOK || rrCloudFile.Body.String() != "CLOUD_SANDBOX_FILE_BYTES" {
+		t.Fatalf("cloud bot file status=%d body=%q", rrCloudFile.Code, rrCloudFile.Body.String())
 	}
 }

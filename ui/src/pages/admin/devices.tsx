@@ -52,12 +52,17 @@ export function DevicesPage() {
 
   const issueActivation = async () => {
     try {
-      const res = await callVoxApi<{ code: string }>('POST', '/api/v1/devices/activation-code', {}, true)
-      setActivationCode(res.code || '849201')
-    } catch {
-      setActivationCode('849201')
+      const res = await callVoxApi<{ code6: string; ttl_sec: number }>(
+        'POST',
+        '/api/v1/devices/activation-code',
+        {},
+        true,
+      )
+      setActivationCode(res.code6)
+      notify('已签发 10 分钟装机激活码', '可用于新物理终端准入', 'success')
+    } catch (err) {
+      notify('签发激活码失败', err instanceof Error ? err.message : '需要 org_admin 权限', 'error')
     }
-    notify('已签发 15 分钟装机激活码', '可用于新物理终端或 VDI 母盘密封准入', 'success')
   }
 
   return (
@@ -187,13 +192,18 @@ export function DevicesPage() {
                       confirmLabel: '向右滑动确认一键吊销',
                       danger: true,
                       onConfirm: async () => {
-                        await callVoxApi('POST', `/api/v1/devices/${selected.id}/revoke`, {}, true).catch(() => {})
-                        setDevices((prev) =>
-                          prev.map((item) =>
-                            item.id === selected.id ? { ...item, status: 'revoked', activeUserLogin: undefined } : item,
-                          ),
-                        )
-                        notify('终端已吊销', `${selected.fpPrefix} 密钥已作废`, 'success')
+                        try {
+                          await callVoxApi('POST', `/api/v1/devices/${selected.id}/revoke`, {}, true)
+                          setDevices((prev) =>
+                            prev.map((item) =>
+                              item.id === selected.id ? { ...item, status: 'revoked', activeUserLogin: undefined } : item,
+                            ),
+                          )
+                          notify('终端已吊销', `${selected.fpPrefix} 密钥已作废`, 'success')
+                        } catch (err) {
+                          notify('吊销失败', err instanceof Error ? err.message : '操作未授权', 'error')
+                          throw err
+                        }
                       },
                     })
                   }

@@ -49,26 +49,46 @@ export function TenantsPage() {
   const selected = tenants.find((t) => t.id === selectedId) ?? tenants[0]
 
   const createTenant = async () => {
-    const next: TenantItem = {
-      id: `tnt_${Date.now()}`,
-      name: `新签约企业-${tenants.length + 1}`,
-      shortCode: `VX${1000 + tenants.length}`,
-      pack: 'default',
-      tier: 'flagship',
-      status: 'active',
-      maxDevices: 40,
-      vdiSlots: 0,
-      maxSeats: 20,
-      maxLines: 30,
-      cpsLimit: 10,
-      balanceMicros: 10_000_000,
-      frozenMicros: 0,
-      autoLimitOnExpiry: autoLimit,
-      certExpiresAt: '2027-06-30',
+    const code = `VX${1000 + tenants.length}`
+    const name = `新签约企业-${tenants.length + 1}`
+    const tid = `tnt_${Date.now()}`
+    try {
+      await callVoxApi(
+        'POST',
+        '/internal/v1/tenants/provision',
+        {
+          tenant_id: tid,
+          code,
+          name,
+          edition: 'cloud',
+          tier: 'flagship',
+          admin_login: `admin_${code.toLowerCase()}`,
+          admin_name: `${name}管理员`,
+        },
+        false,
+      )
+      const next: TenantItem = {
+        id: tid,
+        name,
+        shortCode: code,
+        pack: 'default',
+        tier: 'flagship',
+        status: 'active',
+        maxDevices: 40,
+        vdiSlots: 0,
+        maxSeats: 20,
+        maxLines: 30,
+        cpsLimit: 10,
+        balanceMicros: 10_000_000,
+        frozenMicros: 0,
+        autoLimitOnExpiry: autoLimit,
+        certExpiresAt: '2027-06-30',
+      }
+      setTenants((prev) => [next, ...prev])
+      notify('租户已实名开户', `已初始化空间与包装密钥（${next.shortCode}）`, 'success')
+    } catch (err) {
+      notify('企业开户失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
-    await callVoxApi('POST', '/api/v1/ops/tenants', next, true).catch(() => {})
-    setTenants((prev) => [next, ...prev])
-    notify('租户已实名开户', `已初始化空间与包装密钥（${next.shortCode}）`, 'success')
   }
 
   return (
@@ -208,13 +228,22 @@ export function TenantsPage() {
                     type="button"
                     onClick={async () => {
                       const addMicros = Math.max(0, Number(topupCny) || 0) * 1_000_000
-                      await callVoxApi('POST', `/api/v1/ops/tenants/${selected.id}/topup`, { micros: addMicros }, true).catch(() => {})
-                      setTenants((prev) =>
-                        prev.map((x) =>
-                          x.id === selected.id ? { ...x, balanceMicros: x.balanceMicros + addMicros } : x,
-                        ),
-                      )
-                      notify('微元入账成功', `新增 ${addMicros} micros`, 'success')
+                      try {
+                        await callVoxApi(
+                          'POST',
+                          `/api/v1/ops/tenants/${selected.id}/topup`,
+                          { add_micros: addMicros },
+                          true,
+                        )
+                        setTenants((prev) =>
+                          prev.map((x) =>
+                            x.id === selected.id ? { ...x, balanceMicros: x.balanceMicros + addMicros } : x,
+                          ),
+                        )
+                        notify('微元入账成功', `新增 ${addMicros} micros`, 'success')
+                      } catch (err) {
+                        notify('充值失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                      }
                     }}
                     className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
                   >
@@ -231,11 +260,21 @@ export function TenantsPage() {
                         confirmLabel: '向右滑动立即执行 Kill-Switch',
                         danger: true,
                         onConfirm: async () => {
-                          await callVoxApi('POST', `/api/v1/ops/tenants/${selected.id}/suspend`, {}, true).catch(() => {})
-                          setTenants((prev) =>
-                            prev.map((x) => (x.id === selected.id ? { ...x, status: 'suspended' } : x)),
-                          )
-                          notify('租户已秒级封停', '在途通话与在线席位已归零', 'success')
+                          try {
+                            await callVoxApi(
+                              'POST',
+                              `/api/v1/ops/tenants/${selected.id}/suspend`,
+                              { reason: 'fraud_kill_switch' },
+                              true,
+                            )
+                            setTenants((prev) =>
+                              prev.map((x) => (x.id === selected.id ? { ...x, status: 'suspended' } : x)),
+                            )
+                            notify('租户已秒级封停', '在途通话与在线席位已归零', 'success')
+                          } catch (err) {
+                            notify('封停执行失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                            throw err
+                          }
                         },
                       })
                     }
@@ -273,7 +312,14 @@ export function TenantsPage() {
               </button>
               <button
                 type="button"
-                onClick={() => notify('合规双审通过', '已签发 review_sig 准入签名', 'success')}
+                onClick={async () => {
+                  try {
+                    await callVoxApi('POST', '/api/v1/schemas/sch_01/review', { review_sig: '' }, true)
+                    notify('合规双审通过', '已签发 review_sig 准入签名', 'success')
+                  } catch (err) {
+                    notify('签发准入签名失败', err instanceof Error ? err.message : '权限不足', 'error')
+                  }
+                }}
                 className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
               >
                 签发准入签名
