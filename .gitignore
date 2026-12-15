@@ -10,9 +10,9 @@ ds-bot/ds-bot/dist/
 ds-bot/app/dist/
 deploy/dsbot-dist/
 deploy/.dsbot-built
-voxd
-voxd-onprem
-voxd-cloud
+/voxd
+/voxd-onprem
+/voxd-cloud
 *.test
 *.out
 coverage.txt
