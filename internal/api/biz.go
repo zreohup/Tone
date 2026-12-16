@@ -307,27 +307,22 @@ func (p *Portal) handleOpsTenantVoicePreview(w http.ResponseWriter, r *http.Requ
 		TargetEngine: targetEng,
 	})
 
-	var rawWAV []byte
-	if p.cfg.TTSPreviewFn != nil {
-		if b, err := p.cfg.TTSPreviewFn(r.Context(), targetTID, voiceID, sampleText); err == nil && len(b) >= 44 {
-			rawWAV = b
-		}
+	eng := strings.TrimSpace(resolved.TargetEngine)
+	if eng == "" || eng == "local_cascade" || eng == "cascade" {
+		eng = strings.TrimSpace(resolved.EngineKind)
 	}
-	if len(rawWAV) == 0 {
-		eng := strings.TrimSpace(resolved.TargetEngine)
-		if eng == "" || eng == "local_cascade" || eng == "cascade" {
-			eng = strings.TrimSpace(resolved.EngineKind)
-		}
-		if eng == "" {
-			eng = "local_qwen3"
-		}
-		spk := nonEmptyOr(resolved.SpeakerRef, voiceID)
-		synthWAV, sErr := p.synthesizeEnginePreview(r.Context(), targetTID, eng, spk, resolved.TargetModel, resolved.VoicePrompt, sampleText, resolved.PromptWAV, resolved.RefTranscript, dbVoice.Meta)
-		if sErr != nil {
-			rawWAV = synthesizeOfflineVoiceWAV(targetTID, voiceID, sampleText, 24000)
-		} else {
-			rawWAV = synthWAV
-		}
+	if eng == "" {
+		eng = "local_qwen3"
+	}
+	spk := nonEmptyOr(resolved.SpeakerRef, voiceID)
+	if p.isOnPremNetMode() && isCloudVoiceEngine(eng) {
+		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice preview is blocked in onprem mode")
+		return
+	}
+	rawWAV, sErr := p.synthesizeEnginePreview(r.Context(), targetTID, eng, spk, resolved.TargetModel, resolved.VoicePrompt, sampleText, resolved.PromptWAV, resolved.RefTranscript, dbVoice.Meta)
+	if sErr != nil {
+		writeVoiceSynthError(w, r, sErr)
+		return
 	}
 
 	wmWAV, wmErr := p.embedVoicePreviewWAV(targetTID, "ops:"+voiceID, rawWAV)

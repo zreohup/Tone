@@ -33,12 +33,14 @@ export const BIZ_ERR_MAP: Record<string, string> = {
 
   // Voice, trunk, provider & probe operations
   voice_in_use_by_route: '该音色正被活跃路由使用，请先在路由配置中更换音色后再撤权。',
-  voice_bound_to_route: '该音色已绑定至启用中的业务路由，请先在路由中解绑或更换音色后再操作。',
+  voice_bound_to_route: '该音色正被活跃路由或话术配置使用，请先切换替补音色后再停用。',
+  voice_engine_not_configured: '当前语音引擎尚未配置或未就绪，请先在「模型与凭据」中完成配置并测试连通。',
+  cloud_blocked_onprem: '当前为离线私有化模式，已禁止调用云端语音服务，请改用本地语音引擎。',
   mcp_approval_required: '该敏感协同动作需要业务主管或机构管理员审批放行后方可执行。',
   license_outbound_restricted: '当前授权状态已限制外呼功能，请续期授权（呼入与人工接管不受影响）。',
   managed_by_cloud_gateway: '当前云端实例由平台网关统一托管该能力，无需在本地重复配置。',
   vdi_pool_disabled_on_cloud: '当前云端版本未启用虚拟桌面共享池功能，请联系平台总管核对套餐。',
-  voice_preview_failed: '音色试听合成失败，请检查语音合成引擎连通状态后重试。',
+  voice_preview_failed: '语音合成服务响应异常，请检查引擎状态后重试。',
   trunk_probe_timeout: '语音网关拨测超时，请检查网络连通性、端口放行及网关在线状态。',
   trunk_scan_forbidden: '局域网网关扫描仅限私有化部署环境的管理员手动触发。',
   provider_probe_failed: '模型或语音服务测速失败，请核对服务地址、模型名称与密钥是否正确。',

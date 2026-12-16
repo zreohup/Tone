@@ -96,9 +96,9 @@ const PROTOCOL_LABELS: Record<CredProtocol, string> = {
   openai_compat: 'OpenAI 兼容接口',
   anthropic_compat: 'Anthropic 兼容接口',
   strata_local: '内网 Strata 本地算力',
-  doubao_rt: '实时语音通道 A',
-  bailian_rt: '实时语音通道 B',
-  moss_live: '实时语音通道 C',
+  doubao_rt: '豆包实时语音',
+  bailian_rt: '百炼实时语音',
+  moss_live: 'MOSS 实时语音',
   minimax_tts: 'MiniMax 云端语音',
   local_asr: '内网语音识别服务',
   local_tts: '内网语音合成服务',
@@ -644,7 +644,7 @@ export function VaultPanel({
                   >
                     <div>
                       <div className="font-medium text-white">
-                        {sp.name} · {CATEGORY_LABELS[sp.category] ?? sp.category}
+                        {sp.name} · {CATEGORY_LABELS[sp.category] ?? '语音服务'}
                       </div>
                       <div className="font-mono text-[11px] text-slate-300">
                         {sp.base_url}
@@ -1087,7 +1087,7 @@ export function VaultPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-white">{t.name}</span>
                           <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-sky-200">
-                            {TRUNK_MODE_LABELS[t.mode] ?? t.mode}
+                            {TRUNK_MODE_LABELS[t.mode] ?? '标准接入'}
                           </span>
                           <span className={`rounded-full border px-2 py-0.5 text-[11px] ${probeBadgeClass(t.probe_status)}`}>
                             {probeStatusLabel(t.probe_status)}

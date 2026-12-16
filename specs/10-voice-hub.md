@@ -173,3 +173,16 @@ ALTER TABLE public.provider_creds ADD CONSTRAINT provider_creds_protocol_chk
 4. **全产品周期 7 环无孤岛实测**：从「`providers/scan` 嗅探 `:8005/:8006` -> 金库保存 `local_voxcpm`/`local_ming`/`minimax_cloud`/`openai_tts` 并调 `providers/test` 测速通过 -> 向导或协同台 `create_voice` 捏声净底噪落盘 -> `preview_voice` 验出 51-bit BCH 盲水印 -> `bind_route` 绑定号码 -> 通话中云断网 `<100ms` 切本地零样本锚点自愈 -> 被活跃路由引用时停用音色触发 `409` 保护」单链路全通。
 5. **总后台穿透与 MCP 来电隔离实测**：总后台无 `X-Vox-Support-Grant` 访问 `/api/v1/ops/tenants/{tid}/voices` 100% 脱敏且无码试听返回 `403`、零 `ref_wav_path` 与密钥暴露，持 4 小时 `SG-xxxx` 授权码解锁并带盲水印试听且审计落库；外部来电 `UntrustedTurnFromContext` 调用 `create_voice` / `preview_voice` 100% 被拒，且无法绕过活体口令创建 `cloned` 音色。
 6. **存量零回归与首屏预算**：`./scripts/gate17_voices.sh` 零回归通过，前端 `typecheck`、`vitest`、`VITE_TARGET=web` 构建全绿，零 `*.map`，未登录首屏入口 JS `<= 80 KB` 且总 JS `<= 245,000 B`。
+
+## 9. 八大反孤岛收口补强（Wave 12.1）
+
+针对全生命周期穿刺审计暴露的 8 项孤岛与静默降级缺陷，本规格追加以下硬性闭环约束并纳入 `scripts/gate18_voice_hub.sh`（升级为 **8 项检查**）：
+
+1. **动态租户金库逐通注入（零静态环境变量依赖）**：`TenantSpeechRouter.ResolveTTS` 仅封装 `local_tts`；`openCascade` 与 `cmd/voxd/media_ws.go` 逐通调用 `ResolveTTSClients` 并经 `speech.WithTTSClients` 将租户加密金库解析出的 `VoxCPM`/`Ming`/`Qwen3`/`MOSS`/`OpenAITTS`/`Cosy`/`MiniMax` 客户端注入 `CascadeDriver.Dial`，自动感知 `vox_cred_epoch` 轮换。
+2. **`minimax_cloud` 云级联保真与内网零出网**：`VoiceResolveInput` 增加 `CloudTTSReady` 与 `OnPrem` 标志；云端级联模式下保留 `minimax_cloud` 声纹并经 `BorrowSecret` 实时调用 `/v1/t2a_v2`（32kHz -> 24kHz -> 8kHz）；在 `onprem` 或 `VOX_NET_MODE=onprem` 下保持 `0` 次公网请求并 `<100ms` 切换至本地 `VoxCPM2`/`Ming` 锚点或预置。
+3. **清零离线正弦波伪音频与旧试听劫持**：移除 `internal/api/{voices_api,biz}.go` 与 `cmd/voxd/main.go` 中的 `TTSPreviewFn` 劫持及静默正弦波回退；引擎未配置统一返回 `422 voice_engine_not_configured`，上游失败返回 `502 voice_preview_failed`。
+4. **内置 `voice-studio` 技能嵌入与沙盒自动挂载**：`packs/embed.go` 通过 `//go:embed` 内嵌 `voice-studio/SKILL.md`，`deploy/voxd.Dockerfile` 打包 `packs/`，`deploy/dsbot.Dockerfile` 预置 `/opt/dsh-template/skills/voice-studio/SKILL.md` 与 `/opt/vox/init-caps.js`，`cmd/voxd/runner.go` 注入 `VOX_MCP_URL`，`syncVoiceStudioSkill` 幂等合并 `$DSH_HOME/bot/state.json` 的 `capabilities.items["voice-studio"]` 与 `capabilities.items["vox-mcp"]`。
+5. **MCP `voxVoiceHub` 真金库直连**：`cmd/voxd/main.go` 中 `voxVoiceHub` 直接消费租户 `provider_creds` 与 `seal.Vault`，清零 `synthVoiceRefToneWAV` 伪音落盘。
+6. **前端五维去 AI 文案与未配置引擎直达引导**：全面清除 `实时语音通道一/二/三/A/B/C`、`AI 设计`、`AI 定制音色`、`选择 AI 坐席声音` 及裸英文音色代号，并在 `voice_engine_not_configured` 时提供直达金库配置页的按钮；`gate18_voice_hub.sh` Check 6 静态强制 `0` 命中。
+7. **撤权引用中文明示与错误透传**：`handleVoiceRevoke` 遇路由或默认话术引用返 `409` 纯中文明细，`ui/src/err/{biz-err,auth-err}.ts` 经 `SERVER_MSG_CODES` 安全透传干净中文服务端指引。
+8. **真金库多引擎端到端通话测试**：`internal/speech/cascade_hub_test.go`（`TestCascadeHub`）在零静态环境变量下，以真实 `seal.Vault` 加密凭据驱动 `VoxCPM2 (48kHz)`、`Ming-3.0 (44.1kHz)`、`MiniMax (t2a_v2 32kHz)` 及 `VOX_NET_MODE=onprem` 零出网降级 4 组实测，同时校验毒丸 `local_cosy` 命中恒为 `0`。

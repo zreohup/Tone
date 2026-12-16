@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -13,6 +15,25 @@ import (
 	"vox/internal/kb"
 	"vox/internal/llm"
 )
+
+type ttsClientsCtxKey struct{}
+
+// WithTTSClients attaches per-call resolved TTS clients to ctx for CascadeDriver.Dial.
+func WithTTSClients(ctx context.Context, clients ResolvedTTSClients) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, ttsClientsCtxKey{}, clients)
+}
+
+// TTSClientsFromContext retrieves per-call resolved TTS clients attached via WithTTSClients.
+func TTSClientsFromContext(ctx context.Context) (ResolvedTTSClients, bool) {
+	if ctx == nil {
+		return ResolvedTTSClients{}, false
+	}
+	clients, ok := ctx.Value(ttsClientsCtxKey{}).(ResolvedTTSClients)
+	return clients, ok
+}
 
 const (
 	cascadeSpeechRMSThreshDB = -42.0
@@ -102,26 +123,76 @@ func (d *CascadeDriver) WithResolvedVoice(v *ResolvedCallVoice) *CascadeDriver {
 func (d *CascadeDriver) Kind() string { return DriverLocalCascade }
 
 func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, error) {
+	qwen3 := d.Qwen3
+	mossLocal := d.MOSSLocal
+	voxcpm := d.VoxCPM
+	ming := d.Ming
+	openaiTTS := d.OpenAITTS
+	var minimaxCred *SpeechCred
+	var edition string
+	var httpClient *http.Client
+	var secretOpener SpeechSecretOpener
+
+	if ctxClients, ok := TTSClientsFromContext(ctx); ok {
+		if ctxClients.Cosy != nil {
+			cfg.TTS = ctxClients.Cosy
+		}
+		if ctxClients.Qwen3 != nil {
+			qwen3 = ctxClients.Qwen3
+		}
+		if ctxClients.MOSS != nil {
+			mossLocal = ctxClients.MOSS
+		}
+		if ctxClients.VoxCPM != nil {
+			voxcpm = ctxClients.VoxCPM
+		}
+		if ctxClients.Ming != nil {
+			ming = ctxClients.Ming
+		}
+		if ctxClients.OpenAITTS != nil {
+			openaiTTS = ctxClients.OpenAITTS
+		}
+		if ctxClients.MiniMax != nil {
+			cp := *ctxClients.MiniMax
+			minimaxCred = &cp
+		}
+		edition = strings.ToLower(strings.TrimSpace(ctxClients.Edition))
+		httpClient = ctxClients.HTTPClient
+		secretOpener = ctxClients.SecretOpener
+	}
+
+	isOnPrem := strings.EqualFold(edition, "onprem") || strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+	if isOnPrem {
+		minimaxCred = nil
+	}
+
 	var resolved *ResolvedCallVoice
 	if d.ResolvedVoice != nil {
 		cp := *d.ResolvedVoice
 		resolved = &cp
 	} else if d.VoiceResolver != nil {
 		rv := d.VoiceResolver.ResolveCallVoice(ctx, VoiceResolveInput{
-			TenantID:     cfg.TenantID,
-			RouteVoiceID: cfg.VoiceID,
-			TargetEngine: DriverLocalCascade,
+			TenantID:      cfg.TenantID,
+			RouteVoiceID:  cfg.VoiceID,
+			TargetEngine:  DriverLocalCascade,
+			CloudTTSReady: !isOnPrem && minimaxCred != nil,
+			OnPrem:        isOnPrem,
 		})
 		resolved = &rv
 	}
 	s := &cascadeSession{
 		cfg:           cfg,
 		kbRetriever:   d.kbRetriever,
-		qwen3:         d.Qwen3,
-		mossLocal:     d.MOSSLocal,
-		voxcpm:        d.VoxCPM,
-		ming:          d.Ming,
-		openaiTTS:     d.OpenAITTS,
+		qwen3:         qwen3,
+		mossLocal:     mossLocal,
+		voxcpm:        voxcpm,
+		ming:          ming,
+		openaiTTS:     openaiTTS,
+		minimaxCred:   minimaxCred,
+		edition:       edition,
+		httpClient:    httpClient,
+		secretOpener:  secretOpener,
+		isOnPrem:      isOnPrem,
 		resolvedVoice: resolved,
 		down24:        audio.NewDownResampler24to8(),
 		events:        make(chan LiveEvent, 128),
@@ -139,6 +210,11 @@ type cascadeSession struct {
 	voxcpm        *VoxCPMClient
 	ming          *MingClient
 	openaiTTS     *OpenAISpeechClient
+	minimaxCred   *SpeechCred
+	edition       string
+	httpClient    *http.Client
+	secretOpener  SpeechSecretOpener
+	isOnPrem      bool
 	resolvedVoice *ResolvedCallVoice
 	down24        *audio.DownResampler24to8
 	downMu        sync.Mutex
@@ -334,7 +410,7 @@ func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
 		TurnID:  turnID,
 		Final:   true,
 	})
-	if s.cfg.TTS == nil && s.voxcpm == nil && s.ming == nil && s.openaiTTS == nil && s.qwen3 == nil && s.mossLocal == nil {
+	if s.cfg.TTS == nil && s.voxcpm == nil && s.ming == nil && s.openaiTTS == nil && s.qwen3 == nil && s.mossLocal == nil && (s.isOnPrem || s.minimaxCred == nil) {
 		return
 	}
 	downBuf := audio.AcquireFrame160()
@@ -417,13 +493,29 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 				Stream: true,
 			}, onChunk24k)
 			return err
+		case !s.isOnPrem && s.minimaxCred != nil:
+			return s.synthesizeMiniMax(ctx, text, &ResolvedCallVoice{
+				EngineKind: EngineMiniMaxCloud,
+				SpeakerRef: s.cfg.VoiceID,
+			}, onChunk24k)
 		default:
 			return nil
 		}
 	}
 
 	var lastErr error
-	tried := make(map[string]bool, 6)
+	tried := make(map[string]bool, 7)
+
+	// 0. Dispatch minimax_cloud when non-onprem, cred is ready, and resolved voice targets minimax_cloud.
+	if rv.EngineKind == EngineMiniMaxCloud && !s.isOnPrem && s.minimaxCred != nil {
+		tried[EngineMiniMaxCloud] = true
+		err := s.synthesizeMiniMax(ctx, text, rv, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		slog.Warn("cascade_minimax_tts_fallback", "call_id", s.cfg.CallID, "err", err)
+		lastErr = err
+	}
 
 	// 1. Dispatch local_voxcpm when matched and client is configured.
 	if (rv.EngineKind == EngineLocalVoxCPM || rv.Mode == "voxcpm_preset" || rv.Mode == "voxcpm_design" || rv.Mode == "voxcpm_clone") && s.voxcpm != nil {
@@ -538,6 +630,109 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		lastErr = err
 	}
 	return lastErr
+}
+
+func (s *cascadeSession) synthesizeMiniMax(ctx context.Context, text string, rv *ResolvedCallVoice, onChunk24k func(pcm24k []int16) error) error {
+	if s.isOnPrem || strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem") {
+		return ErrCloudBlockedOnPrem
+	}
+	if s.minimaxCred == nil {
+		return ErrNoSpeechCreds
+	}
+	cred := *s.minimaxCred
+	speakerRef := ""
+	targetModel := ""
+	if rv != nil {
+		speakerRef = strings.TrimSpace(rv.SpeakerRef)
+		targetModel = strings.TrimSpace(rv.TargetModel)
+	}
+	if speakerRef == "" {
+		speakerRef = "female-shaonv"
+	}
+	if targetModel == "" {
+		targetModel = strings.TrimSpace(cred.ModelName)
+	}
+
+	cv := CloudVoiceCred{
+		BaseURL:     strings.TrimSpace(cred.BaseURL),
+		TargetModel: strings.TrimSpace(cred.ModelName),
+		Extra:       make(map[string]string, len(cred.ExtraCfg)),
+	}
+	for k, v := range cred.ExtraCfg {
+		if sv, ok := v.(string); ok {
+			cv.Extra[k] = strings.TrimSpace(sv)
+		}
+	}
+	if cv.AppID == "" {
+		cv.AppID = cv.Extra["app_id"]
+	}
+
+	var wav []byte
+	callPreview := func(apiKey string) error {
+		callCred := cv
+		if strings.TrimSpace(apiKey) != "" {
+			callCred.APIKey = strings.TrimSpace(apiKey)
+		} else if k := cv.Extra["api_key"]; k != "" {
+			callCred.APIKey = k
+		}
+		cli := NewCloudVoiceClient(s.edition, s.httpClient)
+		var pErr error
+		wav, pErr = cli.PreviewCloudVoice(ctx, EngineMiniMaxCloud, callCred, speakerRef, targetModel, text)
+		return pErr
+	}
+
+	if !strings.EqualFold(cred.AuthScheme, AuthSchemeNone) && len(cred.SecretEnc) > 0 {
+		if s.secretOpener == nil {
+			return ErrOpenerMissing
+		}
+		cat := strings.TrimSpace(cred.Category)
+		if cat == "" {
+			cat = CategoryTTS
+		}
+		kindTag := "cred:" + cat
+		if err := s.secretOpener.BorrowSecret(ctx, cred.TenantID, kindTag, cred.ManagedBy, cred.ID, cred.DEKWrap, cred.SecretEnc, func(plain []byte) error {
+			return callPreview(string(plain))
+		}); err != nil {
+			return err
+		}
+	} else {
+		if err := callPreview(""); err != nil {
+			return err
+		}
+	}
+
+	return emitWAVAs24kChunks(ctx, wav, onChunk24k)
+}
+
+func emitWAVAs24kChunks(ctx context.Context, wav []byte, onChunk24k func(pcm24k []int16) error) error {
+	pcm, sr, err := DecodeMonoWAV(wav)
+	if err != nil {
+		return err
+	}
+	if len(pcm) == 0 {
+		return nil
+	}
+	if sr != 24000 {
+		pcm24kBytes, _, _, rErr := Resample24K(wav, sr)
+		if rErr != nil {
+			return rErr
+		}
+		pcm = qwen3BytesToPCM16LE(pcm24kBytes)
+	}
+	const chunkSamples = audio.FrameSamples24k20ms
+	for off := 0; off < len(pcm); off += chunkSamples {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		end := off + chunkSamples
+		if end > len(pcm) {
+			end = len(pcm)
+		}
+		if err := onChunk24k(pcm[off:end]); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func isCloneDispatchMode(mode string) bool {

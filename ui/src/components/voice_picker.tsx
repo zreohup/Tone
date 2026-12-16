@@ -1,6 +1,34 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { registerBizErrMap } from '../err/auth-err'
 import { formatUserError } from '../err/biz-err'
+
+registerBizErrMap({
+  voice_engine_not_configured:
+    '尚未配置可用的语音合成引擎，请先前往「模型与语音凭据金库」完成引擎地址与密钥配置后再试听或定制。',
+})
+
+const PRESET_DISPLAY_NAMES: Record<string, string> = {
+  serena: '知性温婉女声',
+  vivian: '明快干练女声',
+  uncle_fu: '沉稳醇厚男声',
+}
+
+export function displayVoiceName(name: string, speakerRef?: string): string {
+  const raw = (name ?? '').trim()
+  const stripped = raw.replace(/^(?:Serena|Vivian|Uncle_Fu)\s*[·•\-—:]\s*/i, '').trim()
+  if (stripped && stripped !== raw) return stripped
+  const refKey = (speakerRef ?? raw).trim().toLowerCase()
+  if (PRESET_DISPLAY_NAMES[refKey] && (!raw || /^(?:Serena|Vivian|Uncle_Fu)$/i.test(raw))) {
+    return PRESET_DISPLAY_NAMES[refKey]
+  }
+  return raw || PRESET_DISPLAY_NAMES[refKey] || '标准预置音色'
+}
+
+export function isVoiceEngineUnconfigured(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false
+  return (err as { code?: unknown }).code === 'voice_engine_not_configured'
+}
 import { apiFetch, fetchBlobWithPoP } from '../lib/bridge'
 import { useAppStore } from '../lib/store'
 import type { VoiceItem } from '../lib/types'
@@ -55,6 +83,7 @@ export interface VoicePickerProps {
   previewText?: string
   compact?: boolean
   className?: string
+  onOpenVault?: () => void
 }
 
 const DEFAULT_PREVIEW_TEXT = '您好，这里是机构智能语音坐席，很高兴为您服务。'
@@ -75,7 +104,7 @@ export function sourceKindLabel(kind: string): string {
     case 'preset':
       return '预置'
     case 'designed':
-      return 'AI 设计'
+      return '一句话定制'
     case 'cloned':
       return '真人克隆'
     default:
@@ -113,7 +142,7 @@ export function engineKindLabel(engine: string): string {
     case 'minimax_cloud':
       return 'MiniMax 云端语音'
     case 'moss_cloud':
-      return '云端实时语音'
+      return 'MOSS 实时语音'
     case 'doubao_cloud':
       return '豆包云端语音'
     case 'bailian_cloud':
@@ -158,8 +187,9 @@ export function VoicePicker({
   previewText = DEFAULT_PREVIEW_TEXT,
   compact = false,
   className = '',
+  onOpenVault,
 }: VoicePickerProps) {
-  const { notify } = useAppStore()
+  const { notify, navigate } = useAppStore()
   const [internalVoices, setInternalVoices] = useState<VoiceItemExt[]>(externalVoices ?? [])
   const [loadingVoices, setLoadingVoices] = useState(false)
   const [drawerOpen, setDrawerOpen] = useState(false)
@@ -169,6 +199,7 @@ export function VoicePicker({
   const [adoptingKey, setAdoptingKey] = useState('')
   const [previewKey, setPreviewKey] = useState('')
   const [previewErr, setPreviewErr] = useState('')
+  const [previewNeedsVault, setPreviewNeedsVault] = useState(false)
 
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const objectUrlRef = useRef<string>('')
@@ -327,6 +358,7 @@ export function VoicePicker({
       return
     }
     setPreviewErr('')
+    setPreviewNeedsVault(false)
     setPreviewKey(`loading:${key}`)
     try {
       const { blob } = await fetchBlobWithPoP('POST', '/api/v1/voices/catalog/preview', {
@@ -340,16 +372,18 @@ export function VoicePicker({
         stopAudio()
         const msg = formatUserError(err, '预置音色试听失败，请稍后重试')
         setPreviewErr(msg)
+        setPreviewNeedsVault(isVoiceEngineUnconfigured(err) || item.engine_ready === false)
         notify('试听失败', msg, 'error')
       }
     }
   }
 
   const handleAdoptPreset = async (item: CatalogVoiceItem) => {
+    const labelName = displayVoiceName(item.name, item.speaker_ref)
     if (item.adopted_voice_id) {
       onChange(item.adopted_voice_id)
       setDrawerOpen(false)
-      notify('已切换为该预置音色', `${item.name} 已绑定至当前表单`, 'success')
+      notify('已切换为该预置音色', `${labelName} 已绑定至当前表单`, 'success')
       return
     }
     setAdoptingKey(item.catalog_key)
@@ -364,7 +398,7 @@ export function VoicePicker({
         {
           engine_kind: item.engine_kind,
           speaker_ref: item.speaker_ref,
-          name: item.name,
+          name: labelName,
           gender: item.gender ?? 'female',
           lang: item.lang ?? 'zh-CN',
           tags: item.tags ?? [],
@@ -385,7 +419,7 @@ export function VoicePicker({
       if (adoptedId) {
         onChange(adoptedId)
       }
-      notify('官方预置音色已选用', `${item.name} 已加入本组织音色库并自动选中`, 'success')
+      notify('官方预置音色已选用', `${labelName} 已加入本组织音色库并自动选中`, 'success')
       setDrawerOpen(false)
     } catch (err) {
       if (mountedRef.current) {
@@ -498,8 +532,20 @@ export function VoicePicker({
       )}
 
       {previewErr && (
-        <div role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
-          {previewErr}
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200"
+        >
+          <span>{previewErr}</span>
+          {previewNeedsVault && (
+            <button
+              type="button"
+              onClick={() => (onOpenVault ? onOpenVault() : navigate('/admin/speech'))}
+              className="shrink-0 rounded-md border border-amber-300/40 bg-amber-400/15 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-400/25"
+            >
+              前往配置模型与语音引擎
+            </button>
+          )}
         </div>
       )}
 
@@ -548,7 +594,9 @@ export function VoicePicker({
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="truncate text-xs font-medium text-white">{item.name}</span>
+                        <span className="truncate text-xs font-medium text-white">
+                          {displayVoiceName(item.name, item.speaker_ref)}
+                        </span>
                         <span
                           className={`shrink-0 rounded-full px-1.5 py-0.5 text-[10px] ${
                             item.engine_ready === false

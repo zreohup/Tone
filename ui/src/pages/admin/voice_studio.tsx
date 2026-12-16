@@ -1,7 +1,14 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { CheckboxField } from '../../components/controls-gate'
+import { displayVoiceName, isVoiceEngineUnconfigured } from '../../components/voice_picker'
+import { registerBizErrMap } from '../../err/auth-err'
 import { formatUserError } from '../../err/biz-err'
+
+registerBizErrMap({
+  voice_engine_not_configured:
+    '尚未配置可用的语音合成引擎，请先前往「模型与语音凭据金库」完成引擎地址与密钥配置后再试听或定制。',
+})
 import { apiFetch, fetchBlobWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 
@@ -80,7 +87,7 @@ const ENGINE_META: Record<string, { label: string; group: 'local' | 'cloud'; des
   minimax_cloud: { label: 'MiniMax 云端语音', group: 'cloud', designCapable: true },
   bailian_cloud: { label: '百炼云端语音', group: 'cloud', designCapable: true },
   doubao_cloud: { label: '豆包云端语音', group: 'cloud', designCapable: true },
-  moss_cloud: { label: '云端实时语音', group: 'cloud', designCapable: true },
+  moss_cloud: { label: 'MOSS 实时语音', group: 'cloud', designCapable: true },
 }
 
 const ENTERPRISE_PROMPT_CAPSULES: Array<{
@@ -129,7 +136,7 @@ const ENTERPRISE_PROMPT_CAPSULES: Array<{
 
 export function sourceKindLabel(kind?: string): string {
   if (kind === 'preset') return '预置'
-  if (kind === 'designed') return 'AI 设计'
+  if (kind === 'designed') return '一句话定制'
   return '真人克隆'
 }
 
@@ -224,6 +231,7 @@ export default function VoiceStudio({
   const [tagFilter, setTagFilter] = useState<string>('all')
   const [previewingKey, setPreviewingKey] = useState('')
   const [adoptingKey, setAdoptingKey] = useState('')
+  const [engineConfigNotice, setEngineConfigNotice] = useState('')
 
   // Tab 2: One-Sentence Voice Design
   const [designEngine, setDesignEngine] = useState<string>('local_qwen3')
@@ -389,7 +397,9 @@ export default function VoiceStudio({
       return
     }
     stopAudio()
+    setEngineConfigNotice('')
     setPreviewingKey(key)
+    const labelName = displayVoiceName(item.name, item.speaker_ref)
     try {
       const { blob } = await fetchBlobWithPoP('POST', '/api/v1/voices/catalog/preview', {
         engine_kind: item.engine_kind,
@@ -408,15 +418,20 @@ export default function VoiceStudio({
         stopAudio()
       }
       await audio.play()
-      notify('正在试听预置音色', `${item.name}（已嵌入合规水印）`, 'info')
+      notify('正在试听预置音色', `${labelName}（已嵌入合规水印）`, 'info')
     } catch (err) {
       stopAudio()
-      notify('预置音色试听失败', formatUserError(err, '请确认对应语音合成引擎已就绪后重试'), 'error')
+      const msg = formatUserError(err, '请确认对应语音合成引擎已就绪后重试')
+      if (isVoiceEngineUnconfigured(err) || !item.engine_ready) {
+        setEngineConfigNotice(msg)
+      }
+      notify('预置音色试听失败', msg, 'error')
     }
   }
 
   const handleAdoptPreset = async (item: CatalogVoiceItem) => {
     const key = item.catalog_key || `${item.engine_kind}:${item.speaker_ref}`
+    const labelName = displayVoiceName(item.name, item.speaker_ref)
     setAdoptingKey(key)
     try {
       const res = await apiFetch<{
@@ -428,7 +443,7 @@ export default function VoiceStudio({
         {
           engine_kind: item.engine_kind,
           speaker_ref: item.speaker_ref,
-          name: item.name,
+          name: labelName,
           gender: item.gender || 'female',
           lang: item.lang || 'zh-CN',
           tags: item.tags ?? [],
@@ -447,7 +462,7 @@ export default function VoiceStudio({
       )
       onVoiceAdded({
         id: voiceId,
-        name: res.voice?.name || item.name,
+        name: res.voice?.name || labelName,
         role: 'tts_clone',
         status: 'ready',
         sourceKind: 'preset',
@@ -461,7 +476,7 @@ export default function VoiceStudio({
         authDocHash: '',
         watermarkTag: '声纹保护水印',
       })
-      notify('预置音色已选用至本组织', `${item.name} 已立即可用于坐席与路由绑定`, 'success')
+      notify('预置音色已选用至本组织', `${labelName} 已立即可用于坐席与路由绑定`, 'success')
       await onVoicesRefresh()
     } catch (err) {
       notify('选用预置音色失败', formatUserError(err, '无法将官方预置音色纳管至本组织'), 'error')
@@ -476,6 +491,7 @@ export default function VoiceStudio({
       return
     }
     stopAudio()
+    setEngineConfigNotice('')
     setDesigning(true)
     try {
       const metaPayload: Record<string, unknown> = {}
@@ -521,7 +537,11 @@ export default function VoiceStudio({
       setDesignToken(res.design_token ?? '')
       notify('候选音色生成完成', `已生成 ${next.length} 组带合规水印候选试听片段`, 'success')
     } catch (err) {
-      notify('音色设计生成失败', formatUserError(err, '当前引擎暂不支持或未配置完成，请核对语音引擎配置'), 'error')
+      const msg = formatUserError(err, '当前引擎暂不支持或未配置完成，请核对语音引擎配置')
+      if (isVoiceEngineUnconfigured(err) || !selectedEngineReady) {
+        setEngineConfigNotice(msg)
+      }
+      notify('音色设计生成失败', msg, 'error')
     } finally {
       setDesigning(false)
     }
@@ -557,7 +577,7 @@ export default function VoiceStudio({
     }
     setCommittingIdx(cand.index)
     try {
-      const finalName = designVoiceName.trim() || `AI 定制音色 ${cand.index + 1}`
+      const finalName = designVoiceName.trim() || `定制音色 ${cand.index + 1}`
       const res = await apiFetch<{
         id?: string
         voice?: { id?: string; name?: string; engine_kind?: string; speaker_ref?: string }
@@ -570,7 +590,7 @@ export default function VoiceStudio({
           name: finalName,
           gender: designGender,
           lang: designLang,
-          tags: ['AI设计'],
+          tags: ['一句话定制'],
         },
         true,
       )
@@ -585,7 +605,7 @@ export default function VoiceStudio({
         speakerRef: res.voice?.speaker_ref || cand.speaker_ref || voiceId,
         gender: designGender,
         lang: designLang,
-        tags: ['AI设计'],
+        tags: ['一句话定制'],
         snrDb: cand.snr_db ?? 28,
         werAccuracyPct: 97,
         authDocHash: '',
@@ -795,7 +815,9 @@ export default function VoiceStudio({
         <div className="space-y-1.5">
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
-              <div className="truncate text-sm font-semibold text-white">{item.name}</div>
+              <div className="truncate text-sm font-semibold text-white">
+                {displayVoiceName(item.name, item.speaker_ref)}
+              </div>
               <div className="mt-0.5 text-[11px] text-slate-400">
                 {engineKindLabel(item.engine_kind)} · {genderLabel(item.gender)} · {item.lang || 'zh-CN'}
               </div>
@@ -908,6 +930,33 @@ export default function VoiceStudio({
           </button>
         </div>
       </div>
+
+      {engineConfigNotice && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-amber-100"
+        >
+          <span>{engineConfigNotice}</span>
+          <div className="flex items-center gap-2">
+            {onOpenVault && (
+              <button
+                type="button"
+                onClick={onOpenVault}
+                className="rounded-lg border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-400/25"
+              >
+                前往配置模型与语音引擎
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setEngineConfigNotice('')}
+              className="rounded-lg border border-white/15 bg-white/[0.05] px-2 py-1 text-xs text-slate-200 hover:bg-white/[0.1]"
+            >
+              关闭提示
+            </button>
+          </div>
+        </div>
+      )}
 
       {activeTab === 'catalog' && (
         <div className="space-y-4">
@@ -1060,7 +1109,7 @@ export default function VoiceStudio({
             {!selectedEngineReady && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-amber-200">
                 <span>
-                  当前所选引擎尚未就绪，请先前往「AI 与语音引擎」完成服务地址与密钥配置，或切换至已就绪引擎。
+                  当前所选引擎尚未就绪，请先前往「模型与语音引擎」完成服务地址与密钥配置，或切换至已就绪引擎。
                 </span>
                 {onOpenVault && (
                   <button
@@ -1068,7 +1117,7 @@ export default function VoiceStudio({
                     onClick={onOpenVault}
                     className="rounded-lg border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-xs font-medium text-amber-100 hover:bg-amber-400/25"
                   >
-                    前往配置 AI 与语音引擎
+                    前往配置模型与语音引擎
                   </button>
                 )}
               </div>

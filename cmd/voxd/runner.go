@@ -25,6 +25,7 @@ import (
 const (
 	defaultDockerSock      = "/var/run/docker.sock"
 	defaultRunnerImage     = "vox-dsbot:latest"
+	defaultSandboxMCPURL   = "http://voxd:8090/mcp"
 	defaultSandboxIdleDur  = 30 * time.Minute
 	runnerContainerPattern = `^vox-dsbot-[a-z0-9]{6,24}$`
 )
@@ -41,6 +42,7 @@ type RunnerConfig struct {
 	Image        string
 	NetworkName  string
 	ProxyURL     string
+	MCPURL       string
 	RunnerSecret string
 	IdleTimeout  time.Duration
 	DockerClient *http.Client
@@ -82,6 +84,16 @@ func NewRunnerService(cfg RunnerConfig, logger *slog.Logger) (*RunnerService, er
 		cfg.ProxyURL = strings.TrimSpace(os.Getenv("VOX_SANDBOX_PROXY_URL"))
 	}
 	cfg.ProxyURL = strings.TrimRight(strings.TrimSpace(cfg.ProxyURL), "/")
+	if strings.TrimSpace(cfg.MCPURL) == "" {
+		cfg.MCPURL = strings.TrimSpace(os.Getenv("VOX_MCP_URL"))
+	}
+	if strings.TrimSpace(cfg.MCPURL) == "" {
+		cfg.MCPURL = strings.TrimSpace(os.Getenv("VOX_SANDBOX_MCP_URL"))
+	}
+	if strings.TrimSpace(cfg.MCPURL) == "" {
+		cfg.MCPURL = defaultSandboxMCPURL
+	}
+	cfg.MCPURL = strings.TrimRight(strings.TrimSpace(cfg.MCPURL), "/")
 	if strings.TrimSpace(cfg.RunnerSecret) == "" {
 		cfg.RunnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
 	}
@@ -154,6 +166,9 @@ func (r *RunnerService) buildContainerSpecWithToken(tenantID, _ string, sandboxT
 	}
 	if r.cfg.ProxyURL != "" {
 		env = append(env, "VOX_SANDBOX_PROXY_URL="+r.cfg.ProxyURL)
+	}
+	if r.cfg.MCPURL != "" {
+		env = append(env, "VOX_MCP_URL="+r.cfg.MCPURL)
 	}
 	return map[string]any{
 		"Image": r.cfg.Image,

@@ -25,8 +25,10 @@ import (
 )
 
 const (
-	errCodeCloudBlockedOnPrem = "cloud_blocked_onprem"
-	errCodeRateLimited        = "rate_limited"
+	errCodeCloudBlockedOnPrem       = "cloud_blocked_onprem"
+	errCodeRateLimited              = "rate_limited"
+	ErrCodeVoiceEngineNotConfigured = "voice_engine_not_configured"
+	ErrCodeVoicePreviewFailed       = "voice_preview_failed"
 
 	voiceDesignSessionTTLSec = 900
 	voiceDesignSessionTTL    = 15 * time.Minute
@@ -37,6 +39,28 @@ const (
 	voiceDesignTextMinRunes  = 6
 	voiceDesignTextMaxRunes  = 180
 )
+
+var errVoiceEngineNotConfigured = errors.New("语音引擎尚未配置，请先在金库中配置对应语音引擎的服务地址或密钥")
+
+func voiceEngineNotConfiguredErr(_ string) error {
+	return errVoiceEngineNotConfigured
+}
+
+func writeVoiceSynthError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, speech.ErrCloudBlockedOnPrem) {
+		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, err.Error())
+		return
+	}
+	if errors.Is(err, speech.ErrMingModeConflict) {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+		return
+	}
+	if errors.Is(err, errVoiceEngineNotConfigured) {
+		writeError(w, r, http.StatusUnprocessableEntity, ErrCodeVoiceEngineNotConfigured, err.Error())
+		return
+	}
+	writeError(w, r, http.StatusBadGateway, ErrCodeVoicePreviewFailed, err.Error())
+}
 
 var voiceImpersonationBlocklist = []string{
 	"习近平",
@@ -846,15 +870,7 @@ func (p *Portal) handleVoicesCatalogPreview(w http.ResponseWriter, r *http.Reque
 
 	rawWAV, err := p.synthesizeEnginePreview(r.Context(), ac.Claims.TID, engineKind, speakerRef, strings.TrimSpace(req.TargetModel), strings.TrimSpace(req.VoicePrompt), text, nil, "", req.Meta)
 	if err != nil {
-		if errors.Is(err, speech.ErrCloudBlockedOnPrem) {
-			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, err.Error())
-			return
-		}
-		if errors.Is(err, speech.ErrMingModeConflict) {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
-			return
-		}
-		writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, err.Error())
+		writeVoiceSynthError(w, r, err)
 		return
 	}
 
@@ -877,21 +893,26 @@ func (p *Portal) synthesizeEnginePreview(ctx context.Context, tenantID, engineKi
 	metaMap := parseVoiceMetaMap(meta)
 	switch engineKind {
 	case "local_voxcpm":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewVoxCPMClient(baseURL, apiKey, p.httpClient)
-			wav, err := cli.SynthesizeWAV(ctx, speech.VoxCPMRequest{
-				Text:        text,
-				VoicePrompt: voicePrompt,
-				SpeakerRef:  speakerRef,
-				RefAudioWAV: refWAV,
-				RefText:     refTranscript,
-				Steps:       speech.VoxCPMStepsCall,
-			})
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		cli := speech.NewVoxCPMClient(baseURL, apiKey, p.httpClient)
+		wav, err := cli.SynthesizeWAV(ctx, speech.VoxCPMRequest{
+			Text:        text,
+			VoicePrompt: voicePrompt,
+			SpeakerRef:  speakerRef,
+			RefAudioWAV: refWAV,
+			RefText:     refTranscript,
+			Steps:       speech.VoxCPMStepsCall,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_voxcpm preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_voxcpm preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "local_ming":
 		mingMode := metaStringField(metaMap, "ming_mode")
@@ -919,93 +940,118 @@ func (p *Portal) synthesizeEnginePreview(ctx context.Context, tenantID, engineKi
 		if err := speech.ValidateMingRequest(mingReq); err != nil {
 			return nil, err
 		}
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewMingClient(baseURL, apiKey, p.httpClient)
-			wav, err := cli.SynthesizeWAV(ctx, mingReq)
-			if err != nil && errors.Is(err, speech.ErrMingModeConflict) {
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
+		}
+		cli := speech.NewMingClient(baseURL, apiKey, p.httpClient)
+		wav, err := cli.SynthesizeWAV(ctx, mingReq)
+		if err != nil {
+			if errors.Is(err, speech.ErrMingModeConflict) {
 				return nil, err
 			}
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+			return nil, fmt.Errorf("local_ming preview failed: %w", err)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_ming preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "openai_tts":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewOpenAISpeechClient(baseURL, apiKey, p.httpClient)
-			wav, err := cli.SynthesizeWAV(ctx, speech.OpenAISpeechRequest{
-				Text:         text,
-				Voice:        speakerRef,
-				Model:        targetModel,
-				Instructions: nonEmptyOr(metaStringField(metaMap, "instructions"), voicePrompt),
-				EmoAlpha:     metaFloatField(metaMap, "emo_alpha"),
-				CFMSteps:     metaIntField(metaMap, "cfm_steps"),
-				RefAudioWAV:  refWAV,
-				RefText:      refTranscript,
-			})
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		cli := speech.NewOpenAISpeechClient(baseURL, apiKey, p.httpClient)
+		wav, err := cli.SynthesizeWAV(ctx, speech.OpenAISpeechRequest{
+			Text:         text,
+			Voice:        speakerRef,
+			Model:        targetModel,
+			Instructions: nonEmptyOr(metaStringField(metaMap, "instructions"), voicePrompt),
+			EmoAlpha:     metaFloatField(metaMap, "emo_alpha"),
+			CFMSteps:     metaIntField(metaMap, "cfm_steps"),
+			RefAudioWAV:  refWAV,
+			RefText:      refTranscript,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("openai_tts preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("openai_tts preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "local_qwen3":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewQwen3TTSClient(baseURL, apiKey, p.httpClient)
-			mode := "preset"
-			if len(refWAV) > 0 {
-				mode = "clone"
-			}
-			wav, err := cli.SynthesizeWAV(ctx, speech.Qwen3TTSRequest{
-				Mode:        mode,
-				Text:        text,
-				SpeakerRef:  speakerRef,
-				Model:       targetModel,
-				RefAudioWAV: refWAV,
-				RefText:     refTranscript,
-			})
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		cli := speech.NewQwen3TTSClient(baseURL, apiKey, p.httpClient)
+		mode := "preset"
+		if len(refWAV) > 0 {
+			mode = "clone"
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.Qwen3TTSRequest{
+			Mode:        mode,
+			Text:        text,
+			SpeakerRef:  speakerRef,
+			Model:       targetModel,
+			RefAudioWAV: refWAV,
+			RefText:     refTranscript,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_qwen3 preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_qwen3 preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "local_moss":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewMOSSLocalClient(baseURL, apiKey, p.httpClient)
-			wav, err := cli.SynthesizeWAV(ctx, speech.MOSSLocalTTSRequest{
-				Text:           text,
-				SpeakerRef:     speakerRef,
-				ReferenceAudio: refWAV,
-				ReferenceText:  refTranscript,
-				Model:          targetModel,
-			})
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		cli := speech.NewMOSSLocalClient(baseURL, apiKey, p.httpClient)
+		wav, err := cli.SynthesizeWAV(ctx, speech.MOSSLocalTTSRequest{
+			Text:           text,
+			SpeakerRef:     speakerRef,
+			ReferenceAudio: refWAV,
+			ReferenceText:  refTranscript,
+			Model:          targetModel,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_moss preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_moss preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "local_cosy":
-		if baseURL, _ := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewCosyVoiceClient(baseURL)
-			mode := "sft"
-			if len(refWAV) > 0 {
-				mode = "zero_shot"
-			}
-			wav, err := cli.SynthesizeWAV(ctx, speech.TTSRequest{
-				Mode:       mode,
-				Text:       text,
-				SpeakerID:  speakerRef,
-				PromptWAV:  refWAV,
-				PromptText: refTranscript,
-			})
-			if err == nil && len(wav) >= 44 {
-				return wav, nil
-			}
+		baseURL, _ := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		cli := speech.NewCosyVoiceClient(baseURL)
+		mode := "sft"
+		if len(refWAV) > 0 {
+			mode = "zero_shot"
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.TTSRequest{
+			Mode:       mode,
+			Text:       text,
+			SpeakerID:  speakerRef,
+			PromptWAV:  refWAV,
+			PromptText: refTranscript,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_cosy preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_cosy preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
 
 	case "minimax_cloud", "moss_cloud", "doubao_cloud", "bailian_cloud":
 		if p.isOnPremNetMode() {
@@ -1013,13 +1059,20 @@ func (p *Portal) synthesizeEnginePreview(ctx context.Context, tenantID, engineKi
 		}
 		cred := p.resolveCloudVoiceCred(ctx, tenantID, engineKind)
 		if cred == nil {
-			return nil, fmt.Errorf("cloud credential not configured for %s", engineKind)
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
 		cli := speech.NewCloudVoiceClient(p.edition, p.netPolicy.SafeHTTPClient(30*time.Second))
-		return cli.PreviewCloudVoice(ctx, engineKind, *cred, speakerRef, targetModel, text)
+		wav, err := cli.PreviewCloudVoice(ctx, engineKind, *cred, speakerRef, targetModel, text)
+		if err != nil {
+			return nil, err
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("%s preview returned invalid wav (%d bytes)", engineKind, len(wav))
+		}
+		return wav, nil
 
 	default:
-		return synthesizeOfflineVoiceWAV(tenantID, engineKind+":"+speakerRef, text, 24000), nil
+		return nil, fmt.Errorf("unsupported engine_kind: %s", engineKind)
 	}
 }
 
@@ -1224,13 +1277,9 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 	prompt := strings.TrimSpace(req.VoicePrompt)
 	previewText := strings.TrimSpace(req.PreviewText)
 
-	rawCands, err := p.runVoiceDesignEngine(r.Context(), ac.Claims.TID, engineKind, prompt, previewText, lang, strings.TrimSpace(req.TargetModel), strings.TrimSpace(req.Prefix), candCount)
+	rawCands, err := p.runVoiceDesignEngine(r.Context(), ac.Claims.TID, engineKind, prompt, previewText, lang, strings.TrimSpace(req.TargetModel), strings.TrimSpace(req.Prefix), candCount, req.Meta)
 	if err != nil {
-		if errors.Is(err, speech.ErrCloudBlockedOnPrem) {
-			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, err.Error())
-			return
-		}
-		writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, err.Error())
+		writeVoiceSynthError(w, r, err)
 		return
 	}
 
@@ -1246,7 +1295,8 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 	for i, c := range rawCands {
 		wav := c.WAV24k
 		if len(wav) < 44 {
-			wav = synthesizeOfflineVoiceWAV(ac.Claims.TID, fmt.Sprintf("%s:%s:%d", designToken, engineKind, i), previewText, 24000)
+			writeError(w, r, http.StatusBadGateway, ErrCodeVoicePreviewFailed, fmt.Sprintf("voice design candidate %d returned invalid wav audio", i))
+			return
 		}
 		wmWAV, wmErr := p.embedVoicePreviewWAV(ac.Claims.TID, fmt.Sprintf("%s:%d", designToken, i), wav)
 		if wmErr != nil {
@@ -1323,55 +1373,128 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 	})
 }
 
-func (p *Portal) runVoiceDesignEngine(ctx context.Context, tenantID, engineKind, prompt, previewText, lang, targetModel, prefix string, candidates int) ([]speech.DesignCandidate, error) {
+func (p *Portal) runVoiceDesignEngine(ctx context.Context, tenantID, engineKind, prompt, previewText, lang, targetModel, prefix string, candidates int, meta json.RawMessage) ([]speech.DesignCandidate, error) {
 	switch engineKind {
 	case "local_voxcpm":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewVoxCPMClient(baseURL, apiKey, p.httpClient)
-			if list, err := cli.DesignVoice(ctx, prompt, previewText, candidates); err == nil && len(list) > 0 {
-				return list, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		cli := speech.NewVoxCPMClient(baseURL, apiKey, p.httpClient)
+		list, err := cli.DesignVoice(ctx, prompt, previewText, candidates)
+		if err != nil {
+			return nil, fmt.Errorf("local_voxcpm voice design failed: %w", err)
+		}
+		if len(list) == 0 {
+			return nil, errors.New("local_voxcpm voice design returned empty candidates")
+		}
+		return list, nil
 
 	case "local_ming":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewMingClient(baseURL, apiKey, p.httpClient)
-			if list, err := cli.DesignVoice(ctx, prompt, previewText, candidates); err == nil && len(list) > 0 {
-				return list, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		cli := speech.NewMingClient(baseURL, apiKey, p.httpClient)
+		if isMingFreeformMode(engineKind, meta) || strings.TrimSpace(prompt) == "" {
+			metaMap := parseVoiceMetaMap(meta)
+			if candidates <= 0 {
+				candidates = 1
+			}
+			out := make([]speech.DesignCandidate, 0, candidates)
+			for i := 0; i < candidates; i++ {
+				wav, err := cli.SynthesizeWAV(ctx, speech.MingRequest{
+					Text:     previewText,
+					Model:    targetModel,
+					MingMode: "freeform",
+					Emotion:  metaStringField(metaMap, "emotion"),
+					Dialect:  metaStringField(metaMap, "dialect"),
+				})
+				if err != nil {
+					if errors.Is(err, speech.ErrMingModeConflict) {
+						return nil, err
+					}
+					return nil, fmt.Errorf("local_ming freeform voice design failed: %w", err)
+				}
+				pcm24k, wav24k, snrDB, rErr := speech.Resample24K(wav, 0)
+				if rErr != nil {
+					return nil, fmt.Errorf("local_ming freeform resample failed: %w", rErr)
+				}
+				durMS := 0
+				if len(pcm24k) > 0 {
+					durMS = (len(pcm24k) / 2) * 1000 / 24000
+				}
+				out = append(out, speech.DesignCandidate{
+					Index:       i,
+					WAV24k:      wav24k,
+					SampleRate:  24000,
+					DurationMS:  durMS,
+					SNRdB:       snrDB,
+					TargetModel: targetModel,
+				})
+			}
+			return out, nil
+		}
+		list, err := cli.DesignVoice(ctx, prompt, previewText, candidates)
+		if err != nil {
+			return nil, fmt.Errorf("local_ming voice design failed: %w", err)
+		}
+		if len(list) == 0 {
+			return nil, errors.New("local_ming voice design returned empty candidates")
+		}
+		return list, nil
 
 	case "openai_tts":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewOpenAISpeechClient(baseURL, apiKey, p.httpClient)
-			if list, err := cli.DesignVoice(ctx, prompt, previewText, candidates); err == nil && len(list) > 0 {
-				return list, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		cli := speech.NewOpenAISpeechClient(baseURL, apiKey, p.httpClient)
+		list, err := cli.DesignVoice(ctx, prompt, previewText, candidates)
+		if err != nil {
+			return nil, fmt.Errorf("openai_tts voice design failed: %w", err)
+		}
+		if len(list) == 0 {
+			return nil, errors.New("openai_tts voice design returned empty candidates")
+		}
+		return list, nil
 
 	case "local_qwen3":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewQwen3TTSClient(baseURL, apiKey, p.httpClient)
-			if list, err := cli.DesignVoice(ctx, prompt, previewText, lang, candidates); err == nil && len(list) > 0 {
-				return list, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		cli := speech.NewQwen3TTSClient(baseURL, apiKey, p.httpClient)
+		list, err := cli.DesignVoice(ctx, prompt, previewText, lang, candidates)
+		if err != nil {
+			return nil, fmt.Errorf("local_qwen3 voice design failed: %w", err)
+		}
+		if len(list) == 0 {
+			return nil, errors.New("local_qwen3 voice design returned empty candidates")
+		}
+		return list, nil
 
 	case "local_moss":
-		if baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind); baseURL != "" {
-			cli := speech.NewMOSSLocalClient(baseURL, apiKey, p.httpClient)
-			if list, err := cli.DesignVoice(ctx, prompt, previewText, candidates); err == nil && len(list) > 0 {
-				return list, nil
-			}
+		baseURL, apiKey := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		cli := speech.NewMOSSLocalClient(baseURL, apiKey, p.httpClient)
+		list, err := cli.DesignVoice(ctx, prompt, previewText, candidates)
+		if err != nil {
+			return nil, fmt.Errorf("local_moss voice design failed: %w", err)
+		}
+		if len(list) == 0 {
+			return nil, errors.New("local_moss voice design returned empty candidates")
+		}
+		return list, nil
 
 	case "local_cosy":
-		return buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel, candidates), nil
+		baseURL, _ := p.resolveLocalEngineEndpoint(ctx, tenantID, engineKind)
+		if baseURL == "" {
+			return nil, voiceEngineNotConfiguredErr(engineKind)
+		}
+		return nil, errors.New("local_cosy does not support prompt voice design")
 
 	case "minimax_cloud", "moss_cloud", "doubao_cloud", "bailian_cloud":
 		if p.isOnPremNetMode() {
@@ -1379,10 +1502,10 @@ func (p *Portal) runVoiceDesignEngine(ctx context.Context, tenantID, engineKind,
 		}
 		cred := p.resolveCloudVoiceCred(ctx, tenantID, engineKind)
 		if cred == nil {
-			return nil, fmt.Errorf("cloud credential not configured for %s", engineKind)
+			return nil, voiceEngineNotConfiguredErr(engineKind)
 		}
 		cli := speech.NewCloudVoiceClient(p.edition, p.netPolicy.SafeHTTPClient(30*time.Second))
-		return cli.DesignCloudVoice(ctx, engineKind, *cred, speech.CloudDesignRequest{
+		list, err := cli.DesignCloudVoice(ctx, engineKind, *cred, speech.CloudDesignRequest{
 			VoicePrompt: prompt,
 			PreviewText: previewText,
 			Prefix:      prefix,
@@ -1390,31 +1513,17 @@ func (p *Portal) runVoiceDesignEngine(ctx context.Context, tenantID, engineKind,
 			TargetModel: targetModel,
 			Candidates:  candidates,
 		})
+		if err != nil {
+			return nil, err
+		}
+		if len(list) == 0 {
+			return nil, fmt.Errorf("%s voice design returned empty candidates", engineKind)
+		}
+		return list, nil
 
 	default:
 		return nil, fmt.Errorf("unsupported engine_kind: %s", engineKind)
 	}
-}
-
-func buildOfflineDesignCandidates(tenantID, engineKind, prompt, previewText, targetModel string, count int) []speech.DesignCandidate {
-	out := make([]speech.DesignCandidate, 0, count)
-	for i := 0; i < count; i++ {
-		wav := synthesizeOfflineVoiceWAV(tenantID, fmt.Sprintf("%s:%s:%d", engineKind, prompt, i), previewText, 24000)
-		pcm, _, dErr := speech.DecodeMonoWAV(wav)
-		snr := 24.0
-		if dErr == nil {
-			snr = speech.ComputePCM16SNRdB(pcm)
-		}
-		out = append(out, speech.DesignCandidate{
-			Index:       i,
-			WAV24k:      wav,
-			SampleRate:  24000,
-			DurationMS:  1200,
-			SNRdB:       snr,
-			TargetModel: targetModel,
-		})
-	}
-	return out
 }
 
 func (p *Portal) handleVoicesDesignCommit(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -1676,36 +1785,22 @@ func (p *Portal) handleVoicePreviewResolved(w http.ResponseWriter, r *http.Reque
 		})
 	}
 
-	var rawWAV []byte
-	if p.cfg.TTSPreviewFn != nil {
-		b, err := p.cfg.TTSPreviewFn(r.Context(), ac.Claims.TID, voiceID, sampleText)
-		if err == nil && len(b) >= 44 {
-			rawWAV = b
-		}
+	eng := strings.TrimSpace(resolved.TargetEngine)
+	if eng == "" || eng == "local_cascade" || eng == "cascade" {
+		eng = strings.TrimSpace(resolved.EngineKind)
 	}
-	if len(rawWAV) == 0 {
-		eng := strings.TrimSpace(resolved.TargetEngine)
-		if eng == "" || eng == "local_cascade" || eng == "cascade" {
-			eng = strings.TrimSpace(resolved.EngineKind)
-		}
-		if eng == "" {
-			eng = "local_qwen3"
-		}
-		spk := nonEmptyOr(resolved.SpeakerRef, voiceID)
-		if p.isOnPremNetMode() && isCloudVoiceEngine(eng) {
-			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice preview is blocked in onprem mode")
-			return
-		}
-		synthWAV, sErr := p.synthesizeEnginePreview(r.Context(), ac.Claims.TID, eng, spk, resolved.TargetModel, resolved.VoicePrompt, sampleText, resolved.PromptWAV, resolved.RefTranscript, dbMeta)
-		if sErr != nil {
-			if errors.Is(sErr, speech.ErrMingModeConflict) {
-				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, sErr.Error())
-				return
-			}
-			rawWAV = synthesizeOfflineVoiceWAV(ac.Claims.TID, voiceID, sampleText, 24000)
-		} else {
-			rawWAV = synthWAV
-		}
+	if eng == "" {
+		eng = "local_qwen3"
+	}
+	spk := nonEmptyOr(resolved.SpeakerRef, voiceID)
+	if p.isOnPremNetMode() && isCloudVoiceEngine(eng) {
+		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice preview is blocked in onprem mode")
+		return
+	}
+	rawWAV, sErr := p.synthesizeEnginePreview(r.Context(), ac.Claims.TID, eng, spk, resolved.TargetModel, resolved.VoicePrompt, sampleText, resolved.PromptWAV, resolved.RefTranscript, dbMeta)
+	if sErr != nil {
+		writeVoiceSynthError(w, r, sErr)
+		return
 	}
 
 	wmWAV, err := p.embedVoicePreviewWAV(ac.Claims.TID, voiceID, rawWAV)

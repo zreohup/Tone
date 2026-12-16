@@ -114,10 +114,121 @@ COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=builder /usr/local/bin/dsh /usr/local/bin/dsh
 COPY --from=builder /opt/dsh-template /opt/dsh-template
 COPY --from=builder /opt/vox-pkg/docker.patch.yml /opt/vox/docker.patch.yml
+COPY packs/default/skills/voice-studio/SKILL.md /opt/dsh-template/skills/voice-studio/SKILL.md
 
-RUN printf '#!/bin/sh\nset -eu\nif [ ! -d /data/profiles/web ]; then\n  cp -a /opt/dsh-template/. /data/\nfi\nHOST="${DSH_HOST:-$(hostname -i 2>/dev/null | awk "{print \\$1}")}"\nHOST="${HOST:-127.0.0.1}"\nexec dsh --profile web --patch /opt/vox/docker.patch.yml --no-open --host "$HOST" --port "${DSH_LISTEN_PORT:-3080}" "$@"\n' > /usr/local/bin/vox-bot-entry \
-    && chmod 0755 /usr/local/bin/vox-bot-entry \
-    && chown -R node:node /opt/dsh-template /opt/vox
+RUN <<'EOF'
+set -eu
+cat <<'JS' > /opt/vox/init-caps.js
+const fs = require("fs");
+const path = require("path");
+
+const dshHome = (process.env.DSH_HOME || "/data").trim() || "/data";
+const skillPath = path.join(dshHome, "skills", "voice-studio", "SKILL.md");
+const botDir = path.join(dshHome, "bot");
+const statePath = path.join(botDir, "state.json");
+
+let state = { version: 1, capabilities: { items: {} } };
+if (fs.existsSync(statePath)) {
+  const rawState = fs.readFileSync(statePath, "utf8");
+  try {
+    const parsed = JSON.parse(rawState);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      process.exit(0);
+    }
+    state = parsed;
+  } catch {
+    process.exit(0);
+  }
+}
+
+if (typeof state.version !== "number") {
+  state.version = 1;
+}
+if (!state.capabilities || typeof state.capabilities !== "object" || Array.isArray(state.capabilities)) {
+  state.capabilities = { items: {} };
+}
+if (!state.capabilities.items || typeof state.capabilities.items !== "object" || Array.isArray(state.capabilities.items)) {
+  state.capabilities.items = {};
+}
+
+const items = state.capabilities.items;
+const now = Date.now();
+let changed = false;
+
+if (!Object.hasOwn(items, "voice-studio") && fs.existsSync(skillPath)) {
+  const content = fs.readFileSync(skillPath, "utf8").trim();
+  if (content.length > 0) {
+    let description = "政企热线音色选配、一句话捏声、盲水印试听与号码路由绑定的标准协作技能。";
+    const match = content.match(/^---[\s\S]*?^description:\s*(.+)$/m);
+    if (match && match[1] && match[1].trim()) {
+      description = match[1].trim().replace(/^["']|["']$/g, "");
+    }
+    items["voice-studio"] = {
+      name: "voice-studio",
+      kind: "skill",
+      description: description.slice(0, 2000),
+      content,
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    changed = true;
+  }
+}
+
+if (!Object.hasOwn(items, "vox-mcp")) {
+  const mcpUrl = (process.env.VOX_MCP_URL || "http://voxd:8090/mcp").trim();
+  if (/^https?:\/\//i.test(mcpUrl)) {
+    const headers = {};
+    const sandboxToken = (process.env.VOX_SANDBOX_TOKEN || "").trim();
+    if (sandboxToken) {
+      headers.Authorization = `Bearer ${sandboxToken}`;
+    }
+    const tenantId = (process.env.VOX_TENANT_ID || "").trim();
+    if (tenantId) {
+      headers["X-Tenant-ID"] = tenantId;
+    }
+    items["vox-mcp"] = {
+      name: "vox-mcp",
+      kind: "mcp",
+      description: "Vox platform MCP tools",
+      transport: "streamable-http",
+      url: mcpUrl,
+      headers,
+      approved: true,
+      createdBy: null,
+      createdAt: now,
+      updatedAt: now,
+    };
+    changed = true;
+  }
+}
+
+if (changed) {
+  fs.mkdirSync(botDir, { recursive: true });
+  const tmpPath = path.join(botDir, `.state.json.${process.pid}.tmp`);
+  fs.writeFileSync(tmpPath, JSON.stringify(state, null, 2) + "\n", "utf8");
+  fs.renameSync(tmpPath, statePath);
+}
+JS
+cat <<'SH' > /usr/local/bin/vox-bot-entry
+#!/bin/sh
+set -eu
+if [ ! -d /data/profiles/web ]; then
+  cp -a /opt/dsh-template/. /data/
+fi
+if [ ! -f /data/skills/voice-studio/SKILL.md ] && [ -f /opt/dsh-template/skills/voice-studio/SKILL.md ]; then
+  mkdir -p /data/skills/voice-studio
+  cp /opt/dsh-template/skills/voice-studio/SKILL.md /data/skills/voice-studio/SKILL.md
+fi
+node /opt/vox/init-caps.js
+HOST="${DSH_HOST:-$(hostname -i 2>/dev/null | awk '{print $1}')}"
+HOST="${HOST:-127.0.0.1}"
+exec dsh --profile web --patch /opt/vox/docker.patch.yml --no-open --host "$HOST" --port "${DSH_LISTEN_PORT:-3080}" "$@"
+SH
+chmod 0755 /usr/local/bin/vox-bot-entry
+chown -R node:node /opt/dsh-template /opt/vox
+EOF
 
 ENV DSH_HOME=/data \
     DSH_PERMISSION_MODE=sandbox-restricted \

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -103,11 +104,58 @@ func assertBCH51Watermark(t *testing.T, p *Portal, wavBytes []byte, tenantID, su
 	}
 }
 
+func buildTestVoiceWAV(sampleRate int, freq float64) []byte {
+	n := (sampleRate * 12) / 10
+	pcm := make([]int16, n)
+	for i := 0; i < n; i++ {
+		t := float64(i) / float64(sampleRate)
+		pcm[i] = int16(math.Round(7000.0 * math.Sin(2.0*math.Pi*freq*t)))
+	}
+	return speech.EncodeMonoWAV(pcm, sampleRate)
+}
+
 func TestVoiceStudioFullFlowAndWatermark(t *testing.T) {
 	st := openBizTestStore(t)
 	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+
+	wav24k := buildTestVoiceWAV(24000, 320.0)
+	var qwen3Hits atomic.Int32
+	qwen3Srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		qwen3Hits.Add(1)
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":[{"id":"Serena","name":"Serena"},{"id":"Vivian","name":"Vivian"}]}`))
+		case "/v1/audio/speech", "/v1/audio/speech/clone":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wav24k)
+		case "/v1/voice-design":
+			var req struct {
+				Candidates int `json:"candidates"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			if req.Candidates <= 0 {
+				req.Candidates = 1
+			}
+			cands := make([]map[string]any, 0, req.Candidates)
+			b64 := base64.StdEncoding.EncodeToString(wav24k)
+			for i := 0; i < req.Candidates; i++ {
+				cands = append(cands, map[string]any{
+					"index":       i,
+					"wav_b64":     b64,
+					"sample_rate": 24000,
+				})
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"candidates": cands})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer qwen3Srv.Close()
+	t.Setenv("VOX_QWEN3_TTS_URL", qwen3Srv.URL)
 
 	adminPool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -698,7 +746,7 @@ func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T)
 		case "/v1/voices":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"voices":[{"id":"alloy","name":"Alloy"}]}`))
-		case "/v1/audio/speech":
+		case "/v1/audio/speech", "/v1/audio/speech/clone":
 			w.Header().Set("Content-Type", "audio/wav")
 			_, _ = w.Write(wav24k)
 		default:
@@ -964,7 +1012,366 @@ func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T)
 	if rrRevoke409.Code != http.StatusConflict {
 		t.Fatalf("revoke bound voice status=%d, want 409 body=%s", rrRevoke409.Code, rrRevoke409.Body.String())
 	}
-	if !strings.Contains(rrRevoke409.Body.String(), "VIP专线路由") || !strings.Contains(rrRevoke409.Body.String(), "默认接待话术") {
-		t.Fatalf("409 conflict body should name both route and speech config, got: %s", rrRevoke409.Body.String())
+	if code, _ := decodeErrCode(t, rrRevoke409); code != ErrCodeVoiceBoundToRoute {
+		t.Fatalf("revoke bound voice code=%q, want %s (body=%s)", code, ErrCodeVoiceBoundToRoute, rrRevoke409.Body.String())
+	}
+	var revokeErrEnv struct {
+		Error struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rrRevoke409.Body.Bytes(), &revokeErrEnv)
+	if !strings.Contains(revokeErrEnv.Error.Message, "VIP专线路由") || !strings.Contains(revokeErrEnv.Error.Message, "默认接待话术") || !strings.Contains(revokeErrEnv.Error.Message, "该音色正被活跃路由") {
+		t.Fatalf("409 conflict Chinese message should explicitly name route and speech config, got: %q", revokeErrEnv.Error.Message)
+	}
+}
+
+func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	for _, envKey := range []string{
+		"VOX_QWEN3_TTS_URL",
+		"VOX_VOXCPM_TTS_URL",
+		"VOX_MING_TTS_URL",
+		"VOX_MOSS_LOCAL_TTS_URL",
+		"VOX_COSY_TTS_URL",
+		"VOX_OPENAI_TTS_URL",
+	} {
+		t.Setenv(envKey, "")
+	}
+
+	st := openBizTestStore(t)
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+
+	tid := "t_strict_" + newConnID()[3:9]
+	for _, tbl := range []string{"records", "utterances", "calls", "routes", "speech_cfg", "voices", "devices", "users", "provider_creds"} {
+		_, _ = adminPool.Exec(ctx, "DELETE FROM "+tbl+" WHERE tenant_id = $1", tid)
+	}
+	if _, err := adminPool.Exec(ctx, `
+		INSERT INTO tenants (tenant_id, name, status, balance_micros, dek_wrap)
+		VALUES ($1, 'Strict Voice Org', 'active', 50000000, NULL)
+		ON CONFLICT (tenant_id) DO NOTHING
+	`, tid); err != nil {
+		t.Fatalf("ensure strict tenant: %v", err)
+	}
+	if _, err := adminPool.Exec(ctx, `
+		INSERT INTO tenants (tenant_id, name, status, balance_micros)
+		VALUES ('ops', 'Ops HQ', 'active', 50000000)
+		ON CONFLICT (tenant_id) DO NOTHING
+	`); err != nil {
+		t.Fatalf("ensure ops tenant: %v", err)
+	}
+
+	vault, err := seal.EnsureOrLoadVault(filepath.Join(t.TempDir(), "seal_strict"))
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault: %v", err)
+	}
+	kv := NewMemKV(time.Now)
+	p, err := NewPortal(Config{
+		Edition:      EditionCloud,
+		Vault:        vault,
+		Store:        st,
+		KV:           kv,
+		AudioBaseDir: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	p.netPolicy.Edition = EditionOnPrem
+	p.netPolicy.AllowLoopback = true
+	defer p.Hub().Close()
+
+	tok, priv, cid := mintVoiceStudioSession(t, p, st, kv, tid, "strict_admin_"+tid)
+
+	// Mint super_admin session on ops tenant + 4h support grant for ops preview tests.
+	saLogin := "strict_ops_" + newConnID()[3:9]
+	saPwdHash, err := p.auth.HashPassword("VoiceStudio#2026")
+	if err != nil {
+		t.Fatalf("hash ops pwd: %v", err)
+	}
+	if _, err := st.CreateUser(ctx, "ops", store.User{
+		Login:   saLogin,
+		Name:    "Strict Ops Admin",
+		Role:    "super_admin",
+		PwdHash: saPwdHash,
+		Status:  "active",
+	}); err != nil {
+		t.Fatalf("create ops super_admin: %v", err)
+	}
+	saPriv, _, saPubB64, saFP := genDeviceKeypair(t)
+	saSig := signChallengeDER(t, saPriv, "ops|"+saLogin+"|"+saFP)
+	rrOpsLogin := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/auth/login", "", nil, "", map[string]any{
+		"tenant_code":        "ops",
+		"login":              saLogin,
+		"password":           "VoiceStudio#2026",
+		"client_mode":        "web_session",
+		"device_pub_der_b64": saPubB64,
+		"fp_sha256_hex":      saFP,
+		"challenge_sig_b64":  saSig,
+	}, nil)
+	if rrOpsLogin.Code != http.StatusOK {
+		t.Fatalf("ops login status=%d body=%s", rrOpsLogin.Code, rrOpsLogin.Body.String())
+	}
+	var opsAuth struct {
+		AccessToken string `json:"access_token"`
+		User        struct {
+			ID string `json:"id"`
+		} `json:"user"`
+		Device struct {
+			ID string `json:"id"`
+		} `json:"device"`
+	}
+	_ = json.Unmarshal(rrOpsLogin.Body.Bytes(), &opsAuth)
+	saCID := "ws_strict_ops"
+	_ = kv.Set(ctx, "vox:wss_grace:ops:"+opsAuth.User.ID+":"+opsAuth.Device.ID, saCID+"|", time.Minute)
+
+	rrGrant := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/support-grants", tok, priv, cid, map[string]any{
+		"ttl_hours": 4,
+	}, nil)
+	if rrGrant.Code != http.StatusOK {
+		t.Fatalf("issue support grant status=%d body=%s", rrGrant.Code, rrGrant.Body.String())
+	}
+	var grantResp struct {
+		Code string `json:"code"`
+	}
+	_ = json.Unmarshal(rrGrant.Body.Bytes(), &grantResp)
+
+	// Seed one local_voxcpm voice so /{id}/preview and /ops/tenants/{tid}/voices/{id}/preview can be tested.
+	voxVoice, err := st.UpsertVoice(ctx, tid, store.Voice{
+		ID:         "vc_strict_voxcpm",
+		Name:       "严格校验音色",
+		SourceKind: "preset",
+		EngineKind: "local_voxcpm",
+		SpeakerRef: "voxcpm_warm_female",
+		Gender:     "female",
+		Lang:       "zh-CN",
+		Enabled:    true,
+	})
+	if err != nil {
+		t.Fatalf("seed voxVoice: %v", err)
+	}
+
+	assertVoiceCount := func(want int, label string) {
+		list, lErr := st.ListVoices(ctx, tid)
+		if lErr != nil {
+			t.Fatalf("ListVoices(%s): %v", label, lErr)
+		}
+		if len(list) != want {
+			t.Fatalf("%s: public.voices count = %d, want %d (must not write rows on failure)", label, len(list), want)
+		}
+	}
+
+	// A. Unconfigured engine -> 422 voice_engine_not_configured across ALL 4 endpoints, ZERO fake WAV, ZERO DB rows.
+	unconfChecks := []struct {
+		name    string
+		path    string
+		token   string
+		key     *ecdsa.PrivateKey
+		connID  string
+		body    map[string]any
+		headers map[string]string
+	}{
+		{
+			name:   "catalog_preview_unconfigured",
+			path:   "/api/v1/voices/catalog/preview",
+			token:  tok,
+			key:    priv,
+			connID: cid,
+			body:   map[string]any{"engine_kind": "local_voxcpm", "speaker_ref": "voxcpm_warm_female", "text": "未配置引擎试听测试"},
+		},
+		{
+			name:   "design_unconfigured",
+			path:   "/api/v1/voices/design",
+			token:  tok,
+			key:    priv,
+			connID: cid,
+			body:   map[string]any{"engine_kind": "local_voxcpm", "voice_prompt": "知性温暖客服女声，吐字清晰自然", "preview_text": "您好，欢迎致电客服热线。", "candidates": 1},
+		},
+		{
+			name:   "voice_preview_unconfigured",
+			path:   "/api/v1/voices/" + voxVoice.ID + "/preview",
+			token:  tok,
+			key:    priv,
+			connID: cid,
+			body:   map[string]any{"text": "未配置引擎音色试听"},
+		},
+		{
+			name:    "ops_preview_unconfigured",
+			path:    "/api/v1/ops/tenants/" + tid + "/voices/" + voxVoice.ID + "/preview",
+			token:   opsAuth.AccessToken,
+			key:     saPriv,
+			connID:  saCID,
+			body:    map[string]any{"text": "总后台未配置引擎试听"},
+			headers: map[string]string{"X-Vox-Support-Grant": grantResp.Code},
+		},
+	}
+	for _, tc := range unconfChecks {
+		rr := doJSONReq(t, p.Handler(), http.MethodPost, tc.path, tc.token, tc.key, tc.connID, tc.body, tc.headers)
+		if rr.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s: status=%d, want 422 body=%s", tc.name, rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Header().Get("Content-Type"), "audio/wav") {
+			t.Fatalf("%s: returned fake audio/wav when engine is unconfigured", tc.name)
+		}
+		if code, _ := decodeErrCode(t, rr); code != ErrCodeVoiceEngineNotConfigured {
+			t.Fatalf("%s: code=%q, want %s body=%s", tc.name, code, ErrCodeVoiceEngineNotConfigured, rr.Body.String())
+		}
+	}
+	assertVoiceCount(1, "after unconfigured 422 checks")
+
+	// B. Upstream HTTP 500 -> 502 voice_preview_failed across ALL 4 endpoints, ZERO fake WAV, ZERO DB rows.
+	var failHits atomic.Int32
+	failSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		failHits.Add(1)
+		http.Error(w, "upstream synthesis failure", http.StatusInternalServerError)
+	}))
+	defer failSrv.Close()
+
+	rrFailCred := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", tok, priv, cid, map[string]any{
+		"category":    "tts",
+		"protocol":    "local_voxcpm",
+		"name":        "Failing VoxCPM",
+		"base_url":    failSrv.URL,
+		"auth_scheme": "none",
+	}, nil)
+	if rrFailCred.Code != http.StatusCreated {
+		t.Fatalf("save failing voxcpm cred status=%d body=%s", rrFailCred.Code, rrFailCred.Body.String())
+	}
+	var failCred store.ProviderCred
+	_ = json.Unmarshal(rrFailCred.Body.Bytes(), &failCred)
+
+	for _, tc := range unconfChecks {
+		rr := doJSONReq(t, p.Handler(), http.MethodPost, tc.path, tc.token, tc.key, tc.connID, tc.body, tc.headers)
+		if rr.Code != http.StatusBadGateway {
+			t.Fatalf("%s (upstream 500): status=%d, want 502 body=%s", tc.name, rr.Code, rr.Body.String())
+		}
+		if strings.Contains(rr.Header().Get("Content-Type"), "audio/wav") {
+			t.Fatalf("%s (upstream 500): returned fake audio/wav on upstream 500", tc.name)
+		}
+		if code, _ := decodeErrCode(t, rr); code != ErrCodeVoicePreviewFailed {
+			t.Fatalf("%s (upstream 500): code=%q, want %s body=%s", tc.name, code, ErrCodeVoicePreviewFailed, rr.Body.String())
+		}
+	}
+	if failHits.Load() < 4 {
+		t.Fatalf("expected >=4 hits on failing upstream server, got %d", failHits.Load())
+	}
+	assertVoiceCount(1, "after upstream 500 checks")
+
+	// Remove the failing cred before testing multi-engine isolation.
+	rrDelFail := doJSONReq(t, p.Handler(), http.MethodDelete, "/api/v1/creds/"+failCred.ID, tok, priv, cid, nil, nil)
+	if rrDelFail.Code != http.StatusOK && rrDelFail.Code != http.StatusNoContent {
+		t.Fatalf("delete failing cred status=%d body=%s", rrDelFail.Code, rrDelFail.Body.String())
+	}
+
+	// C. Co-existing local_cosy + local_voxcpm + minimax_cloud in the SAME tenant:
+	// previewing local_voxcpm or minimax_cloud MUST hit its own server and hit CosyVoice 0 times!
+	var cosyHits, voxcpmHits, minimaxHits atomic.Int32
+	wav48k := buildTestVoiceWAV(48000, 360.0)
+	wav32k := buildTestVoiceWAV(32000, 420.0)
+
+	cosyPoisonSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cosyHits.Add(1)
+		http.Error(w, "cosyvoice must not be called", http.StatusInternalServerError)
+	}))
+	defer cosyPoisonSrv.Close()
+
+	voxcpmOKSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		voxcpmHits.Add(1)
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(wav48k)
+	}))
+	defer voxcpmOKSrv.Close()
+
+	minimaxOKSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		minimaxHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"data": map[string]any{
+				"audio":       hex.EncodeToString(wav32k),
+				"sample_rate": 32000,
+			},
+			"base_resp": map[string]any{
+				"status_code": 0,
+				"status_msg":  "success",
+			},
+		})
+	}))
+	defer minimaxOKSrv.Close()
+
+	for _, credReq := range []map[string]any{
+		{"category": "tts", "protocol": "local_tts", "name": "Cosy Poison", "base_url": cosyPoisonSrv.URL, "auth_scheme": "none"},
+		{"category": "tts", "protocol": "local_voxcpm", "name": "VoxCPM OK", "base_url": voxcpmOKSrv.URL, "auth_scheme": "none"},
+		{"category": "tts", "protocol": "minimax_tts", "name": "MiniMax OK", "base_url": minimaxOKSrv.URL, "auth_scheme": "bearer", "secret": "sk-minimax-strict-test"},
+	} {
+		rrC := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", tok, priv, cid, credReq, nil)
+		if rrC.Code != http.StatusCreated {
+			t.Fatalf("save multi-engine cred %v status=%d body=%s", credReq["protocol"], rrC.Code, rrC.Body.String())
+		}
+	}
+
+	minimaxVoice, err := st.UpsertVoice(ctx, tid, store.Voice{
+		ID:         "vc_strict_minimax",
+		Name:       "MiniMax 严格试听音色",
+		SourceKind: "preset",
+		EngineKind: "minimax_cloud",
+		SpeakerRef: "female-shaonv",
+		Gender:     "female",
+		Lang:       "zh-CN",
+		Enabled:    true,
+	})
+	if err != nil {
+		t.Fatalf("seed minimaxVoice: %v", err)
+	}
+
+	// Preview local_voxcpm via tenant preview & ops preview.
+	rrVoxPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+voxVoice.ID+"/preview", tok, priv, cid, map[string]any{
+		"text": "VoxCPM 多引擎隔离试听。",
+	}, nil)
+	if rrVoxPrev.Code != http.StatusOK || !strings.Contains(rrVoxPrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("voxcpm preview status=%d ct=%q body=%s", rrVoxPrev.Code, rrVoxPrev.Header().Get("Content-Type"), rrVoxPrev.Body.String())
+	}
+	assertBCH51Watermark(t, p, rrVoxPrev.Body.Bytes(), tid, voxVoice.ID)
+
+	rrVoxOpsPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+tid+"/voices/"+voxVoice.ID+"/preview", opsAuth.AccessToken, saPriv, saCID, map[string]any{
+		"text": "总后台 VoxCPM 隔离试听。",
+	}, map[string]string{"X-Vox-Support-Grant": grantResp.Code})
+	if rrVoxOpsPrev.Code != http.StatusOK || !strings.Contains(rrVoxOpsPrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("ops voxcpm preview status=%d body=%s", rrVoxOpsPrev.Code, rrVoxOpsPrev.Body.String())
+	}
+	assertBCH51Watermark(t, p, rrVoxOpsPrev.Body.Bytes(), tid, "ops:"+voxVoice.ID)
+
+	// Preview minimax_cloud via tenant preview & ops preview.
+	rrMMPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+minimaxVoice.ID+"/preview", tok, priv, cid, map[string]any{
+		"text": "MiniMax 多引擎隔离试听。",
+	}, nil)
+	if rrMMPrev.Code != http.StatusOK || !strings.Contains(rrMMPrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("minimax preview status=%d ct=%q body=%s", rrMMPrev.Code, rrMMPrev.Header().Get("Content-Type"), rrMMPrev.Body.String())
+	}
+	assertBCH51Watermark(t, p, rrMMPrev.Body.Bytes(), tid, minimaxVoice.ID)
+
+	rrMMOpsPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+tid+"/voices/"+minimaxVoice.ID+"/preview", opsAuth.AccessToken, saPriv, saCID, map[string]any{
+		"text": "总后台 MiniMax 隔离试听。",
+	}, map[string]string{"X-Vox-Support-Grant": grantResp.Code})
+	if rrMMOpsPrev.Code != http.StatusOK || !strings.Contains(rrMMOpsPrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("ops minimax preview status=%d body=%s", rrMMOpsPrev.Code, rrMMOpsPrev.Body.String())
+	}
+	assertBCH51Watermark(t, p, rrMMOpsPrev.Body.Bytes(), tid, "ops:"+minimaxVoice.ID)
+
+	if voxcpmHits.Load() != 2 {
+		t.Fatalf("expected 2 VoxCPM hits, got %d", voxcpmHits.Load())
+	}
+	if minimaxHits.Load() != 2 {
+		t.Fatalf("expected 2 MiniMax hits, got %d", minimaxHits.Load())
+	}
+	if cosyHits.Load() != 0 {
+		t.Fatalf("CosyVoice cross-talk / TTSPreviewFn hijack detected: cosyHits=%d, want 0", cosyHits.Load())
 	}
 }

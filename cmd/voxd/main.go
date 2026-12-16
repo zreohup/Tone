@@ -43,6 +43,7 @@ import (
 	"vox/internal/store"
 	"vox/internal/tenant"
 	"vox/internal/trunk"
+	"vox/packs"
 )
 
 var (
@@ -1162,9 +1163,11 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		mingTTS:       mingTTS,
 		openAITTS:     openAITTS,
 		voiceRefCache: voiceRefCache,
+		voiceResolver: voiceResolver,
 		speechRouter:  speechRouter,
+		httpClient:    safeHTTP,
 	})
-	if syncErr := syncVoiceStudioSkill(cfg.PackDir, cfg.DSHHome); syncErr != nil {
+	if syncErr := syncVoiceStudioSkill(cfg.PackDir, cfg.DSHHome, resolveLocalMCPURL(cfg.MCPListenAddr)); syncErr != nil {
 		logger.Warn("sync voice-studio skill skipped", slog.Any("err", syncErr))
 	}
 	speechRouter.LiveRouter().Register(cascadeDrv)
@@ -1232,10 +1235,6 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 			qimKey:      qimKeyCopy,
 			tenantTag16: qimTag16,
 		}
-	}
-
-	ttsPreviewFn := func(pCtx context.Context, tenantID, voiceID, sampleText string) ([]byte, error) {
-		return synthesizeTenantTTSPreview(pCtx, speechRouter, tenantID, voiceID, sampleText)
 	}
 
 	var billingGate api.BillingGate
@@ -1311,7 +1310,6 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		KV:                      kv,
 		VoicePool:               voicePool,
 		VoiceVault:              voiceVault,
-		TTSPreviewFn:            ttsPreviewFn,
 		VoiceRefCache:           voiceRefCache,
 		WebDistDir:              cfg.WebDistDir,
 		TOTPEncKey:              totpEncKey,
@@ -2796,74 +2794,6 @@ func originateOutboundCall(
 	}, secretEnc, dialWithSecret)
 }
 
-func synthesizeTenantTTSPreview(ctx context.Context, router *speech.TenantSpeechRouter, tenantID, voiceID, sampleText string) ([]byte, error) {
-	if router == nil {
-		return nil, speech.ErrNoSpeechCreds
-	}
-	ttsCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	ttsCli, err := router.ResolveTTS(ttsCtx, tenantID, "")
-	if err != nil || ttsCli == nil {
-		return nil, err
-	}
-	text := strings.TrimSpace(sampleText)
-	if text == "" {
-		text = "您好，这是语音播报效果试听。"
-	}
-	down24 := audio.NewDownResampler24to8()
-	var pcm8k []int16
-	_, err = ttsCli.SynthesizeStream(ttsCtx, speech.TTSRequest{
-		Text:      text,
-		SpeakerID: strings.TrimSpace(voiceID),
-		Mode:      "sft",
-	}, func(pcm24k []int16) error {
-		usable := len(pcm24k) - (len(pcm24k) % 3)
-		if usable <= 0 {
-			return nil
-		}
-		chunk8k := make([]int16, usable/3)
-		n, pErr := down24.Process(chunk8k, pcm24k[:usable])
-		if pErr != nil {
-			return pErr
-		}
-		pcm8k = append(pcm8k, chunk8k[:n]...)
-		if len(pcm8k) > 8000*15 {
-			return context.Canceled
-		}
-		return nil
-	})
-	if err != nil && !errors.Is(err, context.Canceled) {
-		return nil, err
-	}
-	if len(pcm8k) == 0 {
-		return nil, errors.New("voxd: tts preview returned empty audio")
-	}
-	return encodePCM8kWAV(pcm8k), nil
-}
-
-func encodePCM8kWAV(pcm8k []int16) []byte {
-	const sampleRate = 8000
-	dataLen := len(pcm8k) * 2
-	var buf bytes.Buffer
-	buf.Grow(44 + dataLen)
-	buf.WriteString("RIFF")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataLen))
-	buf.WriteString("WAVEfmt ")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
-	buf.WriteString("data")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataLen))
-	for _, s := range pcm8k {
-		_ = binary.Write(&buf, binary.LittleEndian, s)
-	}
-	return buf.Bytes()
-}
-
 type voxVoiceHub struct {
 	edition       string
 	pgStore       *store.Store
@@ -2877,7 +2807,17 @@ type voxVoiceHub struct {
 	mingTTS       *speech.MingClient
 	openAITTS     *speech.OpenAISpeechClient
 	voiceRefCache *speech.VoiceRefCache
+	voiceResolver *speech.VoiceResolver
 	speechRouter  *speech.TenantSpeechRouter
+	httpClient    *http.Client
+}
+
+func voiceEngineNotConfiguredError(engineKind string) error {
+	eng := strings.TrimSpace(engineKind)
+	if eng == "" {
+		return fmt.Errorf("%s: 语音引擎尚未配置，请先在金库中配置对应引擎的服务地址或密钥", api.ErrCodeVoiceEngineNotConfigured)
+	}
+	return fmt.Errorf("%s: 语音引擎尚未配置，请先在金库中配置对应引擎的服务地址或密钥 (%s)", api.ErrCodeVoiceEngineNotConfigured, eng)
 }
 
 func (h *voxVoiceHub) isOnPrem() bool {
@@ -2887,13 +2827,311 @@ func (h *voxVoiceHub) isOnPrem() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), string(tenant.ModeOnPrem))
 }
 
+func (h *voxVoiceHub) httpClientOrDefault() *http.Client {
+	if h.httpClient != nil {
+		return h.httpClient
+	}
+	return &http.Client{Timeout: 30 * time.Second}
+}
+
 func isCloudVoiceEngineKind(engine string) bool {
 	switch strings.ToLower(strings.TrimSpace(engine)) {
-	case speech.EngineMiniMaxCloud, "bailian_cloud", "doubao_cloud", "moss_cloud":
+	case speech.EngineMiniMaxCloud, speech.EngineBailianCloud, speech.EngineDoubaoCloud, speech.EngineMOSSCloud:
 		return true
 	default:
 		return false
 	}
+}
+
+func localVoiceEnvURL(engineKind string) string {
+	switch strings.ToLower(strings.TrimSpace(engineKind)) {
+	case speech.EngineLocalVoxCPM:
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_VOXCPM_TTS_URL")), "/")
+	case speech.EngineLocalMing:
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_MING_TTS_URL")), "/")
+	case "local_qwen3":
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_QWEN3_TTS_URL")), "/")
+	case "local_moss":
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_MOSS_LOCAL_TTS_URL")), "/")
+	case "local_cosy":
+		if u := strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_COSY_TTS_URL")), "/"); u != "" {
+			return u
+		}
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_TTS_URL")), "/")
+	case speech.EngineOpenAITTS:
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_OPENAI_TTS_URL")), "/")
+	default:
+		return ""
+	}
+}
+
+func matchCloudVoiceProtocol(engineKind, protocol, name string) bool {
+	p := strings.ToLower(strings.TrimSpace(protocol))
+	n := strings.ToLower(strings.TrimSpace(name))
+	switch strings.ToLower(strings.TrimSpace(engineKind)) {
+	case speech.EngineBailianCloud:
+		return strings.Contains(p, "bailian") || strings.Contains(p, "dashscope") || strings.Contains(n, "bailian") || strings.Contains(n, "百炼")
+	case speech.EngineDoubaoCloud:
+		return strings.Contains(p, "doubao") || strings.Contains(p, "volc") || strings.Contains(n, "doubao") || strings.Contains(n, "豆包")
+	case speech.EngineMOSSCloud:
+		return strings.Contains(p, "moss") || strings.Contains(n, "moss")
+	case speech.EngineMiniMaxCloud:
+		return strings.Contains(p, "minimax") || strings.Contains(n, "minimax")
+	default:
+		return false
+	}
+}
+
+func (h *voxVoiceHub) resolveTenantTTSClients(ctx context.Context, tenantID string) speech.ResolvedTTSClients {
+	if h.speechRouter != nil {
+		if clients, err := h.speechRouter.ResolveTTSClients(ctx, tenantID, ""); err == nil {
+			return clients
+		}
+	}
+	return speech.ResolvedTTSClients{
+		Edition:    h.edition,
+		HTTPClient: h.httpClientOrDefault(),
+	}
+}
+
+func (h *voxVoiceHub) resolveLocalEndpointFromStore(ctx context.Context, tenantID, engineKind string) (baseURL, apiKey string) {
+	if h.pgStore == nil {
+		return "", ""
+	}
+	wantProto := strings.ToLower(strings.TrimSpace(engineKind))
+	if wantProto == "local_cosy" {
+		wantProto = speech.ProtocolLocalTTS
+	}
+	chain, err := h.pgStore.ResolveProviderCreds(ctx, tenantID, "tts", "")
+	if err != nil {
+		return "", ""
+	}
+	for _, env := range chain.Creds {
+		proto := strings.ToLower(strings.TrimSpace(env.Protocol))
+		if proto != wantProto && !(wantProto == speech.ProtocolLocalTTS && proto == "local_cosy") {
+			continue
+		}
+		u := strings.TrimRight(strings.TrimSpace(env.BaseURL), "/")
+		if u == "" {
+			continue
+		}
+		key := ""
+		if len(env.SecretEnc) > 0 && h.vault != nil && !strings.EqualFold(env.AuthScheme, "none") {
+			cat := strings.TrimSpace(env.Category)
+			if cat == "" {
+				cat = "tts"
+			}
+			aad := seal.CredAAD{
+				TenantID:  env.TenantID,
+				Kind:      "cred:" + cat,
+				ManagedBy: env.ManagedBy,
+				RecordID:  env.CredID,
+			}
+			if bErr := h.vault.BorrowSecret(env.DEKWrap, aad, env.SecretEnc, func(plain []byte) error {
+				key = strings.TrimSpace(string(plain))
+				return nil
+			}); bErr != nil {
+				key = ""
+			}
+		}
+		return u, key
+	}
+	return "", ""
+}
+
+func (h *voxVoiceHub) resolveCloudVoiceCred(ctx context.Context, tenantID, engineKind string) *speech.CloudVoiceCred {
+	if h.isOnPrem() {
+		return nil
+	}
+	if h.pgStore != nil {
+		for _, cat := range []string{"tts", "realtime"} {
+			chain, err := h.pgStore.ResolveProviderCreds(ctx, tenantID, cat, "")
+			if err != nil {
+				continue
+			}
+			for _, env := range chain.Creds {
+				if !matchCloudVoiceProtocol(engineKind, env.Protocol, env.CredID) {
+					continue
+				}
+				cred := &speech.CloudVoiceCred{
+					BaseURL:     strings.TrimSpace(env.BaseURL),
+					TargetModel: strings.TrimSpace(env.ModelName),
+					Extra:       map[string]string{},
+				}
+				if len(env.ExtraCfg) > 0 {
+					var rawMap map[string]any
+					if jErr := json.Unmarshal(env.ExtraCfg, &rawMap); jErr == nil {
+						for k, v := range rawMap {
+							if s, ok := v.(string); ok {
+								cred.Extra[k] = s
+							}
+						}
+						cred.AppID = cred.Extra["app_id"]
+						cred.ResourceID = cred.Extra["resource_id"]
+						if cred.AccessKey == "" {
+							cred.AccessKey = cred.Extra["access_key"]
+						}
+					}
+				}
+				if len(env.SecretEnc) > 0 && h.vault != nil {
+					credCat := strings.TrimSpace(env.Category)
+					if credCat == "" {
+						credCat = cat
+					}
+					aad := seal.CredAAD{
+						TenantID:  env.TenantID,
+						Kind:      "cred:" + credCat,
+						ManagedBy: env.ManagedBy,
+						RecordID:  env.CredID,
+					}
+					if bErr := h.vault.BorrowSecret(env.DEKWrap, aad, env.SecretEnc, func(plain []byte) error {
+						cred.APIKey = strings.TrimSpace(string(plain))
+						if cred.AccessKey == "" {
+							cred.AccessKey = cred.APIKey
+						}
+						return nil
+					}); bErr != nil {
+						cred.APIKey = ""
+					}
+				}
+				return cred
+			}
+		}
+	}
+	if strings.EqualFold(strings.TrimSpace(engineKind), speech.EngineMiniMaxCloud) {
+		clients := h.resolveTenantTTSClients(ctx, tenantID)
+		if clients.MiniMax != nil {
+			sc := clients.MiniMax
+			cred := &speech.CloudVoiceCred{
+				BaseURL:     strings.TrimSpace(sc.BaseURL),
+				TargetModel: strings.TrimSpace(sc.ModelName),
+				Extra:       map[string]string{},
+			}
+			for k, v := range sc.ExtraCfg {
+				if s, ok := v.(string); ok {
+					cred.Extra[k] = s
+				}
+			}
+			cred.AppID = cred.Extra["app_id"]
+			cred.ResourceID = cred.Extra["resource_id"]
+			if cred.AccessKey == "" {
+				cred.AccessKey = cred.Extra["access_key"]
+			}
+			if len(sc.SecretEnc) > 0 && clients.SecretOpener != nil {
+				if bErr := clients.SecretOpener.BorrowSecret(ctx, sc.TenantID, "cred:"+sc.Category, sc.ManagedBy, sc.ID, sc.DEKWrap, sc.SecretEnc, func(plain []byte) error {
+					cred.APIKey = strings.TrimSpace(string(plain))
+					cred.AccessKey = cred.APIKey
+					return nil
+				}); bErr != nil {
+					cred.APIKey = ""
+				}
+			}
+			return cred
+		}
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveVoxCPMClient(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.VoxCPMClient {
+	if clients.VoxCPM != nil {
+		return clients.VoxCPM
+	}
+	if u, k := h.resolveLocalEndpointFromStore(ctx, tenantID, speech.EngineLocalVoxCPM); u != "" {
+		return speech.NewVoxCPMClient(u, k, h.httpClientOrDefault())
+	}
+	if h.voxCPMTTS != nil {
+		return h.voxCPMTTS
+	}
+	if u := localVoiceEnvURL(speech.EngineLocalVoxCPM); u != "" {
+		return speech.NewVoxCPMClient(u, "", h.httpClientOrDefault())
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveMingClient(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.MingClient {
+	if clients.Ming != nil {
+		return clients.Ming
+	}
+	if u, k := h.resolveLocalEndpointFromStore(ctx, tenantID, speech.EngineLocalMing); u != "" {
+		return speech.NewMingClient(u, k, h.httpClientOrDefault())
+	}
+	if h.mingTTS != nil {
+		return h.mingTTS
+	}
+	if u := localVoiceEnvURL(speech.EngineLocalMing); u != "" {
+		return speech.NewMingClient(u, "", h.httpClientOrDefault())
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveQwen3Client(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.Qwen3TTSClient {
+	if clients.Qwen3 != nil {
+		return clients.Qwen3
+	}
+	if u, k := h.resolveLocalEndpointFromStore(ctx, tenantID, "local_qwen3"); u != "" {
+		return speech.NewQwen3TTSClient(u, k, h.httpClientOrDefault())
+	}
+	if h.qwen3TTS != nil {
+		return h.qwen3TTS
+	}
+	if u := localVoiceEnvURL("local_qwen3"); u != "" {
+		return speech.NewQwen3TTSClient(u, "", h.httpClientOrDefault())
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveMOSSLocalClient(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.MOSSLocalClient {
+	if clients.MOSS != nil {
+		return clients.MOSS
+	}
+	if u, k := h.resolveLocalEndpointFromStore(ctx, tenantID, "local_moss"); u != "" {
+		return speech.NewMOSSLocalClient(u, k, h.httpClientOrDefault())
+	}
+	if h.mossLocalTTS != nil {
+		return h.mossLocalTTS
+	}
+	if u := localVoiceEnvURL("local_moss"); u != "" {
+		return speech.NewMOSSLocalClient(u, "", h.httpClientOrDefault())
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveOpenAITTSClient(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.OpenAISpeechClient {
+	if clients.OpenAITTS != nil {
+		return clients.OpenAITTS
+	}
+	if u, k := h.resolveLocalEndpointFromStore(ctx, tenantID, speech.EngineOpenAITTS); u != "" {
+		return speech.NewOpenAISpeechClient(u, k, h.httpClientOrDefault())
+	}
+	if h.openAITTS != nil {
+		return h.openAITTS
+	}
+	if u := localVoiceEnvURL(speech.EngineOpenAITTS); u != "" {
+		return speech.NewOpenAISpeechClient(u, "", h.httpClientOrDefault())
+	}
+	return nil
+}
+
+func (h *voxVoiceHub) resolveCosyClient(ctx context.Context, tenantID string, clients speech.ResolvedTTSClients) *speech.CosyVoiceClient {
+	if clients.Cosy != nil {
+		return clients.Cosy
+	}
+	if u, _ := h.resolveLocalEndpointFromStore(ctx, tenantID, "local_cosy"); u != "" {
+		c := speech.NewCosyVoiceClient(u)
+		c.HTTPClient = h.httpClientOrDefault()
+		return c
+	}
+	if u := strings.TrimSpace(h.ttsURL); u != "" {
+		c := speech.NewCosyVoiceClient(u)
+		c.HTTPClient = h.httpClientOrDefault()
+		return c
+	}
+	if u := localVoiceEnvURL("local_cosy"); u != "" {
+		c := speech.NewCosyVoiceClient(u)
+		c.HTTPClient = h.httpClientOrDefault()
+		return c
+	}
+	return nil
 }
 
 func (h *voxVoiceHub) ListVoices(ctx context.Context, tenantID string, in mcp.ListVoicesInput) (mcp.ListVoicesOutput, error) {
@@ -2901,20 +3139,21 @@ func (h *voxVoiceHub) ListVoices(ctx context.Context, tenantID string, in mcp.Li
 	srcFilter := strings.ToLower(strings.TrimSpace(in.SourceKind))
 	qFilter := strings.ToLower(strings.TrimSpace(in.Query))
 
+	clients := h.resolveTenantTTSClients(ctx, tenantID)
 	engines := []mcp.VoiceEngineStatus{
-		{EngineKind: speech.EngineLocalVoxCPM, Label: "VoxCPM2 本地高保真语音", Ready: h.voxCPMTTS != nil},
-		{EngineKind: speech.EngineLocalMing, Label: "蚂蚁百灵本地轻量语音", Ready: h.mingTTS != nil},
-		{EngineKind: "local_qwen3", Label: "Qwen3 本地多语语音", Ready: h.qwen3TTS != nil},
-		{EngineKind: "local_moss", Label: "MOSS 本地语音", Ready: h.mossLocalTTS != nil},
-		{EngineKind: "local_cosy", Label: "CosyVoice3 本地语音", Ready: h.ttsURL != ""},
-		{EngineKind: speech.EngineOpenAITTS, Label: "标准兼容语音服务", Ready: h.openAITTS != nil},
+		{EngineKind: speech.EngineLocalVoxCPM, Label: "VoxCPM2 本地高保真语音", Ready: h.resolveVoxCPMClient(ctx, tenantID, clients) != nil},
+		{EngineKind: speech.EngineLocalMing, Label: "蚂蚁百灵本地轻量语音", Ready: h.resolveMingClient(ctx, tenantID, clients) != nil},
+		{EngineKind: "local_qwen3", Label: "Qwen3 本地多语语音", Ready: h.resolveQwen3Client(ctx, tenantID, clients) != nil},
+		{EngineKind: "local_moss", Label: "MOSS 本地语音", Ready: h.resolveMOSSLocalClient(ctx, tenantID, clients) != nil},
+		{EngineKind: "local_cosy", Label: "CosyVoice3 本地语音", Ready: h.resolveCosyClient(ctx, tenantID, clients) != nil},
+		{EngineKind: speech.EngineOpenAITTS, Label: "标准兼容语音服务", Ready: h.resolveOpenAITTSClient(ctx, tenantID, clients) != nil},
 	}
 	if !h.isOnPrem() {
 		engines = append(engines,
-			mcp.VoiceEngineStatus{EngineKind: speech.EngineMiniMaxCloud, Label: "MiniMax 云端语音", Ready: true},
-			mcp.VoiceEngineStatus{EngineKind: "bailian_cloud", Label: "百炼云端语音", Ready: true},
-			mcp.VoiceEngineStatus{EngineKind: "doubao_cloud", Label: "豆包云端语音", Ready: true},
-			mcp.VoiceEngineStatus{EngineKind: "moss_cloud", Label: "MOSS 云端语音", Ready: true},
+			mcp.VoiceEngineStatus{EngineKind: speech.EngineMiniMaxCloud, Label: "MiniMax 云端语音", Ready: h.resolveCloudVoiceCred(ctx, tenantID, speech.EngineMiniMaxCloud) != nil},
+			mcp.VoiceEngineStatus{EngineKind: speech.EngineBailianCloud, Label: "百炼云端语音", Ready: h.resolveCloudVoiceCred(ctx, tenantID, speech.EngineBailianCloud) != nil},
+			mcp.VoiceEngineStatus{EngineKind: speech.EngineDoubaoCloud, Label: "豆包云端语音", Ready: h.resolveCloudVoiceCred(ctx, tenantID, speech.EngineDoubaoCloud) != nil},
+			mcp.VoiceEngineStatus{EngineKind: speech.EngineMOSSCloud, Label: "MOSS 云端语音", Ready: h.resolveCloudVoiceCred(ctx, tenantID, speech.EngineMOSSCloud) != nil},
 		)
 	}
 
@@ -2923,6 +3162,7 @@ func (h *voxVoiceHub) ListVoices(ctx context.Context, tenantID string, in mcp.Li
 	catalog = append(catalog, speech.MingBuiltinVoices()...)
 	catalog = append(catalog, speech.Qwen3BuiltinVoices()...)
 	catalog = append(catalog, speech.MOSSLocalBuiltinVoices()...)
+	catalog = append(catalog, speech.CosyBuiltinVoices()...)
 	catalog = append(catalog, speech.OpenAITTSBuiltinVoices()...)
 	if !h.isOnPrem() {
 		catalog = append(catalog, speech.MiniMaxBuiltinVoices()...)
@@ -2996,7 +3236,7 @@ func (h *voxVoiceHub) ListVoices(ctx context.Context, tenantID string, in mcp.Li
 func (h *voxVoiceHub) CreateVoice(ctx context.Context, tenantID string, in mcp.CreateVoiceInput) (mcp.CreateVoiceOutput, error) {
 	eng := strings.ToLower(strings.TrimSpace(in.EngineKind))
 	if eng == "" {
-		eng = h.defaultLocalEngine()
+		eng = h.defaultLocalEngine(ctx, tenantID)
 	}
 	if h.isOnPrem() && isCloudVoiceEngineKind(eng) {
 		return mcp.CreateVoiceOutput{}, speech.ErrCloudBlockedOnPrem
@@ -3054,7 +3294,10 @@ func (h *voxVoiceHub) CreateVoice(ctx context.Context, tenantID string, in mcp.C
 	if previewText == "" {
 		previewText = "您好，欢迎致电综合服务热线，请问有什么可以帮您？"
 	}
-	rawWAV := h.synthesizeDesignRaw(ctx, tenantID, eng, strings.TrimSpace(in.VoicePrompt), previewText, strings.TrimSpace(in.Lang))
+	rawWAV, err := h.synthesizeDesignRaw(ctx, tenantID, eng, strings.TrimSpace(in.VoicePrompt), previewText, strings.TrimSpace(in.Lang))
+	if err != nil {
+		return mcp.CreateVoiceOutput{}, err
+	}
 	pcm24k, wav24k, snrDB, err := speech.Resample24K(rawWAV, 24000)
 	if err != nil {
 		return mcp.CreateVoiceOutput{}, fmt.Errorf("voxd: resample designed voice: %w", err)
@@ -3156,35 +3399,74 @@ func (h *voxVoiceHub) PreviewVoice(ctx context.Context, tenantID string, in mcp.
 	}
 	speakerRef := strings.TrimSpace(in.SpeakerRef)
 	voiceID := strings.TrimSpace(in.VoiceID)
+	var targetModel string
+	var voicePrompt string
 	var refWAV []byte
 	var refText string
 
-	if voiceID != "" && h.pgStore != nil {
-		v, err := h.pgStore.GetVoice(ctx, tenantID, voiceID)
-		if err != nil {
-			return mcp.PreviewVoiceOutput{}, err
-		}
-		eng = v.EngineKind
-		if h.isOnPrem() && isCloudVoiceEngineKind(eng) {
-			return mcp.PreviewVoiceOutput{}, speech.ErrCloudBlockedOnPrem
-		}
-		speakerRef = v.SpeakerRef
-		refText = v.RefTranscript
-		if v.RefWAVPath != "" {
-			if b, rErr := os.ReadFile(v.RefWAVPath); rErr == nil {
-				refWAV = b
+	if voiceID != "" {
+		if h.pgStore != nil {
+			v, err := h.pgStore.GetVoice(ctx, tenantID, voiceID)
+			if err != nil {
+				return mcp.PreviewVoiceOutput{}, err
 			}
+			eng = strings.ToLower(strings.TrimSpace(v.EngineKind))
+			if h.isOnPrem() && isCloudVoiceEngineKind(eng) {
+				return mcp.PreviewVoiceOutput{}, speech.ErrCloudBlockedOnPrem
+			}
+			speakerRef = strings.TrimSpace(v.SpeakerRef)
+			targetModel = strings.TrimSpace(v.TargetModel)
+			voicePrompt = strings.TrimSpace(v.VoicePrompt)
+			refText = v.RefTranscript
+			if h.voiceResolver != nil {
+				resolved := h.voiceResolver.ResolveCallVoice(ctx, speech.VoiceResolveInput{
+					TenantID:      tenantID,
+					RouteVoiceID:  voiceID,
+					TargetEngine:  eng,
+					CloudTTSReady: !h.isOnPrem(),
+					OnPrem:        h.isOnPrem(),
+				})
+				if len(resolved.PromptWAV) > 0 {
+					refWAV = resolved.PromptWAV
+				}
+				if strings.TrimSpace(resolved.RefTranscript) != "" {
+					refText = resolved.RefTranscript
+				}
+			}
+			if len(refWAV) == 0 && strings.TrimSpace(v.RefWAVPath) != "" {
+				if b, rErr := os.ReadFile(v.RefWAVPath); rErr == nil {
+					refWAV = b
+				}
+			}
+		} else if h.voiceResolver != nil {
+			resolved := h.voiceResolver.ResolveCallVoice(ctx, speech.VoiceResolveInput{
+				TenantID:      tenantID,
+				RouteVoiceID:  voiceID,
+				TargetEngine:  eng,
+				CloudTTSReady: !h.isOnPrem(),
+				OnPrem:        h.isOnPrem(),
+			})
+			eng = strings.ToLower(strings.TrimSpace(resolved.EngineKind))
+			if h.isOnPrem() && isCloudVoiceEngineKind(eng) {
+				return mcp.PreviewVoiceOutput{}, speech.ErrCloudBlockedOnPrem
+			}
+			speakerRef = strings.TrimSpace(resolved.SpeakerRef)
+			targetModel = strings.TrimSpace(resolved.TargetModel)
+			voicePrompt = strings.TrimSpace(resolved.VoicePrompt)
+			refWAV = resolved.PromptWAV
+			refText = resolved.RefTranscript
 		}
+	}
+	if eng == "" {
+		eng = h.defaultLocalEngine(ctx, tenantID)
+	}
+	if h.isOnPrem() && isCloudVoiceEngineKind(eng) {
+		return mcp.PreviewVoiceOutput{}, speech.ErrCloudBlockedOnPrem
 	}
 
-	var rawWAV []byte
-	if voiceID != "" && h.speechRouter != nil {
-		if b, err := synthesizeTenantTTSPreview(ctx, h.speechRouter, tenantID, voiceID, text); err == nil && len(b) > 0 {
-			rawWAV = b
-		}
-	}
-	if len(rawWAV) == 0 {
-		rawWAV = h.synthesizePreviewRaw(ctx, tenantID, eng, speakerRef, text, refWAV, refText)
+	rawWAV, err := h.synthesizePreviewRaw(ctx, tenantID, eng, speakerRef, targetModel, voicePrompt, text, refWAV, refText)
+	if err != nil {
+		return mcp.PreviewVoiceOutput{}, err
 	}
 
 	pcm, sr, err := speech.DecodeMonoWAV(rawWAV)
@@ -3221,18 +3503,21 @@ func (h *voxVoiceHub) PreviewVoice(ctx context.Context, tenantID string, in mcp.
 	}, nil
 }
 
-func (h *voxVoiceHub) defaultLocalEngine() string {
+func (h *voxVoiceHub) defaultLocalEngine(ctx context.Context, tenantID string) string {
+	clients := h.resolveTenantTTSClients(ctx, tenantID)
 	switch {
-	case h.voxCPMTTS != nil:
+	case h.resolveVoxCPMClient(ctx, tenantID, clients) != nil:
 		return speech.EngineLocalVoxCPM
-	case h.mingTTS != nil:
+	case h.resolveMingClient(ctx, tenantID, clients) != nil:
 		return speech.EngineLocalMing
-	case h.qwen3TTS != nil:
+	case h.resolveQwen3Client(ctx, tenantID, clients) != nil:
 		return "local_qwen3"
-	case h.openAITTS != nil:
+	case h.resolveOpenAITTSClient(ctx, tenantID, clients) != nil:
 		return speech.EngineOpenAITTS
-	case h.mossLocalTTS != nil:
+	case h.resolveMOSSLocalClient(ctx, tenantID, clients) != nil:
 		return "local_moss"
+	case h.resolveCosyClient(ctx, tenantID, clients) != nil:
+		return "local_cosy"
 	default:
 		return speech.EngineLocalVoxCPM
 	}
@@ -3251,96 +3536,269 @@ func (h *voxVoiceHub) previewQIMKey() []byte {
 	return sum[:]
 }
 
-func (h *voxVoiceHub) synthesizeDesignRaw(ctx context.Context, tenantID, eng, prompt, previewText, lang string) []byte {
-	switch eng {
+func (h *voxVoiceHub) synthesizeDesignRaw(ctx context.Context, tenantID, eng, prompt, previewText, lang string) ([]byte, error) {
+	clients := h.resolveTenantTTSClients(ctx, tenantID)
+	switch strings.ToLower(strings.TrimSpace(eng)) {
 	case speech.EngineLocalVoxCPM:
-		if h.voxCPMTTS != nil {
-			if cands, err := h.voxCPMTTS.DesignVoice(ctx, prompt, previewText, 1); err == nil && len(cands) > 0 && len(cands[0].WAV24k) > 0 {
-				return cands[0].WAV24k
-			}
+		cli := h.resolveVoxCPMClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
+		cands, err := cli.DesignVoice(ctx, prompt, previewText, 1)
+		if err != nil {
+			return nil, fmt.Errorf("local_voxcpm voice design failed: %w", err)
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, errors.New("local_voxcpm voice design returned empty audio")
+		}
+		return cands[0].WAV24k, nil
+
 	case speech.EngineLocalMing:
-		if h.mingTTS != nil {
-			if cands, err := h.mingTTS.DesignVoice(ctx, prompt, previewText, 1); err == nil && len(cands) > 0 && len(cands[0].WAV24k) > 0 {
-				return cands[0].WAV24k
-			}
+		cli := h.resolveMingClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
+		cands, err := cli.DesignVoice(ctx, prompt, previewText, 1)
+		if err != nil {
+			return nil, fmt.Errorf("local_ming voice design failed: %w", err)
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, errors.New("local_ming voice design returned empty audio")
+		}
+		return cands[0].WAV24k, nil
+
 	case "local_qwen3":
-		if h.qwen3TTS != nil {
-			if cands, err := h.qwen3TTS.DesignVoice(ctx, prompt, previewText, lang, 1); err == nil && len(cands) > 0 && len(cands[0].WAV24k) > 0 {
-				return cands[0].WAV24k
-			}
+		cli := h.resolveQwen3Client(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
+		cands, err := cli.DesignVoice(ctx, prompt, previewText, lang, 1)
+		if err != nil {
+			return nil, fmt.Errorf("local_qwen3 voice design failed: %w", err)
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, errors.New("local_qwen3 voice design returned empty audio")
+		}
+		return cands[0].WAV24k, nil
+
+	case "local_moss":
+		cli := h.resolveMOSSLocalClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		cands, err := cli.DesignVoice(ctx, prompt, previewText, 1)
+		if err != nil {
+			return nil, fmt.Errorf("local_moss voice design failed: %w", err)
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, errors.New("local_moss voice design returned empty audio")
+		}
+		return cands[0].WAV24k, nil
+
 	case speech.EngineOpenAITTS:
-		if h.openAITTS != nil {
-			if cands, err := h.openAITTS.DesignVoice(ctx, prompt, previewText, 1); err == nil && len(cands) > 0 && len(cands[0].WAV24k) > 0 {
-				return cands[0].WAV24k
-			}
+		cli := h.resolveOpenAITTSClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
+		cands, err := cli.DesignVoice(ctx, prompt, previewText, 1)
+		if err != nil {
+			return nil, fmt.Errorf("openai_tts voice design failed: %w", err)
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, errors.New("openai_tts voice design returned empty audio")
+		}
+		return cands[0].WAV24k, nil
+
+	case "local_cosy":
+		if h.resolveCosyClient(ctx, tenantID, clients) == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		return nil, errors.New("local_cosy does not support prompt voice design")
+
+	case speech.EngineMiniMaxCloud, speech.EngineMOSSCloud, speech.EngineDoubaoCloud, speech.EngineBailianCloud:
+		if h.isOnPrem() {
+			return nil, speech.ErrCloudBlockedOnPrem
+		}
+		cred := h.resolveCloudVoiceCred(ctx, tenantID, eng)
+		if cred == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		cli := speech.NewCloudVoiceClient(h.edition, h.httpClientOrDefault())
+		cands, err := cli.DesignCloudVoice(ctx, eng, *cred, speech.CloudDesignRequest{
+			VoicePrompt: prompt,
+			PreviewText: previewText,
+			Lang:        lang,
+			Candidates:  1,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if len(cands) == 0 || len(cands[0].WAV24k) < 44 {
+			return nil, fmt.Errorf("%s voice design returned empty audio", eng)
+		}
+		return cands[0].WAV24k, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported engine_kind: %s", eng)
 	}
-	return synthVoiceRefToneWAV(tenantID, eng+"|"+prompt, previewText, 24000)
 }
 
-func (h *voxVoiceHub) synthesizePreviewRaw(ctx context.Context, tenantID, eng, speakerRef, text string, refWAV []byte, refText string) []byte {
-	switch eng {
+func (h *voxVoiceHub) synthesizePreviewRaw(ctx context.Context, tenantID, eng, speakerRef, targetModel, voicePrompt, text string, refWAV []byte, refText string) ([]byte, error) {
+	clients := h.resolveTenantTTSClients(ctx, tenantID)
+	switch strings.ToLower(strings.TrimSpace(eng)) {
 	case speech.EngineLocalVoxCPM:
-		if h.voxCPMTTS != nil {
-			if wav, err := h.voxCPMTTS.SynthesizeWAV(ctx, speech.VoxCPMRequest{
-				Text:        text,
-				SpeakerRef:  speakerRef,
-				RefAudioWAV: refWAV,
-				RefText:     refText,
-			}); err == nil && len(wav) > 0 {
-				return wav
-			}
+		cli := h.resolveVoxCPMClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
-	case speech.EngineLocalMing:
-		if h.mingTTS != nil {
-			if wav, err := h.mingTTS.SynthesizeWAV(ctx, speech.MingRequest{
-				Text:        text,
-				SpeakerRef:  speakerRef,
-				RefAudioWAV: refWAV,
-				RefText:     refText,
-			}); err == nil && len(wav) > 0 {
-				return wav
-			}
+		wav, err := cli.SynthesizeWAV(ctx, speech.VoxCPMRequest{
+			Text:        text,
+			VoicePrompt: voicePrompt,
+			SpeakerRef:  speakerRef,
+			RefAudioWAV: refWAV,
+			RefText:     refText,
+			Steps:       speech.VoxCPMStepsCall,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_voxcpm preview failed: %w", err)
 		}
-	case speech.EngineOpenAITTS:
-		if h.openAITTS != nil {
-			if wav, err := h.openAITTS.SynthesizeWAV(ctx, speech.OpenAISpeechRequest{
-				Text:        text,
-				Voice:       speakerRef,
-				RefAudioWAV: refWAV,
-				RefText:     refText,
-			}); err == nil && len(wav) > 0 {
-				return wav
-			}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_voxcpm preview returned invalid wav (%d bytes)", len(wav))
 		}
-	}
-	return synthVoiceRefToneWAV(tenantID, eng+":"+speakerRef, text, 24000)
-}
+		return wav, nil
 
-func synthVoiceRefToneWAV(tenantID, key, text string, sampleRate int) []byte {
-	if sampleRate <= 0 {
-		sampleRate = 24000
-	}
-	durSamples := (sampleRate * 12) / 10
-	sum := sha256.Sum256([]byte(tenantID + "|" + key + "|" + text))
-	baseFreq := 220.0 + float64(sum[0]%180)
-	pcm := make([]int16, durSamples)
-	fade := sampleRate / 20
-	for i := 0; i < durSamples; i++ {
-		env := 1.0
-		if i < fade {
-			env = float64(i) / float64(fade)
-		} else if i > durSamples-fade {
-			env = float64(durSamples-i) / float64(fade)
+	case speech.EngineLocalMing:
+		cli := h.resolveMingClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
 		}
-		t := float64(i) / float64(sampleRate)
-		sig := 0.65*math.Sin(2.0*math.Pi*baseFreq*t) + 0.35*math.Sin(2.0*math.Pi*(baseFreq*2.0)*t)
-		pcm[i] = int16(math.Round(7000.0 * env * sig))
+		wav, err := cli.SynthesizeWAV(ctx, speech.MingRequest{
+			Text:        text,
+			SpeakerRef:  speakerRef,
+			VoicePrompt: voicePrompt,
+			Model:       targetModel,
+			RefAudioWAV: refWAV,
+			RefText:     refText,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_ming preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_ming preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
+
+	case speech.EngineOpenAITTS:
+		cli := h.resolveOpenAITTSClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.OpenAISpeechRequest{
+			Text:         text,
+			Voice:        speakerRef,
+			Model:        targetModel,
+			Instructions: voicePrompt,
+			RefAudioWAV:  refWAV,
+			RefText:      refText,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("openai_tts preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("openai_tts preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
+
+	case "local_qwen3":
+		cli := h.resolveQwen3Client(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		mode := "preset"
+		if len(refWAV) > 0 {
+			mode = "clone"
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.Qwen3TTSRequest{
+			Mode:        mode,
+			Text:        text,
+			SpeakerRef:  speakerRef,
+			Model:       targetModel,
+			RefAudioWAV: refWAV,
+			RefText:     refText,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_qwen3 preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_qwen3 preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
+
+	case "local_moss":
+		cli := h.resolveMOSSLocalClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.MOSSLocalTTSRequest{
+			Text:           text,
+			SpeakerRef:     speakerRef,
+			ReferenceAudio: refWAV,
+			ReferenceText:  refText,
+			Model:          targetModel,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_moss preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_moss preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
+
+	case "local_cosy":
+		cli := h.resolveCosyClient(ctx, tenantID, clients)
+		if cli == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		mode := "sft"
+		if len(refWAV) > 0 {
+			mode = "zero_shot"
+		}
+		wav, err := cli.SynthesizeWAV(ctx, speech.TTSRequest{
+			Mode:       mode,
+			Text:       text,
+			SpeakerID:  speakerRef,
+			PromptWAV:  refWAV,
+			PromptText: refText,
+		})
+		if err != nil {
+			return nil, fmt.Errorf("local_cosy preview failed: %w", err)
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("local_cosy preview returned invalid wav (%d bytes)", len(wav))
+		}
+		return wav, nil
+
+	case speech.EngineMiniMaxCloud, speech.EngineMOSSCloud, speech.EngineDoubaoCloud, speech.EngineBailianCloud:
+		if h.isOnPrem() {
+			return nil, speech.ErrCloudBlockedOnPrem
+		}
+		cred := h.resolveCloudVoiceCred(ctx, tenantID, eng)
+		if cred == nil {
+			return nil, voiceEngineNotConfiguredError(eng)
+		}
+		cli := speech.NewCloudVoiceClient(h.edition, h.httpClientOrDefault())
+		wav, err := cli.PreviewCloudVoice(ctx, eng, *cred, speakerRef, targetModel, text)
+		if err != nil {
+			return nil, err
+		}
+		if len(wav) < 44 {
+			return nil, fmt.Errorf("%s preview returned invalid wav (%d bytes)", eng, len(wav))
+		}
+		return wav, nil
+
+	default:
+		return nil, fmt.Errorf("unsupported engine_kind: %s", eng)
 	}
-	return speech.EncodeMonoWAV(pcm, sampleRate)
 }
 
 func pcmBytesToInt16LE(raw []byte) []int16 {
@@ -3398,6 +3856,7 @@ func lookupPresetItem(engineKind, speakerRef string) speech.VoiceCatalogItem {
 		speech.MingBuiltinVoices(),
 		speech.Qwen3BuiltinVoices(),
 		speech.MOSSLocalBuiltinVoices(),
+		speech.CosyBuiltinVoices(),
 		speech.OpenAITTSBuiltinVoices(),
 		speech.MiniMaxBuiltinVoices(),
 		speech.BailianBuiltinVoices(),
@@ -3414,9 +3873,80 @@ func lookupPresetItem(engineKind, speakerRef string) speech.VoiceCatalogItem {
 	return speech.VoiceCatalogItem{}
 }
 
-// syncVoiceStudioSkill idempotently copies packs/default/skills/voice-studio/SKILL.md
-// into $DSH_HOME/skills/voice-studio/SKILL.md without ever touching ./ds-bot.
-func syncVoiceStudioSkill(packDir, dshHome string) error {
+func resolveLocalMCPURL(listenAddr string) string {
+	if envURL := strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_MCP_URL")), "/"); envURL != "" {
+		return envURL
+	}
+	addr := strings.TrimSpace(listenAddr)
+	if addr == "" {
+		addr = mcp.DefaultListenAddr
+	}
+	host, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return "http://" + mcp.DefaultListenAddr + mcp.MountPath
+	}
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + mcp.MountPath
+}
+
+func extractSkillDescription(content string) string {
+	const fallback = "政企热线音色选配、一句话捏声、盲水印试听与号码路由绑定的标准协作技能。"
+	lines := strings.Split(strings.ReplaceAll(content, "\r\n", "\n"), "\n")
+	if len(lines) < 3 || strings.TrimSpace(lines[0]) != "---" {
+		return fallback
+	}
+	for i := 1; i < len(lines); i++ {
+		line := strings.TrimSpace(lines[i])
+		if line == "---" {
+			break
+		}
+		if strings.HasPrefix(line, "description:") {
+			desc := strings.TrimSpace(strings.TrimPrefix(line, "description:"))
+			desc = strings.Trim(desc, `"'`)
+			if desc != "" {
+				return desc
+			}
+		}
+	}
+	return fallback
+}
+
+func writeTargetAtomic(dstPath, tmpPattern string, data []byte, perm os.FileMode) error {
+	dstDir := filepath.Dir(dstPath)
+	if err := os.MkdirAll(dstDir, 0o750); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dstDir, tmpPattern)
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	if _, wErr := tmp.Write(data); wErr != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return wErr
+	}
+	if cErr := tmp.Close(); cErr != nil {
+		_ = os.Remove(tmpName)
+		return cErr
+	}
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	if err := os.Rename(tmpName, dstPath); err != nil {
+		_ = os.Remove(tmpName)
+		return err
+	}
+	return nil
+}
+
+// syncVoiceStudioSkill idempotently writes embedded packs.VoiceStudioSkillMD into
+// $DSH_HOME/skills/voice-studio/SKILL.md and merges absent voice-studio & vox-mcp entries
+// into $DSH_HOME/bot/state.json capabilities.items without ever touching ./ds-bot.
+func syncVoiceStudioSkill(packDir, dshHome, mcpURL string) error {
 	dstRoot := strings.TrimSpace(dshHome)
 	if dstRoot == "" {
 		return nil
@@ -3428,52 +3958,115 @@ func syncVoiceStudioSkill(packDir, dshHome string) error {
 	if info, statErr := os.Stat(absDstRoot); statErr != nil || !info.IsDir() {
 		return nil
 	}
-	srcCandidates := []string{
-		filepath.Join(strings.TrimSpace(packDir), "skills", "voice-studio", "SKILL.md"),
-		filepath.Join("packs", "default", "skills", "voice-studio", "SKILL.md"),
-	}
+
 	var content []byte
-	for _, cand := range srcCandidates {
-		if strings.TrimSpace(cand) == "" {
-			continue
+	if embedded := strings.TrimSpace(packs.VoiceStudioSkillMD); embedded != "" {
+		content = []byte(packs.VoiceStudioSkillMD)
+	} else {
+		srcCandidates := []string{
+			filepath.Join(strings.TrimSpace(packDir), "skills", "voice-studio", "SKILL.md"),
+			filepath.Join("packs", "default", "skills", "voice-studio", "SKILL.md"),
 		}
-		if b, rErr := os.ReadFile(cand); rErr == nil && len(b) > 0 {
-			content = b
-			break
+		for _, cand := range srcCandidates {
+			if strings.TrimSpace(cand) == "" {
+				continue
+			}
+			if b, rErr := os.ReadFile(cand); rErr == nil && len(b) > 0 {
+				content = b
+				break
+			}
 		}
 	}
-	if len(content) == 0 {
-		return nil
+
+	if len(content) > 0 {
+		dstPath := filepath.Join(absDstRoot, "skills", "voice-studio", "SKILL.md")
+		existing, rErr := os.ReadFile(dstPath)
+		if rErr != nil || !bytes.Equal(existing, content) {
+			if err := writeTargetAtomic(dstPath, ".skill-*.tmp", content, 0o644); err != nil {
+				return err
+			}
+		}
 	}
-	dstDir := filepath.Join(absDstRoot, "skills", "voice-studio")
-	dstPath := filepath.Join(dstDir, "SKILL.md")
-	if existing, rErr := os.ReadFile(dstPath); rErr == nil && bytes.Equal(existing, content) {
-		return nil
+
+	return syncDSBotStateCapabilities(absDstRoot, strings.TrimSpace(string(content)), strings.TrimSpace(mcpURL))
+}
+
+func syncDSBotStateCapabilities(absDstRoot, skillContent, mcpURL string) error {
+	botDir := filepath.Join(absDstRoot, "bot")
+	statePath := filepath.Join(botDir, "state.json")
+
+	state := map[string]any{
+		"version": 1,
+		"capabilities": map[string]any{
+			"items": map[string]any{},
+		},
 	}
-	if err := os.MkdirAll(dstDir, 0o750); err != nil {
+	if raw, err := os.ReadFile(statePath); err == nil {
+		trimmed := bytes.TrimSpace(raw)
+		if len(trimmed) > 0 {
+			var parsed map[string]any
+			if jErr := json.Unmarshal(trimmed, &parsed); jErr != nil {
+				return fmt.Errorf("voxd: parse bot state.json: %w", jErr)
+			}
+			if parsed != nil {
+				state = parsed
+			}
+		}
+	} else if !os.IsNotExist(err) {
 		return err
 	}
-	tmp, err := os.CreateTemp(dstDir, ".skill-*.tmp")
+
+	if _, ok := state["version"]; !ok {
+		state["version"] = 1
+	}
+	caps, ok := state["capabilities"].(map[string]any)
+	if !ok || caps == nil {
+		caps = map[string]any{}
+		state["capabilities"] = caps
+	}
+	items, ok := caps["items"].(map[string]any)
+	if !ok || items == nil {
+		items = map[string]any{}
+		caps["items"] = items
+	}
+
+	nowMS := time.Now().UnixMilli()
+	changed := false
+	if _, exists := items["voice-studio"]; !exists && skillContent != "" {
+		items["voice-studio"] = map[string]any{
+			"name":        "voice-studio",
+			"kind":        "skill",
+			"description": extractSkillDescription(skillContent),
+			"content":     skillContent,
+			"createdBy":   nil,
+			"createdAt":   nowMS,
+			"updatedAt":   nowMS,
+		}
+		changed = true
+	}
+	if _, exists := items["vox-mcp"]; !exists && (strings.HasPrefix(mcpURL, "http://") || strings.HasPrefix(mcpURL, "https://")) {
+		items["vox-mcp"] = map[string]any{
+			"name":        "vox-mcp",
+			"kind":        "mcp",
+			"description": "Vox platform MCP tools",
+			"transport":   "streamable-http",
+			"url":         mcpURL,
+			"headers":     map[string]string{},
+			"approved":    true,
+			"createdBy":   nil,
+			"createdAt":   nowMS,
+			"updatedAt":   nowMS,
+		}
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+
+	encoded, err := json.MarshalIndent(state, "", "  ")
 	if err != nil {
 		return err
 	}
-	tmpName := tmp.Name()
-	if _, wErr := tmp.Write(content); wErr != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return wErr
-	}
-	if cErr := tmp.Close(); cErr != nil {
-		_ = os.Remove(tmpName)
-		return cErr
-	}
-	if err := os.Chmod(tmpName, 0o644); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	if err := os.Rename(tmpName, dstPath); err != nil {
-		_ = os.Remove(tmpName)
-		return err
-	}
-	return nil
+	encoded = append(encoded, '\n')
+	return writeTargetAtomic(statePath, ".state.json.*.tmp", encoded, 0o644)
 }

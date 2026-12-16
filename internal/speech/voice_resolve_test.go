@@ -1064,3 +1064,148 @@ func TestTenantSpeechRouterNewTTSProtocols(t *testing.T) {
 		t.Fatalf("expected cloudRouter.isOnPrem() == true when VOX_NET_MODE=onprem")
 	}
 }
+
+func TestVoiceResolverMiniMaxCloudCascadeFidelity(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	wav := synthTestWAV24k()
+	refPath, sealHash, err := SaveVoiceRefWAV(tmpDir, "t1", "vc_mm_anchor", wav)
+	if err != nil {
+		t.Fatalf("SaveVoiceRefWAV: %v", err)
+	}
+	cache := NewVoiceRefCache(16, 4<<20)
+	if _, _, err := cache.GetOrLoad("t1", "vc_mm_anchor", refPath, sealHash, "迷你麦备份锚点"); err != nil {
+		t.Fatalf("warm cache: %v", err)
+	}
+
+	const (
+		mmSpeakerAnchor = "minimax_voice_anchor_secret_01"
+		mmSpeakerPreset = "minimax_voice_preset_secret_02"
+		mmTargetModel   = "speech-2.8-hd"
+	)
+
+	lookup := newMemVoiceLookup(
+		store.Voice{
+			TenantID:      "t1",
+			ID:            "vc_mm_anchor",
+			Enabled:       true,
+			SourceKind:    "cloned",
+			EngineKind:    EngineMiniMaxCloud,
+			SpeakerRef:    mmSpeakerAnchor,
+			TargetModel:   mmTargetModel,
+			RefWAVPath:    refPath,
+			SealHash:      sealHash,
+			RefTranscript: "迷你麦备份锚点",
+			Gender:        "female",
+			Tags:          []string{"客服"},
+		},
+		store.Voice{
+			TenantID:    "t1",
+			ID:          "vc_mm_no_anchor",
+			Enabled:     true,
+			SourceKind:  "preset",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  mmSpeakerPreset,
+			TargetModel: mmTargetModel,
+			Gender:      "male",
+		},
+		store.Voice{
+			TenantID:    "t1",
+			ID:          "vc_bailian_rt",
+			Enabled:     true,
+			SourceKind:  "designed",
+			EngineKind:  EngineBailianCloud,
+			SpeakerRef:  "cosyvoice-v3.5-plus-vd-rt-only",
+			TargetModel: "cosyvoice-v3.5-plus",
+			Gender:      "female",
+		},
+	)
+	resolver := NewVoiceResolver(lookup, cache)
+
+	// 1. MiniMax preserved on local_cascade and cascade alias when CloudTTSReady=true && !OnPrem.
+	for _, target := range []string{DriverLocalCascade, "cascade"} {
+		got := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+			TenantID:      "t1",
+			RouteVoiceID:  "vc_mm_anchor",
+			TargetEngine:  target,
+			CloudTTSReady: true,
+			OnPrem:        false,
+		})
+		if got.EngineKind != EngineMiniMaxCloud || got.TargetEngine != EngineMiniMaxCloud || got.Mode != "cloud" {
+			t.Fatalf("target=%s expected preserved minimax_cloud, got %+v", target, got)
+		}
+		if got.SpeakerRef != mmSpeakerAnchor || got.TargetModel != mmTargetModel || got.CrossEngineFallback {
+			t.Fatalf("target=%s expected exact minimax speaker/model without fallback, got %+v", target, got)
+		}
+	}
+
+	// 2. Non-TTS cloud realtime engine (bailian_cloud) still heals to local even when CloudTTSReady=true.
+	gotRT := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+		TenantID:      "t1",
+		RouteVoiceID:  "vc_bailian_rt",
+		TargetEngine:  DriverLocalCascade,
+		CloudTTSReady: true,
+		OnPrem:        false,
+	})
+	if !gotRT.CrossEngineFallback || gotRT.EngineKind == EngineBailianCloud || strings.Contains(gotRT.SpeakerRef, "cosyvoice-v3.5") {
+		t.Fatalf("bailian_cloud must still heal to local on cascade, got %+v", gotRT)
+	}
+
+	// 3. CloudTTSReady=false triggers <100ms local_ref_anchor self-healing with zero cloud ID leak.
+	start := time.Now()
+	gotNoCloud := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+		TenantID:      "t1",
+		RouteVoiceID:  "vc_mm_anchor",
+		TargetEngine:  DriverLocalCascade,
+		CloudTTSReady: false,
+		OnPrem:        false,
+	})
+	if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+		t.Fatalf("minimax fallback exceeded 100ms SLA: %v", elapsed)
+	}
+	if !gotNoCloud.CrossEngineFallback || gotNoCloud.FallbackReason != "local_ref_anchor" || gotNoCloud.Mode != "zero_shot" {
+		t.Fatalf("CloudTTSReady=false expected local_ref_anchor zero_shot, got %+v", gotNoCloud)
+	}
+	if gotNoCloud.SpeakerRef != "" || gotNoCloud.TargetModel != "" || gotNoCloud.EngineKind == EngineMiniMaxCloud {
+		t.Fatalf("CloudTTSReady=false leaked cloud fields: %+v", gotNoCloud)
+	}
+
+	// 4. OnPrem=true forces local fallback even when CloudTTSReady=true (anchor + built-in preset, zero leak).
+	gotOnPremAnchor := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+		TenantID:      "t1",
+		RouteVoiceID:  "vc_mm_anchor",
+		TargetEngine:  DriverLocalCascade,
+		CloudTTSReady: true,
+		OnPrem:        true,
+	})
+	if !gotOnPremAnchor.CrossEngineFallback || gotOnPremAnchor.FallbackReason != "local_ref_anchor" || gotOnPremAnchor.SpeakerRef != "" || gotOnPremAnchor.TargetModel != "" {
+		t.Fatalf("OnPrem=true anchor fallback mismatch or leak: %+v", gotOnPremAnchor)
+	}
+
+	gotOnPremPreset := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+		TenantID:      "t1",
+		RouteVoiceID:  "vc_mm_no_anchor",
+		TargetEngine:  DriverLocalCascade,
+		CloudTTSReady: true,
+		OnPrem:        true,
+	})
+	if !gotOnPremPreset.CrossEngineFallback || gotOnPremPreset.FallbackReason != "builtin_local_preset" {
+		t.Fatalf("OnPrem=true no-anchor expected builtin_local_preset, got %+v", gotOnPremPreset)
+	}
+	if gotOnPremPreset.SpeakerRef != "Uncle_Fu" || gotOnPremPreset.EngineKind == EngineMiniMaxCloud || gotOnPremPreset.TargetModel == mmTargetModel {
+		t.Fatalf("OnPrem=true preset leaked cloud fields or wrong gender: %+v", gotOnPremPreset)
+	}
+
+	// 5. VOX_NET_MODE=onprem forces local fallback even when OnPrem=false && CloudTTSReady=true.
+	t.Setenv("VOX_NET_MODE", "onprem")
+	gotEnvOnPrem := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+		TenantID:      "t1",
+		RouteVoiceID:  "vc_mm_no_anchor",
+		TargetEngine:  DriverLocalCascade,
+		CloudTTSReady: true,
+		OnPrem:        false,
+	})
+	if !gotEnvOnPrem.CrossEngineFallback || gotEnvOnPrem.FallbackReason != "builtin_local_preset" || gotEnvOnPrem.SpeakerRef != "Uncle_Fu" || gotEnvOnPrem.TargetModel == mmTargetModel {
+		t.Fatalf("VOX_NET_MODE=onprem fallback mismatch or leak: %+v", gotEnvOnPrem)
+	}
+}

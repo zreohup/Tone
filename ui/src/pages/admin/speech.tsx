@@ -64,7 +64,7 @@ function voiceSourceBadge(kind: VoiceSourceKind): { label: string; cls: string }
     return { label: '预置', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' }
   }
   if (kind === 'designed') {
-    return { label: 'AI 设计', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30' }
+    return { label: '一句话定制', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30' }
   }
   return { label: '真人克隆', cls: 'bg-violet-500/20 text-violet-300 border-violet-400/30' }
 }
@@ -90,7 +90,7 @@ function voiceEngineText(engineKind: string): string {
     case 'doubao_cloud':
       return '豆包云端语音'
     case 'moss_cloud':
-      return '云端实时语音'
+      return 'MOSS 实时语音'
     default:
       return '本地合成'
   }
@@ -754,7 +754,10 @@ export function SpeechPage() {
               return [voice, ...prev]
             })
           }}
-          onOpenVault={() => setShowVault(true)}
+          onOpenVault={() => {
+            setShowVault(true)
+            window.scrollTo?.({ top: 0, behavior: 'smooth' })
+          }}
           onSelectDefaultVoice={(voiceId) => setCfgVoiceId(voiceId)}
         />
       </Suspense>

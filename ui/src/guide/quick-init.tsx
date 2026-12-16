@@ -2,8 +2,10 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type CatalogVoiceItem,
+  displayVoiceName,
   engineKindLabel,
   genderLabel,
+  isVoiceEngineUnconfigured,
 } from '../components/voice_picker'
 import { formatUserError } from '../err/biz-err'
 import { apiFetch, fetchBlobWithPoP } from '../lib/bridge'
@@ -92,9 +94,9 @@ const WIZARD_PROTOCOLS: Array<{ value: string; label: string }> = [
   { value: 'openai_compat', label: '标准兼容接口' },
   { value: 'anthropic_compat', label: '对话扩展接口' },
   { value: 'strata_local', label: '本地推理引擎' },
-  { value: 'doubao_rt', label: '实时语音通道一' },
-  { value: 'bailian_rt', label: '实时语音通道二' },
-  { value: 'moss_live', label: '实时语音通道三' },
+  { value: 'doubao_rt', label: '豆包实时语音' },
+  { value: 'bailian_rt', label: '百炼实时语音' },
+  { value: 'moss_live', label: 'MOSS 实时语音' },
   { value: 'minimax_tts', label: 'MiniMax 云端语音' },
   { value: 'local_asr', label: '本地语音识别' },
   { value: 'local_tts', label: '本地级联合成' },
@@ -115,7 +117,7 @@ const WIZARD_DESIGN_ENGINES: Array<{ value: string; label: string }> = [
   { value: 'minimax_cloud', label: 'MiniMax 云端语音' },
   { value: 'bailian_cloud', label: '百炼云端语音' },
   { value: 'doubao_cloud', label: '豆包云端语音' },
-  { value: 'moss_cloud', label: '云端实时语音' },
+  { value: 'moss_cloud', label: 'MOSS 实时语音' },
 ]
 
 const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
@@ -123,7 +125,7 @@ const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
     catalog_key: 'local_qwen3:Serena',
     engine_kind: 'local_qwen3',
     speaker_ref: 'Serena',
-    name: 'Serena · 温润亲和女声',
+    name: '知性温婉女声',
     gender: 'female',
     lang: 'zh-CN',
     tags: ['温和', '导办'],
@@ -134,7 +136,7 @@ const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
     catalog_key: 'local_qwen3:Vivian',
     engine_kind: 'local_qwen3',
     speaker_ref: 'Vivian',
-    name: 'Vivian · 明快利落女声',
+    name: '明快干练女声',
     gender: 'female',
     lang: 'zh-CN',
     tags: ['干练', '通知'],
@@ -145,7 +147,7 @@ const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
     catalog_key: 'local_qwen3:Uncle_Fu',
     engine_kind: 'local_qwen3',
     speaker_ref: 'Uncle_Fu',
-    name: 'Uncle_Fu · 沉稳厚重男声',
+    name: '沉稳醇厚男声',
     gender: 'male',
     lang: 'zh-CN',
     tags: ['沉稳', '宣讲'],
@@ -232,12 +234,13 @@ function downsampleToPcm16(input: Float32Array, inRate: number, outRate = 8000):
 }
 
 export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) {
-  const { session, meta, notify } = useAppStore()
+  const { session, meta, notify, navigate } = useAppStore()
   const isOnprem = session?.edition === 'onprem'
 
   const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
   const [readiness, setReadiness] = useState<ReadinessState>({})
   const [stepErr, setStepErr] = useState('')
+  const [stepErrNeedsVault, setStepErrNeedsVault] = useState(false)
   const [busy, setBusy] = useState(false)
 
   // Step 1: Trunks
@@ -257,7 +260,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   const [credSecret, setCredSecret] = useState('')
   const [probeSummary, setProbeSummary] = useState('')
 
-  // Step 3: Pack template & AI voice
+  // Step 3: Pack template & voice
   const [selectedPack, setSelectedPack] = useState<string>(PACK_TEMPLATES[0].id)
   const [packAppliedMsg, setPackAppliedMsg] = useState('')
   const [catalogVoices, setCatalogVoices] = useState<CatalogVoiceItem[]>([])
@@ -781,6 +784,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       return
     }
     setStepErr('')
+    setStepErrNeedsVault(false)
     setPreviewAudioKey(`loading:${key}`)
     try {
       const { blob } = await fetchBlobWithPoP('POST', '/api/v1/voices/catalog/preview', {
@@ -791,16 +795,19 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       await playPreviewBlob(key, blob)
     } catch (err) {
       stopVoicePreview()
+      setStepErrNeedsVault(isVoiceEngineUnconfigured(err) || item.engine_ready === false)
       setStepErr(formatUserError(err, '预置音色试听失败，请确认语音引擎已就绪'))
     }
   }
 
   const handleAdoptWizardPreset = async (item: CatalogVoiceItem) => {
+    const labelName = displayVoiceName(item.name, item.speaker_ref)
     setStepErr('')
+    setStepErrNeedsVault(false)
     if (item.adopted_voice_id) {
       setSelectedVoiceId(item.adopted_voice_id)
-      setSelectedVoiceName(item.name)
-      notify('已选择 AI 坐席声音', `${item.name} 将自动用于第 4 步回环试拨`, 'success')
+      setSelectedVoiceName(labelName)
+      notify('已选择坐席声音', `${labelName} 将自动用于第 4 步回环试拨`, 'success')
       return
     }
     setAdoptingVoiceKey(item.catalog_key)
@@ -811,7 +818,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         {
           engine_kind: item.engine_kind,
           speaker_ref: item.speaker_ref,
-          name: item.name,
+          name: labelName,
           gender: item.gender ?? 'female',
           lang: item.lang ?? 'zh-CN',
           tags: item.tags ?? [],
@@ -823,11 +830,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       const vid = res.id ?? res.voice?.id ?? ''
       if (vid) {
         setSelectedVoiceId(vid)
-        setSelectedVoiceName(res.voice?.name ?? item.name)
+        setSelectedVoiceName(res.voice?.name ?? labelName)
         setCatalogVoices((prev) =>
           prev.map((c) => (c.catalog_key === item.catalog_key ? { ...c, adopted_voice_id: vid } : c)),
         )
-        notify('官方预置音色已选用', `${item.name} 将用于第 4 步真机回环试拨`, 'success')
+        notify('官方预置音色已选用', `${labelName} 将用于第 4 步真机回环试拨`, 'success')
       }
     } catch (err) {
       setStepErr(formatUserError(err, '选用官方预置音色失败，请稍后重试'))
@@ -838,6 +845,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
 
   const handleGenerateDesign = async () => {
     setStepErr('')
+    setStepErrNeedsVault(false)
     if (!designPrompt.trim()) {
       setStepErr('请填写音色风格描述后再生成候选声音')
       return
@@ -878,6 +886,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         setStepErr('未生成可用候选声音，请调整描述或切换音色引擎后重试')
       }
     } catch (err) {
+      setStepErrNeedsVault(isVoiceEngineUnconfigured(err))
       setStepErr(formatUserError(err, '生成定制声音失败，请确认音色设计引擎已就绪'))
     } finally {
       setDesignBusy(false)
@@ -1208,6 +1217,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 type="button"
                 onClick={() => {
                   setStepErr('')
+                  setStepErrNeedsVault(false)
                   setStep(s.num)
                 }}
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
@@ -1229,8 +1239,36 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
 
         <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
           {stepErr && (
-            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-rose-200">
-              {stepErr}
+            <div
+              role="alert"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-rose-200"
+            >
+              <span>{stepErr}</span>
+              {stepErrNeedsVault && (
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setStepErr('')
+                      setStepErrNeedsVault(false)
+                      setStep(2)
+                    }}
+                    className="rounded-lg border border-sky-300/40 bg-sky-400/15 px-2.5 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-400/25"
+                  >
+                    返回第 2 步配置引擎
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose()
+                      navigate('/admin/speech')
+                    }}
+                    className="rounded-lg border border-amber-300/40 bg-amber-400/15 px-2.5 py-1 text-[11px] font-medium text-amber-100 hover:bg-amber-400/25"
+                  >
+                    前往配置模型与语音引擎
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -1541,7 +1579,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
               <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
-                    <div className="font-semibold text-white">选择 AI 坐席声音</div>
+                    <div className="font-semibold text-white">选择坐席声音</div>
                     <div className="text-[11px] text-slate-400">
                       无需录制真人声音，直接试听并选用官方推荐预置音色，或用一句话定制专属坐席声音
                     </div>
@@ -1577,7 +1615,9 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         >
                           <div className="space-y-1">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="truncate font-medium text-white">{item.name}</span>
+                              <span className="truncate font-medium text-white">
+                                {displayVoiceName(item.name, item.speaker_ref)}
+                              </span>
                               {isSelected && (
                                 <span className="shrink-0 rounded-full bg-emerald-500/25 px-1.5 py-0.5 text-[10px] text-emerald-200">
                                   已选

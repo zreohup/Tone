@@ -1066,7 +1066,10 @@ func (s *mediaWSServer) handleSession(
 				responder = s.defaultCascadeResponder(tenantID, callSpeech)
 			}
 			strictCascade := s.cfg.StrictCascade || callSpeech.StrictCascade
-			isOnPrem := strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem))
+			isOnPrem := s.isOnPrem()
+			callCtx := sessCtx
+			var ttsClients speech.ResolvedTTSClients
+			var ttsClientsResolved bool
 			baseCfg := speech.LiveConfig{
 				CallID:        callID,
 				TenantID:      tenantID,
@@ -1078,8 +1081,6 @@ func (s *mediaWSServer) handleSession(
 			}
 			var resolvedVoice speech.ResolvedCallVoice
 			if isOnPrem || strictCascade {
-				resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
-				baseCfg.VoiceID = firstNonEmpty(resolvedVoice.SpeakerRef, "Serena")
 				asrCreds, asrAllowFB, asrChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryASR, "")
 				ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
 				asrBlocked := asrChainErr == nil && len(asrCreds) == 0 && !asrAllowFB
@@ -1101,8 +1102,11 @@ func (s *mediaWSServer) handleSession(
 					sessionHasASR.Store(false)
 				}
 				if !ttsBlocked {
-					if ttsCli, ttsErr := s.cfg.SpeechRouter.ResolveTTS(sessCtx, tenantID, ""); ttsErr == nil && ttsCli != nil {
-						baseCfg.TTS = ttsCli
+					if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
+						ttsClients = resolvedClients
+						ttsClientsResolved = true
+						callCtx = speech.WithTTSClients(callCtx, ttsClients)
+						baseCfg.TTS = ttsClients.Cosy
 						sessionHasTTS.Store(true)
 					} else {
 						sessionHasTTS.Store(false)
@@ -1110,6 +1114,9 @@ func (s *mediaWSServer) handleSession(
 				} else {
 					sessionHasTTS.Store(false)
 				}
+				cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
+				resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
+				baseCfg.VoiceID = firstNonEmpty(resolvedVoice.VoiceID, resolvedVoice.SpeakerRef, "Serena")
 			} else {
 				sessionHasASR.Store(true)
 				sessionHasTTS.Store(true)
@@ -1123,12 +1130,19 @@ func (s *mediaWSServer) handleSession(
 					break
 				}
 				if primaryCloud == "" {
-					resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
+					if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
+						ttsClients = resolvedClients
+						ttsClientsResolved = true
+						callCtx = speech.WithTTSClients(callCtx, ttsClients)
+						baseCfg.TTS = ttsClients.Cosy
+					}
+					cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
+					resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
 					baseCfg.StrictCascade = true
-					baseCfg.VoiceID = firstNonEmpty(resolvedVoice.SpeakerRef, "Serena")
+					baseCfg.VoiceID = firstNonEmpty(resolvedVoice.VoiceID, resolvedVoice.SpeakerRef, "Serena")
 					baseCfg.Model = ""
 				} else {
-					resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, driverToVoiceEngine(primaryCloud))
+					resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, driverToVoiceEngine(primaryCloud), false, isOnPrem)
 					if strings.TrimSpace(resolvedVoice.SpeakerRef) != "" {
 						baseCfg.VoiceID = resolvedVoice.SpeakerRef
 					}
@@ -1137,16 +1151,25 @@ func (s *mediaWSServer) handleSession(
 					}
 				}
 			}
-			opened, drvKind, err := s.cfg.SpeechRouter.OpenLive(sessCtx, tenantID, "", baseCfg, memory)
+			opened, drvKind, err := s.cfg.SpeechRouter.OpenLive(callCtx, tenantID, "", baseCfg, memory)
 			if err == nil && drvKind == speech.DriverLocalCascade && !baseCfg.StrictCascade {
-				localVoice := s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
-				localRef := firstNonEmpty(localVoice.SpeakerRef, "Serena")
+				if !ttsClientsResolved {
+					if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
+						ttsClients = resolvedClients
+						ttsClientsResolved = true
+						callCtx = speech.WithTTSClients(callCtx, ttsClients)
+						baseCfg.TTS = ttsClients.Cosy
+					}
+				}
+				cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
+				localVoice := s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
+				localRef := firstNonEmpty(localVoice.VoiceID, localVoice.SpeakerRef, "Serena")
 				if localRef != baseCfg.VoiceID {
 					_ = opened.Close()
 					baseCfg.StrictCascade = true
 					baseCfg.VoiceID = localRef
 					baseCfg.Model = ""
-					opened, drvKind, err = s.cfg.SpeechRouter.OpenLive(sessCtx, tenantID, "", baseCfg, memory)
+					opened, drvKind, err = s.cfg.SpeechRouter.OpenLive(callCtx, tenantID, "", baseCfg, memory)
 				}
 			}
 			if err != nil {
@@ -1179,7 +1202,7 @@ func (s *mediaWSServer) handleSession(
 		if s.cfg.LiveRouter == nil {
 			return "", nil
 		}
-		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider, meta.VoiceID, callSpeech)
+		callCtx, candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider, meta.VoiceID, callSpeech)
 		baseGuard := s.resolveBaseGuard(sessCtx, tenantID)
 		if prof != nil && len(prof.GuardRules) > 0 {
 			callGuardPtr.Store(mergeDynamicGuardRules(baseGuard, prof.GuardRules))
@@ -1189,7 +1212,7 @@ func (s *mediaWSServer) handleSession(
 		if len(candidates) == 0 {
 			return "", speech.ErrAllTiersFailed
 		}
-		opened, drvKind, err := s.cfg.LiveRouter.Open(sessCtx, candidates, memory)
+		opened, drvKind, err := s.cfg.LiveRouter.Open(callCtx, candidates, memory)
 		if err != nil {
 			if s.cfg.VoicePool != nil && lease.Provider != "" {
 				_ = s.cfg.VoicePool.ReleaseSlot(context.Background(), lease)
@@ -1204,6 +1227,8 @@ func (s *mediaWSServer) handleSession(
 			sessionHasASR.Store(true)
 		}
 		if cfgCopy.DriverKind != speech.DriverLocalCascade || cfgCopy.TTS != nil {
+			sessionHasTTS.Store(true)
+		} else if ctxClients, ok := speech.TTSClientsFromContext(callCtx); ok && hasResolvedTTS(ctxClients) {
 			sessionHasTTS.Store(true)
 		}
 		oldSess, oldLease, oldProf, oldCfg := handle.swapSession(opened, lease, prof, &cfgCopy)
@@ -1929,42 +1954,60 @@ func driverToVoiceEngine(driverKind string) string {
 	}
 }
 
-func (s *mediaWSServer) resolveCallVoice(ctx context.Context, tenantID string, sp callSpeechProfile, taskVoiceID, targetEngine string) speech.ResolvedCallVoice {
+func (s *mediaWSServer) isOnPrem() bool {
+	return strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), string(tenant.ModeOnPrem))
+}
+
+func hasResolvedTTS(c speech.ResolvedTTSClients) bool {
+	return c.Cosy != nil || c.Qwen3 != nil || c.MOSS != nil || c.Ming != nil || c.VoxCPM != nil || c.OpenAITTS != nil || c.MiniMax != nil
+}
+
+func (s *mediaWSServer) resolveCallVoice(ctx context.Context, tenantID string, sp callSpeechProfile, taskVoiceID, targetEngine string, cloudTTSReady, isOnPrem bool) speech.ResolvedCallVoice {
 	routeVoiceID := strings.TrimSpace(sp.RouteVoiceID)
 	speechVoiceID := strings.TrimSpace(sp.SpeechCfgVoiceID)
 	if routeVoiceID == "" && speechVoiceID == "" {
 		routeVoiceID = strings.TrimSpace(sp.VoiceID)
 	}
-	if s.voiceResolver == nil {
-		return speech.NewVoiceResolver(nil, nil).ResolveCallVoice(ctx, speech.VoiceResolveInput{
-			TenantID:         tenantID,
-			RouteVoiceID:     routeVoiceID,
-			TaskVoiceID:      strings.TrimSpace(taskVoiceID),
-			SpeechCfgVoiceID: speechVoiceID,
-			TargetEngine:     targetEngine,
-		})
-	}
-	return s.voiceResolver.ResolveCallVoice(ctx, speech.VoiceResolveInput{
+	in := speech.VoiceResolveInput{
 		TenantID:         tenantID,
 		RouteVoiceID:     routeVoiceID,
 		TaskVoiceID:      strings.TrimSpace(taskVoiceID),
 		SpeechCfgVoiceID: speechVoiceID,
 		TargetEngine:     targetEngine,
-	})
+		CloudTTSReady:    cloudTTSReady,
+		OnPrem:           isOnPrem,
+	}
+	if s.voiceResolver == nil {
+		return speech.NewVoiceResolver(nil, nil).ResolveCallVoice(ctx, in)
+	}
+	return s.voiceResolver.ResolveCallVoice(ctx, in)
 }
 
-func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider, taskVoiceID string, sp callSpeechProfile) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
+func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider, taskVoiceID string, sp callSpeechProfile) (context.Context, []speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
+	callCtx := ctx
 	responder := s.cfg.CascadeResponder
 	if responder == nil {
 		responder = s.defaultCascadeResponder(tenantID, sp)
 	}
 	strictCascade := s.cfg.StrictCascade || sp.StrictCascade
-	localVoice := s.resolveCallVoice(ctx, tenantID, sp, taskVoiceID, speech.DriverLocalCascade)
+	isOnPrem := s.isOnPrem()
+	var ttsClients speech.ResolvedTTSClients
+	var hasDynamicTTS bool
+	if s.cfg.SpeechRouter != nil {
+		if resolvedClients, err := s.cfg.SpeechRouter.ResolveTTSClients(ctx, tenantID, ""); err == nil && hasResolvedTTS(resolvedClients) {
+			ttsClients = resolvedClients
+			hasDynamicTTS = true
+			callCtx = speech.WithTTSClients(callCtx, ttsClients)
+		}
+	}
+	cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
+	localVoice := s.resolveCallVoice(callCtx, tenantID, sp, taskVoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
 	localCfg := speech.LiveConfig{
 		CallID:        callID,
 		TenantID:      tenantID,
 		DriverKind:    speech.DriverLocalCascade,
-		VoiceID:       firstNonEmpty(localVoice.SpeakerRef, "Serena"),
+		VoiceID:       firstNonEmpty(localVoice.VoiceID, localVoice.SpeakerRef, "Serena"),
 		SystemPrompt:  []byte(composeCallSystemPrompt(sp)),
 		StrictCascade: strictCascade,
 		Tools:         speech.DefaultVoiceTools(),
@@ -1972,10 +2015,15 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 	}
 	if s.cfg.Bridge != nil {
 		localCfg.ASR = s.cfg.Bridge.asr
-		localCfg.TTS = s.cfg.Bridge.tts
+		if !hasDynamicTTS {
+			localCfg.TTS = s.cfg.Bridge.tts
+		}
 	}
-	if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) || strictCascade {
-		return []speech.LiveConfig{localCfg}, api.SlotLease{}, nil
+	if hasDynamicTTS {
+		localCfg.TTS = ttsClients.Cosy
+	}
+	if isOnPrem || strictCascade {
+		return callCtx, []speech.LiveConfig{localCfg}, api.SlotLease{}, nil
 	}
 
 	var preferred []string
@@ -1997,7 +2045,7 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 		if prof, err := s.cfg.VoiceDispatch.Dispatch(ctx, tenantID, callID, s.cfg.DispatchToken, providerHint); err == nil && prof != nil {
 			if prof.StrictCascade {
 				localCfg.StrictCascade = true
-				return []speech.LiveConfig{localCfg}, lease, prof
+				return callCtx, []speech.LiveConfig{localCfg}, lease, prof
 			}
 			tools := speech.DefaultVoiceTools()
 			if len(prof.Tools) > 0 {
@@ -2017,7 +2065,7 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 			cloudVoiceID := strings.TrimSpace(prof.VoiceID)
 			cloudModel := strings.TrimSpace(prof.Model)
 			if cloudVoiceID == "" || strings.HasPrefix(cloudVoiceID, "vc_") {
-				cloudVoice := s.resolveCallVoice(ctx, tenantID, sp, taskVoiceID, driverToVoiceEngine(prof.DriverKind))
+				cloudVoice := s.resolveCallVoice(callCtx, tenantID, sp, taskVoiceID, driverToVoiceEngine(prof.DriverKind), false, isOnPrem)
 				if strings.TrimSpace(cloudVoice.SpeakerRef) != "" {
 					cloudVoiceID = cloudVoice.SpeakerRef
 				}
@@ -2041,10 +2089,10 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 				SystemPrompt:   append([]byte(nil), prof.SystemPrompt...),
 				Tools:          tools,
 			}
-			return []speech.LiveConfig{cloudCfg, localCfg}, lease, prof
+			return callCtx, []speech.LiveConfig{cloudCfg, localCfg}, lease, prof
 		}
 	}
-	return []speech.LiveConfig{localCfg}, lease, nil
+	return callCtx, []speech.LiveConfig{localCfg}, lease, nil
 }
 
 func composeCallSystemPrompt(sp callSpeechProfile) string {

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,11 +19,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"vox/internal/api"
 	"vox/internal/llm"
+	"vox/internal/mcp"
 	"vox/internal/seal"
 	"vox/internal/sip"
 	"vox/internal/speech"
 	"vox/internal/store"
+	"vox/packs"
 )
 
 func TestDeterministicSubkeysAcrossRestarts(t *testing.T) {
@@ -477,5 +483,226 @@ func TestSIPRegistrarUDPAndTCPListeners(t *testing.T) {
 	}
 	if !strings.Contains(string(tBuf[:tn]), "401 Unauthorized") || !strings.Contains(string(tBuf[:tn]), "WWW-Authenticate: Digest") {
 		t.Fatalf("unexpected TCP REGISTER reply:\n%s", string(tBuf[:tn]))
+	}
+}
+
+func TestVoxVoiceHubUnconfiguredRejectsZeroFilesAndRows(t *testing.T) {
+	for _, envKey := range []string{
+		"VOX_VOXCPM_TTS_URL",
+		"VOX_MING_TTS_URL",
+		"VOX_QWEN3_TTS_URL",
+		"VOX_MOSS_LOCAL_TTS_URL",
+		"VOX_COSY_TTS_URL",
+		"VOX_TTS_URL",
+		"VOX_OPENAI_TTS_URL",
+	} {
+		t.Setenv(envKey, "")
+	}
+
+	audioDir := t.TempDir()
+	ctx := context.Background()
+
+	var pgStore *store.Store
+	tid := "t_vhub_unconf"
+	if dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")); dsn != "" {
+		adminPool, err := pgxpool.New(ctx, dsn)
+		if err != nil {
+			t.Fatalf("open admin pool: %v", err)
+		}
+		defer adminPool.Close()
+		if err := store.Migrate(ctx, adminPool); err != nil {
+			t.Fatalf("store.Migrate: %v", err)
+		}
+		const roleName = "vox_wire_test_app"
+		const rolePass = "vox_wire_test_secret_2026"
+		if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
+			t.Fatalf("EnsureAppRole: %v", err)
+		}
+		for _, tbl := range []string{"voices", "provider_creds"} {
+			_, _ = adminPool.Exec(ctx, "DELETE FROM "+tbl+" WHERE tenant_id = $1", tid)
+		}
+		if _, err := adminPool.Exec(ctx, `
+			INSERT INTO tenants (tenant_id, name, status)
+			VALUES ($1, 'Unconf VoiceHub Org', 'active')
+			ON CONFLICT (tenant_id) DO NOTHING
+		`, tid); err != nil {
+			t.Fatalf("ensure tenant: %v", err)
+		}
+		u, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatalf("parse dsn: %v", err)
+		}
+		u.User = url.UserPassword(roleName, rolePass)
+		st, err := store.Open(ctx, u.String())
+		if err != nil {
+			t.Fatalf("store.Open: %v", err)
+		}
+		defer st.Close()
+		pgStore = st
+	}
+
+	hub := &voxVoiceHub{
+		edition:  "onprem",
+		pgStore:  pgStore,
+		audioDir: audioDir,
+		qimKey:   bytes.Repeat([]byte{0x11}, 32),
+	}
+
+	// PreviewVoice MUST reject unconfigured engine with voice_engine_not_configured.
+	if _, err := hub.PreviewVoice(ctx, tid, mcp.PreviewVoiceInput{
+		EngineKind: speech.EngineLocalVoxCPM,
+		SpeakerRef: "voxcpm_warm_female",
+		Text:       "未配置引擎试听测试",
+	}); err == nil || !strings.Contains(err.Error(), api.ErrCodeVoiceEngineNotConfigured) {
+		t.Fatalf("PreviewVoice unconfigured err = %v, want %s", err, api.ErrCodeVoiceEngineNotConfigured)
+	}
+
+	// ListVoices MUST report Ready=false for all unconfigured engines.
+	listOut, err := hub.ListVoices(ctx, tid, mcp.ListVoicesInput{})
+	if err != nil {
+		t.Fatalf("ListVoices: %v", err)
+	}
+	for _, eng := range listOut.Engines {
+		if eng.Ready {
+			t.Fatalf("expected engine %s Ready=false when unconfigured", eng.EngineKind)
+		}
+	}
+
+	if pgStore != nil {
+		// CreateVoice (designed) MUST reject unconfigured engine with voice_engine_not_configured and write 0 DB rows.
+		if _, err := hub.CreateVoice(ctx, tid, mcp.CreateVoiceInput{
+			SourceKind:  "designed",
+			EngineKind:  speech.EngineLocalVoxCPM,
+			Name:        "未配置拒绝音色",
+			VoicePrompt: "知性沉稳女声，标准普通话，吐字清晰",
+			PreviewText: "您好，欢迎致电智能服务热线。",
+		}); err == nil || !strings.Contains(err.Error(), api.ErrCodeVoiceEngineNotConfigured) {
+			t.Fatalf("CreateVoice unconfigured err = %v, want %s", err, api.ErrCodeVoiceEngineNotConfigured)
+		}
+
+		rows, err := pgStore.ListVoices(ctx, tid)
+		if err != nil {
+			t.Fatalf("ListVoices DB check: %v", err)
+		}
+		if len(rows) != 0 {
+			t.Fatalf("expected 0 public.voices rows on unconfigured engine, got %d", len(rows))
+		}
+	}
+
+	// Walk audioDir and verify ZERO .wav files were written.
+	wavCount := 0
+	if walkErr := filepath.Walk(audioDir, func(path string, info os.FileInfo, err error) error {
+		if err != nil {
+			return err
+		}
+		if !info.IsDir() && strings.HasSuffix(strings.ToLower(info.Name()), ".wav") {
+			wavCount++
+		}
+		return nil
+	}); walkErr != nil {
+		t.Fatalf("walk audioDir: %v", walkErr)
+	}
+	if wavCount != 0 {
+		t.Fatalf("expected 0 .wav files in audioDir on unconfigured engine, got %d", wavCount)
+	}
+}
+
+func TestSyncVoiceStudioSkillAndBotStateCapabilities(t *testing.T) {
+	dshHome := t.TempDir()
+	botDir := filepath.Join(dshHome, "bot")
+	if err := os.MkdirAll(botDir, 0o755); err != nil {
+		t.Fatalf("mkdir bot dir: %v", err)
+	}
+
+	statePath := filepath.Join(botDir, "state.json")
+	initialState := map[string]any{
+		"version": 1,
+		"bots": map[string]any{
+			"bot_existing": map[string]any{"id": "bot_existing", "name": "Ops Assistant"},
+		},
+		"rooms": map[string]any{
+			"room_existing": map[string]any{"id": "room_existing", "title": "General"},
+		},
+		"prefs": map[string]any{
+			"defaultBotModel": "deepseek/deepseek-chat",
+		},
+		"capabilities": map[string]any{
+			"items": map[string]any{
+				"existing-cap": map[string]any{"name": "existing-cap", "kind": "skill"},
+			},
+		},
+	}
+	rawInit, err := json.MarshalIndent(initialState, "", "  ")
+	if err != nil {
+		t.Fatalf("marshal initial state: %v", err)
+	}
+	if err := os.WriteFile(statePath, rawInit, 0o600); err != nil {
+		t.Fatalf("write initial state.json: %v", err)
+	}
+
+	// Pass empty packDir to verify embedded packs.VoiceStudioSkillMD works without CWD/packDir.
+	const wantMCPURL = "http://127.0.0.1:8090/mcp"
+	if err := syncVoiceStudioSkill("", dshHome, wantMCPURL); err != nil {
+		t.Fatalf("syncVoiceStudioSkill #1: %v", err)
+	}
+
+	skillPath := filepath.Join(dshHome, "skills", "voice-studio", "SKILL.md")
+	skillBytes, err := os.ReadFile(skillPath)
+	if err != nil {
+		t.Fatalf("read synced SKILL.md: %v", err)
+	}
+	if string(skillBytes) != packs.VoiceStudioSkillMD || strings.TrimSpace(string(skillBytes)) == "" {
+		t.Fatalf("synced SKILL.md mismatch (len=%d, embedded len=%d)", len(skillBytes), len(packs.VoiceStudioSkillMD))
+	}
+
+	readState := func() map[string]any {
+		raw, rErr := os.ReadFile(statePath)
+		if rErr != nil {
+			t.Fatalf("read state.json: %v", rErr)
+		}
+		var parsed map[string]any
+		if jErr := json.Unmarshal(raw, &parsed); jErr != nil {
+			t.Fatalf("unmarshal state.json: %v", jErr)
+		}
+		return parsed
+	}
+
+	st1 := readState()
+	bots, _ := st1["bots"].(map[string]any)
+	rooms, _ := st1["rooms"].(map[string]any)
+	if _, ok := bots["bot_existing"]; !ok {
+		t.Fatalf("syncVoiceStudioSkill clobbered existing bots: %+v", st1["bots"])
+	}
+	if _, ok := rooms["room_existing"]; !ok {
+		t.Fatalf("syncVoiceStudioSkill clobbered existing rooms: %+v", st1["rooms"])
+	}
+
+	caps, _ := st1["capabilities"].(map[string]any)
+	items, _ := caps["items"].(map[string]any)
+	if _, ok := items["existing-cap"]; !ok {
+		t.Fatalf("syncVoiceStudioSkill clobbered existing-cap: %+v", items)
+	}
+	vsCap, ok := items["voice-studio"].(map[string]any)
+	if !ok || vsCap["kind"] != "skill" || strings.TrimSpace(vsCap["content"].(string)) == "" {
+		t.Fatalf("unexpected voice-studio capability: %+v", items["voice-studio"])
+	}
+	mcpCap, ok := items["vox-mcp"].(map[string]any)
+	if !ok || mcpCap["kind"] != "mcp" || mcpCap["transport"] != "streamable-http" || mcpCap["url"] != wantMCPURL || mcpCap["approved"] != true {
+		t.Fatalf("unexpected vox-mcp capability: %+v", items["vox-mcp"])
+	}
+
+	// Idempotency check: customize vox-mcp URL, re-run syncVoiceStudioSkill, and verify it is NOT overwritten.
+	mcpCap["url"] = "http://127.0.0.1:9999/mcp"
+	modRaw, _ := json.MarshalIndent(st1, "", "  ")
+	if err := os.WriteFile(statePath, modRaw, 0o600); err != nil {
+		t.Fatalf("write modified state.json: %v", err)
+	}
+	if err := syncVoiceStudioSkill("", dshHome, wantMCPURL); err != nil {
+		t.Fatalf("syncVoiceStudioSkill #2: %v", err)
+	}
+	st2 := readState()
+	items2 := st2["capabilities"].(map[string]any)["items"].(map[string]any)
+	if gotURL := items2["vox-mcp"].(map[string]any)["url"]; gotURL != "http://127.0.0.1:9999/mcp" {
+		t.Fatalf("syncVoiceStudioSkill was not idempotent: vox-mcp url overwritten to %v", gotURL)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"log/slog"
+	"os"
 	"strconv"
 	"strings"
 
@@ -50,6 +51,8 @@ type VoiceResolveInput struct {
 	TaskVoiceID      string
 	SpeechCfgVoiceID string
 	TargetEngine     string
+	CloudTTSReady    bool
+	OnPrem           bool
 }
 
 // VoiceResolver resolves call-time voice selections with <100ms cross-engine self-healing.
@@ -82,6 +85,22 @@ func (r *VoiceResolver) ResolveCallVoice(ctx context.Context, in VoiceResolveInp
 	}
 
 	voiceEngine := normalizeVoiceEngine(voice.EngineKind)
+	onPrem := in.OnPrem || isVoiceNetModeOnPrem()
+
+	// Air-gapped / onprem guard: never emit cloud voices or leak cloud IDs when on-prem is enforced.
+	if onPrem && isCloudVoiceEngine(voiceEngine) {
+		healTarget := target
+		if !isLocalTargetEngine(healTarget) {
+			healTarget = DriverLocalCascade
+		}
+		return r.healCloudToLocal(ctx, tenantID, voice, voiceEngine, healTarget)
+	}
+
+	// Cloud TTS voice (e.g. minimax_cloud) on local_cascade when cloud TTS is ready and not on-prem:
+	// preserve the cloud TTS identity so CascadeDriver synthesizes with the real cloud voice.
+	if isCascadeTarget(target) && isCloudTTSEngine(voiceEngine) && in.CloudTTSReady && !onPrem {
+		return r.resolveDirect(voice, voiceEngine, voiceEngine)
+	}
 
 	// Exact match: no engine constraint, matching engine, or any local voice on local_cascade.
 	if target == "" || target == voiceEngine || (isCascadeTarget(target) && isLocalVoiceEngine(voiceEngine)) {
@@ -515,6 +534,14 @@ func isCloudVoiceEngine(engine string) bool {
 	default:
 		return false
 	}
+}
+
+func isCloudTTSEngine(engine string) bool {
+	return engine == EngineMiniMaxCloud
+}
+
+func isVoiceNetModeOnPrem() bool {
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
 }
 
 func isLocalVoiceEngine(engine string) bool {

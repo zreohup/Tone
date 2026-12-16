@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -509,7 +510,16 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		}
 	}
 
-	// POST /ops/tenants/{tid}/voices/{vid}/preview WITH valid 4h grant -> 200 audio/wav + BCH-51 watermark + audit.
+	// POST /ops/tenants/{tid}/voices/{vid}/preview WITH valid 4h grant -> 200 audio/wav + BCH-51 watermark + audit via real httptest VoxCPM server.
+	var opsVoxCPMHits atomic.Int32
+	opsVoxCPMSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		opsVoxCPMHits.Add(1)
+		w.Header().Set("Content-Type", "audio/wav")
+		_, _ = w.Write(buildTestVoiceWAV(48000, 340.0))
+	}))
+	defer opsVoxCPMSrv.Close()
+	t.Setenv("VOX_VOXCPM_TTS_URL", opsVoxCPMSrv.URL)
+
 	rrPrevOK := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+branchTID+"/voices/"+vSeeded.ID+"/preview", saAuth.AccessToken, saPriv, "ws_sa_1", map[string]any{
 		"text": "持码排障试听测试",
 	}, map[string]string{
@@ -517,6 +527,9 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	})
 	if rrPrevOK.Code != http.StatusOK {
 		t.Fatalf("ops voice preview with grant status=%d body=%s", rrPrevOK.Code, rrPrevOK.Body.String())
+	}
+	if opsVoxCPMHits.Load() < 1 {
+		t.Fatalf("expected ops voice preview to hit real VoxCPM httptest server, got %d hits", opsVoxCPMHits.Load())
 	}
 	if !strings.Contains(rrPrevOK.Header().Get("Content-Type"), "audio/wav") || rrPrevOK.Header().Get("X-Vox-Watermark") != "bch51" {
 		t.Fatalf("ops voice preview headers mismatch: ct=%q wm=%q", rrPrevOK.Header().Get("Content-Type"), rrPrevOK.Header().Get("X-Vox-Watermark"))

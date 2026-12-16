@@ -27,9 +27,9 @@ const POOL_PROTOCOL_LABELS: Record<string, string> = {
   openai_compat: '标准兼容接口',
   anthropic_compat: '对话扩展接口',
   strata_local: '本地推理引擎',
-  doubao_rt: '实时语音通道一',
-  bailian_rt: '实时语音通道二',
-  moss_live: '实时语音通道三',
+  doubao_rt: '豆包实时语音',
+  bailian_rt: '百炼实时语音',
+  moss_live: 'MOSS 实时语音',
   minimax_tts: 'MiniMax 云端语音',
   local_asr: '本地语音识别',
   local_tts: '本地级联合成',
@@ -107,8 +107,16 @@ function formatStatusLabel(val: unknown): string {
     failed: '失败',
     open: '待跟进',
     resolved: '已办结',
+    ok: '连通正常',
+    online: '连通正常',
+    registered: '已在线注册',
+    auth_required: '待鉴权',
+    warn: '延迟偏高',
+    degraded: '延迟偏高',
+    error: '连接异常',
+    offline: '连接异常',
   }
-  return map[s] ?? (s ? s : '—')
+  return map[s] ?? (s ? '未知状态' : '—')
 }
 
 function formatModeLabel(mode?: string): string {

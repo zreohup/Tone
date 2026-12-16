@@ -295,9 +295,21 @@ func (r *TenantSpeechRouter) openCascade(ctx context.Context, tenantID string, b
 			cfg.ASR = asrClient
 		}
 	}
-	if cfg.TTS == nil {
-		if ttsClient, err := r.ResolveTTS(ctx, tenantID, ""); err == nil {
-			cfg.TTS = ttsClient
+	if clients, err := r.ResolveTTSClients(ctx, tenantID, ""); err == nil {
+		ctx = WithTTSClients(ctx, clients)
+		if cfg.TTS == nil && clients.Cosy != nil {
+			cfg.TTS = clients.Cosy
+		}
+	} else {
+		ctx = WithTTSClients(ctx, ResolvedTTSClients{
+			Edition:      r.edition,
+			HTTPClient:   r.httpClient,
+			SecretOpener: r.opener,
+		})
+		if cfg.TTS == nil {
+			if ttsClient, tErr := r.ResolveTTS(ctx, tenantID, ""); tErr == nil && ttsClient != nil {
+				cfg.TTS = ttsClient
+			}
 		}
 	}
 	return r.live.Open(ctx, []LiveConfig{cfg}, warm)
@@ -346,6 +358,9 @@ type ResolvedTTSClients struct {
 	VoxCPM          *VoxCPMClient
 	OpenAITTS       *OpenAISpeechClient
 	MiniMax         *SpeechCred
+	Edition         string
+	HTTPClient      *http.Client
+	SecretOpener    SpeechSecretOpener
 }
 
 // IsSupportedTTSProtocol reports whether protocol is a recognized TTS protocol in TenantSpeechRouter.
@@ -387,7 +402,11 @@ func (r *TenantSpeechRouter) ResolveTTSClients(ctx context.Context, tenantID, ex
 	if err != nil {
 		return ResolvedTTSClients{}, err
 	}
-	var out ResolvedTTSClients
+	out := ResolvedTTSClients{
+		Edition:      r.edition,
+		HTTPClient:   r.httpClient,
+		SecretOpener: r.opener,
+	}
 	for _, e := range entries {
 		proto := normalizeTTSProtocol(e.Protocol)
 		if !IsSupportedTTSProtocol(proto) {
@@ -494,15 +513,15 @@ func (r *TenantSpeechRouter) borrowCredToken(ctx context.Context, e SpeechCred) 
 }
 
 // ResolveTTS returns a per-call CosyVoiceClient resolved through the 4-tier governance waterfall.
-// It prefers local_tts/local_cosy entries, honors fallbackTTS when only non-Cosy protocols
-// (local_voxcpm, local_ming, openai_tts, minimax_tts, local_qwen3, local_moss) are configured,
-// and falls back to the first supported TTS entry when no fallbackTTS is present.
+// Only ProtocolLocalTTS entries are wrapped into CosyVoiceClient; when only non-Cosy protocols
+// (local_voxcpm, local_ming, local_qwen3, local_moss, openai_tts, minimax_tts) are configured,
+// ResolveTTS returns fallbackTTS when allowed or (nil, nil) so callers use ResolveTTSClients.
 func (r *TenantSpeechRouter) ResolveTTS(ctx context.Context, tenantID, explicitCredID string) (*CosyVoiceClient, error) {
 	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryTTS, explicitCredID)
 	if err != nil {
 		return nil, err
 	}
-	var firstSupported *SpeechCred
+	var hasSupported bool
 	for i := range entries {
 		proto := normalizeTTSProtocol(entries[i].Protocol)
 		if !IsSupportedTTSProtocol(proto) {
@@ -518,19 +537,13 @@ func (r *TenantSpeechRouter) ResolveTTS(ctx context.Context, tenantID, explicitC
 			}
 			return client, nil
 		}
-		if firstSupported == nil {
-			firstSupported = &entries[i]
-		}
+		hasSupported = true
 	}
 	if allowFallback && r.fallbackTTS != nil {
 		return r.fallbackTTS, nil
 	}
-	if firstSupported != nil {
-		client := NewCosyVoiceClient(firstSupported.BaseURL)
-		if r.httpClient != nil {
-			client.HTTPClient = r.httpClient
-		}
-		return client, nil
+	if hasSupported {
+		return nil, nil
 	}
 	return nil, ErrNoSpeechCreds
 }

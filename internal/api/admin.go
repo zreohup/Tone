@@ -612,14 +612,16 @@ func (p *Portal) handleVoiceRevoke(w http.ResponseWriter, r *http.Request, ac *a
 		return
 	}
 	if len(routeNames) > 0 || len(speechNames) > 0 {
-		var refs []string
-		if len(routeNames) > 0 {
-			refs = append(refs, "active routes: "+strings.Join(routeNames, ", "))
+		var msg string
+		switch {
+		case len(routeNames) > 0 && len(speechNames) > 0:
+			msg = "该音色正被活跃路由「" + strings.Join(routeNames, "、") + "」及话术配置「" + strings.Join(speechNames, "、") + "」使用，请先切换替补音色后再停用"
+		case len(routeNames) > 0:
+			msg = "该音色正被活跃路由「" + strings.Join(routeNames, "、") + "」使用，请先切换替补音色后再停用"
+		default:
+			msg = "该音色正被话术配置「" + strings.Join(speechNames, "、") + "」使用，请先切换替补音色后再停用"
 		}
-		if len(speechNames) > 0 {
-			refs = append(refs, "speech configs: "+strings.Join(speechNames, ", "))
-		}
-		writeError(w, r, http.StatusConflict, ErrCodeVoiceBoundToRoute, "voice is referenced by "+strings.Join(refs, "; "))
+		writeError(w, r, http.StatusConflict, ErrCodeVoiceBoundToRoute, msg)
 		return
 	}
 	target.Enabled = false

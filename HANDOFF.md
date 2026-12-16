@@ -8,7 +8,17 @@
 
 ## 1. 当前交付状态（Wave 0 ～ Wave 12 全部闭环，18 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 12 闭环交付摘要（2026 音色引擎底座扩展、频域净底噪、总后台音色模型穿透与受控 `voice-studio` 技能）
+### 1.0 Wave 12.1 八大反孤岛收口闭环（2026 音色底座真金库直连、零伪音频与 Gate 18 8 项终审）
+1. **真金库逐通多引擎直连与 `minimax_cloud` 云级联保真（`internal/speech/{router,rt_cascade,voice_resolve,cascade_hub_test}.go`, `cmd/voxd/media_ws.go`）**：
+   - `TenantSpeechRouter.ResolveTTS` 严格限定仅封装 `local_tts`，不再误包非 Cosy 协议；`openCascade` 与 `cmd/voxd/media_ws.go` 逐通调用 `ResolveTTSClients` 并经 `WithTTSClients` 将租户加密金库解析的 `VoxCPM`/`Ming`/`Qwen3`/`MOSS`/`OpenAITTS`/`Cosy`/`MiniMax` 注入 `CascadeDriver.Dial`（自动跟随 `vox_cred_epoch` 热失效）。
+   - `VoiceResolveInput` 增加 `CloudTTSReady` 与 `OnPrem` 门控：云端级联下保留 `minimax_cloud` 并经 `BorrowSecret` 实时调用 `/v1/t2a_v2` 输出 8kHz 下行；`onprem` 或 `VOX_NET_MODE=onprem` 下 `0` 次公网请求并 `<100ms` 切换本地 `VoxCPM2`/`Ming`。
+   - 新增 `internal/speech/cascade_hub_test.go`（`TestCascadeHub`）：零静态环境变量 + 真实 `seal.Vault` 加密凭据，实测 `vault_voxcpm_live_call`（48kHz）、`vault_ming_live_call`（44.1kHz）、`vault_minimax_cloud_cascade_call`（32kHz `t2a_v2`）与 `onprem_minimax_zero_http_fallback`（`minimaxHits == 0`），4 组均输出非静音 8kHz PCM16 且毒丸 `local_cosy` 命中恒为 `0`。
+2. **清零静默正弦波回退、沙盒技能内嵌与五维去 AI 收口（`internal/api/{voices_api,biz,admin}.go`, `cmd/voxd/{main,runner}.go`, `packs/embed.go`, `deploy/{voxd,dsbot}.Dockerfile`, `ui/src/**`, `scripts/gate18_voice_hub.sh`）**：
+   - 彻底清零 `voices_api.go`/`biz.go`/`voxVoiceHub` 的离线正弦波伪音频与旧 `TTSPreviewFn` 劫持；未配置引擎统一返 `422 voice_engine_not_configured`，上游异常返 `502 voice_preview_failed`；`handleVoiceRevoke` 409 返自然中文引用明细并由 `ui/src/err/{biz-err,auth-err}.ts` 安全透传。
+   - 新增 `packs/embed.go`（`VoiceStudioSkillMD`/`SkillsFS`），`deploy/voxd.Dockerfile` 打包 `packs/`，`deploy/dsbot.Dockerfile` 预置 `/opt/dsh-template/skills/voice-studio/SKILL.md` 与 `/opt/vox/init-caps.js`，`cmd/voxd/runner.go` 注入 `VOX_MCP_URL`，`syncVoiceStudioSkill` 幂等合并 `$DSH_HOME/bot/state.json` `capabilities.items`。
+   - 全站清零 `实时语音通道一/二/三/A/B/C`、`AI 设计`、`AI 定制音色`、`选择 AI 坐席声音` 与可见英文音色代号，补齐未配置引擎直达金库引导；`scripts/gate18_voice_hub.sh` 升级为 8 项检查（新增 UI 五维去 AI 零命中扫描、技能内嵌与 Docker 校验及 `TestCascadeHub` 必跑门禁），未登录首屏入口维持 `20,128 B`、总 JS `243,222 B (web)`（`<= 245,000 B`、`0 *.map`）。
+
+### 1.0.1 Wave 12 闭环交付摘要（2026 音色引擎底座扩展、频域净底噪、总后台音色模型穿透与受控 `voice-studio` 技能）
 1. **双表无损扩约与 5+4+1 全引擎底座（`migrations/009_voice_hub.sql`, `internal/store/{voices,voices_test,vault_test,store_test}.go`, `internal/seed/voices.go`, `internal/speech/{pcm_clean,tts_voxcpm,tts_ming,tts_openai,voice_cloud,voice_resolve,rt_cascade,router}.go`）**：
    - 新增 `migrations/009_voice_hub.sql`（共 9 个迁移，保持 23 张强制 RLS 表不变），同步扩展 `public.voices`（10 引擎：`local_cosy`/`local_qwen3`/`local_moss`/`local_ming`/`local_voxcpm`/`openai_tts`/`moss_cloud`/`doubao_cloud`/`bailian_cloud`/`minimax_cloud`）与 `public.provider_creds`（14 协议，补入 `minimax_tts`/`local_qwen3`/`local_moss`/`local_ming`/`local_voxcpm`/`openai_tts`）；新增 `ListVoicesWithRouteRefs` 与 `FindVoiceRefs`。
    - 落地纯 Go 多采样率抗混叠重采样 `Resample24K`（48kHz 精确 1:2、44.1kHz 精确 80:147，主频漂移 `<0.04 Hz`）与 `CleanNoise`（80Hz 巴特沃斯高通 + 512 点 STFT 维纳软掩码，静音底噪压降 `11.95–14.53 dB`，语音 SNR 提升 `>11 dB`）。

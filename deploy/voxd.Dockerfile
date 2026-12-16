@@ -57,10 +57,11 @@ RUN set -eu; \
     rm -rf /var/lib/apt/lists/*; \
     groupadd --system vox; \
     useradd --system --gid vox --home-dir /var/lib/vox --shell /usr/sbin/nologin vox; \
-    mkdir -p /var/lib/vox /var/lib/vox/recordings /usr/share/vox/web /etc/vox/migrations; \
+    mkdir -p /var/lib/vox /var/lib/vox/recordings /usr/share/vox/web /usr/share/vox/packs /etc/vox/migrations; \
     chown -R vox:vox /var/lib/vox
 COPY --from=go-builder /out/voxd /usr/local/bin/voxd
 COPY --from=ui-builder /src/ui/dist /usr/share/vox/web
+COPY --from=go-builder /src/packs /usr/share/vox/packs
 COPY migrations/ /etc/vox/migrations/
 ENV VOX_ORT_LIB=/usr/local/lib/libonnxruntime.so
 USER vox

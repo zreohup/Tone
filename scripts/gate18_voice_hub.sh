@@ -21,18 +21,18 @@ fail() {
 }
 
 # Check 1: Static lint, read-only ds-bot pin, clean filenames, and zero nginx in deploy/
-step "Check 1/6: lint.sh, clean ds-bot (f45bf59), filename hygiene, and zero nginx in deploy/"
+step "Check 1/8: lint.sh, clean ds-bot (f45bf59), filename hygiene, and zero nginx in deploy/"
 ./scripts/lint.sh
 
 DSBOT_STATUS="$(git -C ds-bot status --porcelain)"
 if [ -n "$DSBOT_STATUS" ]; then
   printf '%s\n' "$DSBOT_STATUS" >&2
-  fail "Check 1/6: ds-bot working tree is dirty"
+  fail "Check 1/8: ds-bot working tree is dirty"
 fi
 
 DSBOT_HEAD="$(git -C ds-bot rev-parse --short HEAD)"
 if [ "$DSBOT_HEAD" != "f45bf59" ]; then
-  fail "Check 1/6: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
+  fail "Check 1/8: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
 fi
 
 BAD_NAMES="$(find cmd internal ui/src \
@@ -44,7 +44,7 @@ BAD_NAMES="$(find cmd internal ui/src \
   \) -print)"
 if [ -n "$BAD_NAMES" ]; then
   printf '%s\n' "$BAD_NAMES" >&2
-  fail "Check 1/6: forbidden *_v2/*_new/*_patch/*_fix Go/TS filenames found"
+  fail "Check 1/8: forbidden *_v2/*_new/*_patch/*_fix Go/TS filenames found"
 fi
 
 NGINX_HITS="$(find deploy \
@@ -52,34 +52,60 @@ NGINX_HITS="$(find deploy \
   -o -type f -print0 | xargs -0 grep -nHIi 'nginx' 2>/dev/null || true)"
 if [ -n "$NGINX_HITS" ]; then
   printf '%s\n' "$NGINX_HITS" >&2
-  fail "Check 1/6: forbidden nginx reference found in deploy/"
+  fail "Check 1/8: forbidden nginx reference found in deploy/"
 fi
 
-pass "Check 1/6: lint.sh, ds-bot clean at f45bf59, filename hygiene, and deploy/ zero-nginx passed"
+pass "Check 1/8: lint.sh, ds-bot clean at f45bf59, filename hygiene, and deploy/ zero-nginx passed"
 
 # Check 2: PG17 migrations 001..009 + 23/23/23 RLS + 10 voices.engine_kind & 14 provider_creds.protocol
-step "Check 2/6: PG17 migrations 001..009, 23/23/23 RLS, 10 voice engines, and 14 provider protocols"
+step "Check 2/8: PG17 migrations 001..009, 23/23/23 RLS, 10 voice engines, and 14 provider protocols"
 go test -race -count=1 ./internal/store/... ./internal/seed/...
-pass "Check 2/6: store & seed tests passed"
+pass "Check 2/8: store & seed tests passed"
 
-# Check 3: Acoustic Resample24K & CleanNoise + VoxCPM2 + Ming-3.0 + MiniMax + OpenAI TTS + 10-engine failover
-step "Check 3/6: Resample24K, CleanNoise, VoxCPM2, Ming-3.0, MiniMax, OpenAI TTS, and 10-engine failover"
+# Check 3: Acoustic Resample24K & CleanNoise + VoxCPM2 + Ming-3.0 + MiniMax + OpenAI TTS + TestCascadeHub dynamic vault routing
+step "Check 3/8: Resample24K, CleanNoise, VoxCPM2, Ming-3.0, MiniMax, OpenAI TTS, and TestCascadeHub"
+go test -v -race -count=1 -run TestCascadeHub ./internal/speech/...
 go test -race -count=1 ./internal/speech/...
-pass "Check 3/6: speech tests passed"
+pass "Check 3/8: speech & TestCascadeHub tests passed"
 
 # Check 4: 6-port sniffer (:8002~:8006, :17493) + MCP voice tools (UntrustedTurn block + All10Tools) + voxd skill sync
-step "Check 4/6: 6-port sniffer, MCP voice tools isolation, and cmd/voxd skill sync"
+step "Check 4/8: 6-port sniffer, MCP voice tools isolation, and cmd/voxd skill sync"
 go test -race -count=1 ./internal/llm/... ./internal/mcp/... ./cmd/voxd/...
-pass "Check 4/6: llm, mcp & voxd tests passed"
+pass "Check 4/8: llm, mcp & voxd tests passed"
 
 # Check 5: Ops drilldown /api/v1/ops/tenants/{tid}/voices + vault new protocols + 409 revoke protection
-step "Check 5/6: Ops voices drilldown, 51-bit BCH watermark preview, vault protocols, and 409 revoke guard"
+step "Check 5/8: Ops voices drilldown, 51-bit BCH watermark preview, vault protocols, and 409 revoke guard"
 go test -race -count=1 ./internal/api/...
-pass "Check 5/6: api tests passed"
+pass "Check 5/8: api tests passed"
 
-# Check 6: Regression ./scripts/gate17_voices.sh (UI typecheck, vitest, web build, 0 *.map, JS budgets)
-step "Check 6/6: Regression ./scripts/gate17_voices.sh"
+# Check 6: UI 5D De-AI banned copy scan
+step "Check 6/8: UI 5D De-AI banned copy scan (0 hits required)"
+UI_DEAI_HITS="$(grep -rnE '实时语音通道[一二三ABC]|AI 设计|AI 定制音色|选择 AI 坐席声音' ui/src 2>/dev/null || true)"
+if [ -n "$UI_DEAI_HITS" ]; then
+  printf '%s\n' "$UI_DEAI_HITS" >&2
+  fail "Check 6/8: banned mechanical/AI copy found in ui/src"
+fi
+pass "Check 6/8: UI 5D De-AI banned copy scan returned 0 hits"
+
+# Check 7: Embedded voice-studio skill and Docker container provisioning
+step "Check 7/8: packs/embed.go, deploy/voxd.Dockerfile, and deploy/dsbot.Dockerfile skill & MCP provisioning"
+if [ ! -f packs/embed.go ] || ! grep -q 'voice-studio/SKILL.md' packs/embed.go; then
+  fail "Check 7/8: packs/embed.go must embed voice-studio/SKILL.md"
+fi
+if ! grep -qE 'COPY[[:space:]]+.*packs' deploy/voxd.Dockerfile; then
+  fail "Check 7/8: deploy/voxd.Dockerfile must copy packs"
+fi
+if ! grep -q '/opt/dsh-template/skills/voice-studio/SKILL.md' deploy/dsbot.Dockerfile; then
+  fail "Check 7/8: deploy/dsbot.Dockerfile must include /opt/dsh-template/skills/voice-studio/SKILL.md"
+fi
+if ! grep -q 'init-caps.js' deploy/dsbot.Dockerfile; then
+  fail "Check 7/8: deploy/dsbot.Dockerfile must include init-caps.js"
+fi
+pass "Check 7/8: embedded skill and Docker provisioning verified"
+
+# Check 8: Regression ./scripts/gate17_voices.sh (UI typecheck, vitest, web build, 0 *.map, JS budgets)
+step "Check 8/8: Regression ./scripts/gate17_voices.sh"
 ./scripts/gate17_voices.sh
-pass "Check 6/6: gate17_voices.sh regression passed"
+pass "Check 8/8: gate17_voices.sh regression passed"
 
-printf '\n[GATE 18] ALL 6 CHECKS PASSED.\n'
+printf '\n[GATE 18] ALL 8 CHECKS PASSED.\n'

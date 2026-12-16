@@ -58,6 +58,26 @@ const TECH_PATTERNS = [
   /[a-z]+_[a-z0-9_]+/,
 ]
 
+const SERVER_MSG_CODES = new Set([
+  'voice_bound_to_route',
+  'voice_engine_not_configured',
+  'voice_preview_failed',
+  'cloud_blocked_onprem',
+  'conflict',
+  'bad_request',
+  'unprocessable_entity',
+  'validation_error',
+])
+
+function isCleanChineseText(text: string): boolean {
+  const clean = text.trim()
+  if (!clean) return false
+  for (const re of TECH_PATTERNS) {
+    if (re.test(clean)) return false
+  }
+  return /[\u4e00-\u9fff]/.test(clean)
+}
+
 function appendReqRef(msg: string, requestId?: string): string {
   const ref = (requestId ?? '').trim()
   if (!ref) return msg
@@ -65,14 +85,8 @@ function appendReqRef(msg: string, requestId?: string): string {
 }
 
 export function sanitizeUserText(text: string, fallback: string, requestId?: string): string {
-  const clean = text.trim()
-  if (!clean) return appendReqRef(fallback, requestId)
-  for (const re of TECH_PATTERNS) {
-    if (re.test(clean)) return appendReqRef(fallback, requestId)
-  }
-  const hasCjk = /[\u4e00-\u9fff]/.test(clean)
-  if (!hasCjk) return appendReqRef(fallback, requestId)
-  return appendReqRef(clean, requestId)
+  if (!isCleanChineseText(text)) return appendReqRef(fallback, requestId)
+  return appendReqRef(text.trim(), requestId)
 }
 
 const HTTP_STATUS_MAP: Record<number, string> = {
@@ -132,6 +146,9 @@ export function formatUserError(
   })
 
   if (code) {
+    if (SERVER_MSG_CODES.has(code) && isCleanChineseText(message)) {
+      return appendReqRef(message.trim(), requestId)
+    }
     const mapped = AUTH_ERR_MAP[code] ?? bizErrMap[code]
     if (mapped) return appendReqRef(mapped, requestId)
   }

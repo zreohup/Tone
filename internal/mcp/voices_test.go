@@ -25,6 +25,7 @@ type memVoiceHub struct {
 	seq          int
 	qimKey       []byte
 	voices       map[string][]VoiceItem
+	readyEngines map[string]bool
 	createCalls  int
 	previewCalls int
 	lastTenantID string
@@ -35,6 +36,10 @@ func newMemVoiceHub() *memVoiceHub {
 	return &memVoiceHub{
 		qimKey: sum[:],
 		voices: make(map[string][]VoiceItem),
+		readyEngines: map[string]bool{
+			speech.EngineLocalVoxCPM: true,
+			speech.EngineLocalMing:   true,
+		},
 	}
 }
 
@@ -92,6 +97,9 @@ func (h *memVoiceHub) CreateVoice(_ context.Context, tenantID string, in CreateV
 	hasAnchor := false
 	speakerRef := strings.TrimSpace(in.SpeakerRef)
 	if in.SourceKind == "designed" {
+		if !h.readyEngines[eng] {
+			return CreateVoiceOutput{}, errors.New("voice_engine_not_configured: 语音引擎尚未配置，请先在金库中配置对应引擎的服务地址或密钥")
+		}
 		rawWAV := buildTestSineWAV(48000, 1.0, 320.0)
 		pcm24k, _, _, err := speech.Resample24K(rawWAV, 48000)
 		if err != nil {
@@ -140,6 +148,22 @@ func (h *memVoiceHub) PreviewVoice(_ context.Context, tenantID string, in Previe
 	defer h.mu.Unlock()
 	h.previewCalls++
 	h.lastTenantID = tenantID
+
+	eng := strings.TrimSpace(in.EngineKind)
+	if eng == "" && in.VoiceID != "" {
+		for _, v := range h.voices[tenantID] {
+			if v.ID == in.VoiceID {
+				eng = v.EngineKind
+				break
+			}
+		}
+	}
+	if eng == "" {
+		eng = speech.EngineLocalVoxCPM
+	}
+	if !h.readyEngines[eng] {
+		return PreviewVoiceOutput{}, errors.New("voice_engine_not_configured: 语音引擎尚未配置，请先在金库中配置对应引擎的服务地址或密钥")
+	}
 
 	pcm8k := make([]int16, seal.SampleRate8k)
 	for i := range pcm8k {
@@ -377,5 +401,26 @@ func TestVoiceToolsSecurityRedlines(t *testing.T) {
 	}
 	if hub.createCalls != 0 {
 		t.Fatalf("cloned attempt must never reach VoiceHub: createCalls=%d", hub.createCalls)
+	}
+
+	// HARD REDLINE 3: Unconfigured engine rejects create_voice and preview_voice with voice_engine_not_configured and writes 0 voices.
+	unconfHub := newMemVoiceHub()
+	unconfHub.readyEngines = map[string]bool{}
+	unconfGW, err := NewGateway(Config{
+		Edition:  EditionOnPrem,
+		Backend:  newMemBackend(),
+		VoiceHub: unconfHub,
+	})
+	if err != nil {
+		t.Fatalf("NewGateway unconf: %v", err)
+	}
+	if _, cErr := unconfGW.InvokeTool(context.Background(), LocalTenantID, "create_voice", json.RawMessage(`{"source_kind":"designed","engine_kind":"local_voxcpm","name":"未配置测试","voice_prompt":"温和沉稳客服女声，吐字清晰","preview_text":"您好，欢迎致电。"}`)); cErr == nil || !strings.Contains(cErr.Error(), "voice_engine_not_configured") {
+		t.Fatalf("unconfigured create_voice err = %v, want voice_engine_not_configured", cErr)
+	}
+	if _, pErr := unconfGW.InvokeTool(context.Background(), LocalTenantID, "preview_voice", json.RawMessage(`{"engine_kind":"local_voxcpm","speaker_ref":"voxcpm_warm_female","text":"试听测试"}`)); pErr == nil || !strings.Contains(pErr.Error(), "voice_engine_not_configured") {
+		t.Fatalf("unconfigured preview_voice err = %v, want voice_engine_not_configured", pErr)
+	}
+	if got := len(unconfHub.voices[LocalTenantID]); got != 0 {
+		t.Fatalf("unconfigured engine wrote %d voices, want 0", got)
 	}
 }
