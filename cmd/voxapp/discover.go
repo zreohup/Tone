@@ -38,14 +38,17 @@ type BrandMeta struct {
 
 // MetaView is returned to the WebView frontend by Bridge.Discover.
 type MetaView struct {
-	Endpoint     string    `json:"endpoint"`
-	Source       string    `json:"source"`
-	TenantCode   string    `json:"tenant_code"`
-	Edition      string    `json:"edition"`
-	MinClientVer string    `json:"min_client_ver"`
-	Brand        BrandMeta `json:"brand"`
-	VDIEnabled   bool      `json:"vdi_enabled"`
-	PinnedCA     bool      `json:"pinned_ca"`
+	Endpoint      string    `json:"endpoint"`
+	Source        string    `json:"source"`
+	TenantCode    string    `json:"tenant_code"`
+	Edition       string    `json:"edition"`
+	OpsEnabled    bool      `json:"ops_enabled"`
+	TLSCertSHA256 string    `json:"tls_cert_sha256,omitempty"`
+	ServerUnixMs  int64     `json:"server_unix_ms,omitempty"`
+	MinClientVer  string    `json:"min_client_ver"`
+	Brand         BrandMeta `json:"brand"`
+	VDIEnabled    bool      `json:"vdi_enabled"`
+	PinnedCA      bool      `json:"pinned_ca"`
 }
 
 // DiscoverOpts overrides system paths and network probes for configuration or testing.
@@ -415,23 +418,39 @@ func fetchMeta(ctx context.Context, client *http.Client, baseURL, source, tenant
 		return MetaView{}, fmt.Errorf("meta HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 	var payload struct {
-		Edition      string    `json:"edition"`
-		MinClientVer string    `json:"min_client_ver"`
-		Brand        BrandMeta `json:"brand"`
-		VDIEnabled   bool      `json:"vdi_enabled"`
+		Edition       string    `json:"edition"`
+		OpsEnabled    bool      `json:"ops_enabled"`
+		TLSCertSHA256 string    `json:"tls_cert_sha256"`
+		ServerUnixMs  int64     `json:"server_unix_ms"`
+		TenantCode    string    `json:"tenant_code"`
+		MinClientVer  string    `json:"min_client_ver"`
+		Brand         BrandMeta `json:"brand"`
+		VDIEnabled    bool      `json:"vdi_enabled"`
 	}
 	if err := json.Unmarshal(body, &payload); err != nil {
 		return MetaView{}, fmt.Errorf("decode meta: %w", err)
 	}
+	certPin := strings.ToLower(strings.TrimSpace(payload.TLSCertSHA256))
+	if certPin == "" && resp.TLS != nil && len(resp.TLS.PeerCertificates) > 0 {
+		sum := sha256.Sum256(resp.TLS.PeerCertificates[0].Raw)
+		certPin = hex.EncodeToString(sum[:])
+	}
+	resolvedTenant := strings.TrimSpace(tenantCode)
+	if resolvedTenant == "" {
+		resolvedTenant = strings.TrimSpace(payload.TenantCode)
+	}
 	return MetaView{
-		Endpoint:     cleanBase,
-		Source:       source,
-		TenantCode:   tenantCode,
-		Edition:      payload.Edition,
-		MinClientVer: payload.MinClientVer,
-		Brand:        payload.Brand,
-		VDIEnabled:   payload.VDIEnabled,
-		PinnedCA:     pinned,
+		Endpoint:      cleanBase,
+		Source:        source,
+		TenantCode:    resolvedTenant,
+		Edition:       payload.Edition,
+		OpsEnabled:    payload.OpsEnabled,
+		TLSCertSHA256: certPin,
+		ServerUnixMs:  payload.ServerUnixMs,
+		MinClientVer:  payload.MinClientVer,
+		Brand:         payload.Brand,
+		VDIEnabled:    payload.VDIEnabled,
+		PinnedCA:      pinned,
 	}, nil
 }
 
@@ -443,9 +462,27 @@ func DiscoverEndpoint(ctx context.Context, manualInput string, opts DiscoverOpts
 		epFile = defaultEndpointFilePath()
 	}
 
-	// P0: System readonly endpoint.json + Root CA Pinning (when no manual override is requested).
+	// P0: System readonly endpoint.json (or user TOFU endpoint.json) + Root/Leaf CA Pinning.
 	if input == "" {
-		if raw, err := os.ReadFile(epFile); err == nil {
+		candidateFiles := []struct {
+			path   string
+			source string
+		}{
+			{path: epFile, source: "p0_endpoint_file"},
+		}
+		if opts.EndpointFile == "" {
+			if userEP, uErr := userEndpointFilePath(); uErr == nil && userEP != "" && userEP != epFile {
+				candidateFiles = append(candidateFiles, struct {
+					path   string
+					source string
+				}{path: userEP, source: "p0_user_tofu"})
+			}
+		}
+		for _, cand := range candidateFiles {
+			raw, err := os.ReadFile(cand.path)
+			if err != nil {
+				continue
+			}
 			var cfg EndpointConfig
 			if jsonErr := json.Unmarshal(raw, &cfg); jsonErr != nil {
 				return MetaView{}, nil, fmt.Errorf("parse endpoint.json: %w", jsonErr)
@@ -459,7 +496,7 @@ func DiscoverEndpoint(ctx context.Context, manualInput string, opts DiscoverOpts
 				if cErr != nil {
 					return MetaView{}, nil, cErr
 				}
-				meta, mErr := fetchMeta(ctx, client, cfg.URL, "p0_endpoint_file", cfg.TenantCode, len(pins) > 0)
+				meta, mErr := fetchMeta(ctx, client, cfg.URL, cand.source, cfg.TenantCode, len(pins) > 0)
 				if mErr != nil {
 					return MetaView{}, nil, mErr
 				}

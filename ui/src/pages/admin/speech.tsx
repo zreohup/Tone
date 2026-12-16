@@ -1,13 +1,16 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useState } from 'react'
 import { CheckboxField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassCard } from '../../components/liquid-glass/glass-card'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
-import { apiFetch } from '../../lib/bridge'
+import { formatUserError } from '../../err/biz-err'
+import { apiFetch, fetchBlobWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { GuardItem, VoiceItem } from '../../lib/types'
+
+const LazyVaultPanel = lazy(() => import('../../vault/vault-panel'))
 
 function downsampleToInt16(chunks: Float32Array[], inRate: number, targetRate: number): Int16Array {
   let total = 0
@@ -54,7 +57,13 @@ function computeSnrDb(chunks: Float32Array[]): number {
   frameEnergies.sort((a, b) => a - b)
   const noiseFloor = Math.max(1e-7, frameEnergies[Math.floor(frameEnergies.length * 0.15)] ?? 1e-7)
   const signalPower = Math.max(noiseFloor, frameEnergies[Math.floor(frameEnergies.length * 0.85)] ?? noiseFloor)
-  return Math.round((10 * Math.log10(signalPower / noiseFloor)) * 10) / 10
+  return Math.round(10 * Math.log10(signalPower / noiseFloor) * 10) / 10
+}
+
+function guardActionLabel(action: string): string {
+  if (action === 'flush_transfer') return '即时转人工'
+  if (action === 'alert_only') return '仅记录告警'
+  return action
 }
 
 export function SpeechPage() {
@@ -66,6 +75,7 @@ export function SpeechPage() {
   const [liveSnrDb, setLiveSnrDb] = useState(0)
   const [levelBars, setLevelBars] = useState<number[]>(Array.from({ length: 12 }, () => 18))
   const [authorized, setAuthorized] = useState(false)
+  const [previewingId, setPreviewingId] = useState('')
   const [query, setQuery] = useState('')
   const [newKeyword, setNewKeyword] = useState('')
   const [sandboxText, setSandboxText] = useState('')
@@ -79,6 +89,7 @@ export function SpeechPage() {
   const [cfgObjective, setCfgObjective] = useState('')
   const [cfgSoothing, setCfgSoothing] = useState('')
   const [strictCascade, setStrictCascade] = useState(false)
+  const [showVault, setShowVault] = useState(false)
 
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -87,6 +98,7 @@ export function SpeechPage() {
   const sampleRateRef = useRef<number>(16000)
   const stopTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const capturedPcmRef = useRef<Int16Array | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
 
   useEffect(() => {
     let cancelled = false
@@ -113,7 +125,7 @@ export function SpeechPage() {
         if (vRes.status === 'fulfilled') {
           setVoices(vRes.value.items ?? vRes.value.voices ?? [])
         } else {
-          setLoadError(vRes.reason instanceof Error ? vRes.reason.message : '音色列表加载失败')
+          setLoadError(formatUserError(vRes.reason, '音色列表加载失败，请稍后重试'))
         }
         if (gRes.status === 'fulfilled') {
           setGuards(gRes.value.items ?? gRes.value.guards ?? [])
@@ -131,7 +143,7 @@ export function SpeechPage() {
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '加载语音与规则配置失败')
+          setLoadError(formatUserError(err, '加载语音与规则配置失败，请稍后重试'))
         }
       }
     }
@@ -165,8 +177,70 @@ export function SpeechPage() {
   }
 
   useEffect(() => {
-    return () => stopMicCapture()
+    return () => {
+      stopMicCapture()
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause()
+        previewAudioRef.current = null
+      }
+    }
   }, [])
+
+  const previewVoiceWav = async (voiceId: string, voiceName?: string) => {
+    if (!voiceId) {
+      notify('暂无可试听音色', '请先完成活体声纹建档或选择已启用音色', 'info')
+      return
+    }
+    setPreviewingId(voiceId)
+    try {
+      if (previewAudioRef.current) {
+        previewAudioRef.current.pause()
+        previewAudioRef.current = null
+      }
+      const { blob } = await fetchBlobWithPoP(
+        'POST',
+        `/api/v1/voices/${encodeURIComponent(voiceId)}/preview`,
+        { text: '您好，这是带声纹水印保护的机构标准语音试听测试。' },
+      )
+      const objectUrl = URL.createObjectURL(blob)
+      const audio = new Audio(objectUrl)
+      previewAudioRef.current = audio
+      audio.onended = () => {
+        URL.revokeObjectURL(objectUrl)
+        setPreviewingId((prev) => (prev === voiceId ? '' : prev))
+      }
+      audio.onerror = () => {
+        URL.revokeObjectURL(objectUrl)
+        setPreviewingId((prev) => (prev === voiceId ? '' : prev))
+      }
+      await audio.play()
+      notify('正在播放带水印试听音频', voiceName ? `当前音色：${voiceName}` : '语音合成试听已开始', 'info')
+    } catch (err) {
+      setPreviewingId('')
+      notify('音色试听失败', formatUserError(err, '无法合成或播放该音色的试听音频'), 'error')
+    }
+  }
+
+  const revokeVoice = (v: VoiceItem) => {
+    openModal({
+      kind: 'confirm_slide',
+      title: `撤权并停用音色 ${v.name}`,
+      description: '撤权后该音色将立即停用且无法再用于外呼或呼入合成；若仍被活跃路由绑定，请先切换路由音色。',
+      confirmLabel: '向右滑动确认撤权',
+      danger: true,
+      onConfirm: async () => {
+        try {
+          await apiFetch('POST', `/api/v1/voices/${encodeURIComponent(v.id)}/revoke`, {}, true)
+          setVoices((prev) => prev.map((x) => (x.id === v.id ? { ...x, status: 'revoked' } : x)))
+          if (cfgVoiceId === v.id) setCfgVoiceId('')
+          notify('音色已撤权停用', `${v.name} 已从可用音色列表中下线`, 'success')
+        } catch (err) {
+          notify('音色撤权失败', formatUserError(err, '该音色可能仍被活跃路由绑定，请先解除路由引用'), 'error')
+          throw err
+        }
+      },
+    })
+  }
 
   const finishAndUploadEnrollment = async (phrase: string) => {
     stopMicCapture()
@@ -180,7 +254,7 @@ export function SpeechPage() {
     setLiveSnrDb(snrDb)
 
     if (!authorized) {
-      notify('请先勾选书面授权声明', '克隆音色必须绑定书面授权哈希', 'error')
+      notify('请先勾选书面授权声明', '克隆音色必须绑定书面授权确认', 'error')
       return
     }
     if (pcm16.length === 0) {
@@ -213,13 +287,13 @@ export function SpeechPage() {
           snrDb: res.snr_db ?? snrDb,
           werAccuracyPct: res.wer_accuracy_pct ?? 95,
           authDocHash: 'verified',
-          watermarkTag: 'BCH(63,51)',
+          watermarkTag: '声纹保护水印',
         },
         ...prev,
       ])
-      notify('活体声纹建档完成', `已上传 ${Math.round(pcm16.length / targetRate)}s PCM 并通过核验`, 'success')
+      notify('活体声纹建档完成', `已上传 ${Math.round(pcm16.length / targetRate)} 秒采样并通过核验`, 'success')
     } catch (err) {
-      notify('活体建档失败', err instanceof Error ? err.message : '声纹核验未通过', 'error')
+      notify('活体建档失败', formatUserError(err, '声纹核验未通过，请在安静环境下重新朗读口令'), 'error')
     }
   }
 
@@ -239,7 +313,7 @@ export function SpeechPage() {
     setChallengePhrase(nextPhrase)
 
     if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
-      notify('麦克风不可用', '当前运行环境不支持麦克风采样', 'error')
+      notify('麦克风不可用', '当前运行环境不支持麦克风采样，请确认使用 HTTPS 安全连接', 'error')
       return
     }
 
@@ -258,7 +332,7 @@ export function SpeechPage() {
         (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
       if (!AudioCtx) {
         for (const t of stream.getTracks()) t.stop()
-        notify('音频引擎不可用', '无法初始化 WebAudio 采样上下文', 'error')
+        notify('音频引擎不可用', '当前浏览器无法初始化音频采样环境', 'error')
         return
       }
       const ctx = new AudioCtx({ sampleRate: 16000 })
@@ -292,20 +366,20 @@ export function SpeechPage() {
       processor.connect(ctx.destination)
 
       setIsRecording10s(true)
-      notify('10s 活体采样开始', '请清晰朗读随机动态口令', 'info')
+      notify('10 秒活体采样已开始', '请清晰朗读随机动态口令', 'info')
 
       stopTimerRef.current = setTimeout(() => {
         void finishAndUploadEnrollment(nextPhrase)
       }, 10_000)
     } catch (err) {
-      notify('麦克风采样启动失败', err instanceof Error ? err.message : '请检查系统麦克风权限', 'error')
+      notify('麦克风采样启动失败', formatUserError(err, '请检查系统与浏览器麦克风授权设置'), 'error')
     }
   }
 
   const replayCapturedPcm = () => {
     const pcm = capturedPcmRef.current
     if (!pcm || pcm.length === 0) {
-      notify('暂无已采集音频', '请先完成 10s 活体采样', 'info')
+      notify('暂无已采集音频', '请先完成 10 秒活体采样', 'info')
       return
     }
     const AudioCtx =
@@ -321,7 +395,7 @@ export function SpeechPage() {
     src.connect(ctx.destination)
     src.onended = () => void ctx.close().catch(() => {})
     src.start()
-    notify('原声复听', '正在内存缓冲回放 16kHz PCM 采样', 'info')
+    notify('原声复听', '正在回放刚才录制的采样音频', 'info')
   }
 
   const testSandbox = async () => {
@@ -336,11 +410,11 @@ export function SpeechPage() {
       const codes = res.matched_codes ?? []
       setSandboxResult(
         codes.length > 0
-          ? `命中规则 ${codes.join(', ')}（触发实时转接）`
+          ? `命中规则 ${codes.join('、')}（将触发实时转人工）`
           : '安全放行（否定前缀豁免或未命中敏感词条）',
       )
     } catch (err) {
-      notify('规则测试失败', err instanceof Error ? err.message : '请求失败', 'error')
+      notify('规则测试失败', formatUserError(err, '敏感词沙盒校验失败，请稍后重试'), 'error')
     }
   }
 
@@ -376,7 +450,7 @@ export function SpeechPage() {
       }
       notify('敏感词规则热更新成功', '匹配引擎已实时生效', 'success')
     } catch (err) {
-      notify('规则发布失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('规则发布失败', formatUserError(err, '敏感词规则保存失败，请稍后重试'), 'error')
     }
   }
 
@@ -399,16 +473,44 @@ export function SpeechPage() {
         true,
       )
       if (saved.id) setCfgId(saved.id)
-      notify('AI 人设与开场白已保存', '新通话接通后将自动生效', 'success')
+      notify('语音人设与开场白已保存', '新通话接通后将自动生效', 'success')
     } catch (err) {
-      notify('保存人设配置失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('保存人设配置失败', formatUserError(err, '人设配置保存未通过，请检查字段后重试'), 'error')
     }
   }
 
+  const activeVoices = voices.filter((v) => v.status !== 'revoked')
   const visibleGuards = guards.filter((g) => !query || g.keyword.includes(query) || g.code.includes(query))
 
   return (
     <div data-testid="page-p4-3" className="grid grid-cols-12 gap-4">
+      <div className="col-span-12 flex items-center justify-between">
+        <div className="text-xs text-slate-400">
+          统一管理活体音色建档、敏感词转接规则、语音对话人设以及本机构模型与语音加密凭据
+        </div>
+        <button
+          type="button"
+          onClick={() => setShowVault((v) => !v)}
+          className="rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+        >
+          {showVault ? '收起模型与语音凭据金库' : '展开模型与语音凭据金库'}
+        </button>
+      </div>
+
+      {showVault && (
+        <div className="col-span-12">
+          <Suspense
+            fallback={
+              <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+                正在加载机构凭据金库...
+              </div>
+            }
+          >
+            <LazyVaultPanel initialTab="creds" />
+          </Suspense>
+        </div>
+      )}
+
       <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="flex items-center justify-between">
           <h1 className="text-base font-semibold text-white">活体音色与声纹建档</h1>
@@ -416,7 +518,7 @@ export function SpeechPage() {
         </div>
 
         <div className="rounded-xl border border-sky-400/30 bg-sky-500/10 p-3 text-xs">
-          <div className="text-slate-400">10s 一次性随机活体口令（120s 有效）：</div>
+          <div className="text-slate-400">10 秒一次性随机活体口令（两分钟内有效）：</div>
           <div className="mt-1 text-sm font-semibold text-sky-200">{challengePhrase}</div>
         </div>
 
@@ -440,13 +542,18 @@ export function SpeechPage() {
 
         <GlassButtonGroup size="md">
           <GlassButtonGroupItem onClick={() => void toggleSample()}>
-            {isRecording10s ? '结束并建档' : '10s 活体采样'}
+            {isRecording10s ? '结束并建档' : '10 秒活体采样'}
           </GlassButtonGroupItem>
           <GlassButtonGroupItem onClick={replayCapturedPcm}>
             原声复听
           </GlassButtonGroupItem>
-          <GlassButtonGroupItem onClick={() => notify('带水印试听', 'Ch0 已嵌入 51-bit BCH 水印')}>
-            带水印试听
+          <GlassButtonGroupItem
+            onClick={() => {
+              const target = activeVoices.find((v) => v.id === cfgVoiceId) ?? activeVoices[0]
+              void previewVoiceWav(target?.id ?? '', target?.name)
+            }}
+          >
+            {previewingId ? '试听合成中' : '带水印试听'}
           </GlassButtonGroupItem>
         </GlassButtonGroup>
 
@@ -465,21 +572,37 @@ export function SpeechPage() {
             voices.map((v) => (
               <div key={v.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
                 <div>
-                  <div className="font-medium text-white">{v.name}</div>
+                  <div className="flex items-center gap-2 font-medium text-white">
+                    <span>{v.name}</span>
+                    {v.status === 'revoked' && (
+                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">已撤权</span>
+                    )}
+                  </div>
                   <div className="text-[11px] text-slate-400">
-                    SNR {v.snrDb}dB · 字准率 {v.werAccuracyPct}% · {v.watermarkTag}
+                    信噪比 {v.snrDb}dB · 字准率 {v.werAccuracyPct}% · 声纹水印已启用
                   </div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setVoices((prev) => prev.map((x) => (x.id === v.id ? { ...x, status: 'revoked' } : x)))
-                    notify('音色已撤权', '相关路由已回退至机构默认标准音色', 'success')
-                  }}
-                  className="rounded border border-rose-500/30 px-2 py-1 text-rose-300 hover:bg-rose-500/15"
-                >
-                  撤权
-                </button>
+                <div className="flex items-center gap-1.5">
+                  {v.status !== 'revoked' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={previewingId === v.id}
+                        onClick={() => void previewVoiceWav(v.id, v.name)}
+                        className="rounded border border-sky-400/40 px-2 py-1 text-sky-200 hover:bg-sky-500/15 disabled:opacity-50"
+                      >
+                        {previewingId === v.id ? '播放中' : '试听'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => revokeVoice(v)}
+                        className="rounded border border-rose-500/30 px-2 py-1 text-rose-300 hover:bg-rose-500/15"
+                      >
+                        撤权
+                      </button>
+                    </>
+                  )}
+                </div>
               </div>
             ))
           )}
@@ -529,17 +652,17 @@ export function SpeechPage() {
                     <tr key={g.id} className="h-9">
                       <td className="px-3 font-mono text-sky-300">{g.code}</td>
                       <td className="px-3 text-white">{g.keyword}</td>
-                      <td className="px-3 text-emerald-300">{g.negationGuard ? '前4字保护' : '关闭'}</td>
-                      <td className="px-3 text-amber-300">{g.action}</td>
+                      <td className="px-3 text-emerald-300">{g.negationGuard ? '前四字否定豁免' : '关闭'}</td>
+                      <td className="px-3 text-amber-300">{guardActionLabel(g.action)}</td>
                       <td className="px-3">
                         <button
                           type="button"
                           onClick={() =>
                             openModal({
                               kind: 'confirm_slide',
-                              title: `删除敏感词条 ${g.keyword}`,
-                              description: '删除后匹配引擎立即重编，可能影响高敏来电转人工策略。',
-                              confirmLabel: '向右滑动确认删除',
+                              title: `停用敏感词条 ${g.keyword}`,
+                              description: '停用后匹配引擎立即更新，可能影响高敏来电转人工策略。',
+                              confirmLabel: '向右滑动确认停用',
                               danger: true,
                               onConfirm: async () => {
                                 try {
@@ -558,7 +681,7 @@ export function SpeechPage() {
                                   setGuards((prev) => prev.filter((item) => item.id !== g.id))
                                   notify('敏感词条已停用', g.code, 'success')
                                 } catch (err) {
-                                  notify('停用失败', err instanceof Error ? err.message : '请求失败', 'error')
+                                  notify('停用失败', formatUserError(err, '敏感词条停用失败，请稍后重试'), 'error')
                                   throw err
                                 }
                               },
@@ -566,7 +689,7 @@ export function SpeechPage() {
                           }
                           className="text-rose-300 hover:underline"
                         >
-                          删除
+                          停用
                         </button>
                       </td>
                     </tr>
@@ -612,12 +735,12 @@ export function SpeechPage() {
         </div>
 
         <div className="flex h-10 items-center justify-between border-t border-white/10 pt-3">
-          <span className="text-xs text-slate-400">值班应急手机溢出强制校验 DTMF 1 防语音信箱吞单</span>
+          <span className="text-xs text-slate-400">值班应急手机溢出时自动校验按键确认，避免落入语音信箱</span>
           <GlassActionButton
             size="md"
             material="tinted"
             className="bg-rose-600 text-white"
-            pendingLabel="热编译中"
+            pendingLabel="发布中"
             successLabel="已发布"
             resetAfter={1000}
             onAction={publishGuards}
@@ -630,7 +753,7 @@ export function SpeechPage() {
       <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
         <div className="flex items-center justify-between">
           <div>
-            <h2 className="text-sm font-semibold text-white">AI 语音人设与首轮开场白</h2>
+            <h2 className="text-sm font-semibold text-white">智能语音人设与首轮开场白</h2>
             <p className="text-[11px] text-slate-400">实时通话接通后自动下发首轮开场白、业务目标与后台查询安抚语</p>
           </div>
           <button
@@ -653,13 +776,20 @@ export function SpeechPage() {
             />
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">默认绑定音色 ID</FieldLabel>
-            <input
-              aria-label="默认绑定音色 ID"
+            <FieldLabel className="text-slate-300">默认绑定音色</FieldLabel>
+            <select
+              aria-label="默认绑定音色"
               value={cfgVoiceId}
               onChange={(e) => setCfgVoiceId(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
-            />
+              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+            >
+              <option value="">使用机构默认标准音色</option>
+              {activeVoices.map((v) => (
+                <option key={v.id} value={v.id}>
+                  {v.name}
+                </option>
+              ))}
+            </select>
           </Field>
           <Field className="flex flex-col gap-1">
             <FieldLabel className="text-slate-300">业务沟通目标</FieldLabel>

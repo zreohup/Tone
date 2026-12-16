@@ -1,5 +1,8 @@
 import { recordDiagEvent, reportDiag } from './diag'
 import type {
+  Edition,
+  EnrollByCodeInput,
+  LanNodeInfo,
   MetaView,
   SeatState,
   SessionView,
@@ -32,7 +35,11 @@ export interface DevicePubKeyInfo {
 
 export interface WailsBridge {
   Discover: (manualInput: string) => Promise<Record<string, unknown>>
+  ProbeLANNodes?: () => Promise<Array<Record<string, unknown>>>
+  ConnectLANNode?: (endpoint: string, tenantCode: string, certSHA256: string) => Promise<Record<string, unknown>>
   SignIn: (req: WailsSignInInput) => Promise<Record<string, unknown>>
+  EnrollWithCode?: (enrollTicket: string, code6: string, label: string) => Promise<Record<string, unknown>>
+  IsInCall?: () => Promise<boolean>
   UnlockSession?: (req: WailsUnlockInput) => Promise<{ unlocked: boolean; seat_state: SeatState; wiped?: boolean }>
   SwitchAccount?: () => Promise<void>
   SetCallState?: (state: string) => void
@@ -83,11 +90,21 @@ declare global {
 export class ApiError extends Error {
   status: number
   code: string
+  requestId?: string
+  data?: Record<string, unknown>
 
-  constructor(status: number, code: string, message: string) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    requestId?: string,
+    data?: Record<string, unknown>,
+  ) {
     super(message)
     this.status = status
     this.code = code
+    this.requestId = requestId
+    this.data = data
   }
 }
 
@@ -105,51 +122,92 @@ export function formatYuan(micros: number): string {
   return `¥ ${(safe / 1_000_000).toFixed(2)}`
 }
 
-export function parseApiErrorPayload(raw: string, status: number): { code: string; message: string } {
+export function parseApiErrorPayload(
+  raw: string,
+  status: number,
+  headerReqId?: string,
+): { code: string; message: string; requestId?: string; data?: Record<string, unknown> } {
   if (!raw) {
-    return { code: 'api_error', message: `请求失败 (${status})` }
+    return { code: 'api_error', message: `请求失败 (${status})`, requestId: headerReqId || undefined }
   }
   try {
-    const parsed = JSON.parse(raw) as {
+    const parsed = JSON.parse(raw) as Record<string, unknown> & {
       code?: unknown
       message?: unknown
-      error?: { code?: unknown; message?: unknown }
+      request_id?: unknown
+      error?: { code?: unknown; message?: unknown; request_id?: unknown }
     }
     const nestedCode = typeof parsed?.error?.code === 'string' ? parsed.error.code : ''
     const nestedMsg = typeof parsed?.error?.message === 'string' ? parsed.error.message : ''
     const flatCode = typeof parsed?.code === 'string' ? parsed.code : ''
     const flatMsg = typeof parsed?.message === 'string' ? parsed.message : ''
+    const reqId =
+      (typeof parsed?.request_id === 'string' && parsed.request_id) ||
+      (typeof parsed?.error?.request_id === 'string' && parsed.error.request_id) ||
+      headerReqId ||
+      undefined
     return {
       code: nestedCode || flatCode || 'api_error',
       message: nestedMsg || flatMsg || `请求失败 (${status})`,
+      requestId: reqId,
+      data: parsed,
     }
   } catch {
-    return { code: 'api_error', message: raw.slice(0, 200) || `请求失败 (${status})` }
+    return {
+      code: 'api_error',
+      message: raw.slice(0, 200) || `请求失败 (${status})`,
+      requestId: headerReqId || undefined,
+    }
   }
 }
 
 const memoryDrafts = new Map<string, string>()
+let lastMetaEdition: Edition | null = null
 
-function normalizeMeta(raw: Record<string, unknown>, fallbackUrl: string): MetaView {
+function resolveEdition(rawEdition: unknown): Edition {
+  if (rawEdition === 'onprem' || rawEdition === 'cloud') {
+    lastMetaEdition = rawEdition
+    return rawEdition
+  }
+  if (lastMetaEdition) return lastMetaEdition
+  return isDesktopTarget() ? 'onprem' : 'cloud'
+}
+
+export function normalizeMeta(raw: Record<string, unknown>, fallbackUrl: string): MetaView {
   const brand = (raw.brand as Record<string, unknown> | undefined) ?? {}
   const minVerStr = String(raw.min_client_ver ?? raw.minClientMajor ?? '1')
   const parsedMajor = Number.parseInt(minVerStr.split('.')[0] || '1', 10)
+  const edition = resolveEdition(raw.edition)
+  const tlsSha = String(raw.tls_cert_sha256 ?? raw.tlsCertSha256 ?? raw.certFingerprint ?? '')
+  const serverUnixMs =
+    typeof raw.server_unix_ms === 'number' && Number.isFinite(raw.server_unix_ms)
+      ? raw.server_unix_ms
+      : undefined
   return {
     serverUrl: String(raw.endpoint ?? raw.serverUrl ?? fallbackUrl),
     tenantCode: String(raw.tenant_code ?? raw.tenantCode ?? 'local'),
-    edition: raw.edition === 'cloud' ? 'cloud' : 'onprem',
+    edition,
+    opsEnabled: Boolean(raw.ops_enabled ?? raw.opsEnabled ?? false),
     brandName: String(brand.name ?? raw.brandName ?? 'Vox 企业协同平台'),
     minClientMajor: Number.isFinite(parsedMajor) ? parsedMajor : 1,
     clientMajor: 1,
     certPinned: typeof raw.pinned_ca === 'boolean' ? raw.pinned_ca : Boolean(raw.certPinned ?? true),
-    certFingerprint: String(raw.certFingerprint ?? 'SHA256:PINNED'),
+    certFingerprint: tlsSha || 'SHA256:PINNED',
+    tlsCertSha256: tlsSha,
+    serverUnixMs,
     discoverySource: (raw.source as MetaView['discoverySource']) ?? 'endpoint_json',
   }
 }
 
-function normalizeSession(raw: Record<string, unknown>): SessionView {
+export function normalizeSession(raw: Record<string, unknown>): SessionView {
   if (raw.enrollment_required === true) {
-    throw new ApiError(202, 'device_enrollment_required', '当前终端尚未入池，请完成硬件准入')
+    throw new ApiError(
+      202,
+      'device_enrollment_required',
+      '当前终端尚未入池，请输入 6 位装机激活码',
+      undefined,
+      raw,
+    )
   }
   const user = (raw.user as Record<string, unknown> | undefined) ?? {}
   const dev = (raw.device as Record<string, unknown> | undefined) ?? {}
@@ -167,13 +225,15 @@ function normalizeSession(raw: Record<string, unknown>): SessionView {
     displayName: String(user.display_name ?? user.name ?? raw.displayName ?? user.login ?? '专席'),
     role: (user.role ?? raw.role ?? 'agent') as UserRole,
     tenantId: String(user.tenant_id ?? raw.tenantId ?? 'local'),
-    tenantName: String(raw.tenantName ?? '默认机构'),
-    edition: raw.edition === 'cloud' ? 'cloud' : isDesktopTarget() ? 'onprem' : 'cloud',
+    tenantName: String(raw.tenantName ?? raw.tenant_name ?? '默认机构'),
+    edition: resolveEdition(raw.edition),
+    opsEnabled: Boolean(raw.ops_enabled ?? raw.opsEnabled ?? false),
+    tlsCertSha256: typeof raw.tls_cert_sha256 === 'string' ? raw.tls_cert_sha256 : undefined,
     scope,
     mustChangePwd,
     deviceId: String(raw.device_id ?? dev.id ?? raw.deviceId ?? ''),
     deviceKind: (raw.device_kind ?? dev.kind ?? raw.deviceKind) === 'vdi_ephemeral' ? 'vdi_ephemeral' : 'physical',
-    connId: String(raw.connId ?? 'ws-init'),
+    connId: String(raw.connId ?? raw.conn_id ?? 'ws-init'),
     seatState: (raw.seat_state ?? raw.seatState ?? 'offline') as SeatState,
     licenseLevel: (raw.licenseLevel ?? 'L0') as SessionView['licenseLevel'],
     licenseDaysLeft: Number(raw.licenseDaysLeft ?? 365),
@@ -279,9 +339,10 @@ export async function signInSession(input: {
     ),
   })
   const raw = await res.text()
+  const reqId = res.headers.get('x-request-id') ?? undefined
   if (!res.ok || res.status === 202) {
-    const parsedErr = parseApiErrorPayload(raw, res.status)
-    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
+    const parsedErr = parseApiErrorPayload(raw, res.status, reqId)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message, parsedErr.requestId, parsedErr.data)
   }
   const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
   const token = typeof parsed.access_token === 'string' ? parsed.access_token : ''
@@ -290,6 +351,25 @@ export async function signInSession(input: {
     pop.setWebSessionAuth(token, typeof parsed.conn_id === 'string' ? parsed.conn_id : 'BOOTSTRAP')
   }
   return normalizeSession(parsed)
+}
+
+export async function enrollDeviceByCode(input: EnrollByCodeInput): Promise<SessionView> {
+  const m = await import('./net-ops')
+  return m.enrollDeviceByCodeImpl(input)
+}
+
+export async function probeLanNodes(): Promise<LanNodeInfo[]> {
+  const m = await import('./net-ops')
+  return m.probeLanNodesImpl()
+}
+
+export async function selectLanEndpoint(
+  endpoint: string,
+  certSha256: string,
+  tenantCode = 'local',
+): Promise<MetaView> {
+  const m = await import('./net-ops')
+  return m.selectLanEndpointImpl(endpoint, certSha256, tenantCode)
 }
 
 export async function clearWebAuthSession(): Promise<void> {
@@ -322,7 +402,7 @@ export async function apiFetch<T>(
         ? await bridge.CallAPIWithHeaders(method, path, bodyJSON, needPoP, mergedHeaders)
         : await bridge.CallAPI(method, path, bodyJSON, needPoP)
     if (resp.status >= 400) {
-      const parsedErr = parseApiErrorPayload(resp.body, resp.status)
+      const parsedErr = parseApiErrorPayload(resp.body, resp.status, resp.headers?.['x-request-id'])
       if (resp.status >= 500 && !path.startsWith('/api/v1/diag/report')) {
         recordDiagEvent({
           level: 'error',
@@ -338,7 +418,7 @@ export async function apiFetch<T>(
           detail: parsedErr.message,
         })
       }
-      throw new ApiError(resp.status, parsedErr.code, parsedErr.message)
+      throw new ApiError(resp.status, parsedErr.code, parsedErr.message, parsedErr.requestId, parsedErr.data)
     }
     return (resp.body ? JSON.parse(resp.body) : {}) as T
   }
@@ -365,7 +445,7 @@ export async function apiFetch<T>(
   })
   const text = await res.text()
   if (!res.ok) {
-    const parsedErr = parseApiErrorPayload(text, res.status)
+    const parsedErr = parseApiErrorPayload(text, res.status, res.headers.get('x-request-id') ?? undefined)
     if (res.status >= 500 && !path.startsWith('/api/v1/diag/report')) {
       recordDiagEvent({
         level: 'error',
@@ -381,9 +461,28 @@ export async function apiFetch<T>(
         detail: parsedErr.message,
       })
     }
-    throw new ApiError(res.status, parsedErr.code, parsedErr.message)
+    throw new ApiError(res.status, parsedErr.code, parsedErr.message, parsedErr.requestId, parsedErr.data)
   }
   return (text ? JSON.parse(text) : {}) as T
+}
+
+export async function fetchBlobWithPoP(
+  method: 'GET' | 'POST',
+  path: string,
+  body?: unknown,
+): Promise<{ blob: Blob; filename: string; contentType: string }> {
+  const m = await import('./net-ops')
+  return m.fetchBlobWithPoPImpl(method, path, body)
+}
+
+export async function downloadWithPoP(
+  path: string,
+  filename?: string,
+  method: 'GET' | 'POST' = 'GET',
+  body?: unknown,
+): Promise<void> {
+  const m = await import('./net-ops')
+  return m.downloadWithPoPImpl(path, filename, method, body)
 }
 
 export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number): Promise<Uint8Array> {

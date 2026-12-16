@@ -3,7 +3,9 @@ import { GlassActionButton } from '../components/liquid-glass/glass-action-butto
 import { GlassCard } from '../components/liquid-glass/glass-card'
 import { GlassInput } from '../components/liquid-glass/glass-input'
 import { GlassSearch } from '../components/liquid-glass/glass-search'
+import { formatUserError } from '../err/biz-err'
 import { formatYuan } from '../lib/bridge'
+import { formatRoleLabel } from '../lib/roles'
 import { useAppStore } from '../lib/store'
 import type { McpApprovalItem } from '../lib/types'
 import { call as botCall } from './api'
@@ -78,7 +80,7 @@ export function CollabHost() {
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '协同网关暂未连接')
+          setLoadError(formatUserError(err, '协同通道暂未连接，请稍后重试。'))
         }
       } finally {
         if (!cancelled) setWaking(false)
@@ -108,7 +110,7 @@ export function CollabHost() {
   const sendDirective = async () => {
     const text = promptText.trim()
     if (!text || !activeRoom) return
-    const stamp = `[${session?.displayName ?? '坐席'} (${session?.login ?? 'user'}) · ${session?.role ?? 'agent'}]`
+    const stamp = `[${session?.displayName ?? '坐席'} (${session?.login ?? 'user'}) · ${formatRoleLabel(session?.role)}]`
     const userMsg: CollabMessage = {
       id: `u-${Date.now()}`,
       roomId: activeRoom,
@@ -138,8 +140,7 @@ export function CollabHost() {
         },
       ])
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '协同发送失败'
-      notify('协同指令未送达', msg, 'error')
+      notify('协同指令未送达', formatUserError(err, '协同发送失败，请稍后重试。'), 'error')
     }
   }
 
@@ -200,7 +201,7 @@ export function CollabHost() {
           <div>
             <h1 className="text-sm font-semibold text-white">多智能体协同工作台</h1>
             <p className="text-[11px] text-slate-400">
-              同源单会话免二次登录 · 房间权限隔离 · 高危 MCP 动作主管审批
+              同源单会话免二次登录 · 群组权限隔离 · 敏感协同动作主管审批
             </p>
           </div>
         </div>

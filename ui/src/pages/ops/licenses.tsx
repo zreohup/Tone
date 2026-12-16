@@ -5,11 +5,20 @@ import { GlassActionButton } from '../../components/liquid-glass/glass-action-bu
 import { GlassButton } from '../../components/liquid-glass/glass-button'
 import { GlassDateReel } from '../../components/liquid-glass/glass-date-reel'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 
+interface TenantOption {
+  id: string
+  name: string
+  code: string
+}
+
 export function LicensesPage() {
   const { openModal, notify } = useAppStore()
+  const [tenants, setTenants] = useState<TenantOption[]>([])
+  const [targetTenantId, setTargetTenantId] = useState('local')
   const [reqHash, setReqHash] = useState('')
   const [tier, setTier] = useState('baremetal')
   const [maxDevices, setMaxDevices] = useState(64)
@@ -17,23 +26,52 @@ export function LicensesPage() {
   const [maxSeats, setMaxSeats] = useState(24)
   const [expiresAt, setExpiresAt] = useState('2027-12-31')
   const [packDefault, setPackDefault] = useState(true)
-  const [issuedResult, setIssuedResult] = useState('')
+  const [pushActivate, setPushActivate] = useState(false)
+  const [issuedLic, setIssuedLic] = useState('')
+  const [issuedSummary, setIssuedSummary] = useState('')
+  const [clockGrantResult, setClockGrantResult] = useState('')
 
   useEffect(() => {
     let cancelled = false
     const load = async () => {
       try {
-        const res = await apiFetch<{ fingerprint?: string; req_hash?: string }>(
-          'GET',
-          '/api/v1/license/fingerprint',
-          undefined,
-          true,
-        )
-        if (!cancelled && (res.fingerprint || res.req_hash)) {
-          setReqHash(res.fingerprint || res.req_hash || '')
+        const [fpRes, tRes] = await Promise.all([
+          apiFetch<{ fingerprint_sha256?: string; fingerprint?: string; req_hash?: string }>(
+            'GET',
+            '/api/v1/license/fingerprint',
+            undefined,
+            true,
+          ).catch(() => ({})),
+          apiFetch<{
+            items?: Array<Record<string, unknown>>
+            tenants?: Array<Record<string, unknown>>
+          }>('GET', '/api/v1/ops/tenants', undefined, true).catch(() => ({})),
+        ])
+        if (cancelled) return
+        const fp =
+          (fpRes as { fingerprint_sha256?: string; fingerprint?: string; req_hash?: string }).fingerprint_sha256 ||
+          (fpRes as { fingerprint?: string }).fingerprint ||
+          (fpRes as { req_hash?: string }).req_hash ||
+          ''
+        if (fp) setReqHash(fp)
+
+        const rawList =
+          (tRes as { tenants?: Array<Record<string, unknown>>; items?: Array<Record<string, unknown>> }).tenants ??
+          (tRes as { items?: Array<Record<string, unknown>> }).items ??
+          []
+        const opts: TenantOption[] = rawList
+          .map((r) => ({
+            id: String(r.tenant_id ?? r.id ?? ''),
+            name: String(r.name ?? ''),
+            code: String(r.code ?? ''),
+          }))
+          .filter((x) => Boolean(x.id))
+        setTenants(opts)
+        if (opts.length > 0) {
+          setTargetTenantId(opts[0].id)
         }
       } catch {
-        // leave input empty for manual load
+        // leave defaults for manual entry
       }
     }
     void load()
@@ -43,55 +81,101 @@ export function LicensesPage() {
   }, [])
 
   const validateQuotas = (): string | null => {
-    if (maxDevices < maxSeats) return `设备上限 M (${maxDevices}) 不可小于席位上限 N (${maxSeats})`
-    if (vdiSlots > maxDevices) return `VDI 槽位数 (${vdiSlots}) 不可大于设备上限 M (${maxDevices})`
+    if (maxDevices < maxSeats) return `授权设备上限（${maxDevices}）不能小于并发席位上限（${maxSeats}）`
+    if (vdiSlots > maxDevices) return `云桌面浮动槽位（${vdiSlots}）不能大于授权设备上限（${maxDevices}）`
     return null
+  }
+
+  const executeIssue = async () => {
+    const payload = {
+      tenant_id: targetTenantId || 'local',
+      serial_no: `lic_${Date.now()}`,
+      profile: tier,
+      req_hash: reqHash.trim(),
+      max_devices: maxDevices,
+      vdi_slots: vdiSlots,
+      max_seats: maxSeats,
+      max_lines: Math.max(maxSeats * 2, 30),
+      expires_at: expiresAt,
+      packs: packDefault ? ['default'] : [],
+      push_activate: pushActivate,
+    }
+    const res = await apiFetch<{ lic_base64?: string; license?: string; activated?: boolean }>(
+      'POST',
+      '/api/v1/ops/licenses/issue',
+      payload,
+      true,
+    )
+    const content = res.lic_base64 || res.license || ''
+    setIssuedLic(content)
+    setIssuedSummary(
+      res.activated
+        ? '已完成离线许可签发并自动推送激活至目标机构分支'
+        : '已完成离线许可签发，可复制或下载许可文件交付客户导入',
+    )
+    notify('离线许可证签发完成', '已生成绑定目标硬件指纹的签名授权文件', 'success')
   }
 
   const doIssue = async () => {
     const err = validateQuotas()
     if (err) {
-      notify('配额校验拦截', err, 'error')
+      notify('配额校验未通过', err, 'error')
       return
-    }
-    const payload = {
-      tenant_id: 'local',
-      serial_no: `lic_${Date.now()}`,
-      profile: tier,
-      req_hash: reqHash.trim(),
-      tag16: 0x2b91,
-      max_devices: maxDevices,
-      vdi_slots: vdiSlots,
-      max_seats: maxSeats,
-      max_lines: Math.max(maxSeats * 2, 30),
-      packs: packDefault ? ['default'] : [],
     }
     if (maxDevices >= 100 || maxSeats >= 50) {
       openModal({
         kind: 'confirm_slide',
         title: '高配额离线许可证签发复核',
-        description: `拟签发 M=${maxDevices}, VDI=${vdiSlots}, N=${maxSeats}，确认生成离线授权文件。`,
-        confirmLabel: '向右滑动确认签发 .lic',
+        description: `拟签发设备上限 ${maxDevices} 台、浮动槽位 ${vdiSlots} 个、并发席位 ${maxSeats} 席，确认生成离线授权文件。`,
+        confirmLabel: '向右滑动确认签发许可',
         onConfirm: async () => {
           try {
-            await apiFetch('POST', '/api/v1/ops/licenses/issue', payload, true)
-            setIssuedResult('已签发离线授权文件 .lic')
-            notify('离线许可证签发完成', '已生成对应硬件指纹授权文件', 'success')
-          } catch (err) {
-            notify('签发失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
-            throw err
+            await executeIssue()
+          } catch (e) {
+            notify('签发离线许可证失败', formatUserError(e, '无法签发离线许可证，请核对硬件指纹与权限'), 'error')
+            throw e
           }
         },
       })
       return
     }
     try {
-      await apiFetch('POST', '/api/v1/ops/licenses/issue', payload, true)
-      setIssuedResult('已签发离线授权文件 .lic')
-      notify('离线许可证签发完成', '已完成离线签名封装', 'success')
-    } catch (err) {
-      notify('签发离线许可证失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      await executeIssue()
+    } catch (e) {
+      notify('签发离线许可证失败', formatUserError(e, '无法签发离线许可证，请核对硬件指纹与权限'), 'error')
     }
+  }
+
+  const handleClockGrant = async () => {
+    try {
+      const res = await apiFetch<{ grant_code?: string; token?: string; expires_at?: string }>(
+        'POST',
+        '/api/v1/ops/licenses/clock-grant',
+        {
+          tenant_id: targetTenantId || 'local',
+          fingerprint_sha256: reqHash.trim(),
+        },
+        true,
+      )
+      const code = res.grant_code || res.token || '已下发时钟纠偏豁免'
+      setClockGrantResult(code)
+      notify('时钟偏移豁免已签发', '目标节点时间水位线已重置', 'success')
+    } catch (err) {
+      notify('签发时钟豁免失败', formatUserError(err, '无法签发时钟偏移豁免，请核对硬件指纹'), 'error')
+    }
+  }
+
+  const handleDownloadLic = () => {
+    if (!issuedLic) return
+    const blob = new Blob([issuedLic], { type: 'text/plain;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `vox-${targetTenantId || 'local'}.lic`
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    URL.revokeObjectURL(url)
   }
 
   return (
@@ -99,53 +183,77 @@ export function LicensesPage() {
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-base font-semibold text-white">私有化离线许可证签发台</h1>
-          <p className="text-xs text-slate-400">
-            绑定硬件指纹并签发离线授权文件
-          </p>
+          <p className="text-xs text-slate-400">选择目标机构、绑定硬件指纹并签发或推送激活离线授权文件</p>
         </div>
 
         <GlassButton
           size="md"
           onClick={async () => {
             try {
-              const res = await apiFetch<{ fingerprint?: string }>('GET', '/api/v1/license/fingerprint', undefined, true)
-              if (res.fingerprint) setReqHash(res.fingerprint)
-              notify('已载入客户指纹包', '已完成硬件指纹结构校验', 'info')
+              const res = await apiFetch<{ fingerprint_sha256?: string; fingerprint?: string }>(
+                'GET',
+                '/api/v1/license/fingerprint',
+                undefined,
+                true,
+              )
+              const fp = res.fingerprint_sha256 || res.fingerprint || ''
+              if (fp) setReqHash(fp)
+              notify('已载入本机硬件指纹', '已完成硬件特征结构校验', 'info')
             } catch (err) {
-              notify('载入指纹包失败', err instanceof Error ? err.message : '请手工粘贴 .voxreq 摘要', 'error')
+              notify('载入硬件指纹失败', formatUserError(err, '请手工粘贴客户导出的硬件指纹摘要'), 'error')
             }
           }}
         >
-          载入 .voxreq 指纹包
+          载入本机硬件指纹
         </GlassButton>
       </div>
 
       <div className="grid grid-cols-2 gap-4 text-xs">
+        <Field className="flex flex-col gap-1.5">
+          <FieldLabel className="text-slate-300">目标授权机构</FieldLabel>
+          <select
+            aria-label="目标授权机构"
+            value={targetTenantId}
+            onChange={(e) => setTargetTenantId(e.target.value)}
+            className="h-12 rounded-xl border border-white/10 bg-[#080C14] px-3 text-white outline-none focus:border-indigo-400"
+          >
+            {tenants.length === 0 ? (
+              <option value="local">默认机构空间（local）</option>
+            ) : (
+              tenants.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name}（{t.code || t.id}）
+                </option>
+              ))
+            )}
+          </select>
+        </Field>
+
         <GlassSelect
           label="部署硬件档位"
           value={tier}
           onValueChange={(v) => setTier(v ?? 'baremetal')}
           options={[
-            { value: 'baremetal', label: '物理裸金属（四锚点耦合）' },
-            { value: 'virtualized', label: '虚拟化集群（三稳态锚点与 72h 宽限）' },
+            { value: 'baremetal', label: '物理裸金属部署' },
+            { value: 'virtualized', label: '虚拟化集群部署（支持 72 小时迁移宽限）' },
           ]}
           className="w-full"
         />
 
-        <Field className="flex flex-col gap-1.5">
+        <Field className="col-span-2 flex flex-col gap-1.5">
           <FieldLabel className="text-slate-300">客户硬件指纹摘要</FieldLabel>
           <input
             aria-label="客户硬件指纹摘要"
             value={reqHash}
             onChange={(e) => setReqHash(e.target.value)}
-            className="h-12 rounded-xl border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-indigo-400"
+            className="h-11 rounded-xl border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-indigo-400"
           />
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">授权设备池上限 M</FieldLabel>
+          <FieldLabel className="text-slate-300">授权设备池上限（台）</FieldLabel>
           <input
-            aria-label="授权设备池上限 M"
+            aria-label="授权设备池上限"
             type="number"
             value={maxDevices}
             onChange={(e) => setMaxDevices(Number(e.target.value))}
@@ -154,9 +262,9 @@ export function LicensesPage() {
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">还原型 VDI 浮动槽位数</FieldLabel>
+          <FieldLabel className="text-slate-300">云桌面浮动槽位数（个）</FieldLabel>
           <input
-            aria-label="还原型 VDI 浮动槽位数"
+            aria-label="云桌面浮动槽位数"
             type="number"
             value={vdiSlots}
             onChange={(e) => setVdiSlots(Number(e.target.value))}
@@ -165,9 +273,9 @@ export function LicensesPage() {
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">并发话务席位上限 N</FieldLabel>
+          <FieldLabel className="text-slate-300">并发话务席位上限（席）</FieldLabel>
           <input
-            aria-label="并发话务席位上限 N"
+            aria-label="并发话务席位上限"
             type="number"
             value={maxSeats}
             onChange={(e) => setMaxSeats(Number(e.target.value))}
@@ -186,22 +294,61 @@ export function LicensesPage() {
         </div>
       </div>
 
-      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3">
-        <CheckboxField label="授权通用标准行业包" checked={packDefault} onCheckedChange={setPackDefault} />
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+        <div className="flex flex-wrap items-center gap-4">
+          <CheckboxField label="授权通用标准行业包" checked={packDefault} onCheckedChange={setPackDefault} />
+          <CheckboxField label="签发后推送激活同集群分支" checked={pushActivate} onCheckedChange={setPushActivate} />
+        </div>
         <button
           type="button"
-          onClick={() => {
-            notify('时钟纠偏摘要已生成', `硬件指纹 ${reqHash || '未载入'}（请由离线签名机签发纠偏码）`, 'info')
-          }}
+          onClick={() => void handleClockGrant()}
           className="text-xs text-indigo-300 hover:underline"
         >
-          生成时钟纠偏摘要
+          签发时钟偏移豁免
         </button>
       </div>
 
-      {issuedResult && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
-          {issuedResult}
+      {clockGrantResult && (
+        <div className="rounded-xl border border-indigo-400/30 bg-indigo-500/10 px-3.5 py-2.5 text-xs text-indigo-100">
+          时钟纠偏豁免凭证：<span className="font-mono">{clockGrantResult}</span>
+        </div>
+      )}
+
+      {issuedSummary && (
+        <div className="space-y-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 text-xs text-emerald-100">
+          <div className="flex items-center justify-between">
+            <span className="font-medium">{issuedSummary}</span>
+            {issuedLic && (
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard?.writeText(issuedLic)
+                    notify('已复制许可内容', '可直接粘贴至目标节点授权页', 'info')
+                  }}
+                  className="rounded border border-emerald-400/40 px-2.5 py-1 text-[11px] hover:bg-emerald-500/20"
+                >
+                  复制内容
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDownloadLic}
+                  className="rounded bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500"
+                >
+                  下载许可文件
+                </button>
+              </div>
+            )}
+          </div>
+          {issuedLic && (
+            <textarea
+              readOnly
+              aria-label="已签发许可文件正文"
+              rows={3}
+              value={issuedLic}
+              className="w-full rounded-lg border border-white/10 bg-slate-950/70 p-2 font-mono text-[11px] text-emerald-100 outline-none"
+            />
+          )}
         </div>
       )}
 

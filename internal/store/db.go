@@ -105,10 +105,14 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
-// ListenOutbox subscribes to PostgreSQL LISTEN/NOTIFY on OutboxNotifyChannel until ctx is canceled.
-func (s *Store) ListenOutbox(ctx context.Context, onNotify func(payload string)) error {
+// ListenChannel subscribes to PostgreSQL LISTEN/NOTIFY on a validated channel name until ctx is canceled.
+func (s *Store) ListenChannel(ctx context.Context, channel string, onNotify func(payload string)) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	ch := strings.TrimSpace(channel)
+	if !validRoleIdent.MatchString(ch) {
+		return fmt.Errorf("%w: invalid notify channel %q", ErrInvalidArgument, channel)
 	}
 	conn, err := s.pool.Acquire(ctx)
 	if err != nil {
@@ -116,8 +120,8 @@ func (s *Store) ListenOutbox(ctx context.Context, onNotify func(payload string))
 	}
 	defer conn.Release()
 
-	if _, err := conn.Exec(ctx, "LISTEN "+OutboxNotifyChannel); err != nil {
-		return fmt.Errorf("listen %s: %w", OutboxNotifyChannel, err)
+	if _, err := conn.Exec(ctx, "LISTEN "+pgx.Identifier{ch}.Sanitize()); err != nil {
+		return fmt.Errorf("listen %s: %w", ch, err)
 	}
 	for {
 		notif, waitErr := conn.Conn().WaitForNotification(ctx)
@@ -125,12 +129,17 @@ func (s *Store) ListenOutbox(ctx context.Context, onNotify func(payload string))
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			return fmt.Errorf("wait outbox notification: %w", waitErr)
+			return fmt.Errorf("wait %s notification: %w", ch, waitErr)
 		}
 		if onNotify != nil && notif != nil {
 			onNotify(notif.Payload)
 		}
 	}
+}
+
+// ListenOutbox subscribes to PostgreSQL LISTEN/NOTIFY on OutboxNotifyChannel until ctx is canceled.
+func (s *Store) ListenOutbox(ctx context.Context, onNotify func(payload string)) error {
+	return s.ListenChannel(ctx, OutboxNotifyChannel, onNotify)
 }
 
 // WithTx executes fn inside a database transaction pinned to tenantID via
@@ -273,7 +282,7 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 }
 
 // EnsureAppRole creates or updates a non-superuser NOBYPASSRLS login role and grants
-// DML and sequence privileges across all 22 public tables so RLS policies physically apply.
+// DML and sequence privileges across all 23 public tables so RLS policies physically apply.
 func EnsureAppRole(ctx context.Context, adminPool *pgxpool.Pool, roleName, password string) error {
 	if adminPool == nil {
 		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
@@ -320,7 +329,7 @@ $role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassL
 			schedules, guards, schemas, records, briefs,
 			speech_cfg, voices, calls, utterances, outbox,
 			users, devices, licenses, audits, diag_incidents,
-			kb_docs, kb_chunks
+			kb_docs, kb_chunks, provider_creds
 			TO %s`, quotedIdent),
 		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
 		fmt.Sprintf("GRANT USAGE ON SCHEMA vox_sys TO %s", quotedIdent),

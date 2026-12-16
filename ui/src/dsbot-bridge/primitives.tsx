@@ -275,14 +275,6 @@ export function MarkdownText({ text }: { text: string }) {
   return <div className="whitespace-pre-wrap text-sm leading-relaxed text-slate-200">{text}</div>
 }
 
-export function JsonBlock({ value }: { value: unknown }) {
-  return (
-    <pre className="overflow-x-auto rounded-lg bg-slate-950 p-2.5 text-xs font-mono text-sky-300">
-      {JSON.stringify(value, null, 2)}
-    </pre>
-  )
-}
-
 export function FileTypeIcon() {
   return <span aria-hidden="true" className="text-xs font-mono text-slate-400">FILE</span>
 }

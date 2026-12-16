@@ -1,0 +1,1202 @@
+import { Field, FieldLabel } from '@ui-sdk/react/field'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatUserError } from '../err/biz-err'
+import { apiFetch } from '../lib/bridge'
+import { useAppStore } from '../lib/store'
+
+export interface QuickInitWizardProps {
+  onClose: () => void
+  onCompleted: () => void
+}
+
+interface ReadinessState {
+  has_trunk?: boolean
+  has_provider?: boolean
+  has_route?: boolean
+  has_voice?: boolean
+  ready?: boolean
+  sip_mode?: string
+  model_mode?: string
+}
+
+interface ScanGatewayHit {
+  ip: string
+  port: number
+  transport: string
+  user_agent?: string
+  vendor_hint?: string
+  rtt_ms?: number
+}
+
+interface ScanProviderHit {
+  category: string
+  protocol: string
+  name: string
+  base_url: string
+  models?: string[]
+  voices?: string[]
+  latency_ms?: number
+  reachable?: boolean
+}
+
+interface ReverseRegCreated {
+  id: string
+  name: string
+  auth_user: string
+  auth_secret: string
+  reg_source_addr?: string
+}
+
+interface LoopbackLine {
+  seq: number
+  role: 'assistant' | 'caller'
+  text: string
+}
+
+interface ExtractedField {
+  key: string
+  label: string
+  value: string
+}
+
+const PACK_TEMPLATES = [
+  {
+    id: 'gov_hotline',
+    name: '政务便民热线',
+    summary: '自动接待政策咨询与办事预约，提取办事事项、联系电话与回访时段，内置 10 条高频政务问答。',
+  },
+  {
+    id: 'service_followup',
+    name: '客户服务回访',
+    summary: '面向已办结工单开展满意度回访，采集评分、改进建议与是否需专员复联，内置 10 条标准回访问答。',
+  },
+  {
+    id: 'campus_repair',
+    name: '园区报修受理',
+    summary: '登记设施故障位置、故障类型、紧急程度与报修人联系方式，自动生成跟进工单与 10 条物业问答。',
+  },
+  {
+    id: 'notice_confirm',
+    name: '通知确认',
+    summary: '面向重要通知与活动邀约进行语音确认，自动识别到场意向、人数与改期诉求，内置 10 条常见问答。',
+  },
+] as const
+
+const STEPS = [
+  { num: 1, title: '连接语音线路' },
+  { num: 2, title: '绑定模型与语音算力' },
+  { num: 3, title: '灌装业务模板' },
+  { num: 4, title: '真机语音验收' },
+] as const
+
+const CATEGORY_LABELS: Record<string, string> = {
+  chat: '对话模型',
+  realtime: '实时语音',
+  asr: '语音识别',
+  tts: '语音合成',
+}
+
+function downsampleToPcm16(input: Float32Array, inRate: number, outRate = 16000): ArrayBuffer {
+  if (inRate <= outRate) {
+    const buf = new ArrayBuffer(input.length * 2)
+    const view = new DataView(buf)
+    for (let i = 0; i < input.length; i += 1) {
+      const s = Math.max(-1, Math.min(1, input[i]))
+      view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+    }
+    return buf
+  }
+  const ratio = inRate / outRate
+  const newLen = Math.floor(input.length / ratio)
+  const buf = new ArrayBuffer(newLen * 2)
+  const view = new DataView(buf)
+  for (let i = 0; i < newLen; i += 1) {
+    const idx = Math.floor(i * ratio)
+    const s = Math.max(-1, Math.min(1, input[idx] ?? 0))
+    view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
+  }
+  return buf
+}
+
+export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) {
+  const { session, meta, notify } = useAppStore()
+  const isOnprem = session?.edition === 'onprem'
+
+  const [step, setStep] = useState<1 | 2 | 3 | 4>(1)
+  const [readiness, setReadiness] = useState<ReadinessState>({})
+  const [stepErr, setStepErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  // Step 1: Trunks
+  const [scanCidr, setScanCidr] = useState('')
+  const [gwHits, setGwHits] = useState<ScanGatewayHit[]>([])
+  const [revName, setRevName] = useState('弱电井语音网关')
+  const [revCreated, setRevCreated] = useState<ReverseRegCreated | null>(null)
+  const [revOnlineAddr, setRevOnlineAddr] = useState('')
+
+  // Step 2: Providers
+  const [sniffHits, setSniffHits] = useState<ScanProviderHit[]>([])
+  const [credCategory, setCredCategory] = useState<'chat' | 'realtime' | 'asr' | 'tts'>('chat')
+  const [credProtocol, setCredProtocol] = useState('openai_compat')
+  const [credName, setCredName] = useState('主力对话模型')
+  const [credBaseUrl, setCredBaseUrl] = useState('')
+  const [credModel, setCredModel] = useState('')
+  const [credSecret, setCredSecret] = useState('')
+  const [probeSummary, setProbeSummary] = useState('')
+
+  // Step 3: Pack template
+  const [selectedPack, setSelectedPack] = useState<string>(PACK_TEMPLATES[0].id)
+  const [packAppliedMsg, setPackAppliedMsg] = useState('')
+
+  // Step 4: Loopback & external dial
+  const [verifyMode, setVerifyMode] = useState<'loopback' | 'dial'>('loopback')
+  const [loopState, setLoopState] = useState<'idle' | 'connecting' | 'live' | 'ended'>('idle')
+  const [loopLines, setLoopLines] = useState<LoopbackLine[]>([])
+  const [loopFields, setLoopFields] = useState<ExtractedField[]>([])
+  const [loopSealStatus, setLoopSealStatus] = useState('')
+  const [dialNumber, setDialNumber] = useState('')
+  const [dialRouteId, setDialRouteId] = useState('')
+  const [routes, setRoutes] = useState<Array<{ id: string; name: string }>>([])
+  const [dialResult, setDialResult] = useState('')
+
+  const wsRef = useRef<WebSocket | null>(null)
+  const mediaStreamRef = useRef<MediaStream | null>(null)
+  const audioCtxRef = useRef<AudioContext | null>(null)
+  const mountedRef = useRef(true)
+
+  const cleanupLoopback = useCallback(() => {
+    if (wsRef.current) {
+      try {
+        wsRef.current.close()
+      } catch {
+        // ignore close error
+      }
+      wsRef.current = null
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop()
+      }
+      mediaStreamRef.current = null
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => undefined)
+      audioCtxRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cleanupLoopback()
+    }
+  }, [cleanupLoopback])
+
+  const loadReadiness = useCallback(async () => {
+    try {
+      const res = await apiFetch<ReadinessState>('GET', '/api/v1/onboarding/readiness', undefined, true)
+      if (!mountedRef.current) return
+      setReadiness(res)
+      if (!res.has_trunk) {
+        setStep(1)
+      } else if (!res.has_provider) {
+        setStep(2)
+      } else if (!res.has_route) {
+        setStep(3)
+      } else {
+        setStep(4)
+      }
+    } catch {
+      // default to step 1 if readiness endpoint unavailable
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadReadiness()
+  }, [loadReadiness])
+
+  useEffect(() => {
+    if (step !== 4) return
+    let cancelled = false
+    const loadRoutes = async () => {
+      try {
+        const res = await apiFetch<{ items?: Array<{ id: string; name: string }>; routes?: Array<{ id: string; name: string }> }>(
+          'GET',
+          '/api/v1/routes',
+          undefined,
+          true,
+        )
+        if (cancelled) return
+        const list = res.items ?? res.routes ?? []
+        setRoutes(list)
+        if (list.length > 0 && !dialRouteId) {
+          setDialRouteId(list[0].id)
+        }
+      } catch {
+        // keep routes empty
+      }
+    }
+    void loadRoutes()
+    return () => {
+      cancelled = true
+    }
+  }, [step, dialRouteId])
+
+  // Step 1 actions
+  const handleScanGateways = async () => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      const res = await apiFetch<{ hits?: ScanGatewayHit[]; items?: ScanGatewayHit[] }>(
+        'POST',
+        '/api/v1/trunks/scan',
+        { cidr: scanCidr.trim() || undefined },
+        true,
+      )
+      const hits = res.hits ?? res.items ?? []
+      setGwHits(hits)
+      if (hits.length === 0) {
+        notify('扫描完成', '当前网段暂未发现应答语音网关，可使用反向注册或先开启内网试拨', 'info')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '扫描局域网语音网关失败，请核对网段后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleAdoptGateway = async (hit: ScanGatewayHit) => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/trunks',
+        {
+          name: hit.vendor_hint ? `${hit.vendor_hint} (${hit.ip})` : `内网网关 ${hit.ip}`,
+          mode: 'static',
+          host: hit.ip,
+          port: hit.port || 5060,
+          transport: hit.transport || 'udp',
+          enabled: true,
+        },
+        true,
+      )
+      setReadiness((prev) => ({ ...prev, has_trunk: true }))
+      notify('语音网关已纳管', `已接入 ${hit.ip}:${hit.port}`, 'success')
+      setStep(2)
+    } catch (err) {
+      setStepErr(formatUserError(err, '保存语音网关失败，请检查线路托管权限或参数'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleGenerateReverseReg = async () => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      const res = await apiFetch<ReverseRegCreated>(
+        'POST',
+        '/api/v1/trunks',
+        {
+          name: revName.trim() || '弱电井语音网关',
+          mode: 'reverse_reg',
+          transport: 'udp',
+          enabled: true,
+        },
+        true,
+      )
+      setRevCreated(res)
+      setReadiness((prev) => ({ ...prev, has_trunk: true }))
+      notify('已生成反向注册凭据', '请将账号与密码填入语音网关，密钥仅本次展示', 'success')
+    } catch (err) {
+      setStepErr(formatUserError(err, '生成反向注册凭据失败，请稍后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleRefreshReverseReg = async () => {
+    if (!revCreated) return
+    setStepErr('')
+    try {
+      const res = await apiFetch<{
+        items?: Array<{ id: string; reg_source_addr?: string }>
+        trunks?: Array<{ id: string; reg_source_addr?: string }>
+      }>('GET', '/api/v1/trunks', undefined, true)
+      const list = res.items ?? res.trunks ?? []
+      const match = list.find((t) => t.id === revCreated.id)
+      if (match?.reg_source_addr) {
+        setRevOnlineAddr(match.reg_source_addr)
+        notify('网关已成功注册上线', `检测到网关来源地址 ${match.reg_source_addr}`, 'success')
+      } else {
+        notify('暂未检测到网关注册', '请在网关填写完注册信息后再次点击刷新', 'info')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '查询网关注册状态失败'))
+    }
+  }
+
+  // Step 2 actions
+  const handleSniffProviders = async () => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      const res = await apiFetch<{ endpoints?: ScanProviderHit[]; items?: ScanProviderHit[] }>(
+        'POST',
+        '/api/v1/providers/scan',
+        {},
+        true,
+      )
+      const list = res.endpoints ?? res.items ?? []
+      setSniffHits(list)
+      if (list.length === 0) {
+        notify('探测完成', '暂未发现本机算力端口，可在下方直接填写云端或内网模型地址', 'info')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '探测本机算力服务失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleBindSniffed = async (ep: ScanProviderHit) => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/creds',
+        {
+          category: ep.category,
+          protocol: ep.protocol,
+          name: ep.name,
+          base_url: ep.base_url,
+          model_name: ep.models?.[0] ?? '',
+          auth_scheme: 'none',
+          is_default: true,
+          enabled: true,
+        },
+        true,
+      )
+      setReadiness((prev) => ({ ...prev, has_provider: true }))
+      notify('算力通道已绑定', `${ep.name} 已设为默认通道`, 'success')
+    } catch (err) {
+      setStepErr(formatUserError(err, '绑定算力通道失败'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleTestProvider = async () => {
+    setStepErr('')
+    setProbeSummary('')
+    if (!credBaseUrl.trim()) {
+      setStepErr('请填写模型服务地址后再测速')
+      return
+    }
+    setBusy(true)
+    try {
+      const res = await apiFetch<{ ok?: boolean; first_token_ms?: number; latency_ms?: number; detail?: string }>(
+        'POST',
+        '/api/v1/providers/test',
+        {
+          category: credCategory,
+          protocol: credProtocol,
+          base_url: credBaseUrl.trim(),
+          model_name: credModel.trim(),
+          auth_scheme: credSecret.trim() ? 'bearer' : 'none',
+          secret: credSecret.trim() || undefined,
+        },
+        true,
+      )
+      const ms = res.first_token_ms ?? res.latency_ms ?? 0
+      if (res.ok) {
+        setProbeSummary(`连通正常 · 首包响应 ${ms} 毫秒`)
+      } else {
+        setStepErr(res.detail || '通道探测未通过，请核对地址、模型名称与密钥')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '模型通道测速失败，请核对地址与密钥'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const handleSaveProvider = async () => {
+    setStepErr('')
+    if (!credBaseUrl.trim()) {
+      setStepErr('请填写模型服务地址')
+      return
+    }
+    setBusy(true)
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/creds',
+        {
+          category: credCategory,
+          protocol: credProtocol,
+          name: credName.trim() || `${CATEGORY_LABELS[credCategory]}通道`,
+          base_url: credBaseUrl.trim(),
+          model_name: credModel.trim(),
+          auth_scheme: credSecret.trim() ? 'bearer' : 'none',
+          secret: credSecret.trim() || undefined,
+          is_default: true,
+          enabled: true,
+        },
+        true,
+      )
+      setCredSecret('')
+      setReadiness((prev) => ({ ...prev, has_provider: true }))
+      notify('模型通道已加密保存', '已设为当前默认通道', 'success')
+      setStep(3)
+    } catch (err) {
+      setStepErr(formatUserError(err, '保存模型通道失败，请核对配置后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Step 3 action
+  const handleApplyPack = async () => {
+    setStepErr('')
+    setBusy(true)
+    try {
+      const res = await apiFetch<{
+        applied?: boolean
+        route_id?: string
+        route_name?: string
+        kb_chunks?: number
+        schema_fields?: number
+      }>('POST', '/api/v1/onboarding/pack', { pack_id: selectedPack }, true)
+      const tpl = PACK_TEMPLATES.find((p) => p.id === selectedPack)
+      setPackAppliedMsg(
+        `已完成「${tpl?.name ?? selectedPack}」开箱装配：默认音色、人设问候、${res.schema_fields ?? 5} 项采集字段、${res.kb_chunks ?? 10} 条问答知识库与激活路由均已就绪。`,
+      )
+      if (res.route_id) setDialRouteId(res.route_id)
+      setReadiness((prev) => ({ ...prev, has_route: true, has_voice: true }))
+      notify('业务模板装配完成', '可立即进入第 4 步开展真机语音验收', 'success')
+      setStep(4)
+    } catch (err) {
+      setStepErr(formatUserError(err, '业务模板灌装失败，请稍后重试'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  // Step 4 actions: Loopback mic call
+  const handleStartLoopback = async () => {
+    setStepErr('')
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setStepErr('当前环境不支持麦克风采集，请改用安全加密地址或桌面客户端')
+      return
+    }
+    setLoopLines([])
+    setLoopFields([])
+    setLoopSealStatus('')
+    setLoopState('connecting')
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      mediaStreamRef.current = stream
+
+      const base = meta?.serverUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8443')
+      const wsBase = base.replace(/^http/i, 'ws').replace(/\/$/, '')
+      const query = dialRouteId ? `?route_id=${encodeURIComponent(dialRouteId)}` : ''
+      const ws = new WebSocket(`${wsBase}/api/v1/calls/loopback/ws${query}`)
+      ws.binaryType = 'arraybuffer'
+      wsRef.current = ws
+
+      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
+      const ctx = new AudioCtx()
+      audioCtxRef.current = ctx
+
+      ws.onopen = () => {
+        setLoopState('live')
+        const src = ctx.createMediaStreamSource(stream)
+        const proc = ctx.createScriptProcessor(4096, 1, 1)
+        proc.onaudioprocess = (ev) => {
+          if (ws.readyState !== WebSocket.OPEN) return
+          const ch = ev.inputBuffer.getChannelData(0)
+          ws.send(downsampleToPcm16(ch, ctx.sampleRate, 16000))
+        }
+        src.connect(proc)
+        proc.connect(ctx.destination)
+      }
+
+      ws.onmessage = (ev) => {
+        if (typeof ev.data === 'string') {
+          try {
+            const msg = JSON.parse(ev.data) as {
+              type?: string
+              role?: string
+              text?: string
+              seq?: number
+              seal_status?: string
+              fields?: ExtractedField[]
+            }
+            if (msg.type === 'utterance' && msg.text) {
+              setLoopLines((prev) => [
+                ...prev,
+                {
+                  seq: msg.seq ?? prev.length + 1,
+                  role: msg.role === 'caller' ? 'caller' : 'assistant',
+                  text: msg.text || '',
+                },
+              ])
+            } else if (msg.type === 'summary' || msg.type === 'ended') {
+              if (Array.isArray(msg.fields)) setLoopFields(msg.fields)
+              if (msg.seal_status) setLoopSealStatus(msg.seal_status)
+              setLoopState('ended')
+            }
+          } catch {
+            // ignore non-json control frames
+          }
+          return
+        }
+        if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 0 && audioCtxRef.current) {
+          const copy = ev.data.slice(0)
+          void audioCtxRef.current
+            .decodeAudioData(copy)
+            .then((decoded) => {
+              if (!audioCtxRef.current) return
+              const player = audioCtxRef.current.createBufferSource()
+              player.buffer = decoded
+              player.connect(audioCtxRef.current.destination)
+              player.start()
+            })
+            .catch(() => {
+              // raw PCM playback skipped if headerless chunk
+            })
+        }
+      }
+
+      ws.onerror = () => {
+        setStepErr('回环语音通道连接异常，请检查网络或模型语音配置后重试')
+        setLoopState('idle')
+        cleanupLoopback()
+      }
+
+      ws.onclose = () => {
+        setLoopState((prev) => (prev === 'live' ? 'ended' : prev))
+        cleanupLoopback()
+      }
+    } catch (err) {
+      cleanupLoopback()
+      setLoopState('idle')
+      setStepErr(formatUserError(err, '无法开启麦克风回环试拨，请确认浏览器已授予麦克风权限'))
+    }
+  }
+
+  const handleBargeIn = () => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'barge_in' }))
+    }
+  }
+
+  const handleHangupLoopback = () => {
+    if (wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(JSON.stringify({ type: 'hangup' }))
+    }
+    cleanupLoopback()
+    setLoopState('ended')
+  }
+
+  const handleExternalDial = async () => {
+    setStepErr('')
+    setDialResult('')
+    if (!dialNumber.trim()) {
+      setStepErr('请输入需要试拨的手机号或内网分机号')
+      return
+    }
+    setBusy(true)
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/calls/dial',
+        {
+          callee: dialNumber.trim(),
+          route_id: dialRouteId || undefined,
+        },
+        true,
+      )
+      setDialResult(`已向 ${dialNumber.trim()} 发起验收呼叫，请注意接听`)
+      notify('外呼试拨已发起', `目标号码 ${dialNumber.trim()}`, 'success')
+    } catch (err) {
+      setStepErr(formatUserError(err, '发起外呼试拨失败，请确认语音线路已就绪'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div
+      data-testid="quick-init-wizard"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md"
+    >
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0d1424]/95 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+          <div>
+            <h2 className="text-base font-semibold text-white">首次开通引导向导</h2>
+            <p className="text-xs text-slate-400">四步完成线路接入、算力绑定、业务模板装配与真机语音验收</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              cleanupLoopback()
+              onClose()
+            }}
+            className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/[0.08]"
+          >
+            稍后继续
+          </button>
+        </div>
+
+        <div className="grid grid-cols-4 gap-2 border-b border-white/10 bg-slate-950/50 px-6 py-3 text-xs">
+          {STEPS.map((s) => {
+            const done =
+              (s.num === 1 && readiness.has_trunk) ||
+              (s.num === 2 && readiness.has_provider) ||
+              (s.num === 3 && readiness.has_route) ||
+              (s.num === 4 && loopState === 'ended')
+            const active = step === s.num
+            return (
+              <button
+                key={s.num}
+                type="button"
+                onClick={() => {
+                  setStepErr('')
+                  setStep(s.num)
+                }}
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
+                  active
+                    ? 'border-sky-400/60 bg-sky-500/15 text-white'
+                    : done
+                      ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
+                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06]'
+                }`}
+              >
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/10 text-[11px] font-semibold">
+                  {done ? '✓' : s.num}
+                </span>
+                <span className="truncate font-medium">{s.title}</span>
+              </button>
+            )
+          })}
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5 text-xs">
+          {stepErr && (
+            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-rose-200">
+              {stepErr}
+            </div>
+          )}
+
+          {step === 1 && (
+            <div className="space-y-4">
+              {isOnprem && (
+                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-white">局域网语音网关按需扫描</div>
+                      <div className="text-[11px] text-slate-400">仅在您点击时探测内网常见语音端口，自动识别网关品牌并一键纳管</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleScanGateways()}
+                      className="rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      {busy ? '扫描中...' : '扫描局域网网关'}
+                    </button>
+                  </div>
+
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">指定私有网段（留空则自动识别本机所在网段）</FieldLabel>
+                    <input
+                      aria-label="指定私有网段"
+                      value={scanCidr}
+                      onChange={(e) => setScanCidr(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+
+                  {gwHits.length > 0 && (
+                    <div className="space-y-1.5">
+                      {gwHits.map((hit) => (
+                        <div
+                          key={`${hit.ip}-${hit.port}`}
+                          className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                        >
+                          <div>
+                            <div className="font-medium text-white">
+                              {hit.vendor_hint || '标准语音网关'} · {hit.ip}:{hit.port}
+                            </div>
+                            <div className="text-[11px] text-slate-400">
+                              传输协议 {hit.transport.toUpperCase()} · 延迟 {hit.rtt_ms ?? 0} 毫秒
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleAdoptGateway(hit)}
+                            className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                          >
+                            一键纳管
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                <div className="font-semibold text-white">动态地址网关反向注册</div>
+                <p className="text-[11px] text-slate-400">
+                  适用于弱电井动态地址语音网关：一键生成专属注册账号与高强度密码，网关主动注册后自动锁定回程地址。
+                </p>
+                <div className="flex items-end gap-3">
+                  <Field className="flex flex-1 flex-col gap-1">
+                    <FieldLabel className="text-slate-300">线路显示名称</FieldLabel>
+                    <input
+                      aria-label="线路显示名称"
+                      value={revName}
+                      onChange={(e) => setRevName(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleGenerateReverseReg()}
+                    className="h-9 rounded-lg bg-indigo-600 px-3.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    生成反向注册凭据
+                  </button>
+                </div>
+
+                {revCreated && (
+                  <div className="space-y-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3 text-emerald-100">
+                    <div className="font-medium">已生成反向注册凭据（密钥仅本次展示，请立即复制填入网关）</div>
+                    <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
+                      <div>注册账号：{revCreated.auth_user}</div>
+                      <div>注册密码：{revCreated.auth_secret}</div>
+                    </div>
+                    <div className="flex items-center justify-between pt-1">
+                      <span className="text-[11px] text-emerald-200">
+                        {revOnlineAddr ? `已上线：${revOnlineAddr}` : '等待语音网关发起注册...'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleRefreshReverseReg()}
+                        className="rounded border border-emerald-400/40 px-2.5 py-1 text-[11px] hover:bg-emerald-500/20"
+                      >
+                        刷新注册状态
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="flex items-center justify-between rounded-xl border border-amber-400/25 bg-amber-500/10 p-3.5">
+                <div className="text-amber-100">
+                  运营商外线尚未到位？可先跳过外线配置，稍后在第 4 步直接使用本机麦克风完成真机回环试拨验收。
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStep(2)}
+                  className="shrink-0 rounded-lg border border-amber-300/40 bg-amber-500/20 px-3 py-1.5 font-medium text-amber-100 hover:bg-amber-500/30"
+                >
+                  暂选内网回环试拨
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === 2 && (
+            <div className="space-y-4">
+              {isOnprem && (
+                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-white">一键嗅探本机与内网算力服务</div>
+                      <div className="text-[11px] text-slate-400">自动发现本地对话推理、语音识别与语音合成端口并拉取可用模型清单</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleSniffProviders()}
+                      className="rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      {busy ? '探测中...' : '嗅探本地算力'}
+                    </button>
+                  </div>
+
+                  {sniffHits.length > 0 && (
+                    <div className="space-y-1.5">
+                      {sniffHits.map((ep) => (
+                        <div
+                          key={`${ep.category}-${ep.base_url}`}
+                          className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                        >
+                          <div>
+                            <div className="font-medium text-white">
+                              {ep.name} · {CATEGORY_LABELS[ep.category] ?? ep.category}
+                            </div>
+                            <div className="font-mono text-[11px] text-slate-400">
+                              {ep.base_url} · {ep.latency_ms ?? 0} 毫秒
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => void handleBindSniffed(ep)}
+                            className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                          >
+                            一键绑定
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                <div className="font-semibold text-white">手工接入模型或语音通道</div>
+                <div className="grid grid-cols-2 gap-3">
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">通道类型</FieldLabel>
+                    <select
+                      aria-label="通道类型"
+                      value={credCategory}
+                      onChange={(e) => setCredCategory(e.target.value as 'chat' | 'realtime' | 'asr' | 'tts')}
+                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                    >
+                      <option value="chat">对话模型</option>
+                      <option value="realtime">实时语音模型</option>
+                      <option value="asr">语音识别引擎</option>
+                      <option value="tts">语音合成引擎</option>
+                    </select>
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">接口协议</FieldLabel>
+                    <select
+                      aria-label="接口协议"
+                      value={credProtocol}
+                      onChange={(e) => setCredProtocol(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                    >
+                      <option value="openai_compat">标准兼容接口</option>
+                      <option value="anthropic_compat">对话扩展接口</option>
+                      <option value="strata_local">本地推理引擎</option>
+                      <option value="doubao_rt">实时语音通道一</option>
+                      <option value="bailian_rt">实时语音通道二</option>
+                      <option value="local_asr">本地语音识别</option>
+                      <option value="local_tts">本地语音合成</option>
+                    </select>
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">通道显示名称</FieldLabel>
+                    <input
+                      aria-label="通道显示名称"
+                      value={credName}
+                      onChange={(e) => setCredName(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">模型标识名称</FieldLabel>
+                    <input
+                      aria-label="模型标识名称"
+                      value={credModel}
+                      onChange={(e) => setCredModel(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                </div>
+
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
+                  <input
+                    aria-label="服务访问地址"
+                    value={credBaseUrl}
+                    onChange={(e) => setCredBaseUrl(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">访问密钥（内网免密服务可留空，保存后永不明文回显）</FieldLabel>
+                  <input
+                    aria-label="访问密钥"
+                    type="password"
+                    value={credSecret}
+                    onChange={(e) => setCredSecret(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                {probeSummary && (
+                  <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+                    {probeSummary}
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleTestProvider()}
+                    className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+                  >
+                    当场首字测速
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleSaveProvider()}
+                    className="rounded-lg bg-sky-600 px-3.5 py-1.5 font-medium text-white hover:bg-sky-500"
+                  >
+                    加密保存并下一步
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {step === 3 && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
+                {PACK_TEMPLATES.map((tpl) => {
+                  const chosen = selectedPack === tpl.id
+                  return (
+                    <button
+                      key={tpl.id}
+                      type="button"
+                      onClick={() => setSelectedPack(tpl.id)}
+                      className={`rounded-xl border p-4 text-left transition ${
+                        chosen
+                          ? 'border-sky-400 bg-sky-500/15 text-white'
+                          : 'border-white/10 bg-slate-950/50 text-slate-300 hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <div className="font-semibold text-white">{tpl.name}</div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{tpl.summary}</p>
+                    </button>
+                  )
+                })}
+              </div>
+
+              {packAppliedMsg && (
+                <div className="rounded-xl border border-emerald-400/30 bg-emerald-500/10 p-3 text-emerald-200">
+                  {packAppliedMsg}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleApplyPack()}
+                  className="rounded-lg bg-emerald-600 px-4 py-2 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {busy ? '正在装配模板...' : '一键灌装并生成路由'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {step === 4 && (
+            <div className="space-y-4">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setVerifyMode('loopback')}
+                  className={`rounded-full px-3.5 py-1.5 font-medium ${
+                    verifyMode === 'loopback' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                  }`}
+                >
+                  内网麦克风真机回环试拨（免外线）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVerifyMode('dial')}
+                  className={`rounded-full px-3.5 py-1.5 font-medium ${
+                    verifyMode === 'dial' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                  }`}
+                >
+                  拨打外部手机号或内网分机
+                </button>
+              </div>
+
+              {verifyMode === 'loopback' ? (
+                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <div className="font-semibold text-white">免外线真机回环试拨</div>
+                      <div className="text-[11px] text-slate-400">
+                        直连正式语音会话管线，支持首句问候、实时语音打断、录音封存与挂机后表单字段自动提取，且不计入正式业务指标。
+                      </div>
+                    </div>
+                    <div className="flex gap-2">
+                      {loopState === 'idle' || loopState === 'ended' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleStartLoopback()}
+                          className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-500"
+                        >
+                          开始麦克风试拨
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleBargeIn}
+                            className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-amber-200 hover:bg-amber-500/25"
+                          >
+                            语音打断
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleHangupLoopback}
+                            className="rounded-lg bg-rose-600 px-3.5 py-1.5 font-medium text-white hover:bg-rose-500"
+                          >
+                            挂断并验收
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-white/10 bg-[#080C14] p-3">
+                    {loopLines.length === 0 ? (
+                      <div className="text-slate-400">
+                        {loopState === 'connecting'
+                          ? '正在建立加密语音回环通道...'
+                          : loopState === 'live'
+                            ? '回环试拨已接通，请直接对着麦克风说话...'
+                            : '点击上方按钮发起免外线真机试拨，实时字幕与打断效果将在此展示。'}
+                      </div>
+                    ) : (
+                      loopLines.map((line) => (
+                        <div key={line.seq} className="flex gap-2">
+                          <span className={line.role === 'assistant' ? 'text-sky-300' : 'text-emerald-300'}>
+                            {line.role === 'assistant' ? '智能应答：' : '本机测试：'}
+                          </span>
+                          <span className="text-slate-200">{line.text}</span>
+                        </div>
+                      ))
+                    )}
+                  </div>
+
+                  {(loopSealStatus || loopFields.length > 0) && (
+                    <div className="space-y-2 rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3">
+                      <div className="font-medium text-emerald-200">
+                        验收回执：{loopSealStatus === 'verified' ? '双轨录音封存验真通过' : '已完成试拨录音封存'}
+                      </div>
+                      {loopFields.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          {loopFields.map((f) => (
+                            <span
+                              key={f.key}
+                              className="rounded-full border border-emerald-300/30 bg-slate-950/60 px-2.5 py-1 text-[11px] text-emerald-100"
+                            >
+                              {f.label || f.key}：{f.value}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    <Field className="flex flex-col gap-1">
+                      <FieldLabel className="text-slate-300">选择测试路由</FieldLabel>
+                      <select
+                        aria-label="选择测试路由"
+                        value={dialRouteId}
+                        onChange={(e) => setDialRouteId(e.target.value)}
+                        className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                      >
+                        <option value="">自动匹配默认路由</option>
+                        {routes.map((r) => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+                    <Field className="flex flex-col gap-1">
+                      <FieldLabel className="text-slate-300">目标手机号或内网分机号</FieldLabel>
+                      <input
+                        aria-label="目标手机号或内网分机号"
+                        value={dialNumber}
+                        onChange={(e) => setDialNumber(e.target.value)}
+                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                      />
+                    </Field>
+                  </div>
+                  {dialResult && (
+                    <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-emerald-200">
+                      {dialResult}
+                    </div>
+                  )}
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleExternalDial()}
+                      className="rounded-lg bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                    >
+                      发起外呼验收
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-white/10 bg-slate-950/50 px-6 py-3.5 text-xs">
+          <button
+            type="button"
+            disabled={step === 1}
+            onClick={() => setStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : 1))}
+            className="rounded-lg border border-white/15 px-3.5 py-1.5 text-slate-300 hover:bg-white/[0.08] disabled:opacity-40"
+          >
+            上一步
+          </button>
+
+          <div className="flex gap-2">
+            {step < 4 ? (
+              <button
+                type="button"
+                onClick={() => setStep((prev) => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : 4))}
+                className="rounded-lg bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500"
+              >
+                下一步
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  cleanupLoopback()
+                  onCompleted()
+                }}
+                className="rounded-lg bg-emerald-600 px-4 py-1.5 font-medium text-white hover:bg-emerald-500"
+              >
+                完成开通并进入工作台
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -19,6 +19,7 @@
 | `specs/04-api-dsbot.md` | 四端口 REST/WSS 契约、`/api/bot` 130+ 端点进出双向裁剪、`:8090/mcp` 高危审批、`:18080` 瞬时注入、`dsbot.patch` | **Lane C**（写 API/MCP）；**Lane E**（写 `dsbot.patch`） | `internal/{api,mcp,outbox,kb}/*`, `deploy/dsbot.*` |
 | `specs/05-ui-wails.md` | `cmd/voxapp` Wails v2 原生壳、11 屏压降后 WebGL2 核算、`#112` VDI 回退、`F-001`～`F-036` 完整八维深化规格 | **Lane D**（写 `./ui`）；**Lane E**（写 `cmd/voxapp`） | `./ui/**`, `cmd/voxapp/*` |
 | `specs/06-biz-loop.md` | Wave 8 云端与内网双态总控及子后台穿透、AI 双向对话全落库、自包含知识库训练、统计线索与跟进提醒全闭环契约 | **Wave 8 全体智能体** | `migrations/005_biz_loop.sql`, `cmd/voxd/*`, `internal/{store,kb,api,speech}/*`, `ui/src/**` |
+| `specs/07-pro-vault.md` | Wave 9 主动式极简交付、政企多租户双层信封加密金库、总子后台防冲突锁、22 项孤岛清零与三维去 AI 化契约 | **Wave 9 全体 1+12 智能体** | `migrations/006_tenant_vault.sql`, `deploy/onprem/*`, `cmd/{voxd,voxapp}/*`, `internal/{seal,sip,llm,speech,store,auth,api}/*`, `ui/src/**` |
 
 ---
 

@@ -15,6 +15,9 @@ const (
 	ModeCloud  Mode = "cloud"
 
 	LocalID = "local"
+
+	DomainOpsManaged = "ops_managed"
+	DomainTenantSelf = "tenant_self"
 )
 
 var (

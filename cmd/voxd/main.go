@@ -100,6 +100,8 @@ type Config struct {
 	SIPSecret               []byte
 	SecondarySIPSecrets     [][]byte
 	SealSecret              []byte
+	CACertPath              string
+	TLSCertSHA256           string
 }
 
 func firstNonEmptyEnv(lookup EnvLookup, keys ...string) string {
@@ -266,6 +268,8 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		SIPSecret:               sipSecret,
 		SecondarySIPSecrets:     secSIPSecrets,
 		SealSecret:              []byte(strings.TrimSpace(lookup("VOX_SEAL_SECRET"))),
+		CACertPath:              strings.TrimSpace(lookup("VOX_CA_CERT_PATH")),
+		TLSCertSHA256:           strings.TrimSpace(lookup("VOX_TLS_CERT_SHA256")),
 	}
 
 	if role == "daemon" && ed == string(tenant.ModeCloud) && cfg.PlatformGateway == "" {
@@ -978,6 +982,9 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Billing:                 billingGate,
 		Media:                   portalMedia,
 		MediaWSHandler:          mediaWS.PortalHandler(),
+		LoopbackWSHandler:       mediaWS.LoopbackHandler(),
+		CACertPath:              cfg.CACertPath,
+		TLSCertSHA256:           cfg.TLSCertSHA256,
 		Seal:                    sealVer,
 		MCP:                     mcpGW,
 		KB:                      kbCli,
@@ -1891,20 +1898,16 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 	}
 	fired := 0
 	for _, tid := range tids {
-		briefs, lErr := rt.PGStore.ListDueBriefs(ctx, tid, now, 50)
+		briefs, lErr := rt.PGStore.ClaimDueBriefs(ctx, tid, now, 50)
 		if lErr != nil {
-			rt.Logger.Warn("list due briefs failed", slog.String("tenant_id", tid), slog.Any("err", lErr))
+			rt.Logger.Warn("claim due briefs failed", slog.String("tenant_id", tid), slog.Any("err", lErr))
 			continue
 		}
 		groupID := "grp_general_ops"
 		if ten, tErr := rt.PGStore.GetTenant(ctx, tid); tErr == nil && strings.TrimSpace(ten.GroupID) != "" {
 			groupID = strings.TrimSpace(ten.GroupID)
 		}
-		for _, b := range briefs {
-			marked, mErr := rt.PGStore.MarkBriefReminded(ctx, tid, b.ID, now)
-			if mErr != nil {
-				continue
-			}
+		for _, marked := range briefs {
 			fired++
 
 			phone := ""

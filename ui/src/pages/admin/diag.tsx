@@ -1,15 +1,17 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { formatUserError } from '../../err/biz-err'
+import { getDiagRingSnapshot } from '../../lib/diag'
 import { ackDiagIncident, fetchDiagIncidents, runDiagProbes, setDiagSilence } from '../../lib/diag-send'
 import { useAppStore } from '../../lib/store'
-import type { DiagIncident, DiagProbeResult } from '../../lib/types'
+import type { DiagIncident, DiagLogEntry, DiagProbeResult } from '../../lib/types'
 
 const PROBE_LABELS: Record<string, string> = {
-  pg: 'PostgreSQL 与分区',
-  redis: 'Redis 缓存总线',
-  esl: 'FreeSWITCH ESL',
-  ort: '推理引擎运行池',
-  disk: '录音存储与磁盘',
-  outbox: 'Outbox 异步队列',
+  pg: '数据库与分区存储',
+  redis: '内存缓存总线',
+  esl: '语音交换控制链路',
+  ort: '本地语音检测引擎',
+  disk: '录音存储与磁盘空间',
+  outbox: '异步消息投递队列',
   dsbot: '协同网关与运维群',
   cloud_gw: '模型路由网关',
 }
@@ -31,6 +33,19 @@ function statusPillClass(status: string): string {
   }
 }
 
+function probeStatusText(status: string): string {
+  if (status === 'ok') return '健康'
+  if (status === 'warn') return '提醒'
+  if (status === 'critical') return '严重异常'
+  return status || '—'
+}
+
+function severityText(sev: string): string {
+  if (sev === 'critical') return '严重'
+  if (sev === 'warn') return '告警'
+  return '提示'
+}
+
 function incidentStatusLabel(status: DiagIncident['status']): string {
   if (status === 'resolved') return '已关闭'
   if (status === 'acked') return '已确认'
@@ -38,7 +53,7 @@ function incidentStatusLabel(status: DiagIncident['status']): string {
 }
 
 function formatUtcTimestamp(raw?: string): string {
-  if (!raw) return '-'
+  if (!raw) return '—'
   const d = new Date(raw)
   if (Number.isNaN(d.getTime())) return raw
   return d.toISOString().replace('T', ' ').replace(/\.\d{3}Z$/, ' UTC')
@@ -49,6 +64,8 @@ export function DiagPage() {
   const [statusFilter, setStatusFilter] = useState<'open' | 'acked' | 'resolved' | 'all'>('open')
   const [probes, setProbes] = useState<DiagProbeResult[]>([])
   const [incidents, setIncidents] = useState<DiagIncident[]>([])
+  const [ringLogs, setRingLogs] = useState<DiagLogEntry[]>([])
+  const [ringQuery, setRingQuery] = useState('')
   const [diagGroupId, setDiagGroupId] = useState('')
   const [lastCheckedAt, setLastCheckedAt] = useState('')
   const [silencedUntil, setSilencedUntil] = useState('')
@@ -58,26 +75,38 @@ export function DiagPage() {
   const [busyIncidentId, setBusyIncidentId] = useState('')
   const [loadError, setLoadError] = useState('')
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const mountedRef = useRef(true)
 
-  const loadDiag = useCallback(
-    async (status: 'open' | 'acked' | 'resolved' | 'all') => {
-      setLoading(true)
-      setLoadError('')
-      try {
-        const res = await fetchDiagIncidents(status)
-        setIncidents(Array.isArray(res.incidents) ? res.incidents : [])
-        setProbes(Array.isArray(res.probes) ? res.probes : [])
-        if (res.diag_group_id) setDiagGroupId(res.diag_group_id)
-        if (res.last_checked_at) setLastCheckedAt(res.last_checked_at)
-        setSilencedUntil(res.silenced_until ?? '')
-      } catch (err) {
-        setLoadError(err instanceof Error ? err.message : '自检故障台账加载失败')
-      } finally {
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  const loadDiag = useCallback(async (status: 'open' | 'acked' | 'resolved' | 'all') => {
+    if (!mountedRef.current) return
+    setLoading(true)
+    setLoadError('')
+    setRingLogs(getDiagRingSnapshot())
+    try {
+      const res = await fetchDiagIncidents(status)
+      if (!mountedRef.current) return
+      setIncidents(Array.isArray(res.incidents) ? res.incidents : [])
+      setProbes(Array.isArray(res.probes) ? res.probes : [])
+      if (res.diag_group_id) setDiagGroupId(res.diag_group_id)
+      if (res.last_checked_at) setLastCheckedAt(res.last_checked_at)
+      setSilencedUntil(res.silenced_until ?? '')
+    } catch (err) {
+      if (mountedRef.current) {
+        setLoadError(formatUserError(err, '自检故障台账加载失败，请稍后重试'))
+      }
+    } finally {
+      if (mountedRef.current) {
         setLoading(false)
       }
-    },
-    [],
-  )
+    }
+  }, [])
 
   useEffect(() => {
     void loadDiag(statusFilter)
@@ -103,7 +132,7 @@ export function DiagPage() {
         notify('全量自检全部通过', '核心运行探针均处于健康状态', 'success')
       }
     } catch (err) {
-      notify('执行全量自检失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('执行全量自检失败', formatUserError(err, '全量自检请求未通过，请稍后重试'), 'error')
     } finally {
       setRunningProbes(false)
     }
@@ -120,7 +149,7 @@ export function DiagPage() {
         'success',
       )
     } catch (err) {
-      notify('维护静默设置失败', err instanceof Error ? err.message : '需要管理员权限', 'error')
+      notify('维护静默设置失败', formatUserError(err, '需要管理员权限方可调整维护静默'), 'error')
     } finally {
       setBusySilence(false)
     }
@@ -131,17 +160,15 @@ export function DiagPage() {
     try {
       const res = await ackDiagIncident(incidentId, action)
       setIncidents((prev) =>
-        prev.map((item) =>
-          item.id === incidentId ? { ...item, ...res.incident, status: res.status } : item,
-        ),
+        prev.map((item) => (item.id === incidentId ? { ...item, ...res.incident, status: res.status } : item)),
       )
       notify(
         action === 'ack' ? '故障已确认静默' : '故障已标记关闭',
-        `记录 ${incidentId} 状态更新为 ${res.status}`,
+        `记录 ${incidentId} 状态已更新为${incidentStatusLabel(res.status)}`,
         'success',
       )
     } catch (err) {
-      notify('更新故障状态失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('更新故障状态失败', formatUserError(err, '无法更新故障处理状态，请稍后重试'), 'error')
     } finally {
       setBusyIncidentId('')
     }
@@ -152,11 +179,20 @@ export function DiagPage() {
   }
 
   const jumpToCollabGroup = () => {
-    setTargetCollabRoomId(diagGroupId || 'grp_sys_diag')
+    if (diagGroupId) {
+      setTargetCollabRoomId(diagGroupId)
+    }
     navigate('/workspace/collab')
   }
 
   const silenceActive = Boolean(silencedUntil && new Date(silencedUntil).getTime() > Date.now())
+  const filteredRingLogs = ringLogs.filter(
+    (entry) =>
+      !ringQuery.trim() ||
+      entry.message.toLowerCase().includes(ringQuery.trim().toLowerCase()) ||
+      (entry.source ?? '').toLowerCase().includes(ringQuery.trim().toLowerCase()) ||
+      Object.values(entry.attrs ?? {}).some((v) => v.toLowerCase().includes(ringQuery.trim().toLowerCase())),
+  )
 
   return (
     <div data-testid="page-p4-6-diag" className="space-y-4">
@@ -164,7 +200,7 @@ export function DiagPage() {
         <div>
           <h1 className="text-base font-semibold text-white">系统自检与故障运维看板</h1>
           <p className="text-xs text-slate-400">
-            服务端核心探针巡检 · 终端异常静默上报 · 15 分钟防风暴聚合 · 最近巡检：{formatUtcTimestamp(lastCheckedAt)}
+            服务端核心探针巡检 · 终端异常静默上报 · 防风暴聚合 · 最近巡检：{formatUtcTimestamp(lastCheckedAt)}
           </p>
         </div>
 
@@ -175,10 +211,10 @@ export function DiagPage() {
             onChange={(e) => setStatusFilter(e.target.value as 'open' | 'acked' | 'resolved' | 'all')}
             className="h-10 rounded-full border border-white/15 bg-white/[0.06] px-4 text-xs text-slate-100 backdrop-blur-md outline-none focus:border-sky-400"
           >
-            <option value="open" className="bg-[#0d1424]">未恢复告警 (open)</option>
-            <option value="acked" className="bg-[#0d1424]">已确认告警 (acked)</option>
-            <option value="resolved" className="bg-[#0d1424]">已关闭恢复 (resolved)</option>
-            <option value="all" className="bg-[#0d1424]">全部故障记录 (all)</option>
+            <option value="open" className="bg-[#0d1424]">未恢复告警</option>
+            <option value="acked" className="bg-[#0d1424]">已确认告警</option>
+            <option value="resolved" className="bg-[#0d1424]">已关闭恢复</option>
+            <option value="all" className="bg-[#0d1424]">全部故障记录</option>
           </select>
 
           <button
@@ -249,7 +285,7 @@ export function DiagPage() {
       <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="mb-3 flex items-center justify-between text-xs">
           <h2 className="font-semibold text-white">核心运行探针健康度（{probes.length} 项）</h2>
-          <span className="text-slate-400">每 60 秒自动巡检并触发自愈闭环</span>
+          <span className="text-slate-400">每分钟自动巡检并触发自愈闭环</span>
         </div>
 
         {probes.length === 0 ? (
@@ -264,16 +300,13 @@ export function DiagPage() {
                 className="flex flex-col justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <div className="font-semibold text-white">
-                    {PROBE_LABELS[probe.name] ?? probe.name}
-                    <span className="ml-1.5 font-mono text-[11px] text-slate-400">{probe.name}</span>
-                  </div>
+                  <div className="font-semibold text-white">{PROBE_LABELS[probe.name] ?? probe.name}</div>
                   <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClass(probe.status)}`}>
-                    {probe.status}
+                    {probeStatusText(probe.status)}
                   </span>
                 </div>
                 <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
-                  <span className="tabular-nums font-mono">延迟 {probe.latency_ms} ms</span>
+                  <span className="tabular-nums font-mono">延迟 {probe.latency_ms} 毫秒</span>
                   {probe.error_code && <span className="font-mono text-amber-300">{probe.error_code}</span>}
                 </div>
                 <div className="mt-1.5 truncate text-[11px] text-slate-300" title={probe.detail}>
@@ -310,7 +343,7 @@ export function DiagPage() {
                     <div className="space-y-1">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClass(inc.severity)}`}>
-                          {inc.severity}
+                          {severityText(inc.severity)}
                         </span>
                         <span
                           data-testid={`incident-status-${inc.id}`}
@@ -373,12 +406,12 @@ export function DiagPage() {
                       最近时间：<span className="font-mono text-slate-200">{formatUtcTimestamp(inc.last_seen_at)}</span>
                     </div>
                     <div>
-                      客户端 IP：<span className="font-mono text-slate-200">{inc.client_ip || inc.node_or_host || '-'}</span>
+                      客户端地址：<span className="font-mono text-slate-200">{inc.client_ip || inc.node_or_host || '—'}</span>
                     </div>
                     <div>
                       设备码与指纹：
                       <span className="font-mono text-slate-200">
-                        {inc.device_id || inc.node_or_host || '-'} · {inc.fp_prefix || '-'}
+                        {inc.device_id || inc.node_or_host || '—'} · {inc.fp_prefix || '—'}
                       </span>
                     </div>
                     <div>
@@ -405,6 +438,64 @@ export function DiagPage() {
                     </div>
                   )}
                 </article>
+              )
+            })}
+          </div>
+        )}
+      </section>
+
+      <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-semibold text-white">本机脱敏诊断环形缓冲（{filteredRingLogs.length} 条）</h2>
+            <p className="text-[11px] text-slate-400">仅管理员可见，自动脱敏凭据与口令，便于按参考编号快速排查</p>
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              aria-label="按参考编号或关键字检索本机诊断日志"
+              value={ringQuery}
+              onChange={(e) => setRingQuery(e.target.value)}
+              className="h-8 w-56 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+            />
+            <button
+              type="button"
+              onClick={() => setRingLogs(getDiagRingSnapshot())}
+              className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-slate-200 hover:bg-white/[0.1]"
+            >
+              刷新缓冲
+            </button>
+          </div>
+        </div>
+
+        {filteredRingLogs.length === 0 ? (
+          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+            当前终端暂无异常诊断日志
+          </div>
+        ) : (
+          <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-white/10 bg-[#070b14] p-3 font-mono text-[11px]">
+            {filteredRingLogs.slice().reverse().map((entry, idx) => {
+              const reqId = entry.attrs?.request_id || ''
+              return (
+                <div key={`ring-${idx}`} className="flex items-start justify-between gap-2 border-b border-white/5 pb-1.5 last:border-0">
+                  <div className="min-w-0 flex-1 text-slate-300">
+                    <span className="text-slate-500">{entry.time_utc}</span>{' '}
+                    <span className={entry.level === 'error' ? 'text-rose-300' : 'text-amber-300'}>[{entry.level}]</span>{' '}
+                    {entry.source && <span className="text-sky-300">{entry.source} </span>}
+                    <span>{entry.message}</span>
+                    {reqId && <span className="ml-2 text-emerald-300">参考号 {reqId}</span>}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const summary = `${entry.time_utc} [${entry.level}] ${entry.source || ''} ${entry.message}${reqId ? ` (ref=${reqId})` : ''}`
+                      void navigator.clipboard?.writeText(summary)
+                      notify('已复制诊断摘要', reqId ? `参考编号 ${reqId}` : '可粘贴提交技术支持', 'info')
+                    }}
+                    className="shrink-0 rounded border border-white/10 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-white/[0.08]"
+                  >
+                    复制
+                  </button>
+                </div>
               )
             })}
           </div>

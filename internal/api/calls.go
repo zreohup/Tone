@@ -474,3 +474,28 @@ func (p *Portal) handleCallVoiceTicket(w http.ResponseWriter, r *http.Request, a
 		"ttl_sec":    int(DefaultVoiceTicketTTL.Seconds()),
 	})
 }
+
+func (p *Portal) handleCallLoopbackWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if ac.Claims.Role == "auditor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "auditor cannot start loopback test call")
+		return
+	}
+	target := p.cfg.LoopbackWSHandler
+	if target == nil {
+		target = p.cfg.MediaWSHandler
+	}
+	if target == nil {
+		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "loopback media handler unavailable")
+		return
+	}
+	r2 := r.Clone(r.Context())
+	r2.Header.Set("X-Tenant-ID", ac.Claims.TID)
+	r2.Header.Set("X-Call-Direction", "loopback_test")
+	if strings.TrimSpace(r2.Header.Get("X-Caller")) == "" {
+		r2.Header.Set("X-Caller", "loopback:"+ac.Claims.UID)
+	}
+	if routeID := strings.TrimSpace(r2.URL.Query().Get("route_id")); routeID != "" {
+		r2.Header.Set("X-Route-ID", routeID)
+	}
+	target.ServeHTTP(w, r2)
+}

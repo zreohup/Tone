@@ -7,9 +7,13 @@ func (p *Portal) buildMainHandler() http.Handler {
 
 	// Public / Pre-auth routes
 	mux.HandleFunc("/api/v1/meta", p.handleMeta)
+	mux.HandleFunc("/api/v1/public/ca.crt", p.handlePublicCACert)
+	mux.HandleFunc("/api/v1/auth/providers", p.handleAuthProviders)
 	mux.HandleFunc("/api/v1/auth/bootstrap", p.handleBootstrap)
 	mux.HandleFunc("/api/v1/auth/login", p.handleLogin)
+	mux.HandleFunc("/api/v1/auth/refresh", p.handleRefresh)
 	mux.HandleFunc("/api/v1/auth/reset-request", p.handleResetRequest)
+	mux.HandleFunc("/api/v1/devices/enroll-by-code", p.handleDeviceEnrollByCode)
 	mux.HandleFunc("/api/v1/devices/vdi-bind", p.handleVDIBind)
 	mux.HandleFunc("/internal/v1/tenants/provision", p.handleInternalProvision)
 	if p.cfg.MediaWSHandler != nil {
@@ -36,6 +40,7 @@ func (p *Portal) buildMainHandler() http.Handler {
 
 	mux.HandleFunc("/api/v1/calls", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsList))
 	mux.HandleFunc("/api/v1/calls/stats", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsStats))
+	mux.HandleFunc("/api/v1/calls/loopback/ws", p.requireAuth(authOpts{requirePoP: false, allowBootstrap: false}, p.handleCallLoopbackWS))
 	mux.HandleFunc("/api/v1/calls/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsSubroute))
 	mux.HandleFunc("/api/v1/records", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecords))
 	mux.HandleFunc("/api/v1/records/export", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecordsExport))
@@ -48,6 +53,13 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/users/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleUsersSubroute))
 	mux.HandleFunc("/api/v1/trunks", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleTrunks))
 	mux.HandleFunc("/api/v1/trunks/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleTrunksSubroute))
+	mux.HandleFunc("/api/v1/creds", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCreds))
+	mux.HandleFunc("/api/v1/creds/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCredsSubroute))
+	mux.HandleFunc("/api/v1/providers/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleProvidersSubroute))
+	mux.HandleFunc("/api/v1/entries", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleEntries))
+	mux.HandleFunc("/api/v1/entries/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleEntriesSubroute))
+	mux.HandleFunc("/api/v1/settings/quiet-hours", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleQuietHoursSettings))
+	mux.HandleFunc("/api/v1/onboarding/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleOnboardingSubroute))
 	mux.HandleFunc("/api/v1/routes", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRoutes))
 	mux.HandleFunc("/api/v1/voices", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleVoices))
 	mux.HandleFunc("/api/v1/voices/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleVoicesSubroute))

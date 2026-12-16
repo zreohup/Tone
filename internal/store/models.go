@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"time"
 )
 
@@ -20,50 +21,189 @@ var (
 	ErrClockPoison         = errors.New("store: monotonic clock poison rejected")
 	ErrAuditImmutable      = errors.New("store: audit mutation forbidden")
 	ErrAlreadyBootstrapped = errors.New("store: tenant already bootstrapped")
+	ErrOpsManagedLocked    = errors.New("store: resource locked by ops_managed policy")
+	ErrLockWithoutResource = errors.New("store: lock_without_effective_resource")
+	ErrOpsTenantProtected  = errors.New("store: ops_tenant_protected")
 )
 
 type Tenant struct {
-	TenantID          string          `json:"tenant_id"`
-	Code              string          `json:"code,omitempty"`
-	Name              string          `json:"name"`
-	Edition           string          `json:"edition"`
-	Tier              string          `json:"tier"`
-	Status            string          `json:"status"`
-	GroupID           string          `json:"group_id"`
-	Meta              json.RawMessage `json:"meta"`
-	BalanceMicros     int64           `json:"balance_micros"`
-	FrozenMicros      int64           `json:"frozen_micros"`
-	CreditMicros      int64           `json:"credit_micros"`
-	MonthlyUsedMicros int64           `json:"monthly_used_micros"`
-	MonthlyCapMicros  int64           `json:"monthly_cap_micros"`
-	KBSpaceID         int64           `json:"kb_space_id"`
-	DEKWrap           []byte          `json:"dek_wrap,omitempty"`
-	AuthVer           int             `json:"auth_ver"`
-	AuthCfg           json.RawMessage `json:"auth_cfg,omitempty"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
+	TenantID            string          `json:"tenant_id"`
+	Code                string          `json:"code,omitempty"`
+	Name                string          `json:"name"`
+	Edition             string          `json:"edition"`
+	Tier                string          `json:"tier"`
+	Status              string          `json:"status"`
+	GroupID             string          `json:"group_id"`
+	Meta                json.RawMessage `json:"meta"`
+	BalanceMicros       int64           `json:"balance_micros"`
+	FrozenMicros        int64           `json:"frozen_micros"`
+	CreditMicros        int64           `json:"credit_micros"`
+	MonthlyUsedMicros   int64           `json:"monthly_used_micros"`
+	MonthlyCapMicros    int64           `json:"monthly_cap_micros"`
+	KBSpaceID           int64           `json:"kb_space_id"`
+	DEKWrap             []byte          `json:"-"`
+	AuthVer             int             `json:"auth_ver"`
+	AuthCfg             json.RawMessage `json:"auth_cfg,omitempty"`
+	SIPMode             string          `json:"sip_mode"`
+	ModelMode           string          `json:"model_mode"`
+	AllowGlobalFallback bool            `json:"allow_global_fallback"`
+	CredEpoch           int64           `json:"cred_epoch"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+}
+
+func (t Tenant) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", t.TenantID),
+		slog.String("name", t.Name),
+		slog.String("edition", t.Edition),
+		slog.String("status", t.Status),
+		slog.String("sip_mode", t.SIPMode),
+		slog.String("model_mode", t.ModelMode),
+		slog.Bool("allow_global_fallback", t.AllowGlobalFallback),
+		slog.Int64("cred_epoch", t.CredEpoch),
+		slog.String("dek_wrap", "[REDACTED]"),
+	)
 }
 
 type Trunk struct {
+	TenantID      string          `json:"tenant_id"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	Mode          string          `json:"mode"`
+	Host          string          `json:"host"`
+	Port          int             `json:"port"`
+	Transport     string          `json:"transport"`
+	Callers       []string        `json:"callers"`
+	Region        string          `json:"region"`
+	CPSLimit      int             `json:"cps_limit"`
+	MaxLines      int             `json:"max_lines"`
+	RetryCap24h   int             `json:"retry_cap_24h"`
+	NullCoolSec   int             `json:"null_cool_sec"`
+	QuietHours    json.RawMessage `json:"quiet_hours"`
+	Enabled       bool            `json:"enabled"`
+	AuthUser      string          `json:"auth_user,omitempty"`
+	SecretEnc     []byte          `json:"-"`
+	HasSecret     bool            `json:"has_secret"`
+	SecretHint    string          `json:"secret_hint,omitempty"`
+	ManagedBy     string          `json:"managed_by"`
+	ProbeStatus   string          `json:"probe_status"`
+	ProbeRTTMS    *int            `json:"probe_rtt_ms,omitempty"`
+	ProbeDetail   string          `json:"probe_detail,omitempty"`
+	ProbeAt       *time.Time      `json:"probe_at,omitempty"`
+	RegSourceAddr string          `json:"reg_source_addr,omitempty"`
+	RegContactURI string          `json:"reg_contact_uri,omitempty"`
+	RegUserAgent  string          `json:"reg_user_agent,omitempty"`
+	LastRegAt     *time.Time      `json:"last_reg_at,omitempty"`
+	RegExpiresAt  *time.Time      `json:"reg_expires_at,omitempty"`
+	ConfigRev     int64           `json:"config_rev"`
+	CreatedAt     time.Time       `json:"created_at"`
+	UpdatedAt     time.Time       `json:"updated_at"`
+}
+
+func (t Trunk) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", t.TenantID),
+		slog.String("id", t.ID),
+		slog.String("name", t.Name),
+		slog.String("mode", t.Mode),
+		slog.String("host", t.Host),
+		slog.Int("port", t.Port),
+		slog.String("managed_by", t.ManagedBy),
+		slog.Bool("has_secret", t.HasSecret),
+		slog.String("secret_enc", "[REDACTED]"),
+	)
+}
+
+type ProviderCred struct {
 	TenantID    string          `json:"tenant_id"`
 	ID          string          `json:"id"`
+	Category    string          `json:"category"`
+	Protocol    string          `json:"protocol"`
 	Name        string          `json:"name"`
-	Mode        string          `json:"mode"`
-	Host        string          `json:"host"`
-	Port        int             `json:"port"`
-	Transport   string          `json:"transport"`
-	Callers     []string        `json:"callers"`
-	Region      string          `json:"region"`
-	CPSLimit    int             `json:"cps_limit"`
-	MaxLines    int             `json:"max_lines"`
-	RetryCap24h int             `json:"retry_cap_24h"`
-	NullCoolSec int             `json:"null_cool_sec"`
-	QuietHours  json.RawMessage `json:"quiet_hours"`
+	BaseURL     string          `json:"base_url"`
+	ModelName   string          `json:"model_name"`
+	AuthScheme  string          `json:"auth_scheme"`
+	AuthHeader  string          `json:"auth_header"`
+	ExtraCfg    json.RawMessage `json:"extra_cfg"`
+	SecretEnc   []byte          `json:"-"`
+	HasSecret   bool            `json:"has_secret"`
+	SecretHint  string          `json:"secret_hint,omitempty"`
+	EncVer      int16           `json:"enc_ver"`
+	ManagedBy   string          `json:"managed_by"`
+	Priority    int16           `json:"priority"`
+	IsDefault   bool            `json:"is_default"`
 	Enabled     bool            `json:"enabled"`
-	AuthUser    string          `json:"auth_user,omitempty"`
-	SecretEnc   []byte          `json:"secret_enc,omitempty"`
+	ProbeStatus string          `json:"probe_status"`
+	ProbeRTTMS  *int            `json:"probe_rtt_ms,omitempty"`
+	ProbeDetail string          `json:"probe_detail,omitempty"`
+	ProbeAt     *time.Time      `json:"probe_at,omitempty"`
 	CreatedAt   time.Time       `json:"created_at"`
 	UpdatedAt   time.Time       `json:"updated_at"`
+}
+
+func (c ProviderCred) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", c.TenantID),
+		slog.String("id", c.ID),
+		slog.String("category", c.Category),
+		slog.String("protocol", c.Protocol),
+		slog.String("name", c.Name),
+		slog.String("managed_by", c.ManagedBy),
+		slog.Bool("has_secret", c.HasSecret),
+		slog.String("secret_enc", "[REDACTED]"),
+	)
+}
+
+type ProviderCredEnvelope struct {
+	TenantID            string          `json:"tenant_id"`
+	CredID              string          `json:"cred_id"`
+	Category            string          `json:"category"`
+	Protocol            string          `json:"protocol"`
+	BaseURL             string          `json:"base_url"`
+	ModelName           string          `json:"model_name"`
+	AuthScheme          string          `json:"auth_scheme"`
+	AuthHeader          string          `json:"auth_header"`
+	ExtraCfg            json.RawMessage `json:"extra_cfg"`
+	SecretEnc           []byte          `json:"-"`
+	ManagedBy           string          `json:"managed_by"`
+	DEKWrap             []byte          `json:"-"`
+	AllowGlobalFallback bool            `json:"allow_global_fallback"`
+}
+
+func (e ProviderCredEnvelope) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", e.TenantID),
+		slog.String("cred_id", e.CredID),
+		slog.String("category", e.Category),
+		slog.String("protocol", e.Protocol),
+		slog.String("managed_by", e.ManagedBy),
+		slog.String("secret_enc", "[REDACTED]"),
+		slog.String("dek_wrap", "[REDACTED]"),
+	)
+}
+
+type TrunkProbeUpdate struct {
+	Status string
+	RTTMS  *int
+	Detail string
+	At     time.Time
+}
+
+type ProviderCredProbeUpdate struct {
+	Status string
+	RTTMS  *int
+	Detail string
+	At     time.Time
+}
+
+type SIPRegTouchInput struct {
+	TenantID   string
+	TrunkID    string
+	SourceAddr string
+	ContactURI string
+	UserAgent  string
+	ExpiresSec int
 }
 
 type SpeechCfg struct {
@@ -586,43 +726,50 @@ type DiagOutboxStats struct {
 }
 
 type OpsTenantSummary struct {
-	TenantID          string          `json:"tenant_id"`
-	Code              string          `json:"code,omitempty"`
-	Name              string          `json:"name"`
-	Edition           string          `json:"edition"`
-	Tier              string          `json:"tier"`
-	Status            string          `json:"status"`
-	GroupID           string          `json:"group_id"`
-	Meta              json.RawMessage `json:"meta"`
-	BalanceMicros     int64           `json:"balance_micros"`
-	FrozenMicros      int64           `json:"frozen_micros"`
-	CreditMicros      int64           `json:"credit_micros"`
-	MonthlyUsedMicros int64           `json:"monthly_used_micros"`
-	MonthlyCapMicros  int64           `json:"monthly_cap_micros"`
-	KBSpaceID         int64           `json:"kb_space_id"`
-	CreatedAt         time.Time       `json:"created_at"`
-	UpdatedAt         time.Time       `json:"updated_at"`
-	UserCount         int64           `json:"user_count"`
-	ActiveDeviceCount int64           `json:"active_device_count"`
-	RouteCount        int64           `json:"route_count"`
-	KBDocCount        int64           `json:"kb_doc_count"`
-	KBChunkCount      int64           `json:"kb_chunk_count"`
-	InboundCallCount  int64           `json:"inbound_call_count"`
-	OutboundCallCount int64           `json:"outbound_call_count"`
-	TodayCallCount    int64           `json:"today_call_count"`
-	AnsweredCallCount int64           `json:"answered_call_count"`
-	RecordCount       int64           `json:"record_count"`
-	OpenBriefCount    int64           `json:"open_brief_count"`
-	SchedBriefCount   int64           `json:"sched_brief_count"`
+	TenantID            string          `json:"tenant_id"`
+	Code                string          `json:"code,omitempty"`
+	Name                string          `json:"name"`
+	Edition             string          `json:"edition"`
+	Tier                string          `json:"tier"`
+	Status              string          `json:"status"`
+	GroupID             string          `json:"group_id"`
+	Meta                json.RawMessage `json:"meta"`
+	BalanceMicros       int64           `json:"balance_micros"`
+	FrozenMicros        int64           `json:"frozen_micros"`
+	CreditMicros        int64           `json:"credit_micros"`
+	MonthlyUsedMicros   int64           `json:"monthly_used_micros"`
+	MonthlyCapMicros    int64           `json:"monthly_cap_micros"`
+	KBSpaceID           int64           `json:"kb_space_id"`
+	SIPMode             string          `json:"sip_mode"`
+	ModelMode           string          `json:"model_mode"`
+	AllowGlobalFallback bool            `json:"allow_global_fallback"`
+	CredEpoch           int64           `json:"cred_epoch"`
+	CreatedAt           time.Time       `json:"created_at"`
+	UpdatedAt           time.Time       `json:"updated_at"`
+	UserCount           int64           `json:"user_count"`
+	ActiveDeviceCount   int64           `json:"active_device_count"`
+	RouteCount          int64           `json:"route_count"`
+	KBDocCount          int64           `json:"kb_doc_count"`
+	KBChunkCount        int64           `json:"kb_chunk_count"`
+	InboundCallCount    int64           `json:"inbound_call_count"`
+	OutboundCallCount   int64           `json:"outbound_call_count"`
+	TodayCallCount      int64           `json:"today_call_count"`
+	AnsweredCallCount   int64           `json:"answered_call_count"`
+	RecordCount         int64           `json:"record_count"`
+	OpenBriefCount      int64           `json:"open_brief_count"`
+	SchedBriefCount     int64           `json:"sched_brief_count"`
 }
 
 type TenantOpsPatch struct {
-	Name             *string
-	Tier             *string
-	Status           *string
-	MonthlyCapMicros *int64
-	CreditMicros     *int64
-	MetaPatch        map[string]any
+	Name                *string
+	Tier                *string
+	Status              *string
+	MonthlyCapMicros    *int64
+	CreditMicros        *int64
+	SIPMode             *string
+	ModelMode           *string
+	AllowGlobalFallback *bool
+	MetaPatch           map[string]any
 }
 
 type KBDoc struct {

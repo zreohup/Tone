@@ -115,8 +115,7 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 	})
 	traySub.AddSeparator()
 	traySub.AddText("Quit and Sign Out", keys.CmdOrCtrl("q"), func(_ *menu.CallbackData) {
-		bridge.ClearSession()
-		ctrl.Quit()
+		bridge.RequestQuit()
 	})
 
 	assetsSub, err := embeddedAssetsFS()
@@ -161,8 +160,7 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 		},
 		OnBeforeClose: func(ctx context.Context) bool {
 			// Minimize to tray instead of terminating WSS/softphone on window close.
-			ctrl.Hide()
-			return true
+			return bridge.HandleCloseRequest()
 		},
 		OnShutdown: func(_ context.Context) {
 			bridge.ClearSession()

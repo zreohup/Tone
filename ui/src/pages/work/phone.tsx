@@ -5,10 +5,19 @@ import { GlassActionButton } from '../../components/liquid-glass/glass-action-bu
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassCard } from '../../components/liquid-glass/glass-card'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { BriefItem, GateState, RecordFieldItem, UtteranceItem, VoiceCallState } from '../../lib/types'
+import type { BriefItem, GateState, RecordFieldItem, RouteItem, UtteranceItem, VoiceCallState } from '../../lib/types'
 import { createSoftphoneController, type IncomingCallOffer, type SoftphoneController } from '../../rtc/softphone'
+
+interface SchemaDef {
+  id: string
+  code?: string
+  title?: string
+  name?: string
+  spec?: Array<{ key: string; label: string; needEvidence?: boolean }>
+}
 
 const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string; pillClass: string }> = {
   standby: {
@@ -63,6 +72,9 @@ export function PhonePage() {
   const [rightTab, setRightTab] = useState<'records' | 'briefs'>('records')
   const [gateState, setGateState] = useState<GateState>('locked')
   const [protectedMeta, setProtectedMeta] = useState<string>('')
+  const [schemas, setSchemas] = useState<SchemaDef[]>([])
+  const [routes, setRoutes] = useState<RouteItem[]>([])
+  const [selectedSchemaId, setSelectedSchemaId] = useState<string>('')
   const [records, setRecords] = useState<RecordFieldItem[]>([])
   const [activeFieldKey, setActiveFieldKey] = useState<string>('')
   const [briefs, setBriefs] = useState<BriefItem[]>([])
@@ -98,14 +110,10 @@ export function PhonePage() {
     const loadData = async () => {
       try {
         setLoadError('')
-        const [briefRes, schemaRes] = await Promise.allSettled([
+        const [briefRes, schemaRes, routeRes] = await Promise.allSettled([
           apiFetch<{ items?: BriefItem[]; briefs?: BriefItem[] }>('GET', '/api/v1/briefs', undefined, true),
-          apiFetch<{ items?: Array<{ spec?: Array<{ key: string; label: string; needEvidence?: boolean }> }> }>(
-            'GET',
-            '/api/v1/schemas',
-            undefined,
-            true,
-          ),
+          apiFetch<{ items?: SchemaDef[]; schemas?: SchemaDef[] }>('GET', '/api/v1/schemas', undefined, true),
+          apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
         ])
         if (cancelled) return
         if (briefRes.status === 'fulfilled') {
@@ -115,25 +123,21 @@ export function PhonePage() {
             setSelectedBriefId((prev) => prev || list[0].id)
           }
         } else {
-          setLoadError(briefRes.reason instanceof Error ? briefRes.reason.message : '加载待办简报失败')
+          setLoadError(formatUserError(briefRes.reason, '加载待办简报失败，请稍后重试'))
         }
         if (schemaRes.status === 'fulfilled') {
-          const spec = schemaRes.value.items?.[0]?.spec ?? []
-          if (Array.isArray(spec) && spec.length > 0) {
-            setRecords(
-              spec.map((f) => ({
-                key: f.key,
-                label: f.label,
-                value: '',
-                needEvidence: f.needEvidence ?? true,
-              })),
-            )
-            setActiveFieldKey(spec[0].key)
+          const list = schemaRes.value.items ?? schemaRes.value.schemas ?? []
+          setSchemas(list)
+          if (list.length > 0) {
+            setSelectedSchemaId((prev) => prev || list[0].id)
           }
+        }
+        if (routeRes.status === 'fulfilled') {
+          setRoutes(routeRes.value.items ?? routeRes.value.routes ?? [])
         }
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '初始化数据加载失败')
+          setLoadError(formatUserError(err, '初始化工作台数据失败，请稍后重试'))
         }
       }
     }
@@ -146,6 +150,76 @@ export function PhonePage() {
   const utterances = liveUtterances
   const activeCallId = utterances[0]?.callId ?? briefs.find((b) => b.id === selectedBriefId)?.callId ?? ''
   const isCallActive = callState === 'IN_CALL' || callState === 'RINGING'
+
+  // Dynamically bind route_schema_id whenever activeCallId changes
+  useEffect(() => {
+    if (!activeCallId || schemas.length === 0) return
+    let cancelled = false
+    const resolveCallSchema = async () => {
+      try {
+        const callDetail = await apiFetch<{
+          route_id?: string
+          schema_id?: string
+          route_schema_id?: string
+          call?: { route_id?: string; schema_id?: string; route_schema_id?: string }
+        }>('GET', `/api/v1/calls/${encodeURIComponent(activeCallId)}`, undefined, true)
+        if (cancelled) return
+        const directSchemaId =
+          callDetail.route_schema_id ||
+          callDetail.schema_id ||
+          callDetail.call?.route_schema_id ||
+          callDetail.call?.schema_id
+        if (directSchemaId && schemas.some((s) => s.id === directSchemaId)) {
+          setSelectedSchemaId(directSchemaId)
+          return
+        }
+        const routeId = callDetail.route_id || callDetail.call?.route_id
+        if (routeId) {
+          const matchedRoute = routes.find((r) => r.id === routeId)
+          if (matchedRoute?.schemaId && schemas.some((s) => s.id === matchedRoute.schemaId)) {
+            setSelectedSchemaId(matchedRoute.schemaId)
+          }
+        }
+      } catch {
+        // Direct dial or transient lookup miss: keep user-selected schema from dropdown
+      }
+    }
+    void resolveCallSchema()
+    return () => {
+      cancelled = true
+    }
+  }, [activeCallId, schemas, routes])
+
+  const selectedSchema = useMemo(
+    () => schemas.find((s) => s.id === selectedSchemaId) ?? schemas[0] ?? null,
+    [schemas, selectedSchemaId],
+  )
+
+  useEffect(() => {
+    const spec = selectedSchema?.spec ?? []
+    if (!Array.isArray(spec) || spec.length === 0) {
+      setRecords([])
+      setActiveFieldKey('')
+      return
+    }
+    setRecords((prev) => {
+      const prevMap = new Map(prev.map((item) => [item.key, item]))
+      return spec.map((f) => {
+        const existing = prevMap.get(f.key)
+        return {
+          key: f.key,
+          label: f.label,
+          value: existing?.value ?? '',
+          utteranceSeq: existing?.utteranceSeq,
+          channel: existing?.channel,
+          startMs: existing?.startMs,
+          endMs: existing?.endMs,
+          needEvidence: f.needEvidence ?? true,
+        }
+      })
+    })
+    setActiveFieldKey((prev) => (spec.some((f) => f.key === prev) ? prev : spec[0].key))
+  }, [selectedSchema])
 
   const ch0Path = useMemo(() => {
     const amp = isCallActive ? 14 + audioLevels.ch0 * 18 : 3
@@ -162,20 +236,20 @@ export function PhonePage() {
     try {
       if (next === 'active_ready') {
         await softphoneRef.current?.register()
-        notify('席位状态更新', '已完成 90s 动态 SIP 凭证注册', 'success')
+        notify('席位状态更新', '已完成动态话机凭证注册并就绪接听', 'success')
       } else if (next === 'offline') {
         await softphoneRef.current?.unregister()
       } else {
         setSeatState('offline')
       }
     } catch (err) {
-      notify('席位切换失败', err instanceof Error ? err.message : '无法获取软电话凭证', 'error')
+      notify('席位切换失败', formatUserError(err, '无法获取软电话凭证，请稍后重试'), 'error')
     }
   }
 
   const bindEvidenceFromUtterance = (u: UtteranceItem) => {
     if (u.channel !== 1) {
-      notify('证据绑定受限', '右声道证据锁仅允许绑定 channel=1 客户原声', 'error')
+      notify('证据绑定受限', '证据核验锁仅允许绑定客户原声语句', 'error')
       return
     }
     if (!activeFieldKey) return
@@ -186,7 +260,7 @@ export function PhonePage() {
           : f,
       ),
     )
-    notify('已绑定右声道证据', `字段 ${activeFieldKey} 已锚定至语句 #${u.seq}`, 'success')
+    notify('已绑定客户原声证据', `字段已锚定至第 ${u.seq} 条客户发言`, 'success')
   }
 
   const saveRecordAction = async () => {
@@ -194,9 +268,13 @@ export function PhonePage() {
       notify('暂无关联通话', '请在接入通话或选中简报后再提交采集记录', 'error')
       return
     }
+    if (!selectedSchema) {
+      notify('请选择采集表单', '请先在下方选择一条真实业务采集表单后再保存', 'error')
+      return
+    }
     const missing = records.find((r) => r.needEvidence && r.channel !== 1)
     if (missing) {
-      notify('缺少客户右声道证据', `请先点选右侧字幕中的客户原声为「${missing.label}」绑定证据锚点`, 'error')
+      notify('缺少客户原声证据', `请先点选左侧字幕中的客户原声为「${missing.label}」绑定证据锚点`, 'error')
       return
     }
     const primary = records.find((r) => r.channel === 1) ?? records[0]
@@ -207,8 +285,8 @@ export function PhonePage() {
         'POST',
         `/api/v1/calls/${encodeURIComponent(activeCallId)}/record`,
         {
-          schema_id: 'sch_01',
-          schema_code: 'default_confirm',
+          schema_id: selectedSchema.id,
+          schema_code: selectedSchema.code || selectedSchema.id,
           payload,
           data: payload,
           channel: 1,
@@ -226,9 +304,9 @@ export function PhonePage() {
         },
         true,
       )
-      notify('采集记录已入库', '已通过右声道证据锁核验', 'success')
+      notify('采集记录已入库', '已通过客户原声证据核验', 'success')
     } catch (err) {
-      notify('采集记录保存失败', err instanceof Error ? err.message : '右声道证据校验未通过', 'error')
+      notify('采集记录保存失败', formatUserError(err, '采集记录核验未通过，请确认已绑定客户原声'), 'error')
     }
   }
 
@@ -237,17 +315,17 @@ export function PhonePage() {
     if (!brief) return
     setActiveBriefId(brief.id)
     try {
-      await apiFetch('POST', `/api/v1/briefs/${brief.id}/claim`, {}, true)
+      await apiFetch('POST', `/api/v1/briefs/${encodeURIComponent(brief.id)}/claim`, {}, true)
       await softphoneRef.current?.dial(brief.phone)
       setCallState('IN_CALL')
       setBriefs((prev) =>
         prev.map((b) =>
-          b.id === brief.id ? { ...b, claimedBy: '当前专席', claimedUntil: '5 分钟锁' } : b,
+          b.id === brief.id ? { ...b, claimedBy: '当前专席', claimedUntil: '五分钟锁' } : b,
         ),
       )
       notify('简报领单并已发起回拨', `正在连接 ${brief.entryLabel}`, 'success')
     } catch (err) {
-      notify('领单失败', err instanceof Error ? err.message : '已被其他专席认领', 'error')
+      notify('领单失败', formatUserError(err, '该回访单可能已被其他专席认领'), 'error')
     }
   }
 
@@ -274,7 +352,7 @@ export function PhonePage() {
                           setVoiceCallState('live')
                           dismissReminder(r.brief_id)
                         } catch (err) {
-                          notify('回拨失败', err instanceof Error ? err.message : '软电话未就绪', 'error')
+                          notify('回拨失败', formatUserError(err, '软电话尚未就绪，请先切换为示闲状态'), 'error')
                         }
                       }}
                       className="rounded bg-sky-600 px-2 py-0.5 text-[11px] text-white"
@@ -290,18 +368,18 @@ export function PhonePage() {
                         await apiFetch(
                           'POST',
                           `/api/v1/briefs/${encodeURIComponent(r.brief_id)}/followup`,
-                          { note: '延后 15 分钟再回访', remind_at: nextAt, status: 'scheduled' },
+                          { note: '延后十五分钟再回访', remind_at: nextAt, status: 'scheduled' },
                           true,
                         )
                         dismissReminder(r.brief_id)
-                        notify('已延后 15 分钟', r.title || r.brief_id, 'info')
+                        notify('已延后十五分钟', r.title || r.brief_id, 'info')
                       } catch (err) {
-                        notify('延后失败', err instanceof Error ? err.message : '请求失败', 'error')
+                        notify('延后失败', formatUserError(err, '预约延后请求未通过，请稍后重试'), 'error')
                       }
                     }}
                     className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-slate-200"
                   >
-                    延后 15m
+                    延后一刻钟
                   </button>
                   <button
                     type="button"
@@ -319,7 +397,7 @@ export function PhonePage() {
         <div className="flex items-center justify-between">
           <h1 className="text-sm font-semibold text-white">通话控制</h1>
           <span className="text-[11px] text-slate-400">
-            {seatState === 'standby_queued' ? '满席候补中' : '90s 动态续期'}
+            {seatState === 'standby_queued' ? '满席候补中' : '动态凭证保活'}
           </span>
         </div>
 
@@ -336,7 +414,7 @@ export function PhonePage() {
                     setVoiceCallState('live')
                     setIncomingCall(null)
                   } catch (err) {
-                    notify('接听失败', err instanceof Error ? err.message : '请重试', 'error')
+                    notify('接听失败', formatUserError(err, '来电接听失败，请检查耳麦设备后重试'), 'error')
                   }
                 }}
                 className="flex-1 rounded-lg bg-emerald-600 py-1.5 font-medium text-white hover:bg-emerald-500"
@@ -387,7 +465,7 @@ export function PhonePage() {
                   setCallState('IN_CALL')
                   setVoiceCallState('live')
                 } catch (err) {
-                  notify('发起外呼失败', err instanceof Error ? err.message : '软电话未就绪', 'error')
+                  notify('发起外呼失败', formatUserError(err, '软电话未就绪，请先切换为示闲状态'), 'error')
                 }
               }}
               className="h-10 rounded-xl bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
@@ -424,7 +502,7 @@ export function PhonePage() {
                 setCallState('IDLE')
                 setVoiceCallState('standby')
               } catch (err) {
-                notify('挂断失败', err instanceof Error ? err.message : '请重试', 'error')
+                notify('挂断失败', formatUserError(err, '当前通话挂断未完成，请重试'), 'error')
               }
             }}
           >
@@ -444,9 +522,7 @@ export function PhonePage() {
             }}
           />
           <SwitchField label="轻量视图" checked={liteMode} onCheckedChange={setLiteMode} />
-          <div className="text-[11px] text-slate-400">
-            耳麦通道：{headsets[0]}
-          </div>
+          <div className="text-[11px] text-slate-400">耳麦通道：{headsets[0]}</div>
         </div>
 
         <button
@@ -485,15 +561,15 @@ export function PhonePage() {
               {VOICE_STATE_META[voiceCallState].label}
             </span>
             <span className="text-xs text-slate-400">
-              {isCallActive ? '通话中（已冻结锁屏倒计时）' : '空闲待机'}
+              {isCallActive ? '通话中（已暂停空闲锁屏）' : '空闲待机'}
             </span>
           </div>
         </div>
 
         <GlassCard live={isCallActive} blur={2} tint={0.45} className="h-32 rounded-2xl p-3">
           <div className="flex items-center justify-between text-[11px] text-slate-300">
-            <span className="text-sky-300">Ch0 己方语音</span>
-            <span className="text-amber-300">Ch1 客户右声道原声</span>
+            <span className="text-sky-300">己方语音轨</span>
+            <span className="text-amber-300">客户原声轨</span>
           </div>
           <svg viewBox="0 0 400 96" className="h-24 w-full" role="img" aria-label="双轨实时声波">
             <path d={ch0Path} fill="none" stroke="#38bdf8" strokeWidth="2.2" />
@@ -520,7 +596,7 @@ export function PhonePage() {
               >
                 <div className="mb-1 flex items-center justify-between text-[11px]">
                   <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-sky-300'}>
-                    #{u.seq} {u.speaker}（channel={u.channel}）
+                    #{u.seq} {u.speaker}（{u.channel === 1 ? '客户原声' : '己方语音'}）
                   </span>
                   <span className="tabular-nums text-slate-400">
                     {u.startMs}ms - {u.endMs}ms
@@ -597,9 +673,29 @@ export function PhonePage() {
         {rightTab === 'records' ? (
           <div className="flex flex-1 flex-col justify-between gap-3">
             <div className="space-y-2.5">
+              <Field className="flex flex-col gap-1 text-xs">
+                <FieldLabel className="text-slate-300">当前采集表单（随通话路由自动绑定）</FieldLabel>
+                <select
+                  aria-label="选择当前采集表单"
+                  value={selectedSchemaId}
+                  onChange={(e) => setSelectedSchemaId(e.target.value)}
+                  className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                >
+                  {schemas.length === 0 ? (
+                    <option value="">暂无已发布采集表单</option>
+                  ) : (
+                    schemas.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.title || s.name || s.code || s.id}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </Field>
+
               {records.length === 0 ? (
                 <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-slate-400">
-                  暂无待填采集字段，可先在「表单与排期」中发布采集表单
+                  暂无待填采集字段，可先在「排班与采集表单」中发布采集表单
                 </div>
               ) : (
                 records.map((rec) => (
@@ -615,7 +711,7 @@ export function PhonePage() {
                     <div className="mb-1.5 flex items-center justify-between">
                       <span className="font-medium text-slate-200">{rec.label}</span>
                       <span className={rec.channel === 1 ? 'text-emerald-300' : 'text-amber-300'}>
-                        {rec.channel === 1 ? `右声道 #${rec.utteranceSeq}` : '点击左侧客户语句绑定证据'}
+                        {rec.channel === 1 ? `已锚定客户原声 #${rec.utteranceSeq}` : '点击左侧客户语句绑定证据'}
                       </span>
                     </div>
                     <input
@@ -693,7 +789,7 @@ export function PhonePage() {
             </div>
 
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">回拨跟进备注（锁屏自动密存，小于 2KB）</FieldLabel>
+              <FieldLabel className="text-xs text-slate-300">回拨跟进备注（锁屏自动加密暂存）</FieldLabel>
               <textarea
                 aria-label="回拨跟进备注"
                 rows={2}
@@ -711,14 +807,14 @@ export function PhonePage() {
                 onClick={async () => {
                   if (!activeBrief) return
                   try {
-                    await apiFetch('POST', `/api/v1/briefs/${activeBrief.id}/resolve`, { note: draftText }, true)
+                    await apiFetch('POST', `/api/v1/briefs/${encodeURIComponent(activeBrief.id)}/resolve`, { note: draftText }, true)
                     setBriefs((prev) =>
                       prev.map((item) => (item.id === activeBrief.id ? { ...item, resolved: true } : item)),
                     )
                     setDraftText('')
                     notify('简报已归档办结', activeBrief.entryLabel, 'success')
                   } catch (err) {
-                    notify('归档办结失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                    notify('归档办结失败', formatUserError(err, '简报归档操作未通过，请稍后重试'), 'error')
                   }
                 }}
                 className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1] disabled:opacity-40"

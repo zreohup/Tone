@@ -1,39 +1,66 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch, formatYuan } from '../../lib/bridge'
+import { formatRoleLabel } from '../../lib/roles'
 import { useAppStore } from '../../lib/store'
 import type { TenantItem } from '../../lib/types'
 
-type DrillTab = 'overview' | 'stats' | 'calls' | 'records' | 'briefs' | 'users' | 'devices' | 'routes' | 'kb'
-
-const DRILL_TABS: Array<{ key: DrillTab; label: string }> = [
-  { key: 'overview', label: '概览' },
-  { key: 'stats', label: '统计' },
-  { key: 'calls', label: '话单' },
-  { key: 'records', label: '线索' },
-  { key: 'briefs', label: '跟进' },
-  { key: 'users', label: '成员' },
-  { key: 'devices', label: '终端' },
-  { key: 'routes', label: '路由' },
-  { key: 'kb', label: '知识库' },
-]
+const OrgDetailPanel = lazy(() =>
+  import('../../ops/org-detail').then((m) => ({ default: m.OrgDetailPanel })),
+)
+const HostDrawer = lazy(() =>
+  import('../../ops/host-drawer').then((m) => ({ default: m.HostDrawer })),
+)
 
 interface OpsTenantRow extends TenantItem {
-  userCnt?: number
-  deviceCnt?: number
-  routeCnt?: number
-  kbDocCnt?: number
-  inboundCnt?: number
-  outboundCnt?: number
-  recordCnt?: number
-  openBriefCnt?: number
+  userCount: number
+  activeDeviceCount: number
+  routeCount: number
+  kbDocCount: number
+  inboundCallCount: number
+  outboundCallCount: number
+  recordCount: number
+  openBriefCount: number
+  sipMode: 'ops_managed' | 'tenant_self'
+  modelMode: 'ops_managed' | 'tenant_self'
+  allowGlobalFallback: boolean
+  credEpoch: number
+}
+
+interface OpsReviewItem {
+  id: string
+  tenant_id: string
+  tenant_name?: string
+  schema_id?: string
+  name?: string
+  kind?: string
+  status?: string
+  submitted_at?: string
+  diff?: Array<{ field: string; before?: string; after?: string }>
+  before_text?: string
+  after_text?: string
+}
+
+interface OpsAuditRow {
+  id: string
+  tenant_id?: string
+  tenant_name?: string
+  actor?: string
+  role?: string
+  action?: string
+  target?: string
+  summary?: string
+  created_at?: string
 }
 
 function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
+  const sipMode = raw.sip_mode === 'ops_managed' ? 'ops_managed' : 'tenant_self'
+  const modelMode = raw.model_mode === 'ops_managed' ? 'ops_managed' : 'tenant_self'
   return {
     id: String(raw.tenant_id ?? raw.id ?? ''),
     name: String(raw.name ?? ''),
@@ -49,15 +76,19 @@ function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
     balanceMicros: Number(raw.balance_micros ?? raw.balanceMicros ?? 0),
     frozenMicros: Number(raw.frozen_micros ?? raw.frozenMicros ?? 0),
     autoLimitOnExpiry: Boolean(raw.auto_limit_on_expiry ?? raw.autoLimitOnExpiry ?? true),
-    certExpiresAt: String(raw.cert_expires_at ?? raw.certExpiresAt ?? '-'),
-    userCnt: Number(raw.user_cnt ?? 0),
-    deviceCnt: Number(raw.device_cnt ?? 0),
-    routeCnt: Number(raw.route_cnt ?? 0),
-    kbDocCnt: Number(raw.kb_doc_cnt ?? 0),
-    inboundCnt: Number(raw.inbound_cnt ?? 0),
-    outboundCnt: Number(raw.outbound_cnt ?? 0),
-    recordCnt: Number(raw.record_cnt ?? 0),
-    openBriefCnt: Number(raw.open_brief_cnt ?? 0),
+    certExpiresAt: String(raw.cert_expires_at ?? raw.certExpiresAt ?? '—'),
+    userCount: Number(raw.user_count ?? raw.user_cnt ?? 0),
+    activeDeviceCount: Number(raw.active_device_count ?? raw.device_cnt ?? 0),
+    routeCount: Number(raw.route_count ?? raw.route_cnt ?? 0),
+    kbDocCount: Number(raw.kb_doc_count ?? raw.kb_doc_cnt ?? 0),
+    inboundCallCount: Number(raw.inbound_call_count ?? raw.inbound_cnt ?? 0),
+    outboundCallCount: Number(raw.outbound_call_count ?? raw.outbound_cnt ?? 0),
+    recordCount: Number(raw.record_count ?? raw.record_cnt ?? 0),
+    openBriefCount: Number(raw.open_brief_count ?? raw.open_brief_cnt ?? 0),
+    sipMode,
+    modelMode,
+    allowGlobalFallback: raw.allow_global_fallback === undefined ? true : Boolean(raw.allow_global_fallback),
+    credEpoch: Number(raw.cred_epoch ?? 1),
   }
 }
 
@@ -77,13 +108,27 @@ export function TenantsPage() {
   const [autoLimit, setAutoLimit] = useState(true)
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const [hostDrawerOpen, setHostDrawerOpen] = useState(false)
 
-  // Single-tenant drilldown state
-  const [drillTab, setDrillTab] = useState<DrillTab>('overview')
-  const [supportGrant, setSupportGrant] = useState('')
-  const [drillData, setDrillData] = useState<Record<string, unknown> | null>(null)
-  const [drillLoading, setDrillLoading] = useState(false)
-  const [drillError, setDrillError] = useState('')
+  // Reviews state
+  const [reviews, setReviews] = useState<OpsReviewItem[]>([])
+  const [reviewsLoading, setReviewsLoading] = useState(false)
+  const [reviewsErr, setReviewsErr] = useState('')
+  const [selectedReviewId, setSelectedReviewId] = useState('')
+  const [rejectReason, setRejectReason] = useState('')
+
+  // Audits state
+  const [audits, setAudits] = useState<OpsAuditRow[]>([])
+  const [auditsLoading, setAuditsLoading] = useState(false)
+  const [auditsErr, setAuditsErr] = useState('')
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   const loadTenants = useCallback(async () => {
     setLoading(true)
@@ -93,21 +138,77 @@ export function TenantsPage() {
         items?: Array<Record<string, unknown>>
         tenants?: Array<Record<string, unknown>>
       }>('GET', '/api/v1/ops/tenants', undefined, true)
+      if (!mountedRef.current) return
       const list = (res.tenants ?? res.items ?? []).map(normalizeTenantRow)
       setTenants(list)
       if (list.length > 0) {
         setSelectedId((prev) => prev || list[0].id)
       }
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '组织列表加载失败')
+      if (mountedRef.current) {
+        setLoadError(formatUserError(err, '组织列表加载失败，请稍后重试'))
+      }
     } finally {
-      setLoading(false)
+      if (mountedRef.current) setLoading(false)
+    }
+  }, [])
+
+  const loadReviews = useCallback(async () => {
+    setReviewsLoading(true)
+    setReviewsErr('')
+    try {
+      const res = await apiFetch<{ items?: OpsReviewItem[]; reviews?: OpsReviewItem[] }>(
+        'GET',
+        '/api/v1/ops/reviews',
+        undefined,
+        true,
+      )
+      if (!mountedRef.current) return
+      const list = res.items ?? res.reviews ?? []
+      setReviews(list)
+      if (list.length > 0) {
+        setSelectedReviewId((prev) => (list.some((r) => r.id === prev) ? prev : list[0].id))
+      } else {
+        setSelectedReviewId('')
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setReviewsErr(formatUserError(err, '待审话术队列加载失败'))
+      }
+    } finally {
+      if (mountedRef.current) setReviewsLoading(false)
+    }
+  }, [])
+
+  const loadAudits = useCallback(async () => {
+    setAuditsLoading(true)
+    setAuditsErr('')
+    try {
+      const res = await apiFetch<{ items?: OpsAuditRow[]; audits?: OpsAuditRow[] }>(
+        'GET',
+        '/api/v1/ops/audits',
+        undefined,
+        true,
+      )
+      if (!mountedRef.current) return
+      setAudits(res.items ?? res.audits ?? [])
+    } catch (err) {
+      if (mountedRef.current) {
+        setAuditsErr(formatUserError(err, '跨租户脱敏审计记录加载失败'))
+      }
+    } finally {
+      if (mountedRef.current) setAuditsLoading(false)
     }
   }, [])
 
   useEffect(() => {
     void loadTenants()
   }, [loadTenants])
+
+  useEffect(() => {
+    if (subView === 'reviews') void loadReviews()
+    if (subView === 'audits') void loadAudits()
+  }, [subView, loadReviews, loadAudits])
 
   const filtered = useMemo(() => {
     return tenants.filter(
@@ -118,44 +219,15 @@ export function TenantsPage() {
   }, [tenants, tierFilter, query])
 
   const selected = tenants.find((t) => t.id === selectedId) ?? tenants[0]
+  const selectedReview = reviews.find((r) => r.id === selectedReviewId) ?? reviews[0]
 
   useEffect(() => {
     if (!selected) return
     setQuotaDevices(String(selected.maxDevices))
     setQuotaSeats(String(selected.maxSeats))
     setQuotaLines(String(selected.maxLines))
-  }, [selected?.id, selected?.maxDevices, selected?.maxSeats, selected?.maxLines])
-
-  const loadDrilldown = useCallback(
-    async (tid: string, tab: DrillTab, grantCode: string) => {
-      if (!tid) return
-      setDrillLoading(true)
-      setDrillError('')
-      try {
-        const extraHeaders = grantCode.trim() ? { 'X-Vox-Support-Grant': grantCode.trim() } : undefined
-        const res = await apiFetch<Record<string, unknown>>(
-          'GET',
-          `/api/v1/ops/tenants/${encodeURIComponent(tid)}/${tab}`,
-          undefined,
-          true,
-          undefined,
-          extraHeaders,
-        )
-        setDrillData(res)
-      } catch (err) {
-        setDrillError(err instanceof Error ? err.message : '穿透查询失败')
-      } finally {
-        setDrillLoading(false)
-      }
-    },
-    [],
-  )
-
-  useEffect(() => {
-    if (subView === 'drilldown' && selected?.id) {
-      void loadDrilldown(selected.id, drillTab, supportGrant)
-    }
-  }, [subView, selected?.id, drillTab, loadDrilldown])
+    setAutoLimit(selected.autoLimitOnExpiry)
+  }, [selected?.id, selected?.maxDevices, selected?.maxSeats, selected?.maxLines, selected?.autoLimitOnExpiry])
 
   const createTenant = async () => {
     const code = `VX${1000 + tenants.length}`
@@ -179,7 +251,7 @@ export function TenantsPage() {
       if (res.tenant_id) setSelectedId(res.tenant_id)
       notify('组织已开通', `已初始化租户空间（${res.code || code}）`, 'success')
     } catch (err) {
-      notify('组织开通失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('组织开通失败', formatUserError(err, '无法创建新组织，请核对参数后重试'), 'error')
     }
   }
 
@@ -193,6 +265,7 @@ export function TenantsPage() {
           max_devices: Math.max(1, Number(quotaDevices) || selected.maxDevices),
           max_seats: Math.max(1, Number(quotaSeats) || selected.maxSeats),
           max_lines: Math.max(1, Number(quotaLines) || selected.maxLines),
+          auto_limit_on_expiry: autoLimit,
         },
         true,
       )
@@ -204,13 +277,49 @@ export function TenantsPage() {
                 maxDevices: Math.max(1, Number(quotaDevices) || x.maxDevices),
                 maxSeats: Math.max(1, Number(quotaSeats) || x.maxSeats),
                 maxLines: Math.max(1, Number(quotaLines) || x.maxLines),
+                autoLimitOnExpiry: autoLimit,
               }
             : x,
         ),
       )
-      notify('组织配额已更新', `${selected.name} 席位与终端配额已生效`, 'success')
+      notify('组织配额已更新', `${selected.name} 的席位与终端配额已生效`, 'success')
     } catch (err) {
-      notify('配额更新失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('配额更新失败', formatUserError(err, '更新组织配额失败，请稍后重试'), 'error')
+    }
+  }
+
+  const handleApproveReview = async (review: OpsReviewItem) => {
+    try {
+      await apiFetch(
+        'POST',
+        `/api/v1/ops/reviews/${encodeURIComponent(review.id)}/approve`,
+        {},
+        true,
+      )
+      notify('合规双审通过', `已批准「${review.name || review.id}」并立即生效`, 'success')
+      await loadReviews()
+    } catch (err) {
+      notify('审批通过失败', formatUserError(err, '无法批准该审核单，请稍后重试'), 'error')
+    }
+  }
+
+  const handleRejectReview = async (review: OpsReviewItem) => {
+    if (!rejectReason.trim()) {
+      notify('请填写驳回理由', '驳回话术或表单变更必须填写明确的整改说明', 'error')
+      return
+    }
+    try {
+      await apiFetch(
+        'POST',
+        `/api/v1/ops/reviews/${encodeURIComponent(review.id)}/reject`,
+        { reason: rejectReason.trim() },
+        true,
+      )
+      setRejectReason('')
+      notify('已驳回变更申请', '已退回所属机构管理员修改', 'info')
+      await loadReviews()
+    } catch (err) {
+      notify('驳回操作失败', formatUserError(err, '无法提交驳回操作，请稍后重试'), 'error')
     }
   }
 
@@ -268,9 +377,9 @@ export function TenantsPage() {
             options={[
               { value: 'all', label: '全部版本' },
               { value: 'flagship', label: '协同旗舰版' },
-              { value: 'standard', label: '标准无沙盒版' },
+              { value: 'standard', label: '标准版' },
             ]}
-            className="w-44"
+            className="w-40"
           />
 
           <GlassActionButton
@@ -295,7 +404,8 @@ export function TenantsPage() {
                 <tr className="h-9">
                   <th className="px-3">组织名称</th>
                   <th className="px-3">短码</th>
-                  <th className="px-3">席位配额</th>
+                  <th className="px-3">终端与席位配额</th>
+                  <th className="px-3">托管锁</th>
                   {!isOnprem ? (
                     <>
                       <th className="px-3">可用余额</th>
@@ -313,7 +423,7 @@ export function TenantsPage() {
               <tbody className="divide-y divide-white/5">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                    <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
                       {loading ? '正在加载组织台账...' : loadError || '暂无组织记录'}
                     </td>
                   </tr>
@@ -327,9 +437,13 @@ export function TenantsPage() {
                       }`}
                     >
                       <td className="px-3 text-white">{t.name}</td>
-                      <td className="px-3 font-mono text-sky-300">{t.shortCode}</td>
+                      <td className="px-3 font-mono text-sky-300">{t.shortCode || '—'}</td>
                       <td className="px-3 tabular-nums text-slate-300">
-                        M={t.maxDevices} · N={t.maxSeats}
+                        终端 {t.maxDevices} · 席位 {t.maxSeats}
+                      </td>
+                      <td className="px-3 text-[11px] text-slate-300">
+                        {t.sipMode === 'ops_managed' ? '线路托管' : '线路自管'} ·{' '}
+                        {t.modelMode === 'ops_managed' ? '模型托管' : '模型自管'}
                       </td>
                       {!isOnprem ? (
                         <>
@@ -339,16 +453,16 @@ export function TenantsPage() {
                       ) : (
                         <>
                           <td className="px-3 tabular-nums text-sky-200">
-                            成员 {t.userCnt ?? 0} · 终端 {t.deviceCnt ?? 0}
+                            成员 {t.userCount} · 终端 {t.activeDeviceCount}
                           </td>
                           <td className="px-3 tabular-nums text-emerald-200">
-                            通话 {(t.inboundCnt ?? 0) + (t.outboundCnt ?? 0)} · 线索 {t.recordCnt ?? 0}
+                            通话 {t.inboundCallCount + t.outboundCallCount} · 线索 {t.recordCount}
                           </td>
                         </>
                       )}
                       <td className="px-3">
                         <span className={t.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
-                          {t.status}
+                          {t.status === 'active' ? '正常启用' : '已封停'}
                         </span>
                       </td>
                     </tr>
@@ -360,10 +474,15 @@ export function TenantsPage() {
 
           <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
             <h2 className="font-semibold text-white">
-              {isOnprem ? '分支配额调整与应急控制' : '充值调额与紧急封停'}
+              {isOnprem ? '分支配额调整与托管控制' : '配额调整、托管配置与应急封停'}
             </h2>
             {selected ? (
               <>
+                <div className="rounded-xl border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-300">
+                  当前选中：<span className="font-semibold text-white">{selected.name}</span>（路由 {selected.routeCount} · 知识库{' '}
+                  {selected.kbDocCount} · 待跟进 {selected.openBriefCount}）
+                </div>
+
                 <div className="grid grid-cols-3 gap-2">
                   <Field className="flex flex-col gap-1">
                     <FieldLabel className="text-slate-300">设备上限</FieldLabel>
@@ -397,13 +516,20 @@ export function TenantsPage() {
                   </Field>
                 </div>
 
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <button
                     type="button"
                     onClick={() => void saveQuota()}
                     className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25"
                   >
                     保存配额
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setHostDrawerOpen(true)}
+                    className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25"
+                  >
+                    线路与模型托管
                   </button>
                   <button
                     type="button"
@@ -442,7 +568,7 @@ export function TenantsPage() {
                         try {
                           await apiFetch(
                             'POST',
-                            `/api/v1/ops/tenants/${selected.id}/topup`,
+                            `/api/v1/ops/tenants/${encodeURIComponent(selected.id)}/topup`,
                             { add_micros: addMicros },
                             true,
                           )
@@ -453,7 +579,7 @@ export function TenantsPage() {
                           )
                           notify('充值入账成功', `新增 ${formatYuan(addMicros)}`, 'success')
                         } catch (err) {
-                          notify('充值失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                          notify('充值失败', formatUserError(err, '充值未能入账，请稍后重试'), 'error')
                         }
                       }}
                       className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
@@ -468,23 +594,23 @@ export function TenantsPage() {
                       openModal({
                         kind: 'confirm_slide',
                         title: `紧急封停租户 ${selected.name}`,
-                        description: '滑动确认后立即断开在途通话、注销 SIP 注册并休眠协同工作区。',
+                        description: '滑动确认后立即断开在途通话、注销语音线路并暂停协同工作区。',
                         confirmLabel: '向右滑动确认紧急封停',
                         danger: true,
                         onConfirm: async () => {
                           try {
                             await apiFetch(
                               'POST',
-                              `/api/v1/ops/tenants/${selected.id}/suspend`,
+                              `/api/v1/ops/tenants/${encodeURIComponent(selected.id)}/suspend`,
                               { reason: 'fraud_kill_switch' },
                               true,
                             )
                             setTenants((prev) =>
                               prev.map((x) => (x.id === selected.id ? { ...x, status: 'suspended' } : x)),
                             )
-                            notify('租户已封停', '在途通话与在线席位已归零', 'success')
+                            notify('租户已封停', '在途通话与在线席位已清空', 'success')
                           } catch (err) {
-                            notify('封停执行失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                            notify('封停执行失败', formatUserError(err, '无法执行封停操作'), 'error')
                             throw err
                           }
                         },
@@ -498,127 +624,244 @@ export function TenantsPage() {
               </>
             ) : (
               <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-400">
-                选中左侧组织后可执行配额调整或穿透巡检
+                选中左侧组织后可执行配额调整、托管配置或穿透巡检
               </div>
             )}
           </aside>
         </div>
       )}
 
-      {subView === 'drilldown' && (
-        <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
-            <div className="flex items-center gap-2">
-              <span className="font-semibold text-white">
-                组织穿透视图：{selected ? `${selected.name} (${selected.shortCode})` : '未选中组织'}
-              </span>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] ${
-                  drillData?.grant_active
-                    ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                    : 'border-amber-400/40 bg-amber-500/15 text-amber-200'
-                }`}
-              >
-                {drillData?.grant_active ? '已持 4h 授权解锁明文' : '默认脱敏只读视图'}
-              </span>
+      {subView === 'drilldown' && selected && (
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-6 text-center text-xs text-slate-400">
+              正在加载组织结构化穿透视图...
             </div>
-
-            <div className="flex items-center gap-2">
-              <input
-                aria-label="4 小时排障授权码"
-                value={supportGrant}
-                onChange={(e) => setSupportGrant(e.target.value)}
-                className="h-8 w-52 rounded-lg border border-white/15 bg-white/[0.04] px-2.5 font-mono text-xs text-white outline-none focus:border-sky-400"
-              />
-              <button
-                type="button"
-                disabled={!selected || drillLoading}
-                onClick={() => selected && void loadDrilldown(selected.id, drillTab, supportGrant)}
-                className="h-8 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
-              >
-                {supportGrant.trim() ? '核验授权码并刷新' : '刷新穿透数据'}
-              </button>
-            </div>
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {DRILL_TABS.map((t) => (
-              <button
-                key={t.key}
-                type="button"
-                onClick={() => setDrillTab(t.key)}
-                className={`rounded-full px-3 py-1 ${
-                  drillTab === t.key ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
-                }`}
-              >
-                {t.label}
-              </button>
-            ))}
-          </div>
-
-          {drillError ? (
-            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-200">{drillError}</div>
-          ) : drillLoading ? (
-            <div className="rounded-xl border border-white/10 bg-slate-950/60 p-6 text-center text-slate-400">
-              正在穿透读取组织数据并写入跨租户审计日志...
-            </div>
-          ) : (
-            <pre className="max-h-96 overflow-auto rounded-xl border border-white/10 bg-slate-950/70 p-3 font-mono text-[11px] text-slate-200">
-              {drillData ? JSON.stringify(drillData, null, 2) : '请选择组织并点击穿透标签'}
-            </pre>
-          )}
-        </section>
+          }
+        >
+          <OrgDetailPanel
+            tenantId={selected.id}
+            tenantName={selected.name}
+            tenantCode={selected.shortCode}
+            sipMode={selected.sipMode}
+            modelMode={selected.modelMode}
+            allowGlobalFallback={selected.allowGlobalFallback}
+          />
+        </Suspense>
       )}
 
       {subView === 'reviews' && (
-        <section className="grid grid-cols-2 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-          <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-            <div className="font-semibold text-white">公网外呼话术与表单差异比对</div>
-            <pre className="whitespace-pre-wrap font-mono text-slate-300">
-              {selected
-                ? `+ 欢迎语：您好，这里是${selected.name}服务通知专线，本次通话将留存右声道确认记录。`
-                : '暂无待审租户话术'}
-            </pre>
+        <section className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <div className="col-span-4 space-y-2 border-r border-white/10 pr-3">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">跨租户待审队列（{reviews.length}）</span>
+              <button
+                type="button"
+                onClick={() => void loadReviews()}
+                className="text-[11px] text-sky-300 hover:underline"
+              >
+                刷新
+              </button>
+            </div>
+            {reviewsErr ? (
+              <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-rose-200">{reviewsErr}</div>
+            ) : reviewsLoading ? (
+              <div className="p-3 text-slate-400">正在加载待审记录...</div>
+            ) : reviews.length === 0 ? (
+              <div className="rounded-lg border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+                当前无待审话术或表单变更
+              </div>
+            ) : (
+              reviews.map((r) => (
+                <button
+                  key={r.id}
+                  type="button"
+                  onClick={() => setSelectedReviewId(r.id)}
+                  className={`w-full rounded-xl border p-3 text-left ${
+                    selectedReview?.id === r.id
+                      ? 'border-sky-400 bg-sky-500/15 text-white'
+                      : 'border-white/10 bg-slate-950/50 text-slate-300 hover:bg-white/[0.04]'
+                  }`}
+                >
+                  <div className="font-medium text-white">{r.name || '话术与表单变更申请'}</div>
+                  <div className="mt-0.5 text-[11px] text-slate-400">
+                    {r.tenant_name || r.tenant_id} · {r.submitted_at || '待审'}
+                  </div>
+                </button>
+              ))
+            )}
           </div>
-          <div className="flex flex-col justify-between space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-            <div>
-              <div className="font-semibold text-emerald-300">违禁词引擎初筛：通过（0 命中）</div>
-              <p className="mt-1 text-slate-400">批准后将签发 SHA-256 review_sig 写入 schemas 并热切生效。</p>
-            </div>
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => notify('已驳回模板修改', '已退回租户主管补充修改', 'info')}
-                className="rounded-lg border border-white/15 px-3 py-1.5 text-slate-200"
-              >
-                驳回
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await apiFetch('POST', '/api/v1/schemas/sch_01/review', { review_sig: '' }, true)
-                    notify('合规双审通过', '已签发 review_sig 准入签名', 'success')
-                  } catch (err) {
-                    notify('签发准入签名失败', err instanceof Error ? err.message : '权限不足', 'error')
-                  }
-                }}
-                className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white"
-              >
-                签发准入签名
-              </button>
-            </div>
+
+          <div className="col-span-8 flex flex-col justify-between space-y-4">
+            {selectedReview ? (
+              <>
+                <div className="space-y-3">
+                  <div className="font-semibold text-white">
+                    变更内容结构化差异比对：{selectedReview.name || selectedReview.id}
+                  </div>
+
+                  {Array.isArray(selectedReview.diff) && selectedReview.diff.length > 0 ? (
+                    <div className="overflow-hidden rounded-xl border border-white/10">
+                      <table className="w-full text-left">
+                        <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                          <tr className="h-8">
+                            <th className="px-3">变更字段</th>
+                            <th className="px-3">修改前</th>
+                            <th className="px-3">修改后</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/5">
+                          {selectedReview.diff.map((d) => (
+                            <tr key={d.field} className="align-top">
+                              <td className="px-3 py-2 font-medium text-slate-200">{d.field}</td>
+                              <td className="px-3 py-2 text-rose-200/80">{d.before || '—'}</td>
+                              <td className="px-3 py-2 text-emerald-200">{d.after || '—'}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3">
+                      <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                        <div className="mb-1 text-slate-400">变更前内容</div>
+                        <div className="whitespace-pre-wrap text-slate-300">{selectedReview.before_text || '首次提交'}</div>
+                      </div>
+                      <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/5 p-3">
+                        <div className="mb-1 text-emerald-300">变更后内容</div>
+                        <div className="whitespace-pre-wrap text-emerald-100">{selectedReview.after_text || '—'}</div>
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-2 border-t border-white/10 pt-3">
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">驳回整改理由（点击驳回时必填）</FieldLabel>
+                    <input
+                      aria-label="驳回整改理由"
+                      value={rejectReason}
+                      onChange={(e) => setRejectReason(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                  <div className="flex justify-end gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleRejectReview(selectedReview)}
+                      className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-3.5 py-1.5 text-rose-200 hover:bg-rose-500/25"
+                    >
+                      驳回并退回修改
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleApproveReview(selectedReview)}
+                      className="rounded-lg bg-emerald-600 px-3.5 py-1.5 font-medium text-white hover:bg-emerald-500"
+                    >
+                      批准并签发准入
+                    </button>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-6 text-center text-slate-400">
+                请选择左侧待审申请查看字段差异
+              </div>
+            )}
           </div>
         </section>
       )}
 
       {subView === 'audits' && (
-        <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-300">
-          <div className="mb-2 font-semibold text-white">跨租户脱敏审计流（默认禁听租户录音）</div>
-          <p className="text-slate-400">
-            平台运维仅可查看脱敏 CDR 与计费元数据；调阅指定录音需先校验租户机构管理员签发的 4 小时一次性排障授权码。
-          </p>
+        <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-300">
+          <div className="flex items-center justify-between">
+            <div>
+              <div className="font-semibold text-white">跨租户脱敏审计记录</div>
+              <div className="text-[11px] text-slate-400">
+                默认仅展示脱敏操作摘要；如需调阅指定录音或客户明细，须先校验所属机构管理员签发的 4 小时排障授权码。
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadAudits()}
+              className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+            >
+              刷新审计流
+            </button>
+          </div>
+
+          {auditsErr ? (
+            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-200">{auditsErr}</div>
+          ) : (
+            <div className="overflow-x-auto rounded-xl border border-white/10">
+              <table className="w-full text-left">
+                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                  <tr className="h-9">
+                    <th className="px-3">时间</th>
+                    <th className="px-3">所属组织</th>
+                    <th className="px-3">操作人</th>
+                    <th className="px-3">职务</th>
+                    <th className="px-3">操作类型</th>
+                    <th className="px-3">脱敏摘要</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {auditsLoading ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                        正在加载脱敏审计记录...
+                      </td>
+                    </tr>
+                  ) : audits.length === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                        暂无跨租户审计记录
+                      </td>
+                    </tr>
+                  ) : (
+                    audits.map((a) => (
+                      <tr key={a.id} className="h-9 hover:bg-white/[0.02]">
+                        <td className="px-3 font-mono text-slate-400">{a.created_at || '—'}</td>
+                        <td className="px-3 text-slate-200">{a.tenant_name || a.tenant_id || '—'}</td>
+                        <td className="px-3 text-white">{a.actor || '—'}</td>
+                        <td className="px-3 text-sky-200">{formatRoleLabel(a.role)}</td>
+                        <td className="px-3 font-mono text-slate-300">{a.action || '—'}</td>
+                        <td className="px-3 text-slate-300">{a.summary || a.target || '—'}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
         </section>
+      )}
+
+      {hostDrawerOpen && selected && (
+        <Suspense fallback={null}>
+          <HostDrawer
+            tenantId={selected.id}
+            tenantName={selected.name}
+            sipMode={selected.sipMode}
+            modelMode={selected.modelMode}
+            allowGlobalFallback={selected.allowGlobalFallback}
+            onClose={() => setHostDrawerOpen(false)}
+            onUpdated={(next) => {
+              setTenants((prev) =>
+                prev.map((x) =>
+                  x.id === selected.id
+                    ? {
+                        ...x,
+                        sipMode: next.sipMode,
+                        modelMode: next.modelMode,
+                        allowGlobalFallback: next.allowGlobalFallback,
+                      }
+                    : x,
+                ),
+              )
+            }}
+          />
+        </Suspense>
       )}
     </div>
   )

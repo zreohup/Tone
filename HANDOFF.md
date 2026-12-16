@@ -1,14 +1,28 @@
-# HANDOFF.md — Vox 工程交付状态与 14 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 15 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 8 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 9 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/06-biz-loop.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/07-pro-vault.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 8 全部闭环，14 道发布门禁全绿）
+## 1. 当前交付状态（Wave 0 ～ Wave 9 全部闭环，15 道发布门禁全绿，12/12 记名全票通过）
 
-### 1.0 Wave 8 闭环交付摘要（双态总控穿透、AI 双向对话全落库、自包含知识库及业务防孤岛）
+### 1.0 Wave 9 闭环交付摘要（主动式极简交付、两级加密金库、全生命周期反孤岛与三维去 AI 化）
+1. **第 23 张强制 RLS 表、两级信封密码学与连接期 SSRF 防护墙（`migrations/006_tenant_vault.sql`, `internal/store/*`, `internal/seal/{envelope,netguard}.go`, `internal/auth/eval_lic.go`, `GEMINI.md`）**：
+   - 新增 `public.provider_creds`（第 23 张 `ENABLE + FORCE ROW LEVEL SECURITY` 表，`auth_scheme='none'` / `>=29B` 联合校验）、`tenants` 治理锁（`sip_mode`/`model_mode`/`allow_global_fallback`/`cred_epoch`）、`trg_protect_ops_tenant` 触发器、`trunks` 拨测与 `reverse_reg` NAT 扩展列，及 `vox_sys.sys_resolve_provider_cred` 与 `vox_sys.sys_touch_sip_registration`（共 13 个 `vox_sys` 受控窄函数），同步更新 `EnsureAppRole`（23 表）与 `GEMINI.md`。
+   - `internal/seal/envelope.go` 实现 `VOX_SEAL_KEY`/`VOX_SEAL_KEY_PREV` HKDF-SHA256 -> `tenants.dek_wrap`（62B 并发安全 CAS）-> AES-256-GCM 双层 AAD（`tenant_id|kind|managed_by|id`）两级信封加解密与 `BorrowSecret` 即时 `defer clear`；Write-Only 零回显（`json:"-"` + `slog.LogValuer`，持 `X-Vox-Support-Grant` 亦零明密文回传），改址未重传密钥立返 `422 secret_required_on_host_change`。
+   - `internal/seal/netguard.go` 落地 `netip.Addr.Unmap()` + `net.Dialer.Control` 连接期双态 SSRF 防护墙；`internal/auth/eval_lic.go` 实现绑定硬件指纹与 `ClampClock` 的 30 天标准评估许可。
+2. **主动 SIP 真拨测、四通道动态路由与免外线真机回环试拨（`internal/sip/*`, `internal/llm/{router,sniff,probe}.go`, `internal/speech/{router,probe}.go`, `internal/api/*`, `cmd/voxd/*`, `cmd/voxapp/*`, `deploy/onprem/install.sh`）**：
+   - 落地真实 RFC 3261 `SIP OPTIONS`（udp/tcp/tls 3s RTT + UA 指纹）、管理员按需 `/24` 网关扫描（`<2.8s`）、`reverse_reg` 恒定时间 Digest + 对称 NAT 锁定 + 25s 保活，及 `vox_trunk_changed` 无静态明文 XML 动态选路。
+   - 保持 `internal/llm/dsh.go` 100% 只读零改动，实现 `chat`/`realtime`/`asr`/`tts` 四级锁门控动态路由（`vox_cred_epoch` 毫秒热失效）、内网算力端口嗅探（`:8000`/`:11434`/`:8001`/`:8002`）与四通道最小流式 TTFT 测速。
+   - `install.sh` 自动签发带内网私网 IP-SAN 的 CA/服务端 HTTPS 证书并输出 `#/bootstrap?setup_code=...` 激活链接；`bootstrap` 可选 TOTP + 烧毁令牌（`410`）+ 一键 30 天评估许可；`202 enroll_ticket` -> `POST /api/v1/devices/enroll-by-code`（5 次错误按租户锁定）实现 5 秒直通登录；`voxapp` 新增 `lan_probe.go` 局域网主动发现 + TOFU 钉扎 + 通话防误关窗 + 锁屏草稿 AES-256-GCM 加密。
+   - 打通 4 步快速开通向导 `/api/v1/onboarding/*` 与免外线回环试拨 `/api/v1/calls/loopback/ws`；加固 `cmd/voxd/media_ws.go`（`StreamWAVWriter` 绑定 `dbCallID`、主被叫自动反查路由、按 `schemas.spec` 右声道三层安全门提取、`wsSafeConn` 写锁与 `ClaimDueBriefs` `SKIP LOCKED`）。
+3. **全生命周期反孤岛与三维去 AI 化治理（`ui/src/**`）**：
+   - 双轨报错墙 `ui/src/err/{auth-err,biz-err}.ts`（87+ 规范错误码 + SQLSTATE/堆栈拦截）+ 200 条脱敏 `DiagLogRing`、纯 TS ISO 18004 真二维码 `qr-svg.ts`、`formatRoleLabel` 全中文角色、PoP 二进制导出 `downloadWithPoP`、真实 WAV 音色试听与持久化撤权、租户金库面板 `VaultPanel`、4 步向导 `QuickInitWizard`、总后台四分区结构化穿透/托管抽屉/真实审批与审计表格；全站清零硬编码假 ID、`<pre>JSON.stringify`、裸 `err.message`、`placeholder` 与斜杠标题。
+   - **Gate 1–15 实测基线**：`./scripts/lint.sh` 绿灯，`ds-bot` 洁净（`f45bf59`），空库 `MIGRATIONS=6` / `PUBLIC_TABLES=23,RLS_ENABLED=23,RLS_FORCED=23`，5 目标构建 `0 *.map`，未登录首屏 `253,700 B (web)` / `253,691 B (desktop)`（`<= 255,000 B`），16 包 `-race` + `-tags wails` + 45/45 Vitest 全绿，Chromium `maxWebGL2=0 <= 5`、`pageErrors=[]`，真 `libonnxruntime` ABI PASS，163 产物静态 REA 扫描 `0` 命中，编译态 `./bin/voxd-onprem` Gate 10–14 全通，12 席记名终审 **12/12 APPROVE（100%，0 否决）**。
+
+### 1.1 Wave 8 闭环交付摘要（双态总控穿透、AI 双向对话全落库、自包含知识库及业务防孤岛）
 1. **数据库无损演进与 22 张 RLS 表（`migrations/005_biz_loop.sql`, `internal/store/{db,models,ops,biz}.go`, `GEMINI.md`）**：
    - 无损扩展 `speech_cfg`、`routes`、`calls`、`utterances`、`records`、`briefs` 列及索引，不改动锁定的 `migrations/001_init.sql` 与 `migrations/embed.go`。
    - 新增自包含知识库表 `public.kb_docs` 与 `public.kb_chunks`（`ENABLE + FORCE ROW LEVEL SECURITY`、`vox_migrator` 属主、`tsvector` + `pg_trgm` GIN 索引），数据库升级为固定 **22 张 RLS 业务表**；新增 `vox_sys.sys_ops_list_tenants()` 与 `vox_sys.sys_due_brief_tenants(TIMESTAMPTZ)` 受控 `SECURITY DEFINER` 窄函数（共 11 个）。

@@ -1233,14 +1233,18 @@ func (s *Store) GetTenant(ctx context.Context, tenantID string) (Tenant, error) 
 		qErr := tx.QueryRow(ctx, `
 			SELECT tenant_id, COALESCE(code, ''), name, edition, tier, status, group_id, meta::text,
 			       balance_micros, frozen_micros, credit_micros, monthly_used_micros, monthly_cap_micros,
-			       kb_space_id, dek_wrap, auth_ver, auth_cfg::text, created_at, updated_at
+			       kb_space_id, dek_wrap, auth_ver, auth_cfg::text,
+			       sip_mode, model_mode, allow_global_fallback, cred_epoch,
+			       created_at, updated_at
 			FROM tenants
 			WHERE tenant_id = $1
 		`, strings.TrimSpace(tenantID)).Scan(
 			&out.TenantID, &out.Code, &out.Name, &out.Edition, &out.Tier, &out.Status,
 			&out.GroupID, &metaStr, &out.BalanceMicros, &out.FrozenMicros, &out.CreditMicros,
 			&out.MonthlyUsedMicros, &out.MonthlyCapMicros, &out.KBSpaceID, &out.DEKWrap,
-			&out.AuthVer, &cfgStr, &out.CreatedAt, &out.UpdatedAt,
+			&out.AuthVer, &cfgStr,
+			&out.SIPMode, &out.ModelMode, &out.AllowGlobalFallback, &out.CredEpoch,
+			&out.CreatedAt, &out.UpdatedAt,
 		)
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -1322,36 +1326,71 @@ func (s *Store) SuspendTenant(ctx context.Context, actorID, targetTID, reason st
 	return nil
 }
 
-// GetCall fetches a single call within tenant RLS scope.
+// GetCall fetches a single call within tenant RLS scope using partition-pruned UUIDv7 lookup
+// first, falling back to (tenant_id, ext_call_id, id DESC) when key is non-UUID or not found by id.
 func (s *Store) GetCall(ctx context.Context, tenantID, callID string) (Call, error) {
+	key := strings.TrimSpace(callID)
+	if key == "" {
+		return Call{}, ErrNotFound
+	}
 	var out Call
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var metaRaw, protRaw, sealRaw string
-		qErr := tx.QueryRow(ctx, `
-			SELECT tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
-			       direction, caller, callee, status, started_at, answered_at, ended_at,
-			       duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
+		tid := strings.TrimSpace(tenantID)
+		scanCall := func(query string, args ...any) error {
+			var metaRaw, protRaw, sealRaw string
+			qErr := tx.QueryRow(ctx, query, args...).Scan(
+				&out.TenantID, &out.ID, &out.ExtCallID, &out.BatchID, &out.RouteID, &out.TrunkID, &out.EntryID,
+				&out.Direction, &out.Caller, &out.Callee, &out.Status, &out.Resolution, &out.GuardHits,
+				&out.AITurns, &out.CustTurns, &out.Summary,
+				&out.StartedAt, &out.AnsweredAt, &out.EndedAt, &out.DurationSec,
+				&out.WAVPath, &out.SealHash, &out.HangupCause, &metaRaw,
+				&out.WMTag32, &out.GateState, &protRaw, &out.LeaseID, &out.ReservedMicros, &out.CostMicros, &out.SealBits, &sealRaw,
+				&out.CreatedAt,
+			)
+			if qErr != nil {
+				return qErr
+			}
+			out.Meta = json.RawMessage(metaRaw)
+			out.ProtectedMeta = json.RawMessage(protRaw)
+			out.SealManifest = json.RawMessage(sealRaw)
+			return nil
+		}
+
+		const selectCols = `
+			SELECT tenant_id, id, ext_call_id, batch_id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
+			       direction, caller, callee, status, resolution, guard_hits, ai_turns, cust_turns, summary,
+			       started_at, answered_at, ended_at, duration_sec,
+			       wav_path, seal_hash, hangup_cause, meta::text,
 			       wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
 			       created_at
 			FROM calls
-			WHERE tenant_id = $1 AND id = $2
-		`, strings.TrimSpace(tenantID), strings.TrimSpace(callID)).Scan(
-			&out.TenantID, &out.ID, &out.RouteID, &out.TrunkID, &out.EntryID,
-			&out.Direction, &out.Caller, &out.Callee, &out.Status,
-			&out.StartedAt, &out.AnsweredAt, &out.EndedAt, &out.DurationSec,
-			&out.WAVPath, &out.SealHash, &out.HangupCause, &metaRaw,
-			&out.WMTag32, &out.GateState, &protRaw, &out.LeaseID, &out.ReservedMicros, &out.CostMicros, &out.SealBits, &sealRaw,
-			&out.CreatedAt,
-		)
+		`
+
+		if IsUUIDv7(key) {
+			qErr := scanCall(selectCols+` WHERE tenant_id = $1 AND id = $2`, tid, key)
+			if qErr == nil {
+				return nil
+			}
+			if !errors.Is(qErr, pgx.ErrNoRows) {
+				return fmt.Errorf("get call by id: %w", qErr)
+			}
+		} else {
+			qErr := scanCall(selectCols+` WHERE tenant_id = $1 AND id = $2`, tid, key)
+			if qErr == nil {
+				return nil
+			}
+			if !errors.Is(qErr, pgx.ErrNoRows) {
+				return fmt.Errorf("get call by legacy id: %w", qErr)
+			}
+		}
+
+		qErr := scanCall(selectCols+` WHERE tenant_id = $1 AND ext_call_id = $2 ORDER BY id DESC LIMIT 1`, tid, key)
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if qErr != nil {
-			return fmt.Errorf("get call: %w", qErr)
+			return fmt.Errorf("get call by ext_call_id: %w", qErr)
 		}
-		out.Meta = json.RawMessage(metaRaw)
-		out.ProtectedMeta = json.RawMessage(protRaw)
-		out.SealManifest = json.RawMessage(sealRaw)
 		return nil
 	})
 	return out, err
@@ -1474,7 +1513,7 @@ func (s *Store) ListUtterances(ctx context.Context, tenantID, callID string) ([]
 	var list []Utterance
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence::float8, audio_hash, speaker, interrupted, created_at
+			SELECT tenant_id, call_id, seq, channel, kind, start_ms, end_ms, text, confidence::float8, audio_hash, speaker, interrupted, created_at
 			FROM utterances
 			WHERE tenant_id = $1 AND call_id = $2
 			ORDER BY seq ASC
@@ -1487,7 +1526,7 @@ func (s *Store) ListUtterances(ctx context.Context, tenantID, callID string) ([]
 		for rows.Next() {
 			var u Utterance
 			if sErr := rows.Scan(
-				&u.TenantID, &u.CallID, &u.Seq, &u.Channel, &u.StartMS, &u.EndMS,
+				&u.TenantID, &u.CallID, &u.Seq, &u.Channel, &u.Kind, &u.StartMS, &u.EndMS,
 				&u.Text, &u.Confidence, &u.AudioHash, &u.Speaker, &u.Interrupted, &u.CreatedAt,
 			); sErr != nil {
 				return sErr
@@ -1504,7 +1543,7 @@ func (s *Store) ListRecords(ctx context.Context, tenantID, callID string) ([]Rec
 	var list []Record
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, id, call_id, schema_id, COALESCE(entry_id, ''), data::text, evidence::text, created_at
+			SELECT tenant_id, id, call_id, schema_id, COALESCE(entry_id, ''), data::text, evidence::text, status, intent, created_at, updated_at
 			FROM records
 			WHERE tenant_id = $1 AND ($2 = '' OR call_id = $2)
 			ORDER BY created_at DESC
@@ -1516,11 +1555,11 @@ func (s *Store) ListRecords(ctx context.Context, tenantID, callID string) ([]Rec
 		list = []Record{}
 		for rows.Next() {
 			var (
-				r                Record
-				dataRaw, evRaw   string
+				r              Record
+				dataRaw, evRaw string
 			)
 			if sErr := rows.Scan(
-				&r.TenantID, &r.ID, &r.CallID, &r.SchemaID, &r.EntryID, &dataRaw, &evRaw, &r.CreatedAt,
+				&r.TenantID, &r.ID, &r.CallID, &r.SchemaID, &r.EntryID, &dataRaw, &evRaw, &r.Status, &r.Intent, &r.CreatedAt, &r.UpdatedAt,
 			); sErr != nil {
 				return sErr
 			}
@@ -1540,8 +1579,10 @@ func (s *Store) ListBriefs(ctx context.Context, tenantID, level string) ([]Brief
 	var list []Brief
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, id, call_id, COALESCE(entry_id, ''), kind, title, summary, level,
-			       tags::text, group_id, COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at
+			SELECT tenant_id, id, call_id, COALESCE(entry_id, ''), record_id, kind, title, summary, level,
+			       tags::text, group_id, status, outcome_tag, latest_note, notes_log::text,
+			       remind_at, remind_fired_at, auto_callback,
+			       COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at, updated_at
 			FROM briefs
 			WHERE tenant_id = $1 AND ($2 = '' OR level = $2)
 			ORDER BY created_at DESC
@@ -1553,21 +1594,10 @@ func (s *Store) ListBriefs(ctx context.Context, tenantID, level string) ([]Brief
 		defer rows.Close()
 		list = []Brief{}
 		for rows.Next() {
-			var (
-				b       Brief
-				tagsRaw string
-			)
-			if sErr := rows.Scan(
-				&b.TenantID, &b.ID, &b.CallID, &b.EntryID, &b.Kind, &b.Title, &b.Summary,
-				&b.Level, &tagsRaw, &b.GroupID, &b.ClaimedBy, &b.ClaimedUntil, &b.ResolvedAt, &b.CreatedAt,
-			); sErr != nil {
+			b, sErr := scanFullBrief(rows)
+			if sErr != nil {
 				return sErr
 			}
-			parsed, uErr := unmarshalStringSlice(tagsRaw)
-			if uErr != nil {
-				return uErr
-			}
-			b.Tags = parsed
 			list = append(list, b)
 		}
 		return rows.Err()
@@ -1655,7 +1685,8 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, code, name, direction, did,
 			       COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
-			       kb_id, group_id, greeting, enabled, did_verified, daily_limit, cooldown_until, created_at, updated_at
+			       kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract,
+			       enabled, did_verified, daily_limit, cooldown_until, created_at, updated_at
 			FROM routes WHERE tenant_id = $1 ORDER BY code ASC
 		`, strings.TrimSpace(tenantID))
 		if qErr != nil {
@@ -1668,8 +1699,8 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 			if sErr := rows.Scan(
 				&r.TenantID, &r.ID, &r.Code, &r.Name, &r.Direction, &r.DID,
 				&r.TrunkID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
-				&r.KBID, &r.GroupID, &r.Greeting, &r.Enabled,
-				&r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.CreatedAt, &r.UpdatedAt,
+				&r.KBID, &r.GroupID, &r.Greeting, &r.SystemPrompt, &r.SoothingText, &r.AutoExtract,
+				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.CreatedAt, &r.UpdatedAt,
 			); sErr != nil {
 				return sErr
 			}
@@ -1680,14 +1711,19 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 	return list, err
 }
 
-// ListTrunks lists SIP trunks within a tenant.
+// ListTrunks lists SIP trunks within a tenant using write-only public projections (no secret_enc).
 func (s *Store) ListTrunks(ctx context.Context, tenantID string) ([]Trunk, error) {
 	var list []Trunk
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, name, mode, host, port, transport, callers::text,
 			       region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours::text,
-			       enabled, COALESCE(auth_user, ''), secret_enc, created_at, updated_at
+			       enabled, COALESCE(auth_user, ''),
+			       (secret_enc IS NOT NULL AND octet_length(secret_enc) > 0) AS has_secret,
+			       secret_hint, managed_by,
+			       probe_status, probe_rtt_ms, probe_detail, probe_at,
+			       reg_source_addr, reg_contact_uri, reg_user_agent, last_reg_at, reg_expires_at,
+			       config_rev, created_at, updated_at
 			FROM trunks WHERE tenant_id = $1 ORDER BY name ASC
 		`, strings.TrimSpace(tenantID))
 		if qErr != nil {
@@ -1696,20 +1732,10 @@ func (s *Store) ListTrunks(ctx context.Context, tenantID string) ([]Trunk, error
 		defer rows.Close()
 		list = []Trunk{}
 		for rows.Next() {
-			var t Trunk
-			var cRaw, qRaw string
-			if sErr := rows.Scan(
-				&t.TenantID, &t.ID, &t.Name, &t.Mode, &t.Host, &t.Port, &t.Transport, &cRaw,
-				&t.Region, &t.CPSLimit, &t.MaxLines, &t.RetryCap24h, &t.NullCoolSec, &qRaw,
-				&t.Enabled, &t.AuthUser, &t.SecretEnc, &t.CreatedAt, &t.UpdatedAt,
-			); sErr != nil {
+			t, sErr := scanTrunkPublic(rows)
+			if sErr != nil {
 				return sErr
 			}
-			var uErr error
-			if t.Callers, uErr = unmarshalStringSlice(cRaw); uErr != nil {
-				return uErr
-			}
-			t.QuietHours = json.RawMessage(qRaw)
 			list = append(list, t)
 		}
 		return rows.Err()

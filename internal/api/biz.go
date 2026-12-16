@@ -446,18 +446,82 @@ func (p *Portal) handleRecordsExport(w http.ResponseWriter, r *http.Request, ac 
 	var buf bytes.Buffer
 	buf.WriteString("\xef\xbb\xbf")
 	cw := csv.NewWriter(&buf)
-	_ = cw.Write([]string{"id", "call_id", "schema_id", "entry_id", "status", "intent", "data", "created_at"})
+
+	type specField struct {
+		Key   string `json:"key"`
+		Label string `json:"label"`
+	}
+	schemaTitles := make(map[string]string)
+	var fieldKeys []string
+	fieldLabels := make(map[string]string)
+	if p.store != nil {
+		if schemas, sErr := p.store.ListSchemas(r.Context(), ac.Claims.TID); sErr == nil {
+			for _, sc := range schemas {
+				schemaTitles[sc.ID] = nonEmptyOr(sc.Title, sc.ID)
+				var spec struct {
+					Fields []specField `json:"fields"`
+				}
+				if json.Unmarshal(sc.Spec, &spec) == nil {
+					for _, f := range spec.Fields {
+						k := strings.TrimSpace(f.Key)
+						if k == "" {
+							continue
+						}
+						if _, exists := fieldLabels[k]; !exists {
+							fieldKeys = append(fieldKeys, k)
+							fieldLabels[k] = nonEmptyOr(f.Label, k)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	headers := []string{"记录编号", "通话编号", "表单名称", "客户档案", "状态", "意向等级", "创建时间"}
+	for _, k := range fieldKeys {
+		headers = append(headers, fieldLabels[k])
+	}
+	if len(fieldKeys) == 0 {
+		headers = append(headers, "结构化摘要")
+	}
+	_ = cw.Write(headers)
 	for _, rec := range list {
-		_ = cw.Write([]string{
+		schemaName := schemaTitles[rec.SchemaID]
+		if schemaName == "" {
+			schemaName = rec.SchemaID
+		}
+		row := []string{
 			rec.ID,
 			rec.CallID,
-			rec.SchemaID,
+			schemaName,
 			rec.EntryID,
 			rec.Status,
 			rec.Intent,
-			string(rec.Data),
 			rec.CreatedAt.UTC().Format(time.RFC3339),
-		})
+		}
+		if len(fieldKeys) > 0 {
+			var parsed map[string]any
+			_ = json.Unmarshal(rec.Data, &parsed)
+			for _, k := range fieldKeys {
+				val := ""
+				if parsed != nil {
+					if v, ok := parsed[k]; ok && v != nil {
+						switch tv := v.(type) {
+						case string:
+							val = tv
+						default:
+							if b, mErr := json.Marshal(tv); mErr == nil {
+								val = string(b)
+							}
+						}
+					}
+				}
+				row = append(row, val)
+			}
+		} else {
+			row = append(row, string(rec.Data))
+		}
+		_ = cw.Write(row)
 	}
 	cw.Flush()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")

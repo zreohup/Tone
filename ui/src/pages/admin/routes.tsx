@@ -1,141 +1,263 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { SliderField, SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { RouteItem, TrunkItem } from '../../lib/types'
+import type { RouteItem, TrunkItem, VoiceItem } from '../../lib/types'
+
+const LazyVaultPanel = lazy(() => import('../../vault/vault-panel'))
+
+interface SpeechCfgOpt {
+  id: string
+  name: string
+}
+
+interface SchemaOpt {
+  id: string
+  title?: string
+  name?: string
+  code?: string
+}
+
+interface ResourceOpt {
+  id: string
+  name: string
+}
+
+interface TrunkExt extends TrunkItem {
+  managed_by?: 'ops' | 'tenant'
+  probe_status?: string
+  probe_rtt_ms?: number | null
+  probe_detail?: string
+}
 
 export function RoutesPage() {
   const { session, notify } = useAppStore()
-  const [trunks, setTrunks] = useState<TrunkItem[]>([])
+  const [trunks, setTrunks] = useState<TrunkExt[]>([])
   const [routes, setRoutes] = useState<RouteItem[]>([])
+  const [speechCfgs, setSpeechCfgs] = useState<SpeechCfgOpt[]>([])
+  const [voices, setVoices] = useState<VoiceItem[]>([])
+  const [schemas, setSchemas] = useState<SchemaOpt[]>([])
+  const [resources, setResources] = useState<ResourceOpt[]>([])
+  const [sipMode, setSipMode] = useState<'ops_managed' | 'tenant_self'>('tenant_self')
+
   const [step, setStep] = useState(1)
-  const [direction, setDirection] = useState('inbound')
-  const [host, setHost] = useState('')
+  const [direction, setDirection] = useState<'inbound' | 'outbound'>('inbound')
   const [did, setDid] = useState('')
+  const [selectedTrunkId, setSelectedTrunkId] = useState('')
+  const [selectedSpeechId, setSelectedSpeechId] = useState('')
+  const [selectedVoiceId, setSelectedVoiceId] = useState('')
+  const [selectedSchemaId, setSelectedSchemaId] = useState('')
+  const [selectedGroupId, setSelectedGroupId] = useState('')
+
+  // Quick trunk parameters (unlocked for both onprem & cloud BYOC when tenant_self)
+  const [host, setHost] = useState('')
   const [authName, setAuthName] = useState('')
   const [sipSecret, setSipSecret] = useState('')
   const [cps, setCps] = useState(10)
   const [cooldown, setCooldown] = useState(true)
+
   const [routePrompt, setRoutePrompt] = useState('')
   const [routeSoothing, setRouteSoothing] = useState('')
   const [autoExtract, setAutoExtract] = useState(true)
   const [licPayload, setLicPayload] = useState('')
-  const [probeMsg, setProbeMsg] = useState('待执行 OPTIONS 与 SRTP 媒体环回检测')
+  const [probeMsg, setProbeMsg] = useState('待执行语音网关信令拨测')
   const [loadError, setLoadError] = useState('')
+  const [showVault, setShowVault] = useState(false)
+  const mountedRef = useRef(true)
 
   useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      setLoadError('')
-      try {
-        const [trRes, rtRes] = await Promise.allSettled([
-          apiFetch<{ items?: TrunkItem[]; trunks?: TrunkItem[] }>('GET', '/api/v1/trunks', undefined, true),
-          apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
-        ])
-        if (cancelled) return
-        if (trRes.status === 'fulfilled') {
-          const list = trRes.value.items ?? trRes.value.trunks ?? []
-          setTrunks(list)
-          if (list.length > 0) {
-            setHost((prev) => prev || list[0].host)
-            setCps(list[0].cpsLimit || 10)
-          }
-        } else {
-          setLoadError(trRes.reason instanceof Error ? trRes.reason.message : '线路加载失败')
-        }
-        if (rtRes.status === 'fulfilled') {
-          const list = rtRes.value.items ?? rtRes.value.routes ?? []
-          setRoutes(list)
-          if (list.length > 0) {
-            setDid((prev) => prev || list[0].didOrPrefix)
-          }
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '加载中继与路由失败')
-        }
-      }
-    }
-    void load()
+    mountedRef.current = true
     return () => {
-      cancelled = true
+      mountedRef.current = false
     }
   }, [])
 
-  const runProbe = async () => {
-    const primary = trunks[0]
+  const loadAll = useCallback(async () => {
+    if (!mountedRef.current) return
+    setLoadError('')
     try {
-      await apiFetch(
-        'POST',
-        '/api/v1/trunks',
-        {
-          id: primary?.id || `trk_${Date.now()}`,
-          name: primary?.name || '语音中继网关',
-          mode: primary?.mode || 'byoc_5061',
-          host,
-          port: primary?.port || 5061,
-          auth_user: authName,
+      const [trRes, rtRes, spRes, vcRes, scRes, rsRes] = await Promise.allSettled([
+        apiFetch<{ items?: TrunkExt[]; trunks?: TrunkExt[]; sip_mode?: 'ops_managed' | 'tenant_self' }>(
+          'GET',
+          '/api/v1/trunks',
+          undefined,
+          true,
+        ),
+        apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
+        apiFetch<{ configs?: SpeechCfgOpt[]; items?: SpeechCfgOpt[] }>('GET', '/api/v1/speech-configs', undefined, true),
+        apiFetch<{ items?: VoiceItem[]; voices?: VoiceItem[] }>('GET', '/api/v1/voices', undefined, true),
+        apiFetch<{ items?: SchemaOpt[]; schemas?: SchemaOpt[] }>('GET', '/api/v1/schemas', undefined, true),
+        apiFetch<{ items?: ResourceOpt[]; resources?: ResourceOpt[] }>('GET', '/api/v1/resources', undefined, true),
+      ])
+      if (!mountedRef.current) return
+
+      if (trRes.status === 'fulfilled') {
+        const list = trRes.value.items ?? trRes.value.trunks ?? []
+        setTrunks(list)
+        if (trRes.value.sip_mode) setSipMode(trRes.value.sip_mode)
+        if (list.length > 0) {
+          setSelectedTrunkId((prev) => prev || list[0].id)
+          setHost((prev) => prev || list[0].host || '')
+          setCps(list[0].cpsLimit || 10)
+        }
+      } else {
+        setLoadError(formatUserError(trRes.reason, '中继线路加载失败，请稍后重试'))
+      }
+
+      if (rtRes.status === 'fulfilled') {
+        const list = rtRes.value.items ?? rtRes.value.routes ?? []
+        setRoutes(list)
+        if (list.length > 0) {
+          setDid((prev) => prev || list[0].didOrPrefix || '')
+        }
+      }
+
+      if (spRes.status === 'fulfilled') {
+        const list = spRes.value.configs ?? spRes.value.items ?? []
+        setSpeechCfgs(list)
+        if (list.length > 0) setSelectedSpeechId((prev) => prev || list[0].id)
+      }
+
+      if (vcRes.status === 'fulfilled') {
+        const list = (vcRes.value.items ?? vcRes.value.voices ?? []).filter((v) => v.status !== 'revoked')
+        setVoices(list)
+        if (list.length > 0) setSelectedVoiceId((prev) => prev || list[0].id)
+      }
+
+      if (scRes.status === 'fulfilled') {
+        const list = scRes.value.items ?? scRes.value.schemas ?? []
+        setSchemas(list)
+      }
+
+      if (rsRes.status === 'fulfilled') {
+        const list = rsRes.value.items ?? rsRes.value.resources ?? []
+        setResources(list)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setLoadError(formatUserError(err, '加载线路与路由装配数据失败，请稍后重试'))
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
+  const selectedTrunk = trunks.find((t) => t.id === selectedTrunkId) ?? trunks[0]
+
+  const runProbe = async () => {
+    try {
+      let trunkId = selectedTrunk?.id ?? ''
+      if (sipMode !== 'ops_managed' && host.trim()) {
+        const payload: Record<string, unknown> = {
+          name: selectedTrunk?.name || '机构自持语音中继',
+          mode: session?.edition === 'cloud' ? 'byoc_tls' : 'static',
+          host: host.trim(),
+          port: selectedTrunk?.port || (session?.edition === 'cloud' ? 5061 : 5060),
+          transport: session?.edition === 'cloud' ? 'tls' : 'udp',
+          auth_user: authName.trim(),
           cps_limit: cps,
           null_cool_sec: cooldown ? 300 : 0,
           enabled: true,
-        },
-        true,
-      )
-      setProbeMsg(`步骤 ${step} 检测通过：TLS 1.3 握手正常 · SRTP 双向有包`)
-      notify('线路拨测与参数保存通过', '媒体环回正常', 'success')
+        }
+        if (sipSecret.trim()) {
+          payload.secret = sipSecret.trim()
+        }
+        if (trunkId && selectedTrunk?.managed_by !== 'ops') {
+          await apiFetch('PATCH', `/api/v1/trunks/${encodeURIComponent(trunkId)}`, payload, true)
+        } else {
+          const created = await apiFetch<{ id?: string; trunk?: { id?: string } }>('POST', '/api/v1/trunks', payload, true)
+          trunkId = created.id || created.trunk?.id || trunkId
+          if (trunkId) setSelectedTrunkId(trunkId)
+        }
+        setSipSecret('')
+      }
+
+      if (!trunkId) {
+        notify('请先选择或填写语音线路', '可在下方展开线路金库新增静态直连或反向注册网关', 'error')
+        return
+      }
+
+      const probe = await apiFetch<{
+        ok?: boolean
+        probe_status?: string
+        probe_rtt_ms?: number
+        rtt_ms?: number
+        probe_detail?: string
+        detail?: string
+      }>('POST', `/api/v1/trunks/${encodeURIComponent(trunkId)}/test`, {}, true)
+
+      const rtt = probe.probe_rtt_ms ?? probe.rtt_ms
+      const detail = probe.probe_detail || probe.detail || (rtt !== undefined ? `往返耗时 ${rtt} 毫秒` : '探测完成')
+      setProbeMsg(`步骤 ${step} 拨测结果：${detail}`)
+      notify(probe.ok === false ? '线路信令拨测异常' : '线路信令拨测通过', detail, probe.ok === false ? 'error' : 'success')
+      await loadAll()
     } catch (err) {
-      const msg = err instanceof Error ? err.message : '拨测失败'
+      const msg = formatUserError(err, '语音网关信令拨测未通过，请核对地址、端口与密钥')
       setProbeMsg(`步骤 ${step} 异常：${msg}`)
       notify('线路拨测失败', msg, 'error')
     }
   }
 
   const activateRoute = async () => {
-    const primary = trunks[0]
+    if (!did.trim()) {
+      notify('请填写主叫或呼入号码', '用于匹配呼入来电或外呼主叫路由', 'error')
+      return
+    }
+    if (!selectedTrunkId) {
+      notify('请选择有效中继线路', '请先在左侧或线路金库中完成语音线路接入', 'error')
+      return
+    }
     try {
-      await apiFetch(
-        'POST',
-        '/api/v1/routes',
-        {
-          code: `rte_${direction}`,
-          name: `${direction === 'inbound' ? '呼入' : '外呼'}路由 ${did}`,
-          direction,
-          did,
-          trunk_id: primary?.id || 'trk_01',
-          speech_id: 'sp_default',
-          voice_id: 'vc_std',
-          schema_id: 'sch_01',
-          group_id: 'room-ops',
-          system_prompt: routePrompt.trim(),
-          soothing_text: routeSoothing.trim(),
-          auto_extract: autoExtract,
-          enabled: true,
-        },
-        true,
-      )
-      setTrunks((prev) => prev.map((t, i) => (i === 0 ? { ...t, host, cpsLimit: cps, cooldownEnabled: cooldown } : t)))
-      notify('线路与路由已激活上线', `${did} 已绑定语音预设、敏感词规则与协同群`, 'success')
+      const payload: Record<string, unknown> = {
+        code: `rte_${direction}_${Date.now().toString(36)}`,
+        name: `${direction === 'inbound' ? '呼入' : '外呼'}路由 ${did.trim()}`,
+        direction,
+        did: did.trim(),
+        trunk_id: selectedTrunkId,
+        system_prompt: routePrompt.trim(),
+        soothing_text: routeSoothing.trim(),
+        auto_extract: autoExtract,
+        enabled: true,
+      }
+      if (selectedSpeechId) payload.speech_id = selectedSpeechId
+      if (selectedVoiceId) payload.voice_id = selectedVoiceId
+      if (selectedSchemaId) payload.schema_id = selectedSchemaId
+      if (selectedGroupId) payload.group_id = selectedGroupId
+
+      await apiFetch('POST', '/api/v1/routes', payload, true)
+      notify('线路与路由已激活上线', `${did.trim()} 已完成真实资源装配并生效`, 'success')
+      await loadAll()
     } catch (err) {
-      notify('路由激活失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('路由激活失败', formatUserError(err, '路由保存未通过，请核对线路与绑定参数'), 'error')
     }
   }
 
   return (
     <div data-testid="page-p4-2" className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-white">线路向导与路由编排</h1>
           <p className="text-xs text-slate-400">
             {session?.edition === 'onprem'
-              ? '私有化内网 PBX 直连向导与离线许可证管理'
-              : '四步 BYOC SIP-TLS 5061 接入与路由绑定'}
+              ? '私有化内网语音网关接入、反向注册、路由编排与离线许可证管理'
+              : '自持加密专线与平台托管线路统一路由编排'}
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-300">
+          <button
+            type="button"
+            onClick={() => setShowVault((v) => !v)}
+            className="rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25"
+          >
+            {showVault ? '收起语音线路金库' : '展开语音线路与算力金库'}
+          </button>
           {[1, 2, 3, 4].map((n) => (
             <span
               key={n}
@@ -149,30 +271,69 @@ export function RoutesPage() {
         </div>
       </div>
 
+      {sipMode === 'ops_managed' && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2.5 text-xs text-amber-100"
+        >
+          当前机构的语音中继处于「平台统一托管」模式，可直接选用平台分配线路编排业务路由；如需自建中继网关请联系平台总管开放权限。
+        </div>
+      )}
+
+      {showVault && (
+        <Suspense
+          fallback={
+            <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+              正在加载机构线路金库...
+            </div>
+          }
+        >
+          <LazyVaultPanel initialTab="trunks" onUpdated={() => void loadAll()} />
+        </Suspense>
+      )}
+
       <div className="grid grid-cols-12 gap-4">
         <aside className="col-span-4 space-y-2 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <div className="font-semibold text-white">中继与路由列表</div>
           {trunks.length === 0 && routes.length === 0 && (
             <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
-              {loadError || '暂无已配置中继与路由，可在右侧完成接入'}
+              {loadError || '暂无已配置中继与路由，可在右侧或线路金库中完成接入'}
             </div>
           )}
           {trunks.map((t) => (
-            <div key={t.id} className="rounded-xl border border-sky-400/40 bg-sky-500/10 p-3">
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => {
+                setSelectedTrunkId(t.id)
+                if (t.managed_by !== 'ops') setHost(t.host || '')
+              }}
+              className={`w-full rounded-xl border p-3 text-left ${
+                selectedTrunkId === t.id
+                  ? 'border-sky-400/60 bg-sky-500/15'
+                  : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+              }`}
+            >
               <div className="flex items-center justify-between font-medium text-white">
                 <span>{t.name}</span>
-                <span className="text-emerald-300">{t.status}</span>
+                <span className="text-emerald-300">
+                  {t.probe_status === 'ok' || t.status === 'online' ? '在线' : t.probe_status || '待拨测'}
+                </span>
               </div>
               <div className="mt-1 font-mono text-[11px] text-slate-300">
-                {t.host}:{t.port} · RTT {t.rttMs}ms
+                {t.managed_by === 'ops'
+                  ? '平台托管中继 · 地址已保护'
+                  : `${t.host || '反向注册'}:${t.port || 5060}${
+                      typeof (t.probe_rtt_ms ?? t.rttMs) === 'number' ? ` · 延迟 ${t.probe_rtt_ms ?? t.rttMs}ms` : ''
+                    }`}
               </div>
-            </div>
+            </button>
           ))}
           {routes.map((r) => (
             <div key={r.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
               <div className="font-medium text-slate-100">{r.name}</div>
               <div className="mt-1 font-mono text-[11px] text-slate-400">
-                {r.direction} · {r.didOrPrefix}
+                {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.didOrPrefix}
               </div>
             </div>
           ))}
@@ -181,7 +342,7 @@ export function RoutesPage() {
             <div className="mt-4 space-y-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3">
               <div className="font-semibold text-amber-200">私有化离线许可证</div>
               <div className="text-[11px] text-slate-300">
-                状态 {session.licenseLevel} · 剩余 {session.licenseDaysLeft} 天
+                授权级别 {session.licenseLevel} · 剩余 {session.licenseDaysLeft} 天
               </div>
               <Field className="flex flex-col gap-1">
                 <FieldLabel className="text-[11px] text-slate-300">离线许可证载荷</FieldLabel>
@@ -198,9 +359,9 @@ export function RoutesPage() {
                   onClick={async () => {
                     try {
                       await apiFetch('GET', '/api/v1/license/status', undefined, true)
-                      notify('硬件指纹包已就绪', '请上传至总部签发台生成 .lic', 'success')
+                      notify('硬件指纹信息已获取', '可上传至总部签发台生成正式商业许可', 'success')
                     } catch (err) {
-                      notify('获取许可证状态失败', err instanceof Error ? err.message : '请求失败', 'error')
+                      notify('获取许可证状态失败', formatUserError(err, '无法查询许可证状态'), 'error')
                     }
                   }}
                   className="rounded-lg bg-white/10 px-2.5 py-1 text-[11px] text-white"
@@ -212,20 +373,20 @@ export function RoutesPage() {
                   onClick={async () => {
                     const encoded = licPayload.trim()
                     if (!encoded) {
-                      notify('缺少许可证内容', '请先粘贴已签名的 .lic Base64 载荷', 'error')
+                      notify('缺少许可证内容', '请先粘贴已签名的商业许可证文本', 'error')
                       return
                     }
                     try {
                       await apiFetch('POST', '/api/v1/license/import', { lic_base64: encoded }, true)
                       setLicPayload('')
-                      notify('许可证热加载成功', '在途通话零中断', 'success')
+                      notify('许可证热加载成功', '在途通话不受影响', 'success')
                     } catch (err) {
-                      notify('许可证导入失败', err instanceof Error ? err.message : '许可证签名校验失败', 'error')
+                      notify('许可证导入失败', formatUserError(err, '许可证签名或硬件指纹核验未通过'), 'error')
                     }
                   }}
                   className="rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] text-white"
                 >
-                  热导入 .lic
+                  热导入许可
                 </button>
               </div>
             </div>
@@ -235,9 +396,9 @@ export function RoutesPage() {
         <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5">
           <div className="grid grid-cols-2 gap-4 text-xs">
             <GlassSelect
-              label="路由方向与协议"
+              label="路由方向"
               value={direction}
-              onValueChange={(v) => setDirection(v ?? 'inbound')}
+              onValueChange={(v) => setDirection((v as 'inbound' | 'outbound') ?? 'inbound')}
               options={[
                 { value: 'inbound', label: '呼入总机路由' },
                 { value: 'outbound', label: '外呼业务路由' },
@@ -246,21 +407,106 @@ export function RoutesPage() {
             />
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">主叫或呼入 DID 号段</FieldLabel>
+              <FieldLabel className="text-slate-300">主叫或呼入号码</FieldLabel>
               <input
-                aria-label="主叫或呼入 DID 号段"
+                aria-label="主叫或呼入号码"
                 value={did}
                 onChange={(e) => setDid(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
               />
             </Field>
 
-            {session?.edition === 'onprem' && (
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">绑定语音中继线路</FieldLabel>
+              <select
+                aria-label="绑定语音中继线路"
+                value={selectedTrunkId}
+                onChange={(e) => setSelectedTrunkId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">请选择已纳管线路</option>
+                {trunks.map((t) => (
+                  <option key={t.id} value={t.id}>
+                    {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">绑定语音人设</FieldLabel>
+              <select
+                aria-label="绑定语音人设"
+                value={selectedSpeechId}
+                onChange={(e) => setSelectedSpeechId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">使用机构默认人设</option>
+                {speechCfgs.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">绑定合成音色</FieldLabel>
+              <select
+                aria-label="绑定合成音色"
+                value={selectedVoiceId}
+                onChange={(e) => setSelectedVoiceId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">使用默认标准音色</option>
+                {voices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {v.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">绑定采集表单（选填）</FieldLabel>
+              <select
+                aria-label="绑定采集表单"
+                value={selectedSchemaId}
+                onChange={(e) => setSelectedSchemaId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">暂不绑定采集表单</option>
+                {schemas.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.title || s.name || s.code || s.id}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field className="col-span-2 flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">转人工接管技能组（选填）</FieldLabel>
+              <select
+                aria-label="转人工接管技能组"
+                value={selectedGroupId}
+                onChange={(e) => setSelectedGroupId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">暂不指定专属转人工组</option>
+                {resources.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {r.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            {sipMode !== 'ops_managed' && (
               <>
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">内网语音网关地址</FieldLabel>
+                  <FieldLabel className="text-slate-300">语音网关地址（快速更新当前自配线路）</FieldLabel>
                   <input
-                    aria-label="内网语音网关地址"
+                    aria-label="语音网关地址"
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
                     className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
@@ -273,15 +519,16 @@ export function RoutesPage() {
                     aria-label="SIP 鉴权账号"
                     value={authName}
                     onChange={(e) => setAuthName(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
                   />
                 </Field>
 
                 <Field className="col-span-2 flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">SIP 注册密钥</FieldLabel>
+                  <FieldLabel className="text-slate-300">SIP 注册密钥（修改主机地址时须重新输入）</FieldLabel>
                   <input
                     aria-label="SIP 注册密钥"
                     type="password"
+                    autoComplete="new-password"
                     value={sipSecret}
                     onChange={(e) => setSipSecret(e.target.value)}
                     className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
@@ -311,12 +558,12 @@ export function RoutesPage() {
             </Field>
 
             <div className="flex items-end pb-1">
-              <SwitchField label="挂机自动提取右声道线索" checked={autoExtract} onCheckedChange={setAutoExtract} />
+              <SwitchField label="挂机自动提取客户原声线索" checked={autoExtract} onCheckedChange={setAutoExtract} />
             </div>
 
             <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-              <SliderField label="CPS 并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />
-              <SwitchField label="三信号空号自动冷却" checked={cooldown} onCheckedChange={setCooldown} />
+              <SliderField label="每秒并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />
+              <SwitchField label="空号自动冷却保护" checked={cooldown} onCheckedChange={setCooldown} />
             </div>
 
             <div className="col-span-2 rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-emerald-300">
@@ -333,7 +580,7 @@ export function RoutesPage() {
                 下一步
               </GlassButtonGroupItem>
               <GlassButtonGroupItem onClick={() => void runProbe()}>
-                OPTIONS 拨测
+                信令拨测
               </GlassButtonGroupItem>
             </GlassButtonGroup>
 

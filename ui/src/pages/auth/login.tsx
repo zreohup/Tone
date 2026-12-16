@@ -1,11 +1,25 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { CheckboxField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ApiError, getDevicePubKey, getWailsBridge, isDesktopTarget, signInSession } from '../../lib/bridge'
+import { formatUserError } from '../../err/auth-err'
+import {
+  ApiError,
+  apiFetch,
+  getDevicePubKey,
+  getWailsBridge,
+  isDesktopTarget,
+  signInSession,
+} from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
+
+interface AuthProviderInfo {
+  id?: string
+  name?: string
+  auth_url?: string
+}
 
 export function LoginPage() {
   const { meta, setSession, navigate, openModal, notify } = useAppStore()
@@ -16,14 +30,48 @@ export function LoginPage() {
   const [unlockPin, setUnlockPin] = useState('')
   const [trustDevice, setTrustDevice] = useState(true)
   const [errMsg, setErrMsg] = useState('')
+  const [oidcEnabled, setOidcEnabled] = useState(false)
+  const [ssoProvider, setSsoProvider] = useState<AuthProviderInfo | null>(null)
+
   const insecureBrowserHttp =
     typeof window !== 'undefined' && !getWailsBridge() && window.isSecureContext === false
   const httpsHintHost = typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1'
 
+  useEffect(() => {
+    let cancelled = false
+    const probeProviders = async () => {
+      try {
+        const res = await apiFetch<{
+          oidc_enabled?: boolean
+          providers?: AuthProviderInfo[]
+        }>('GET', '/api/v1/auth/providers', undefined, false)
+        if (cancelled) return
+        const enabled = Boolean(res.oidc_enabled)
+        setOidcEnabled(enabled)
+        if (enabled && Array.isArray(res.providers) && res.providers.length > 0) {
+          setSsoProvider(res.providers[0])
+        }
+      } catch {
+        if (!cancelled) setOidcEnabled(false)
+      }
+    }
+    void probeProviders()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const handleSsoLogin = () => {
+    const targetUrl = ssoProvider?.auth_url?.trim() || '/api/v1/auth/oidc/start'
+    if (typeof window !== 'undefined') {
+      window.location.assign(targetUrl)
+    }
+  }
+
   const handleLogin = async () => {
     setErrMsg('')
     if (!login.trim() || !password) {
-      setErrMsg('请输入机构工号与口令')
+      setErrMsg('请输入机构工号与登录口令')
       return
     }
     try {
@@ -40,20 +88,38 @@ export function LoginPage() {
     } catch (err) {
       if (err instanceof ApiError) {
         if (err.code === 'desktop_client_required') {
-          setErrMsg('一线专席与主管仅允许在桌面端登录，Web 端已物理拦截')
+          setErrMsg('一线坐席与业务主管仅允许在桌面客户端登录，请切换至桌面端操作')
           return
         }
-        if (err.code === 'device_enrollment_required' || err.code === 'device_not_enrolled' || err.code === 'device_quota_exceeded') {
-          const fpPrefix = await getDevicePubKey()
-            .then((k) => k.fp_sha256_hex.slice(0, 12).toUpperCase())
-            .catch(() => 'PENDING')
-          openModal({ kind: 'enroll', fpPrefix })
+        if (
+          err.status === 202 ||
+          err.code === 'device_enrollment_required' ||
+          err.code === 'device_not_enrolled' ||
+          err.code === 'device_quota_exceeded'
+        ) {
+          const data = err.data ?? {}
+          const enrollTicket = typeof data.enroll_ticket === 'string' ? data.enroll_ticket : ''
+          const fpFromResp = typeof data.fp_prefix === 'string' ? data.fp_prefix : ''
+          const fpPrefix =
+            fpFromResp ||
+            (await getDevicePubKey()
+              .then((k) => k.fp_sha256_hex.slice(0, 12).toUpperCase())
+              .catch(() => '待核验'))
+          const expiresInSec = Number(data.expires_in_sec ?? data.expires_in ?? 300)
+          const attemptsLeft = Number(data.attempts_left ?? 3)
+          openModal({
+            kind: 'enroll',
+            fpPrefix,
+            enrollTicket,
+            tenantCode: tenantCode.trim() || 'local',
+            login: login.trim(),
+            expiresInSec,
+            attemptsLeft,
+          })
           return
         }
-        setErrMsg(err.message)
-        return
       }
-      setErrMsg('登录核验未通过，请确认工号、口令与动态核验码')
+      setErrMsg(formatUserError(err, '登录核验未通过，请确认工号、口令与动态核验码'))
     }
   }
 
@@ -64,12 +130,10 @@ export function LoginPage() {
           <div>
             <h1 className="text-lg font-semibold text-white">机构成员统一登录</h1>
             <p className="text-xs text-slate-400">
-              {meta?.brandName ?? 'Vox'} · {isDesktopTarget() ? '桌面安全终端' : 'Web 受控管理口'}
+              {meta?.brandName ?? 'Vox'} · {isDesktopTarget() ? '桌面客户端' : '网页管理端'}
             </p>
           </div>
-          <GlassBadge tint={0.5}>
-            TLS
-          </GlassBadge>
+          <GlassBadge tint={0.5}>加密通道</GlassBadge>
         </div>
 
         {insecureBrowserHttp && (
@@ -78,8 +142,8 @@ export function LoginPage() {
             role="alert"
             className="mb-4 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-200"
           >
-            当前处于非安全 HTTP 上下文，浏览器不支持原生 P-256 会话签名。请访问{' '}
-            <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或改用桌面端登录。
+            当前处于非加密访问环境，浏览器不支持本机会话安全签名。请改用{' '}
+            <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或使用桌面客户端登录。
           </div>
         )}
 
@@ -118,12 +182,12 @@ export function LoginPage() {
           </Field>
 
           <Field invalid={Boolean(errMsg)} className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">六位动态核验码</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-slate-300">手机六位动态核验码（未启用可留空）</FieldLabel>
             <GlassInput
               size="md"
               inputMode="numeric"
               clearable={false}
-              aria-label="六位动态核验码"
+              aria-label="手机六位动态核验码"
               value={totpCode}
               onValueChange={setTotpCode}
               className="w-full text-white"
@@ -145,7 +209,7 @@ export function LoginPage() {
 
           <div className="flex items-center justify-between pt-1">
             <CheckboxField
-              label="信任本机硬件密钥"
+              label="信任本机终端设备"
               checked={trustDevice}
               onCheckedChange={setTrustDevice}
             />
@@ -165,15 +229,17 @@ export function LoginPage() {
                 onClick={() => navigate('/connect')}
                 className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-300 hover:bg-white/[0.1]"
               >
-                切换端点
+                切换服务节点
               </button>
-              <button
-                type="button"
-                onClick={() => notify('企业 SSO 通道', '已就绪 OIDC PKCE 与目录单点登录')}
-                className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1]"
-              >
-                企业 SSO
-              </button>
+              {oidcEnabled && (
+                <button
+                  type="button"
+                  onClick={handleSsoLogin}
+                  className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1]"
+                >
+                  {ssoProvider?.name ? `${ssoProvider.name} 登录` : '企业单点登录'}
+                </button>
+              )}
             </div>
 
             <GlassActionButton

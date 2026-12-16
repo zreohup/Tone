@@ -56,11 +56,11 @@ Vox 通过 `streamable-http`（如 `http://127.0.0.1:8090/mcp`）写入 `$DSH_HO
 
 ## 4. PostgreSQL 17 原生 RLS 多租户隔离与分区契约
 
-- **固定 22 张数据表**：
-  `tenants`、`trunks`、`routes`、`entries`、`resources`、`schedules`、`guards`、`schemas`、`records`、`briefs`、`speech_cfg`、`voices`、`calls`、`utterances`、`outbox`、`users`、`devices`、`licenses`、`audits`、`diag_incidents`、`kb_docs`、`kb_chunks`。
+- **固定 23 张数据表**：
+  `tenants`、`trunks`、`routes`、`entries`、`resources`、`schedules`、`guards`、`schemas`、`records`、`briefs`、`speech_cfg`、`voices`、`calls`、`utterances`、`outbox`、`users`、`devices`、`licenses`、`audits`、`diag_incidents`、`kb_docs`、`kb_chunks`、`provider_creds`。
 - **四角色最小权限与分区表**：
-  1. 数据库四角色：`vox_migrator`（DDL 属主）、`vox_definer`（辅助过程属主）、`vox_sys`（`NOLOGIN BYPASSRLS`，仅持有 11 个受控 `SECURITY DEFINER` 窄函数）、`vox_app`（`LOGIN NOSUPERUSER NOBYPASSRLS`，`REVOKE ALL ON SCHEMA vox_parts`）。
-  2. 全部 22 张表（含 `vox_parts` 下月度子分区与 `*_default` 默认分区）必须包含 `tenant_id TEXT NOT NULL DEFAULT 'local'`，且显式开启 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，策略统一校验 `tenant_id = current_setting('app.tenant_id', true)`。
+  1. 数据库四角色：`vox_migrator`（DDL 属主）、`vox_definer`（辅助过程属主）、`vox_sys`（`NOLOGIN BYPASSRLS`，仅持有 13 个受控 `SECURITY DEFINER` 窄函数）、`vox_app`（`LOGIN NOSUPERUSER NOBYPASSRLS`，`REVOKE ALL ON SCHEMA vox_parts`）。
+  2. 全部 23 张表（含 `vox_parts` 下月度子分区与 `*_default` 默认分区）必须包含 `tenant_id TEXT NOT NULL DEFAULT 'local'`，且显式开启 `ENABLE ROW LEVEL SECURITY` 与 `FORCE ROW LEVEL SECURITY`，策略统一校验 `tenant_id = current_setting('app.tenant_id', true)`（或 `NULLIF(current_setting('app.tenant_id', true), '')`）。
   3. `calls`（`RANGE (id)`）、`utterances`（`RANGE (call_id)`，主键 `(tenant_id, call_id, seq)`）与 `audits`（`RANGE (id)`，不可变触发器禁 `UPDATE/DELETE`）按 36 位小写 RFC 9562 UUIDv7 `TEXT` 月度共址分区。
   4. `internal/store` 连接池在 `AfterConnect` 强验非 `SUPERUSER/BYPASSRLS`，在 `AfterRelease` 执行 `RESET app.tenant_id`，所有业务读写必须在 `WithTx` 显式事务内执行 `SELECT set_config('app.tenant_id', $1, true)`。
 

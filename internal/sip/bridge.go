@@ -132,7 +132,7 @@ func (c *ESLClient) readLoop() {
 
 func parseReplyErr(txt string) error {
 	if strings.HasPrefix(txt, "-ERR") {
-		return fmt.Errorf("%w: %s", ErrESLCommandFailed, txt)
+		return fmt.Errorf("%w: %s", ErrESLCommandFailed, RedactESLCommand(txt))
 	}
 	return nil
 }
@@ -323,6 +323,35 @@ func (c *ESLClient) Originate(ctx context.Context, vars map[string]string, dialT
 		return strings.TrimSpace(strings.TrimPrefix(resp, "+OK ")), nil
 	}
 	return resp, nil
+}
+
+// OriginateDynamic originates a single-leg call using a live in-memory TrunkTable snapshot
+// without static plaintext XML, enforcing DID whitelist and redacting secret channel vars on error.
+func (c *ESLClient) OriginateDynamic(
+	ctx context.Context,
+	table *TrunkTable,
+	tenantID, trunkID, callee, callerID string,
+	secret []byte,
+	extraVars map[string]string,
+	app string,
+) (string, error) {
+	if table == nil {
+		return "", ErrTrunkNotFound
+	}
+	snap, ok := table.Resolve(tenantID, trunkID)
+	if !ok {
+		return "", ErrTrunkNotFound
+	}
+	vars, target, err := table.BuildOutboundLeg(snap, callee, callerID, secret)
+	if err != nil {
+		return "", err
+	}
+	for k, v := range extraVars {
+		if _, exists := vars[k]; !exists {
+			vars[k] = v
+		}
+	}
+	return c.Originate(ctx, vars, target, app)
 }
 
 // Done returns a channel closed when the ESL TCP read loop exits.

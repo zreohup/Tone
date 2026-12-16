@@ -1,9 +1,21 @@
-import type { ReactNode } from 'react'
-import { isDesktopTarget } from '../lib/bridge'
+import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react'
+import '../err/biz-err'
+import { apiFetch, isDesktopTarget } from '../lib/bridge'
+import { formatRoleLabel } from '../lib/roles'
 import { useAppStore, type AppRoute } from '../lib/store'
 import { useGlassEnv } from './controls-gate'
 import { GlassBadge } from './liquid-glass/glass-badge'
 import { GlassTabs } from './liquid-glass/glass-tabs'
+
+const QuickInitWizard = lazy(() =>
+  import('../guide/quick-init').then((m) => ({ default: m.QuickInitWizard })),
+)
+
+const LICENSE_LABELS: Record<string, string> = {
+  L1: '续期提醒',
+  L2: '宽限期',
+  L3: '已到期受限',
+}
 
 const DESKTOP_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
   { value: '/workspace/phone', label: '话务工作台', roles: ['agent', 'supervisor', 'org_admin'] },
@@ -24,8 +36,43 @@ const OPS_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
 ]
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { session, route, navigate, seatState, triggerLock, switchShiftLogout } = useAppStore()
+  const {
+    session,
+    route,
+    navigate,
+    seatState,
+    triggerLock,
+    switchShiftLogout,
+    onboardingOpen,
+    setOnboardingOpen,
+  } = useAppStore()
   const { fallbackActive } = useGlassEnv()
+  const [onboardingNeeded, setOnboardingNeeded] = useState(false)
+
+  useEffect(() => {
+    if (!session || session.role !== 'org_admin') {
+      setOnboardingNeeded(false)
+      return
+    }
+    let active = true
+    void apiFetch<{ ready?: boolean; has_route?: boolean; has_provider?: boolean }>(
+      'GET',
+      '/api/v1/onboarding/readiness',
+      undefined,
+      true,
+    )
+      .then((res) => {
+        if (!active) return
+        const ready = res.ready ?? (res.has_route !== false && res.has_provider !== false)
+        setOnboardingNeeded(!ready)
+      })
+      .catch(() => {
+        // readiness check is advisory; never block workspace navigation
+      })
+    return () => {
+      active = false
+    }
+  }, [session])
 
   if (!session) {
     return <main className="min-h-screen bg-[#080C14]">{children}</main>
@@ -65,7 +112,23 @@ export function AppShell({ children }: { children: ReactNode }) {
           role="status"
           className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-1.5 text-center text-xs font-medium text-amber-200"
         >
-          授权状态 {session.licenseLevel}：距到期或宽限截止剩余 {session.licenseDaysLeft} 天（呼入与红线人工接管永久畅通）
+          授权状态（{LICENSE_LABELS[session.licenseLevel] ?? '提醒'}）：距到期或宽限截止剩余 {session.licenseDaysLeft} 天（呼入与红线人工接管永久畅通）
+        </div>
+      )}
+
+      {onboardingNeeded && (
+        <div
+          role="status"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
+        >
+          <span>当前机构尚未完成语音线路或模型算力开通，可随时通过 4 步向导快速完成配置与试拨验收。</span>
+          <button
+            type="button"
+            onClick={() => setOnboardingOpen(true)}
+            className="rounded-full bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500"
+          >
+            打开开通向导
+          </button>
         </div>
       )}
 
@@ -77,7 +140,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <div className="leading-tight">
             <div className="text-xs font-semibold text-white">{session.tenantName}</div>
             <div className="text-[11px] text-slate-400">
-              {session.displayName} · {session.role}
+              {session.displayName} · {formatRoleLabel(session.role)}
             </div>
           </div>
         </div>
@@ -116,6 +179,18 @@ export function AppShell({ children }: { children: ReactNode }) {
       </header>
 
       <main className="flex-1 overflow-y-auto p-4">{children}</main>
+
+      {onboardingOpen && (
+        <Suspense fallback={null}>
+          <QuickInitWizard
+            onClose={() => setOnboardingOpen(false)}
+            onCompleted={() => {
+              setOnboardingOpen(false)
+              setOnboardingNeeded(false)
+            }}
+          />
+        </Suspense>
+      )}
     </div>
   )
 }

@@ -1,10 +1,11 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useEffect, useState } from 'react'
+import { type ChangeEvent, useCallback, useEffect, useRef, useState } from 'react'
 import { CheckboxField, SliderField, SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassDateReel } from '../../components/liquid-glass/glass-date-reel'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { KbDocItem, ScheduleSlot, SchemaFieldSpec } from '../../lib/types'
@@ -16,8 +17,18 @@ export function SchemasPage() {
   const [resources, setResources] = useState<Array<{ id: string; name: string }>>([])
   const [resourceFilter, setResourceFilter] = useState('all')
   const [dateVal, setDateVal] = useState('2026-12-16')
+  const [quietStart, setQuietStart] = useState('21:30')
+  const [quietEnd, setQuietEnd] = useState('08:30')
   const [lockEdit, setLockEdit] = useState(true)
   const [holidaySync, setHolidaySync] = useState(true)
+
+  // New resource & schedule slot inputs
+  const [newResName, setNewResName] = useState('')
+  const [newResKind, setNewResKind] = useState('service_group')
+  const [newSlotResId, setNewSlotResId] = useState('')
+  const [newSlotWindow, setNewSlotWindow] = useState('09:00-12:00')
+  const [newSlotQuota, setNewSlotQuota] = useState('20')
+
   const [fields, setFields] = useState<SchemaFieldSpec[]>([])
   const [docs, setDocs] = useState<KbDocItem[]>([])
   const [newKey, setNewKey] = useState('')
@@ -30,63 +41,123 @@ export function SchemasPage() {
   const [kbDocText, setKbDocText] = useState('')
   const [kbHits, setKbHits] = useState<Array<{ title?: string; heading?: string; text: string; score: number; source?: string }>>([])
   const [loadError, setLoadError] = useState('')
+  const mountedRef = useRef(true)
 
   useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      setLoadError('')
-      try {
-        const [schRes, formRes, resList, docRes] = await Promise.allSettled([
-          apiFetch<{ items?: ScheduleSlot[]; schedules?: ScheduleSlot[] }>('GET', '/api/v1/schedules', undefined, true),
-          apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
-          apiFetch<{ items?: Array<{ id: string; name: string }> }>('GET', '/api/v1/resources', undefined, true),
-          apiFetch<{ items?: KbDocItem[]; docs?: KbDocItem[] }>('GET', '/api/v1/kb/docs', undefined, true),
-        ])
-        if (cancelled) return
-        if (schRes.status === 'fulfilled') {
-          setSlots(schRes.value.items ?? schRes.value.schedules ?? [])
-        } else {
-          setLoadError(schRes.reason instanceof Error ? schRes.reason.message : '排班数据加载失败')
-        }
-        if (formRes.status === 'fulfilled') {
-          const spec = formRes.value.items?.[0]?.spec
-          if (Array.isArray(spec)) setFields(spec)
-        }
-        if (resList.status === 'fulfilled') {
-          setResources(resList.value.items ?? [])
-        }
-        if (docRes.status === 'fulfilled') {
-          const rawDocs = (docRes.value.docs ?? docRes.value.items ?? []) as unknown as Array<Record<string, unknown>>
-          setDocs(
-            rawDocs.map((d) => ({
-              id: String(d.id ?? ''),
-              title: String(d.title ?? ''),
-              status: (d.idx_state === 'failed' ? 'failed' : 'indexed') as KbDocItem['status'],
-              chunks: Number(d.chunk_cnt ?? d.chunks ?? 0),
-              updatedAt: String(d.updated_at ?? d.updatedAt ?? ''),
-            })),
-          )
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '加载表单与排班配置失败')
-        }
-      }
-    }
-    void load()
+    mountedRef.current = true
     return () => {
-      cancelled = true
+      mountedRef.current = false
     }
   }, [])
 
+  const loadAll = useCallback(async () => {
+    if (!mountedRef.current) return
+    setLoadError('')
+    try {
+      const [schRes, formRes, resList, docRes] = await Promise.allSettled([
+        apiFetch<{ items?: ScheduleSlot[]; schedules?: ScheduleSlot[] }>('GET', '/api/v1/schedules', undefined, true),
+        apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
+        apiFetch<{ items?: Array<{ id: string; name: string }> }>('GET', '/api/v1/resources', undefined, true),
+        apiFetch<{ items?: KbDocItem[]; docs?: KbDocItem[] }>('GET', '/api/v1/kb/docs', undefined, true),
+      ])
+      if (!mountedRef.current) return
+      if (schRes.status === 'fulfilled') {
+        setSlots(schRes.value.items ?? schRes.value.schedules ?? [])
+      } else {
+        setLoadError(formatUserError(schRes.reason, '排班数据加载失败，请稍后重试'))
+      }
+      if (formRes.status === 'fulfilled') {
+        const spec = formRes.value.items?.[0]?.spec
+        if (Array.isArray(spec)) setFields(spec)
+      }
+      if (resList.status === 'fulfilled') {
+        const list = resList.value.items ?? []
+        setResources(list)
+        if (list.length > 0) setNewSlotResId((prev) => prev || list[0].id)
+      }
+      if (docRes.status === 'fulfilled') {
+        const rawDocs = (docRes.value.docs ?? docRes.value.items ?? []) as unknown as Array<Record<string, unknown>>
+        setDocs(
+          rawDocs.map((d) => ({
+            id: String(d.id ?? ''),
+            title: String(d.title ?? ''),
+            status: (d.idx_state === 'failed' ? 'failed' : 'indexed') as KbDocItem['status'],
+            chunks: Number(d.chunk_cnt ?? d.chunks ?? 0),
+            updatedAt: String(d.updated_at ?? d.updatedAt ?? ''),
+          })),
+        )
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setLoadError(formatUserError(err, '加载表单与排班配置失败，请稍后重试'))
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
+
   const visibleSlots = slots.filter((s) => resourceFilter === 'all' || s.resourceId === resourceFilter)
+
+  const createResource = async () => {
+    if (!newResName.trim()) {
+      notify('请填写资源名称', '例如一线值班组或客服受理窗口', 'error')
+      return
+    }
+    try {
+      const created = await apiFetch<{ id?: string; name?: string }>(
+        'POST',
+        '/api/v1/resources',
+        { name: newResName.trim(), kind: newResKind, enabled: true },
+        true,
+      )
+      setNewResName('')
+      if (created.id) setNewSlotResId(created.id)
+      notify('排班资源已创建', created.name || newResName.trim(), 'success')
+      await loadAll()
+    } catch (err) {
+      notify('创建资源失败', formatUserError(err, '无法保存排班资源，请稍后重试'), 'error')
+    }
+  }
+
+  const createScheduleSlot = async () => {
+    if (!newSlotResId) {
+      notify('请先选择排班资源', '若尚未创建资源，请先在下方新建排班资源', 'error')
+      return
+    }
+    if (!newSlotWindow.trim()) {
+      notify('请填写时段窗口', '例如 09:00-12:00', 'error')
+      return
+    }
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/schedules',
+        {
+          resource_id: newSlotResId,
+          slot_date: dateVal,
+          slot_window: newSlotWindow.trim(),
+          status: 'OPEN',
+          source_rank: 2,
+          quota_total: Math.max(1, Number(newSlotQuota) || 20),
+          quota_used: 0,
+        },
+        true,
+      )
+      notify('排班时段已新增', `${dateVal} · ${newSlotWindow.trim()}`, 'success')
+      await loadAll()
+    } catch (err) {
+      notify('新增排班时段失败', formatUserError(err, '无法新增该排班时段，请检查参数后重试'), 'error')
+    }
+  }
 
   const toggleSlotStatus = (slot: ScheduleSlot) => {
     if (slot.status === 'OPEN') {
       openModal({
         kind: 'confirm_slide',
         title: `关闭排期 ${slot.resourceName} (${slot.slotLabel})`,
-        description: `预计影响 ${slot.affectedCount} 位已预约对象；确认后由主管锁定并通知协同群，3 分钟内支持撤回关闭。`,
+        description: `预计影响 ${slot.affectedCount} 位已预约对象；确认后由主管锁定并通知协同群，三分钟内支持撤回关闭。`,
         confirmLabel: '向右滑动确认关闭排期',
         danger: true,
         onConfirm: async () => {
@@ -114,9 +185,9 @@ export function SchemasPage() {
                   : s,
               ),
             )
-            notify('排期已锁定关闭', '已写入 outbox 通知协同群', 'success')
+            notify('排期已锁定关闭', '已写入异步通知队列并同步协同群', 'success')
           } catch (err) {
-            notify('排期关闭失败', err instanceof Error ? err.message : '请求失败', 'error')
+            notify('排期关闭失败', formatUserError(err, '排期关闭未生效，请稍后重试'), 'error')
             throw err
           }
         },
@@ -143,19 +214,49 @@ export function SchemasPage() {
         setSlots((prev) =>
           prev.map((s) => (s.id === slot.id ? { ...s, status: 'OPEN', sourceRank: 3, locked: false } : s)),
         )
-        notify('撤回关闭成功', '已恢复开放并取消未拨 queued 任务', 'success')
+        notify('撤回关闭成功', '已恢复开放并取消未发起的待拨通知任务', 'success')
       })
       .catch((err) => {
-        notify('排期撤回失败', err instanceof Error ? err.message : '可能受优先级锁保护', 'error')
+        notify('排期撤回失败', formatUserError(err, '该排期当前受优先级锁保护，无法撤回'), 'error')
       })
+  }
+
+  const handleKbFilePick = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await file.text()
+      const lower = file.name.toLowerCase()
+      const baseTitle = file.name.replace(/\.[^.]+$/, '')
+      setKbDocTitle(baseTitle)
+      setKbDocText(text)
+      if (lower.endsWith('.csv')) setKbDocKind('csv')
+      else if (lower.endsWith('.txt')) setKbDocKind('txt')
+      else setKbDocKind('markdown')
+      notify('本地文件已读取', `已载入「${file.name}」，点击下方按钮即可切片入库`, 'info')
+    } catch (err) {
+      notify('读取文件失败', formatUserError(err, '无法读取所选本地文档，请确认文件为 UTF-8 文本格式'), 'error')
+    } finally {
+      e.target.value = ''
+    }
   }
 
   const publishAction = async () => {
     try {
       if (section === 'schema') {
-        const next = newKey.trim() && newLabel.trim()
-          ? [...fields, { key: newKey.trim(), label: newLabel.trim(), dataType: 'text' as const, required: true, needEvidence: newEvidence }]
-          : fields
+        const next =
+          newKey.trim() && newLabel.trim()
+            ? [
+                ...fields,
+                {
+                  key: newKey.trim(),
+                  label: newLabel.trim(),
+                  dataType: 'text' as const,
+                  required: true,
+                  needEvidence: newEvidence,
+                },
+              ]
+            : fields
         await apiFetch(
           'POST',
           '/api/v1/schemas',
@@ -170,28 +271,28 @@ export function SchemasPage() {
         setFields(next)
         setNewKey('')
         setNewLabel('')
-        notify('动态采集表单已发布', '版本号已递增，强制右声道证据锁已生效', 'success')
+        notify('动态采集表单已发布', '版本号已递增，客户原声证据核验已生效', 'success')
         return
       }
       if (section === 'kb') {
-        const res = await apiFetch<{ kb_space_id: number }>('GET', '/api/v1/kb/spaces', undefined, true)
-        notify('知识库空间已同步', `租户隔离空间 ID ${res.kb_space_id}`, 'success')
+        const res = await apiFetch<{ kb_space_id?: number }>('GET', '/api/v1/kb/spaces', undefined, true)
+        notify('知识库空间已同步', res.kb_space_id ? `隔离知识空间编号 ${res.kb_space_id}` : '知识库索引已同步', 'success')
         return
       }
       await apiFetch(
-        'POST',
-        '/api/v1/trunks',
+        'PUT',
+        '/api/v1/settings/quiet-hours',
         {
-          id: 'trk_01',
-          name: '默认主干线',
-          quiet_hours: { holiday_sync: holidaySync, start: '21:30', end: '08:30' },
-          enabled: true,
+          start: quietStart,
+          end: quietEnd,
+          holiday_sync: holidaySync,
+          lock_edit: lockEdit,
         },
         true,
       )
-      notify('排班锁与静默日历已保存', '离线 tzdata 时区规则已同步', 'success')
+      notify('排班锁与静默日历已保存', '租户级外呼静默时段与节假日规则已生效', 'success')
     } catch (err) {
-      notify('保存配置失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('保存配置失败', formatUserError(err, '配置保存未通过，请稍后重试'), 'error')
     }
   }
 
@@ -236,30 +337,34 @@ export function SchemasPage() {
 
       {section === 'schedule' && (
         <div className="grid grid-cols-12 gap-4">
-          <section className="col-span-8 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <section className="col-span-8 space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
             {visibleSlots.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-xs text-slate-400">
-                {loadError || '当前日期暂无排班时段'}
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-slate-400">
+                {loadError || '当前日期暂无排班时段，可在下方新建排班资源与时段'}
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-3">
                 {visibleSlots.map((s) => (
                   <div
                     key={s.id}
-                    className={`rounded-xl border p-3.5 text-xs ${
+                    className={`rounded-xl border p-3.5 ${
                       s.status === 'CLOSED'
                         ? 'border-rose-500/40 bg-rose-500/10'
                         : 'border-emerald-500/30 bg-emerald-500/10'
                     }`}
                   >
                     <div className="flex items-center justify-between font-semibold text-white">
-                      <span>{s.resourceName} · {s.slotLabel}</span>
+                      <span>
+                        {s.resourceName} · {s.slotLabel}
+                      </span>
                       <span className="rounded bg-white/10 px-2 py-0.5 text-[11px]">
                         {s.sourceRank === 3 ? '主管锁定' : s.sourceRank === 2 ? '同步排班' : '默认排班'}
                       </span>
                     </div>
                     <div className="mt-2 flex items-center justify-between text-slate-300">
-                      <span>余号 {s.quotaUsed} / {s.quotaTotal}</span>
+                      <span>
+                        已约 {s.quotaUsed} · 配额 {s.quotaTotal}
+                      </span>
                       <button
                         type="button"
                         onClick={() => toggleSlotStatus(s)}
@@ -272,16 +377,122 @@ export function SchemasPage() {
                 ))}
               </div>
             )}
+
+            <div className="grid grid-cols-1 gap-3 border-t border-white/10 pt-3 md:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                <div className="font-semibold text-white">新建排班资源</div>
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">资源或值班组名称</FieldLabel>
+                  <input
+                    aria-label="资源或值班组名称"
+                    value={newResName}
+                    onChange={(e) => setNewResName(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">资源类型</FieldLabel>
+                  <select
+                    aria-label="资源类型"
+                    value={newResKind}
+                    onChange={(e) => setNewResKind(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                  >
+                    <option value="service_group">综合服务组</option>
+                    <option value="specialist">专席值班窗口</option>
+                    <option value="field_team">外勤受理团队</option>
+                  </select>
+                </Field>
+                <button
+                  type="button"
+                  onClick={() => void createResource()}
+                  className="w-full rounded-lg bg-sky-600 py-1.5 font-medium text-white hover:bg-sky-500"
+                >
+                  添加排班资源
+                </button>
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                <div className="font-semibold text-white">新建排班时段（{dateVal}）</div>
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">所属排班资源</FieldLabel>
+                  <select
+                    aria-label="所属排班资源"
+                    value={newSlotResId}
+                    onChange={(e) => setNewSlotResId(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                  >
+                    <option value="">请选择资源</option>
+                    {resources.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">时段窗口</FieldLabel>
+                    <input
+                      aria-label="时段窗口"
+                      value={newSlotWindow}
+                      onChange={(e) => setNewSlotWindow(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">预约总配额</FieldLabel>
+                    <input
+                      aria-label="预约总配额"
+                      type="number"
+                      min={1}
+                      value={newSlotQuota}
+                      onChange={(e) => setNewSlotQuota(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void createScheduleSlot()}
+                  className="w-full rounded-lg bg-emerald-600 py-1.5 font-medium text-white hover:bg-emerald-500"
+                >
+                  生成排班时段
+                </button>
+              </div>
+            </div>
           </section>
 
           <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-            <div className="font-semibold text-white">排期日期与静默日历</div>
+            <div className="font-semibold text-white">排期日期与租户静默日历</div>
             <GlassDateReel
               mode="date"
               aria-label="选择排期日期"
               value={dateVal}
               onValueChange={(v) => v && setDateVal(v)}
             />
+            <div className="grid grid-cols-2 gap-2">
+              <Field className="flex flex-col gap-1">
+                <FieldLabel className="text-slate-300">静默开始时间</FieldLabel>
+                <input
+                  aria-label="静默开始时间"
+                  type="time"
+                  value={quietStart}
+                  onChange={(e) => setQuietStart(e.target.value)}
+                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                />
+              </Field>
+              <Field className="flex flex-col gap-1">
+                <FieldLabel className="text-slate-300">静默结束时间</FieldLabel>
+                <input
+                  aria-label="静默结束时间"
+                  type="time"
+                  value={quietEnd}
+                  onChange={(e) => setQuietEnd(e.target.value)}
+                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                />
+              </Field>
+            </div>
             <SwitchField label="锁定期禁止同步回刷" checked={lockEdit} onCheckedChange={setLockEdit} />
             <SwitchField label="法定节假日自动静默" checked={holidaySync} onCheckedChange={setHolidaySync} />
           </aside>
@@ -297,7 +508,7 @@ export function SchemasPage() {
                   <th className="px-3">字段键名</th>
                   <th className="px-3">显示标签</th>
                   <th className="px-3">类型</th>
-                  <th className="px-3">右声道证据锁</th>
+                  <th className="px-3">客户原声核验</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
@@ -313,7 +524,7 @@ export function SchemasPage() {
                       <td className="px-3 font-mono text-sky-300">{f.key}</td>
                       <td className="px-3 text-white">{f.label}</td>
                       <td className="px-3 text-slate-300">{f.dataType}</td>
-                      <td className="px-3 text-emerald-300">{f.needEvidence ? '强制 channel=1' : '可选'}</td>
+                      <td className="px-3 text-emerald-300">{f.needEvidence ? '强制客户原声核验' : '可选'}</td>
                     </tr>
                   ))
                 )}
@@ -340,7 +551,7 @@ export function SchemasPage() {
                 className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
               />
             </Field>
-            <CheckboxField label="强制右声道证据锁" checked={newEvidence} onCheckedChange={setNewEvidence} />
+            <CheckboxField label="强制客户原声证据核验" checked={newEvidence} onCheckedChange={setNewEvidence} />
           </aside>
         </div>
       )}
@@ -348,7 +559,19 @@ export function SchemasPage() {
       {section === 'kb' && (
         <div className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <div className="col-span-5 space-y-3">
-            <div className="font-semibold text-white">上传或粘贴知识文档（离线自动切片）</div>
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">上传或粘贴知识文档（离线自动切片）</span>
+              <label className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25">
+                导入本地文件
+                <input
+                  type="file"
+                  aria-label="选择本地知识库文件"
+                  accept=".md,.txt,.csv,text/plain,text/markdown,text/csv"
+                  onChange={(e) => void handleKbFilePick(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
             <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
               <div className="grid grid-cols-3 gap-2">
                 <Field className="col-span-2 flex flex-col gap-1">
@@ -389,7 +612,7 @@ export function SchemasPage() {
                 type="button"
                 onClick={async () => {
                   if (!kbDocTitle.trim() || !kbDocText.trim()) {
-                    notify('请填写文档标题与正文', '支持 Markdown、FAQ 问答、TXT 或 CSV', 'error')
+                    notify('请填写文档标题与正文', '支持导入或粘贴 Markdown、FAQ 问答、TXT 或 CSV', 'error')
                     return
                   }
                   try {
@@ -414,7 +637,7 @@ export function SchemasPage() {
                     setKbDocText('')
                     notify('知识库文档已切片入库', `生成 ${cnt} 个离线混合检索切片`, 'success')
                   } catch (err) {
-                    notify('文档入库失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                    notify('文档入库失败', formatUserError(err, '知识库文档写入失败，请稍后重试'), 'error')
                   }
                 }}
                 className="w-full rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500"
@@ -434,7 +657,9 @@ export function SchemasPage() {
                   <div key={d.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
                     <div>
                       <div className="text-white">{d.title}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">切片 {d.chunks} · 状态 {d.status}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        切片 {d.chunks} · {d.status === 'failed' ? '索引异常' : '已就绪'}
+                      </div>
                     </div>
                     <button
                       type="button"
@@ -444,7 +669,7 @@ export function SchemasPage() {
                           setDocs((prev) => prev.filter((x) => x.id !== d.id))
                           notify('知识文档已删除', d.title, 'success')
                         } catch (err) {
-                          notify('删除失败', err instanceof Error ? err.message : '请求失败', 'error')
+                          notify('删除失败', formatUserError(err, '知识文档删除失败，请稍后重试'), 'error')
                         }
                       }}
                       className="rounded border border-rose-500/30 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/15"
@@ -478,12 +703,14 @@ export function SchemasPage() {
                   <div key={i} className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-100">
                     {(h.title || h.heading) && (
                       <div className="mb-1 text-[11px] font-semibold text-sky-200">
-                        {h.title}{h.heading ? ` · ${h.heading}` : ''}
+                        {h.title}
+                        {h.heading ? ` · ${h.heading}` : ''}
                       </div>
                     )}
                     <div>{h.text}</div>
                     <div className="mt-1 font-mono text-[11px] text-emerald-300">
-                      得分 {h.score.toFixed(2)}{h.source ? ` · 来源 ${h.source}` : ''}
+                      相关度 {h.score.toFixed(2)}
+                      {h.source ? ` · 混合召回` : ''}
                     </div>
                   </div>
                 ))
@@ -507,15 +734,11 @@ export function SchemasPage() {
                   heading: h.heading,
                   text: h.content ?? '命中知识切片',
                   score: h.score ?? 0.9,
-                  source: h.source ?? 'pg_hybrid',
+                  source: h.source ?? 'hybrid',
                 }))
-                setKbHits(
-                  hits.length > 0
-                    ? hits
-                    : [{ text: `「${kbQuery}」未命中知识切片`, score: 0 }],
-                )
+                setKbHits(hits.length > 0 ? hits : [{ text: `「${kbQuery}」未命中知识切片`, score: 0 }])
               } catch (err) {
-                notify('知识库检索失败', err instanceof Error ? err.message : '请求失败', 'error')
+                notify('知识库检索失败', formatUserError(err, '知识库检索服务暂不可用'), 'error')
               }
             }}
           >

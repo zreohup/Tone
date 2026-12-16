@@ -1,6 +1,18 @@
 import type { DiagLogEntry } from './types'
 
-const MAX_RING = 40
+const MAX_RING = 200
+const DEFAULT_SNAPSHOT_LIMIT = 40
+
+const SECRET_PAIR_RE = /((?:password|passwd|secret|api_key|apikey|token|auth_secret|temp_password)\s*[:=]\s*["']?)([^"'\s,&;]+)/gi
+const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi
+const DSB_TOKEN_RE = /\bdsb_live_[A-Za-z0-9_-]+/g
+
+export function scrubDiagText(raw: string): string {
+  return String(raw ?? '')
+    .replace(BEARER_RE, 'Bearer [REDACTED]')
+    .replace(DSB_TOKEN_RE, 'dsb_live_[REDACTED]')
+    .replace(SECRET_PAIR_RE, '$1[REDACTED]')
+}
 
 export interface DiagReportInput {
   component: string
@@ -39,14 +51,25 @@ export function recordDiagEvent(input: {
   const attrs: Record<string, string> = {}
   if (input.attrs) {
     for (const [k, v] of Object.entries(input.attrs).slice(0, 8)) {
-      attrs[k] = String(v).slice(0, 256)
+      const lower = k.toLowerCase()
+      if (
+        lower.includes('secret') ||
+        lower.includes('password') ||
+        lower.includes('token') ||
+        lower.includes('key') ||
+        lower.includes('auth')
+      ) {
+        attrs[k] = '[REDACTED]'
+      } else {
+        attrs[k] = scrubDiagText(String(v)).slice(0, 256)
+      }
     }
   }
   const entry: DiagLogEntry = {
     time_utc: new Date().toISOString(),
     level: input.level ?? 'error',
     source: input.component ? `${input.component}:${input.errorCode ?? 'err'}` : input.errorCode,
-    message: String(input.message ?? '').slice(0, 512),
+    message: scrubDiagText(String(input.message ?? '')).slice(0, 512),
     attrs: Object.keys(attrs).length > 0 ? attrs : undefined,
   }
   if (ring.length >= MAX_RING) {
@@ -56,7 +79,28 @@ export function recordDiagEvent(input: {
   return entry
 }
 
-export function getDiagRingSnapshot(limit = MAX_RING): DiagLogEntry[] {
+export function recordApiDiag(info: {
+  method?: string
+  path?: string
+  status?: number
+  code?: string
+  requestId?: string
+  message?: string
+}): DiagLogEntry {
+  const attrs: Record<string, string> = {}
+  if (info.status) attrs.status = String(info.status)
+  if (info.requestId) attrs.request_id = info.requestId
+  if (info.method && info.path) attrs.endpoint = `${info.method} ${info.path}`
+  return recordDiagEvent({
+    level: (info.status ?? 500) >= 500 ? 'error' : 'warn',
+    component: 'api',
+    errorCode: info.code || (info.status ? `http_${info.status}` : 'client_err'),
+    message: info.message || info.code || 'request failed',
+    attrs: Object.keys(attrs).length > 0 ? attrs : undefined,
+  })
+}
+
+export function getDiagRingSnapshot(limit = DEFAULT_SNAPSHOT_LIMIT): DiagLogEntry[] {
   const n = Math.max(0, Math.min(limit, ring.length))
   return n === 0 ? [] : ring.slice(ring.length - n).map((e) => ({ ...e }))
 }

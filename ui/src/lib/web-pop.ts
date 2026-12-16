@@ -214,3 +214,31 @@ export async function signWebLoginChallenge(tenantCode: string, login: string): 
     challenge_sig_b64: bytesToBase64(sigDer),
   }
 }
+
+export async function signWebEnrollChallenge(
+  enrollTicket: string,
+  code6: string,
+): Promise<{
+  pub_der_b64: string
+  fp_sha256_hex: string
+  challenge_sig_b64: string
+}> {
+  const key = await ensureWebSessionKey()
+  if (!state.keyPair || !isWebCryptoAvailable()) {
+    throw new Error('web_crypto_unavailable')
+  }
+  const msg = `${enrollTicket}|${code6}|${key.fpSha256Hex}`
+  const sigRaw = new Uint8Array(
+    await crypto.subtle.sign(
+      { name: 'ECDSA', hash: 'SHA-256' },
+      state.keyPair.privateKey,
+      new TextEncoder().encode(msg),
+    ),
+  )
+  const sigDer = p1363ToDer(sigRaw)
+  return {
+    pub_der_b64: key.pubDerB64,
+    fp_sha256_hex: key.fpSha256Hex,
+    challenge_sig_b64: bytesToBase64(sigDer),
+  }
+}

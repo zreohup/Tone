@@ -38,16 +38,55 @@ export type VoxErrorCode =
   | 'step_up_required'
   | 'rate_limited'
   | 'conflict'
+  | 'device_enrollment_required'
+  | 'enroll_ticket_invalid'
+  | 'enroll_code_invalid'
+  | 'enroll_code_exhausted'
+  | 'sip_locked_by_ops'
+  | 'cred_locked_by_ops'
+  | 'lock_without_effective_resource'
+  | 'secret_required_on_host_change'
+  | 'ssrf_blocked'
+  | 'sensitive_extra_cfg_key'
+  | 'ops_tenant_protected'
+  | 'voice_in_use_by_route'
+  | 'setup_code_invalid'
+  | 'setup_code_gone'
+  | 'clock_skew_exceeded'
+  | 'license_expired'
+  | 'license_invalid'
+
+export interface LanNodeInfo {
+  endpoint: string
+  brandName: string
+  tenantCode: string
+  edition: Edition
+  tlsCertSha256: string
+  latencyMs: number
+}
+
+export interface EnrollByCodeInput {
+  enrollTicket: string
+  code6: string
+  label?: string
+  slotKey?: string
+  shiftPinOptional?: string
+  tenantCode?: string
+  login?: string
+}
 
 export interface MetaView {
   serverUrl: string
   tenantCode: string
   edition: Edition
+  opsEnabled?: boolean
   brandName: string
   minClientMajor: number
   clientMajor: number
   certPinned: boolean
   certFingerprint: string
+  tlsCertSha256?: string
+  serverUnixMs?: number
   discoverySource: 'endpoint_json' | 'srv' | 'short_code' | 'mdns' | 'manual'
 }
 
@@ -59,6 +98,8 @@ export interface SessionView {
   tenantId: string
   tenantName: string
   edition: Edition
+  opsEnabled?: boolean
+  tlsCertSha256?: string
   scope: 'full' | 'pwd_reset_only'
   mustChangePwd: boolean
   deviceId: string

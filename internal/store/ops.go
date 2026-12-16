@@ -117,10 +117,12 @@ func (s *Store) UpsertTenant(ctx context.Context, in Tenant) (Tenant, error) {
 				group_id = EXCLUDED.group_id,
 				meta = EXCLUDED.meta,
 				updated_at = NOW()
-			RETURNING tenant_id, name, edition, tier, status, group_id, meta::text, created_at, updated_at
+			RETURNING tenant_id, name, edition, tier, status, group_id, meta::text,
+			          sip_mode, model_mode, allow_global_fallback, cred_epoch, created_at, updated_at
 		`, tid, in.Name, edition, tier, status, in.GroupID, metaJSON).Scan(
 			&out.TenantID, &out.Name, &out.Edition, &out.Tier, &out.Status,
-			&out.GroupID, &metaStr, &out.CreatedAt, &out.UpdatedAt,
+			&out.GroupID, &metaStr, &out.SIPMode, &out.ModelMode, &out.AllowGlobalFallback,
+			&out.CredEpoch, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("upsert tenant: %w", qErr)
@@ -133,8 +135,29 @@ func (s *Store) UpsertTenant(ctx context.Context, in Tenant) (Tenant, error) {
 
 // UpsertTrunk creates or updates a SIP trunk with rate-control and cooldown parameters.
 func (s *Store) UpsertTrunk(ctx context.Context, tenantID string, in Trunk) (Trunk, error) {
-	if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.Host) == "" || strings.TrimSpace(in.Mode) == "" {
-		return Trunk{}, fmt.Errorf("%w: trunk id, name, mode, and host are required", ErrInvalidArgument)
+	return s.UpsertTrunkAs(ctx, tenantID, in, "super_admin")
+}
+
+// UpsertTrunkAs creates or updates a SIP trunk while enforcing sip_mode and managed_by governance locks.
+func (s *Store) UpsertTrunkAs(ctx context.Context, tenantID string, in Trunk, callerRole string) (Trunk, error) {
+	mode := strings.TrimSpace(in.Mode)
+	host := strings.TrimSpace(in.Host)
+	if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Name) == "" || mode == "" {
+		return Trunk{}, fmt.Errorf("%w: trunk id, name, and mode are required", ErrInvalidArgument)
+	}
+	if mode != "reverse_reg" && host == "" {
+		return Trunk{}, fmt.Errorf("%w: trunk host is required unless mode is reverse_reg", ErrInvalidArgument)
+	}
+	managedBy := strings.TrimSpace(in.ManagedBy)
+	if managedBy == "" {
+		if isOpsCaller(callerRole) {
+			managedBy = "tenant"
+		} else {
+			managedBy = "tenant"
+		}
+	}
+	if !isOpsCaller(callerRole) && managedBy == "ops" {
+		return Trunk{}, ErrOpsManagedLocked
 	}
 	port := in.Port
 	if port <= 0 {
@@ -171,14 +194,63 @@ func (s *Store) UpsertTrunk(ctx context.Context, tenantID string, in Trunk) (Tru
 
 	var out Trunk
 	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var callersRaw, quietRaw string
-		qErr := tx.QueryRow(ctx, `
+		tid := strings.TrimSpace(tenantID)
+		if !isOpsCaller(callerRole) {
+			var sipMode string
+			if mErr := tx.QueryRow(ctx, `SELECT sip_mode FROM tenants WHERE tenant_id = $1`, tid).Scan(&sipMode); mErr != nil {
+				if errors.Is(mErr, pgx.ErrNoRows) {
+					return ErrNotFound
+				}
+				return fmt.Errorf("read tenant sip_mode: %w", mErr)
+			}
+			if sipMode == "ops_managed" {
+				return ErrOpsManagedLocked
+			}
+		}
+
+		var (
+			existingManagedBy string
+			existingAuthUser  string
+			existingSecret    []byte
+			existingHint      string
+		)
+		exErr := tx.QueryRow(ctx, `
+			SELECT managed_by, COALESCE(auth_user, ''), secret_enc, secret_hint
+			FROM trunks
+			WHERE tenant_id = $1 AND id = $2
+			FOR UPDATE
+		`, tid, strings.TrimSpace(in.ID)).Scan(&existingManagedBy, &existingAuthUser, &existingSecret, &existingHint)
+		if exErr == nil {
+			if !isOpsCaller(callerRole) && existingManagedBy == "ops" {
+				return ErrOpsManagedLocked
+			}
+			managedBy = existingManagedBy
+		} else if !errors.Is(exErr, pgx.ErrNoRows) {
+			return fmt.Errorf("lock trunk: %w", exErr)
+		}
+
+		authUser := strings.TrimSpace(in.AuthUser)
+		if authUser == "" {
+			authUser = existingAuthUser
+		}
+		secretEnc := in.SecretEnc
+		secretHint := in.SecretHint
+		if len(secretEnc) == 0 {
+			secretEnc = existingSecret
+			if secretHint == "" {
+				secretHint = existingHint
+			}
+		}
+
+		row := tx.QueryRow(ctx, `
 			INSERT INTO trunks (
 				tenant_id, id, name, mode, host, port, transport, callers,
-				region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours, enabled
+				region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours,
+				enabled, auth_user, secret_enc, secret_hint, managed_by
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8::text::jsonb,
-				$9, $10, $11, $12, $13, $14::text::jsonb, $15
+				$9, $10, $11, $12, $13, $14::text::jsonb,
+				$15, $16, $17, $18, $19
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
@@ -194,26 +266,31 @@ func (s *Store) UpsertTrunk(ctx context.Context, tenantID string, in Trunk) (Tru
 				null_cool_sec = EXCLUDED.null_cool_sec,
 				quiet_hours = EXCLUDED.quiet_hours,
 				enabled = EXCLUDED.enabled,
+				auth_user = EXCLUDED.auth_user,
+				secret_enc = EXCLUDED.secret_enc,
+				secret_hint = EXCLUDED.secret_hint,
+				config_rev = trunks.config_rev + 1,
 				updated_at = NOW()
 			RETURNING tenant_id, id, name, mode, host, port, transport, callers::text,
 			          region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours::text,
-			          enabled, created_at, updated_at
-		`, strings.TrimSpace(tenantID), in.ID, in.Name, in.Mode, in.Host, port, transport, callersJSON,
-			in.Region, cps, maxLines, retryCap, nullCool, quietJSON, in.Enabled,
-		).Scan(
-			&out.TenantID, &out.ID, &out.Name, &out.Mode, &out.Host, &out.Port, &out.Transport, &callersRaw,
-			&out.Region, &out.CPSLimit, &out.MaxLines, &out.RetryCap24h, &out.NullCoolSec, &quietRaw,
-			&out.Enabled, &out.CreatedAt, &out.UpdatedAt,
+			          enabled, COALESCE(auth_user, ''),
+			          (secret_enc IS NOT NULL AND octet_length(secret_enc) > 0) AS has_secret,
+			          secret_hint, managed_by,
+			          probe_status, probe_rtt_ms, probe_detail, probe_at,
+			          reg_source_addr, reg_contact_uri, reg_user_agent, last_reg_at, reg_expires_at,
+			          config_rev, created_at, updated_at
+		`, tid, strings.TrimSpace(in.ID), in.Name, mode, host, port, transport, callersJSON,
+			in.Region, cps, maxLines, retryCap, nullCool, quietJSON,
+			in.Enabled, nullIfEmpty(authUser), secretEnc, secretHint, managedBy,
 		)
-		if qErr != nil {
-			return fmt.Errorf("upsert trunk: %w", qErr)
+		var sErr error
+		out, sErr = scanTrunkPublic(row)
+		if sErr != nil {
+			return fmt.Errorf("upsert trunk: %w", sErr)
 		}
-		parsedCallers, uErr := unmarshalStringSlice(callersRaw)
-		if uErr != nil {
-			return uErr
+		if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", TrunkChangedNotifyChannel, tid); nErr != nil {
+			return fmt.Errorf("notify trunk changed: %w", nErr)
 		}
-		out.Callers = parsedCallers
-		out.QuietHours = json.RawMessage(quietRaw)
 		return nil
 	})
 	return out, err

@@ -6,6 +6,7 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -39,16 +40,17 @@ const (
 
 // BridgeConfig configures the native Bridge shell dependencies.
 type BridgeConfig struct {
-	KeyTag       string
-	VDISealPath  string
-	VDIRootPub   ed25519.PublicKey
-	DiscoverOpts DiscoverOpts
-	Window       WindowCtrl
-	Signer       KeySigner
-	HTTPClient   *http.Client
-	BaseURL      string
-	CASHA256     string
-	CASHA256Pins []string
+	KeyTag           string
+	VDISealPath      string
+	VDIRootPub       ed25519.PublicKey
+	DiscoverOpts     DiscoverOpts
+	UserEndpointFile string
+	Window           WindowCtrl
+	Signer           KeySigner
+	HTTPClient       *http.Client
+	BaseURL          string
+	CASHA256         string
+	CASHA256Pins     []string
 }
 
 // LoginInput represents credentials submitted from the P1 UI (never storing tokens in WebView).
@@ -74,11 +76,26 @@ type SessionUser struct {
 type SessionView struct {
 	Authenticated      bool        `json:"authenticated"`
 	EnrollmentRequired bool        `json:"enrollment_required,omitempty"`
+	EnrollTicket       string      `json:"enroll_ticket,omitempty"`
+	FPPrefix           string      `json:"fp_prefix,omitempty"`
+	ExpiresInSec       int         `json:"expires_in_sec,omitempty"`
+	AttemptsLeft       int         `json:"attempts_left,omitempty"`
+	Edition            string      `json:"edition,omitempty"`
+	OpsEnabled         bool        `json:"ops_enabled,omitempty"`
+	TLSCertSHA256      string      `json:"tls_cert_sha256,omitempty"`
 	User               SessionUser `json:"user"`
 	DeviceID           string      `json:"device_id,omitempty"`
 	DeviceKind         string      `json:"device_kind,omitempty"`
 	ExpiresIn          int         `json:"expires_in,omitempty"`
 	SeatState          string      `json:"seat_state,omitempty"`
+}
+
+// EnrollCodeInput submits a 6-digit pairing code and 202 enroll_ticket to POST /api/v1/devices/enroll-by-code.
+type EnrollCodeInput struct {
+	EnrollTicket     string `json:"enroll_ticket"`
+	Code6            string `json:"code6"`
+	Label            string `json:"label,omitempty"`
+	ShiftPINOptional string `json:"shift_pin_optional,omitempty"`
 }
 
 // UnlockInput submits lock-screen unlock credentials to POST /api/v1/auth/unlock.
@@ -116,6 +133,7 @@ type VoiceTicketView struct {
 }
 
 type sealedDraft struct {
+	tenantID  string
 	userID    string
 	nonce     []byte
 	cipherBuf []byte
@@ -218,8 +236,8 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 	if win == nil {
 		win = NewTrayState()
 	}
-	draftKey := make([]byte, 32)
-	if _, err := rand.Read(draftKey); err != nil {
+	draftKey, err := deriveLockDraftKey(signer)
+	if err != nil {
 		return nil, fmt.Errorf("init draft key: %w", err)
 	}
 	diagCtx, diagCancel := context.WithCancel(context.Background())
@@ -542,9 +560,35 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 	}
 
 	if resp.StatusCode == http.StatusAccepted {
+		var pending struct {
+			EnrollTicket string `json:"enroll_ticket"`
+			FPPrefix     string `json:"fp_prefix"`
+			ExpiresIn    int    `json:"expires_in"`
+			ExpiresInSec int    `json:"expires_in_sec"`
+			AttemptsLeft int    `json:"attempts_left"`
+			Edition      string `json:"edition"`
+			OpsEnabled   bool   `json:"ops_enabled"`
+		}
+		if jErr := json.Unmarshal(respBytes, &pending); jErr != nil {
+			pending.FPPrefix = ""
+		}
+		fpPrefix := strings.TrimSpace(pending.FPPrefix)
+		if fpPrefix == "" && len(fp) >= 12 {
+			fpPrefix = fp[:12]
+		}
+		expSec := pending.ExpiresInSec
+		if expSec <= 0 {
+			expSec = pending.ExpiresIn
+		}
 		return SessionView{
 			Authenticated:      false,
 			EnrollmentRequired: true,
+			EnrollTicket:       strings.TrimSpace(pending.EnrollTicket),
+			FPPrefix:           fpPrefix,
+			ExpiresInSec:       expSec,
+			AttemptsLeft:       pending.AttemptsLeft,
+			Edition:            strings.TrimSpace(pending.Edition),
+			OpsEnabled:         pending.OpsEnabled,
 			DeviceKind:         signer.Kind(),
 		}, nil
 	}
@@ -552,22 +596,29 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 		return SessionView{}, fmt.Errorf("login HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
 	}
 
+	return b.applyAuthenticatedSession(respBytes, signer)
+}
+
+func (b *Bridge) applyAuthenticatedSession(respBytes []byte, signer KeySigner) (SessionView, error) {
 	var parsed struct {
-		AccessToken  string      `json:"access_token"`
-		RefreshToken string      `json:"refresh_token"`
-		ExpiresIn    int         `json:"expires_in"`
-		User         SessionUser `json:"user"`
-		Device       struct {
+		AccessToken   string      `json:"access_token"`
+		RefreshToken  string      `json:"refresh_token"`
+		ExpiresIn     int         `json:"expires_in"`
+		Edition       string      `json:"edition"`
+		OpsEnabled    bool        `json:"ops_enabled"`
+		TLSCertSHA256 string      `json:"tls_cert_sha256"`
+		User          SessionUser `json:"user"`
+		Device        struct {
 			ID   string `json:"id"`
 			Kind string `json:"kind"`
 		} `json:"device"`
 		SeatState string `json:"seat_state"`
 	}
 	if err := json.Unmarshal(respBytes, &parsed); err != nil {
-		return SessionView{}, fmt.Errorf("decode login response: %w", err)
+		return SessionView{}, fmt.Errorf("decode session response: %w", err)
 	}
 	if parsed.AccessToken == "" {
-		return SessionView{}, errors.New("login response missing access_token")
+		return SessionView{}, errors.New("session response missing access_token")
 	}
 
 	b.mu.Lock()
@@ -581,24 +632,144 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 	b.deviceID = parsed.Device.ID
 	if parsed.Device.Kind != "" {
 		b.deviceKind = parsed.Device.Kind
-	} else {
+	} else if signer != nil {
 		b.deviceKind = signer.Kind()
+	}
+	edition := strings.TrimSpace(parsed.Edition)
+	if edition == "" {
+		edition = b.meta.Edition
+	}
+	opsEnabled := parsed.OpsEnabled || b.meta.OpsEnabled
+	certPin := strings.TrimSpace(parsed.TLSCertSHA256)
+	if certPin == "" {
+		certPin = b.meta.TLSCertSHA256
 	}
 	b.unlockFailures = 0
 	b.activeConnID = ""
 	b.wsReadyCh = make(chan struct{})
+	devKind := b.deviceKind
 	b.mu.Unlock()
 	b.idle.ResetUnlocked()
 	b.startWSLoop()
 
 	return SessionView{
 		Authenticated: true,
+		Edition:       edition,
+		OpsEnabled:    opsEnabled,
+		TLSCertSHA256: certPin,
 		User:          parsed.User,
 		DeviceID:      parsed.Device.ID,
-		DeviceKind:    b.deviceKind,
+		DeviceKind:    devKind,
 		ExpiresIn:     parsed.ExpiresIn,
 		SeatState:     parsed.SeatState,
 	}, nil
+}
+
+// EnrollWithCode completes 6-digit pairing using hardware/locked P-256 signature and activates the session.
+func (b *Bridge) EnrollWithCode(enrollTicket, code6, label string) (SessionView, error) {
+	return b.enrollWithCodeInput(EnrollCodeInput{
+		EnrollTicket: enrollTicket,
+		Code6:        code6,
+		Label:        label,
+	})
+}
+
+func (b *Bridge) enrollWithCodeInput(req EnrollCodeInput) (SessionView, error) {
+	enrollTicket := strings.TrimSpace(req.EnrollTicket)
+	code6 := strings.TrimSpace(req.Code6)
+	if enrollTicket == "" {
+		return SessionView{}, errors.New("enroll_ticket required")
+	}
+	if len(code6) != 6 {
+		return SessionView{}, errors.New("6-digit enrollment code required")
+	}
+	b.mu.RLock()
+	baseURL := b.baseURL
+	client := b.httpClient
+	signer := b.signer
+	vdiSeal := b.vdiSeal
+	b.mu.RUnlock()
+
+	if baseURL == "" {
+		return SessionView{}, errors.New("endpoint not discovered")
+	}
+	if signer == nil {
+		return SessionView{}, errors.New("device key signer unavailable")
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		return SessionView{}, err
+	}
+	fp, err := signer.FingerprintSHA256()
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	challengeStr := enrollTicket + "|" + code6 + "|" + fp
+	challengeDigest := sha256.Sum256([]byte(challengeStr))
+	challengeSig, err := signer.Sign(challengeDigest)
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	label := strings.TrimSpace(req.Label)
+	if label == "" {
+		if host, hErr := os.Hostname(); hErr == nil && strings.TrimSpace(host) != "" {
+			label = strings.TrimSpace(host)
+		} else {
+			label = "vox-desktop"
+		}
+	}
+	bodyMap := map[string]string{
+		"enroll_ticket":     enrollTicket,
+		"code6":             code6,
+		"label":             label,
+		"os_info":           runtime.GOOS + "/" + runtime.GOARCH,
+		"pub_der_b64":       base64.StdEncoding.EncodeToString(pubDER),
+		"fp_sha256_hex":     fp,
+		"challenge_sig_b64": base64.RawURLEncoding.EncodeToString(challengeSig),
+	}
+	if vdiSeal != nil {
+		if machineID, mErr := ReadStableMachineID(); mErr == nil && strings.TrimSpace(machineID) != "" {
+			bodyMap["slot_key"] = ComputeVDISlotKey(vdiSeal.PoolID, machineID)
+		}
+	}
+	if pin := strings.TrimSpace(req.ShiftPINOptional); pin != "" {
+		bodyMap["shift_pin_optional"] = pin
+	}
+
+	rawBody, err := json.Marshal(bodyMap)
+	if err != nil {
+		return SessionView{}, err
+	}
+	const enrollPath = "/api/v1/devices/enroll-by-code"
+	popHeader, err := SignPoP(signer, http.MethodPost, enrollPath, "BOOTSTRAP", rawBody, time.Now())
+	if err != nil {
+		return SessionView{}, err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), defaultRequestTimeout)
+	defer cancel()
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+enrollPath, bytes.NewReader(rawBody))
+	if err != nil {
+		return SessionView{}, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Vox-PoP", popHeader)
+
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return SessionView{}, err
+	}
+	defer resp.Body.Close()
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return SessionView{}, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return SessionView{}, fmt.Errorf("enroll-by-code HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBytes)))
+	}
+	return b.applyAuthenticatedSession(respBytes, signer)
 }
 
 // CallAPI proxies REST and /api/bot calls from WebView, attaching Bearer JWT and live X-Vox-PoP.
@@ -868,6 +1039,43 @@ func (b *Bridge) FetchAudioChunk(callID string, chunkIdx int) ([]byte, error) {
 	return plain, nil
 }
 
+func deriveLockDraftKey(signer KeySigner) ([]byte, error) {
+	saltRand := make([]byte, 32)
+	if _, err := rand.Read(saltRand); err != nil {
+		return nil, err
+	}
+	defer clear(saltRand)
+
+	machineID, err := ReadStableMachineID()
+	if err != nil {
+		machineID = "local-host"
+	}
+	var fp string
+	if signer != nil {
+		if f, fErr := signer.FingerprintSHA256(); fErr == nil {
+			fp = f
+		}
+	}
+	ikm := make([]byte, 0, len(machineID)+len(fp)+len(saltRand)+2)
+	ikm = append(ikm, []byte(machineID)...)
+	ikm = append(ikm, '|')
+	ikm = append(ikm, []byte(fp)...)
+	ikm = append(ikm, '|')
+	ikm = append(ikm, saltRand...)
+	defer clear(ikm)
+
+	// RFC 5869 HKDF-SHA256 Extract + single-block Expand (32 bytes).
+	extract := hmac.New(sha256.New, []byte("vox-lock-draft-salt-v1"))
+	extract.Write(ikm)
+	prk := extract.Sum(nil)
+	defer clear(prk)
+
+	expand := hmac.New(sha256.New, prk)
+	expand.Write([]byte("vox:desktop:draft:aes256gcm:v1"))
+	expand.Write([]byte{0x01})
+	return expand.Sum(nil), nil
+}
+
 // StashLockDraft seals <2KB unsaved follow-up text into Go process memory with AES-256-GCM.
 func (b *Bridge) StashLockDraft(briefID, text string) error {
 	if strings.TrimSpace(briefID) == "" {
@@ -885,6 +1093,10 @@ func (b *Bridge) StashLockDraft(briefID, text string) error {
 	if uid == "" {
 		return errors.New("no active user session")
 	}
+	tid := b.sessionUser.TenantID
+	if tid == "" {
+		tid = "local"
+	}
 	blk, err := aes.NewCipher(b.draftKey)
 	if err != nil {
 		return err
@@ -897,13 +1109,14 @@ func (b *Bridge) StashLockDraft(briefID, text string) error {
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
-	aad := []byte(uid + "|" + briefID)
+	aad := []byte(tid + "|" + uid + "|" + briefID)
 	ct := gcm.Seal(nil, nonce, []byte(text), aad)
 	if old, ok := b.drafts[briefID]; ok {
 		clear(old.cipherBuf)
 		clear(old.nonce)
 	}
 	b.drafts[briefID] = &sealedDraft{
+		tenantID:  tid,
 		userID:    uid,
 		nonce:     nonce,
 		cipherBuf: ct,
@@ -911,7 +1124,7 @@ func (b *Bridge) StashLockDraft(briefID, text string) error {
 	return nil
 }
 
-// PopLockDraft decrypts and returns a stashed draft only for the matching user_id, then erases it.
+// PopLockDraft decrypts and returns a stashed draft only for the matching tenant_id and user_id, then erases it.
 func (b *Bridge) PopLockDraft(briefID string) (string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -925,7 +1138,11 @@ func (b *Bridge) PopLockDraft(briefID string) (string, error) {
 		clear(d.nonce)
 	}()
 
-	if b.sessionUser.ID == "" || d.userID != b.sessionUser.ID || len(b.draftKey) != 32 {
+	tid := b.sessionUser.TenantID
+	if tid == "" {
+		tid = "local"
+	}
+	if b.sessionUser.ID == "" || d.userID != b.sessionUser.ID || d.tenantID != tid || len(b.draftKey) != 32 {
 		return "", nil
 	}
 	blk, err := aes.NewCipher(b.draftKey)
@@ -936,7 +1153,7 @@ func (b *Bridge) PopLockDraft(briefID string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	aad := []byte(b.sessionUser.ID + "|" + briefID)
+	aad := []byte(tid + "|" + b.sessionUser.ID + "|" + briefID)
 	plain, err := gcm.Open(nil, d.nonce, d.cipherBuf, aad)
 	if err != nil {
 		return "", err
@@ -1057,6 +1274,51 @@ func (b *Bridge) SetCallState(state string) {
 	if strings.EqualFold(strings.TrimSpace(state), CallStateIdle) {
 		b.ClearVoiceTicket()
 	}
+}
+
+// IsInCall reports whether a call is actively ringing or connected.
+func (b *Bridge) IsInCall() bool {
+	if b.idle == nil {
+		return false
+	}
+	st := b.idle.CallState()
+	return st == CallStateInCall || st == CallStateRing
+}
+
+// HandleCloseRequest hides the window to system tray while keeping WSS and softphone alive.
+func (b *Bridge) HandleCloseRequest() bool {
+	b.mu.RLock()
+	win := b.win
+	b.mu.RUnlock()
+	reason := "background"
+	if b.IsInCall() {
+		reason = "in_call"
+	}
+	if win != nil {
+		win.Hide()
+		win.EmitEvent("window.hidden_to_tray", reason)
+	}
+	return true
+}
+
+// RequestQuit guards against terminating the desktop app during an active call.
+func (b *Bridge) RequestQuit() bool {
+	b.mu.RLock()
+	win := b.win
+	b.mu.RUnlock()
+	if b.IsInCall() {
+		if win != nil {
+			win.Unminimise()
+			win.Show()
+			win.EmitEvent("call.quit_blocked", "active_call")
+		}
+		return false
+	}
+	b.ClearSession()
+	if win != nil {
+		win.Quit()
+	}
+	return true
 }
 
 func (b *Bridge) emitEvent(name string, data ...any) {

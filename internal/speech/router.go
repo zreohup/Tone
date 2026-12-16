@@ -1,0 +1,439 @@
+package speech
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	CategoryRealtime = "realtime"
+	CategoryASR      = "asr"
+	CategoryTTS      = "tts"
+
+	ManagedByOps    = "ops"
+	ManagedByTenant = "tenant"
+
+	ModeOpsManaged = "ops_managed"
+	ModeTenantSelf = "tenant_self"
+
+	AuthSchemeNone     = "none"
+	AuthSchemeBearer   = "bearer"
+	AuthSchemeHeader   = "header"
+	AuthSchemeAKSKJSON = "aksk_json"
+
+	defaultSpeechCacheTTL = 5 * time.Minute
+)
+
+var (
+	ErrNoSpeechCreds = errors.New("speech: no tenant speech credentials and global fallback disabled")
+	ErrOpenerMissing = errors.New("speech: secret opener required for authenticated credential")
+)
+
+// SpeechCred represents an encrypted realtime/asr/tts credential envelope resolved from PG.
+type SpeechCred struct {
+	ID                  string
+	TenantID            string
+	Category            string
+	Protocol            string
+	Name                string
+	BaseURL             string
+	ModelName           string
+	AuthScheme          string
+	AuthHeader          string
+	ExtraCfg            map[string]any
+	SecretEnc           []byte
+	ManagedBy           string
+	Priority            int
+	IsDefault           bool
+	DEKWrap             []byte
+	ModelMode           string
+	AllowGlobalFallback bool
+	CredEpoch           int64
+}
+
+// SpeechCredResolver resolves ordered encrypted speech credentials for a tenant and category.
+type SpeechCredResolver interface {
+	ResolveSpeechCreds(ctx context.Context, tenantID, category, explicitCredID string) ([]SpeechCred, bool, error)
+}
+
+// SpeechSecretOpener transiently unseals a credential secret for the duration of fn.
+type SpeechSecretOpener interface {
+	BorrowSecret(ctx context.Context, tenantID, kind, managedBy, recordID string, dekWrap, cipher []byte, fn func(plain []byte) error) error
+}
+
+type speechCacheKey struct {
+	tenantID string
+	category string
+	credID   string
+}
+
+type speechCacheVal struct {
+	entries       []SpeechCred
+	allowFallback bool
+	fetchedAt     time.Time
+}
+
+// TenantSpeechRouter resolves 4-tier governance-locked realtime, ASR, and TTS endpoints
+// with vox_cred_epoch hot invalidation and transient secret borrowing.
+type TenantSpeechRouter struct {
+	edition     string
+	live        *LiveRouter
+	resolver    SpeechCredResolver
+	opener      SpeechSecretOpener
+	httpClient  *http.Client
+	fallbackASR *AsrServeClient
+	fallbackTTS *CosyVoiceClient
+	cacheTTL    time.Duration
+
+	mu    sync.RWMutex
+	cache map[speechCacheKey]speechCacheVal
+}
+
+// NewTenantSpeechRouter constructs a multi-tenant speech router for realtime, ASR, and TTS channels.
+func NewTenantSpeechRouter(
+	edition string,
+	resolver SpeechCredResolver,
+	opener SpeechSecretOpener,
+	httpClient *http.Client,
+	fallbackASR *AsrServeClient,
+	fallbackTTS *CosyVoiceClient,
+) *TenantSpeechRouter {
+	ed := strings.ToLower(strings.TrimSpace(edition))
+	return &TenantSpeechRouter{
+		edition:     ed,
+		live:        NewLiveRouter(ed),
+		resolver:    resolver,
+		opener:      opener,
+		httpClient:  httpClient,
+		fallbackASR: fallbackASR,
+		fallbackTTS: fallbackTTS,
+		cacheTTL:    defaultSpeechCacheTTL,
+		cache:       make(map[speechCacheKey]speechCacheVal),
+	}
+}
+
+// LiveRouter returns the underlying LiveRouter so callers can register custom drivers or KB hooks.
+func (r *TenantSpeechRouter) LiveRouter() *LiveRouter {
+	if r == nil {
+		return nil
+	}
+	return r.live
+}
+
+// InvalidateTenant evicts cached encrypted speech credentials for tenantID on vox_cred_epoch notify.
+func (r *TenantSpeechRouter) InvalidateTenant(tenantID string) {
+	if r == nil {
+		return
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		r.InvalidateAll()
+		return
+	}
+	r.mu.Lock()
+	for k := range r.cache {
+		if k.tenantID == tid {
+			delete(r.cache, k)
+		}
+	}
+	r.mu.Unlock()
+}
+
+// InvalidateAll clears all cached encrypted speech credential envelopes.
+func (r *TenantSpeechRouter) InvalidateAll() {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	clear(r.cache)
+	r.mu.Unlock()
+}
+
+// ResolveChain returns the governance-gated ordered speech credential list and fallback flag.
+func (r *TenantSpeechRouter) ResolveChain(ctx context.Context, tenantID, category, explicitCredID string) ([]SpeechCred, bool, error) {
+	if r == nil {
+		return nil, false, ErrSessionClosed
+	}
+	tid := strings.TrimSpace(tenantID)
+	cat := strings.ToLower(strings.TrimSpace(category))
+	cid := strings.TrimSpace(explicitCredID)
+	if r.resolver == nil || tid == "" {
+		return nil, true, nil
+	}
+
+	key := speechCacheKey{tenantID: tid, category: cat, credID: cid}
+	now := time.Now()
+	r.mu.RLock()
+	cached, ok := r.cache[key]
+	r.mu.RUnlock()
+	if ok && now.Sub(cached.fetchedAt) < r.cacheTTL {
+		return cloneSpeechCreds(cached.entries), cached.allowFallback, nil
+	}
+
+	raw, allowFallback, err := r.resolver.ResolveSpeechCreds(ctx, tid, cat, cid)
+	if err != nil {
+		return nil, false, err
+	}
+	gated := gateAndOrderSpeechCreds(raw, cid)
+	if len(raw) > 0 {
+		allowFallback = raw[0].AllowGlobalFallback
+	}
+
+	r.mu.Lock()
+	r.cache[key] = speechCacheVal{
+		entries:       cloneSpeechCreds(gated),
+		allowFallback: allowFallback,
+		fetchedAt:     now,
+	}
+	r.mu.Unlock()
+	return gated, allowFallback, nil
+}
+
+// OpenLive dials the tenant's highest-priority available realtime session, falling back
+// to local_cascade (with tenant-resolved ASR & TTS) when required or on onprem.
+func (r *TenantSpeechRouter) OpenLive(
+	ctx context.Context,
+	tenantID, explicitCredID string,
+	base LiveConfig,
+	warm []MemoryTurn,
+) (LiveSession, string, error) {
+	if r == nil || r.live == nil {
+		return nil, "", ErrSessionClosed
+	}
+	if r.edition == "onprem" || base.StrictCascade {
+		return r.openCascade(ctx, tenantID, base, warm)
+	}
+
+	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryRealtime, explicitCredID)
+	if err != nil {
+		return nil, "", err
+	}
+
+	var lastErr error
+	for _, entry := range entries {
+		sess, kind, dialErr := r.dialRealtimeEntry(ctx, entry, base, warm)
+		if dialErr == nil {
+			return sess, kind, nil
+		}
+		lastErr = dialErr
+	}
+
+	if allowFallback {
+		return r.openCascade(ctx, tenantID, base, warm)
+	}
+	if lastErr != nil {
+		return nil, "", lastErr
+	}
+	return nil, "", ErrNoSpeechCreds
+}
+
+func (r *TenantSpeechRouter) dialRealtimeEntry(
+	ctx context.Context,
+	entry SpeechCred,
+	base LiveConfig,
+	warm []MemoryTurn,
+) (LiveSession, string, error) {
+	cfg := base
+	cfg.TenantID = entry.TenantID
+	cfg.DriverKind = entry.Protocol
+	cfg.EndpointURL = entry.BaseURL
+	if strings.TrimSpace(entry.ModelName) != "" {
+		cfg.Model = entry.ModelName
+	}
+
+	dialWith := func(plain []byte) (LiveSession, string, error) {
+		defer cfg.Clear()
+		applySpeechAuth(&cfg, entry.AuthScheme, entry.AuthHeader, plain)
+		return r.live.Open(ctx, []LiveConfig{cfg}, warm)
+	}
+
+	if strings.EqualFold(entry.AuthScheme, AuthSchemeNone) || len(entry.SecretEnc) == 0 {
+		return dialWith(nil)
+	}
+	if r.opener == nil {
+		return nil, "", ErrOpenerMissing
+	}
+	var sess LiveSession
+	var kind string
+	kindTag := "cred:" + entry.Category
+	err := r.opener.BorrowSecret(ctx, entry.TenantID, kindTag, entry.ManagedBy, entry.ID, entry.DEKWrap, entry.SecretEnc, func(plain []byte) error {
+		var dErr error
+		sess, kind, dErr = dialWith(plain)
+		return dErr
+	})
+	return sess, kind, err
+}
+
+func (r *TenantSpeechRouter) openCascade(ctx context.Context, tenantID string, base LiveConfig, warm []MemoryTurn) (LiveSession, string, error) {
+	cfg := base
+	cfg.DriverKind = DriverLocalCascade
+	cfg.StrictCascade = true
+	if cfg.ASR == nil {
+		if asrClient, err := r.ResolveASR(ctx, tenantID, ""); err == nil {
+			cfg.ASR = asrClient
+		}
+	}
+	if cfg.TTS == nil {
+		if ttsClient, err := r.ResolveTTS(ctx, tenantID, ""); err == nil {
+			cfg.TTS = ttsClient
+		}
+	}
+	return r.live.Open(ctx, []LiveConfig{cfg}, warm)
+}
+
+// ResolveASR returns a per-call AsrServeClient resolved through the 4-tier governance waterfall.
+func (r *TenantSpeechRouter) ResolveASR(ctx context.Context, tenantID, explicitCredID string) (*AsrServeClient, error) {
+	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryASR, explicitCredID)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 0 {
+		e := entries[0]
+		token := ""
+		if !strings.EqualFold(e.AuthScheme, AuthSchemeNone) && len(e.SecretEnc) > 0 {
+			if r.opener == nil {
+				return nil, ErrOpenerMissing
+			}
+			kindTag := "cred:" + e.Category
+			if bErr := r.opener.BorrowSecret(ctx, e.TenantID, kindTag, e.ManagedBy, e.ID, e.DEKWrap, e.SecretEnc, func(plain []byte) error {
+				token = strings.TrimSpace(string(plain))
+				return nil
+			}); bErr != nil {
+				return nil, bErr
+			}
+		}
+		client := NewAsrServeClient(e.BaseURL, token)
+		if r.httpClient != nil {
+			client.HTTPClient = r.httpClient
+		}
+		return client, nil
+	}
+	if allowFallback && r.fallbackASR != nil {
+		return r.fallbackASR, nil
+	}
+	return nil, ErrNoSpeechCreds
+}
+
+// ResolveTTS returns a per-call CosyVoiceClient resolved through the 4-tier governance waterfall.
+func (r *TenantSpeechRouter) ResolveTTS(ctx context.Context, tenantID, explicitCredID string) (*CosyVoiceClient, error) {
+	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryTTS, explicitCredID)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > 0 {
+		e := entries[0]
+		client := NewCosyVoiceClient(e.BaseURL)
+		if r.httpClient != nil {
+			client.HTTPClient = r.httpClient
+		}
+		return client, nil
+	}
+	if allowFallback && r.fallbackTTS != nil {
+		return r.fallbackTTS, nil
+	}
+	return nil, ErrNoSpeechCreds
+}
+
+func applySpeechAuth(cfg *LiveConfig, authScheme, authHeader string, plain []byte) {
+	if len(plain) == 0 || strings.EqualFold(authScheme, AuthSchemeNone) {
+		return
+	}
+	scheme := strings.ToLower(strings.TrimSpace(authScheme))
+	if scheme == "" {
+		scheme = AuthSchemeBearer
+	}
+	switch scheme {
+	case AuthSchemeHeader:
+		hdr := strings.TrimSpace(authHeader)
+		if hdr == "" {
+			hdr = "Authorization"
+		}
+		if cfg.Headers == nil {
+			cfg.Headers = make(map[string]string, 2)
+		}
+		cfg.Headers[hdr] = strings.TrimSpace(string(plain))
+	case AuthSchemeAKSKJSON:
+		var kv map[string]string
+		if err := json.Unmarshal(plain, &kv); err == nil {
+			if cfg.Headers == nil {
+				cfg.Headers = make(map[string]string, len(kv))
+			}
+			for k, v := range kv {
+				if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
+					cfg.Headers[k] = v
+				}
+			}
+			return
+		}
+		cfg.EphemeralAuth = append([]byte(nil), plain...)
+	default:
+		cfg.EphemeralAuth = append([]byte(nil), plain...)
+	}
+}
+
+func gateAndOrderSpeechCreds(in []SpeechCred, explicitCredID string) []SpeechCred {
+	if len(in) == 0 {
+		return nil
+	}
+	mode := strings.ToLower(strings.TrimSpace(in[0].ModelMode))
+	if mode == "" {
+		mode = ModeTenantSelf
+	}
+	opsLocked := mode == ModeOpsManaged
+
+	var tier1 []SpeechCred
+	var tier2 []SpeechCred
+	var tier3 []SpeechCred
+
+	for _, e := range in {
+		managed := strings.ToLower(strings.TrimSpace(e.ManagedBy))
+		if opsLocked && managed == ManagedByTenant {
+			continue
+		}
+		if explicitCredID != "" && e.ID == explicitCredID {
+			tier1 = append(tier1, e)
+			continue
+		}
+		if managed == ManagedByOps {
+			tier3 = append(tier3, e)
+		} else if !opsLocked {
+			tier2 = append(tier2, e)
+		}
+	}
+
+	sortSpeechCreds(tier2)
+	sortSpeechCreds(tier3)
+
+	out := make([]SpeechCred, 0, len(tier1)+len(tier2)+len(tier3))
+	out = append(out, tier1...)
+	out = append(out, tier2...)
+	out = append(out, tier3...)
+	return out
+}
+
+func sortSpeechCreds(items []SpeechCred) {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].IsDefault != items[j].IsDefault {
+			return items[i].IsDefault
+		}
+		if items[i].Priority != items[j].Priority {
+			return items[i].Priority < items[j].Priority
+		}
+		return items[i].ID < items[j].ID
+	})
+}
+
+func cloneSpeechCreds(in []SpeechCred) []SpeechCred {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make([]SpeechCred, len(in))
+	copy(out, in)
+	return out
+}

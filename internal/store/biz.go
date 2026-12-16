@@ -118,7 +118,7 @@ func (s *Store) OpsListTenants(ctx context.Context) ([]OpsTenantSummary, error) 
 	rows, err := s.pool.Query(ctx, `
 		SELECT tenant_id, code, name, edition, tier, status, group_id, meta::text,
 		       balance_micros, frozen_micros, credit_micros, monthly_used_micros, monthly_cap_micros,
-		       kb_space_id, created_at, updated_at,
+		       kb_space_id, sip_mode, model_mode, allow_global_fallback, cred_epoch, created_at, updated_at,
 		       user_count, active_device_count, route_count, kb_doc_count, kb_chunk_count,
 		       inbound_call_count, outbound_call_count, today_call_count, answered_call_count,
 		       record_count, open_brief_count, sched_brief_count
@@ -138,7 +138,8 @@ func (s *Store) OpsListTenants(ctx context.Context) ([]OpsTenantSummary, error) 
 		if sErr := rows.Scan(
 			&item.TenantID, &item.Code, &item.Name, &item.Edition, &item.Tier, &item.Status, &item.GroupID, &metaRaw,
 			&item.BalanceMicros, &item.FrozenMicros, &item.CreditMicros, &item.MonthlyUsedMicros, &item.MonthlyCapMicros,
-			&item.KBSpaceID, &item.CreatedAt, &item.UpdatedAt,
+			&item.KBSpaceID, &item.SIPMode, &item.ModelMode, &item.AllowGlobalFallback, &item.CredEpoch,
+			&item.CreatedAt, &item.UpdatedAt,
 			&item.UserCount, &item.ActiveDeviceCount, &item.RouteCount, &item.KBDocCount, &item.KBChunkCount,
 			&item.InboundCallCount, &item.OutboundCallCount, &item.TodayCallCount, &item.AnsweredCallCount,
 			&item.RecordCount, &item.OpenBriefCount, &item.SchedBriefCount,
@@ -182,7 +183,7 @@ func (s *Store) DueBriefTenants(ctx context.Context, now time.Time) ([]string, e
 	return out, nil
 }
 
-// UpdateTenantOps updates tenant metadata, tier, status, or quota caps under tenant RLS scope.
+// UpdateTenantOps updates tenant metadata, tier, status, quota caps, or governance locks under tenant RLS scope.
 func (s *Store) UpdateTenantOps(ctx context.Context, tenantID string, patch TenantOpsPatch) (Tenant, error) {
 	var metaPatchJSON string
 	if len(patch.MetaPatch) > 0 {
@@ -195,6 +196,68 @@ func (s *Store) UpdateTenantOps(ctx context.Context, tenantID string, patch Tena
 
 	var out Tenant
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
+		tid := strings.TrimSpace(tenantID)
+		var (
+			curSIPMode   string
+			curModelMode string
+			curFallback  bool
+		)
+		if cErr := tx.QueryRow(ctx, `
+			SELECT sip_mode, model_mode, allow_global_fallback
+			FROM tenants
+			WHERE tenant_id = $1
+			FOR UPDATE
+		`, tid).Scan(&curSIPMode, &curModelMode, &curFallback); cErr != nil {
+			if errors.Is(cErr, pgx.ErrNoRows) {
+				return ErrNotFound
+			}
+			return fmt.Errorf("lock tenant for ops update: %w", cErr)
+		}
+
+		nextSIPMode := curSIPMode
+		if patch.SIPMode != nil {
+			nextSIPMode = strings.TrimSpace(*patch.SIPMode)
+		}
+		nextModelMode := curModelMode
+		if patch.ModelMode != nil {
+			nextModelMode = strings.TrimSpace(*patch.ModelMode)
+		}
+		nextFallback := curFallback
+		if patch.AllowGlobalFallback != nil {
+			nextFallback = *patch.AllowGlobalFallback
+		}
+
+		if !nextFallback {
+			if nextSIPMode == "ops_managed" {
+				var cnt int
+				if qErr := tx.QueryRow(ctx, `
+					SELECT COUNT(*)
+					FROM trunks
+					WHERE tenant_id = $1 AND managed_by = 'ops' AND enabled = true
+				`, tid).Scan(&cnt); qErr != nil {
+					return fmt.Errorf("check ops trunks before lock: %w", qErr)
+				}
+				if cnt == 0 {
+					return fmt.Errorf("%w: no enabled ops trunk for sip_mode=ops_managed", ErrLockWithoutResource)
+				}
+			}
+			if nextModelMode == "ops_managed" {
+				var cnt int
+				if qErr := tx.QueryRow(ctx, `
+					SELECT COUNT(*)
+					FROM provider_creds
+					WHERE tenant_id = $1 AND managed_by = 'ops' AND enabled = true
+				`, tid).Scan(&cnt); qErr != nil {
+					return fmt.Errorf("check ops provider_creds before lock: %w", qErr)
+				}
+				if cnt == 0 {
+					return fmt.Errorf("%w: no enabled ops provider_cred for model_mode=ops_managed", ErrLockWithoutResource)
+				}
+			}
+		}
+
+		govChanged := nextSIPMode != curSIPMode || nextModelMode != curModelMode || nextFallback != curFallback
+
 		var metaRaw string
 		qErr := tx.QueryRow(ctx, `
 			UPDATE tenants
@@ -204,25 +267,45 @@ func (s *Store) UpdateTenantOps(ctx context.Context, tenantID string, patch Tena
 			    monthly_cap_micros = COALESCE($5, monthly_cap_micros),
 			    credit_micros = COALESCE($6, credit_micros),
 			    meta = CASE WHEN $7 <> '' THEN meta || $7::text::jsonb ELSE meta END,
+			    sip_mode = $8,
+			    model_mode = $9,
+			    allow_global_fallback = $10,
+			    cred_epoch = CASE WHEN $11 THEN cred_epoch + 1 ELSE cred_epoch END,
 			    updated_at = NOW()
 			WHERE tenant_id = $1
 			RETURNING tenant_id, COALESCE(code, ''), name, edition, tier, status, group_id, meta::text,
 			          balance_micros, frozen_micros, credit_micros, monthly_used_micros, monthly_cap_micros,
-			          kb_space_id, auth_ver, created_at, updated_at
-		`, strings.TrimSpace(tenantID), patch.Name, patch.Tier, patch.Status,
+			          kb_space_id, auth_ver, sip_mode, model_mode, allow_global_fallback, cred_epoch,
+			          created_at, updated_at
+		`, tid, patch.Name, patch.Tier, patch.Status,
 			patch.MonthlyCapMicros, patch.CreditMicros, metaPatchJSON,
+			nextSIPMode, nextModelMode, nextFallback, govChanged,
 		).Scan(
 			&out.TenantID, &out.Code, &out.Name, &out.Edition, &out.Tier, &out.Status, &out.GroupID, &metaRaw,
 			&out.BalanceMicros, &out.FrozenMicros, &out.CreditMicros, &out.MonthlyUsedMicros, &out.MonthlyCapMicros,
-			&out.KBSpaceID, &out.AuthVer, &out.CreatedAt, &out.UpdatedAt,
+			&out.KBSpaceID, &out.AuthVer, &out.SIPMode, &out.ModelMode, &out.AllowGlobalFallback, &out.CredEpoch,
+			&out.CreatedAt, &out.UpdatedAt,
 		)
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			return ErrNotFound
 		}
 		if qErr != nil {
+			if strings.Contains(qErr.Error(), "ops_tenant_protected") {
+				return fmt.Errorf("%w: %v", ErrOpsTenantProtected, qErr)
+			}
 			return fmt.Errorf("update tenant ops: %w", qErr)
 		}
 		out.Meta = json.RawMessage(metaRaw)
+		if govChanged {
+			if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", CredEpochNotifyChannel, tid); nErr != nil {
+				return fmt.Errorf("notify cred_epoch: %w", nErr)
+			}
+		}
+		if nextSIPMode != curSIPMode {
+			if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", TrunkChangedNotifyChannel, tid); nErr != nil {
+				return fmt.Errorf("notify trunk_changed: %w", nErr)
+			}
+		}
 		return nil
 	})
 	return out, err
@@ -1571,6 +1654,58 @@ func (s *Store) ListDueBriefs(ctx context.Context, tenantID string, now time.Tim
 		`, strings.TrimSpace(tenantID), now.UTC(), limit)
 		if qErr != nil {
 			return fmt.Errorf("list due briefs: %w", qErr)
+		}
+		defer rows.Close()
+
+		list = []Brief{}
+		for rows.Next() {
+			b, sErr := scanFullBrief(rows)
+			if sErr != nil {
+				return sErr
+			}
+			list = append(list, b)
+		}
+		return rows.Err()
+	})
+	return list, err
+}
+
+// ClaimDueBriefs atomically claims and stamps due scheduled briefs using FOR UPDATE SKIP LOCKED
+// so multi-replica callback dispatchers never double-dial the same follow-up.
+func (s *Store) ClaimDueBriefs(ctx context.Context, tenantID string, now time.Time, limit int) ([]Brief, error) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var list []Brief
+	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `
+			WITH claimed AS (
+				SELECT id
+				FROM briefs
+				WHERE tenant_id = $1
+				  AND status = 'scheduled'
+				  AND remind_at IS NOT NULL
+				  AND remind_at <= $2
+				  AND remind_fired_at IS NULL
+				ORDER BY remind_at ASC, id ASC
+				LIMIT $3
+				FOR UPDATE SKIP LOCKED
+			)
+			UPDATE briefs b
+			SET remind_fired_at = $2,
+			    updated_at = NOW()
+			FROM claimed c
+			WHERE b.tenant_id = $1 AND b.id = c.id
+			RETURNING b.tenant_id, b.id, b.call_id, COALESCE(b.entry_id, ''), b.record_id, b.kind, b.title, b.summary, b.level,
+			          b.tags::text, b.group_id, b.status, b.outcome_tag, b.latest_note, b.notes_log::text,
+			          b.remind_at, b.remind_fired_at, b.auto_callback,
+			          COALESCE(b.claimed_by, ''), b.claimed_until, b.resolved_at, b.created_at, b.updated_at
+		`, strings.TrimSpace(tenantID), now.UTC(), limit)
+		if qErr != nil {
+			return fmt.Errorf("claim due briefs: %w", qErr)
 		}
 		defer rows.Close()
 

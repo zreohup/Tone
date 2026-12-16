@@ -1101,7 +1101,7 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 		}
 		recorded = append(recorded, v)
 	}
-	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql", "005_biz_loop.sql"}
+	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql", "005_biz_loop.sql", "006_tenant_vault.sql"}
 	if len(recorded) != len(wantVersions) {
 		t.Fatalf("expected %v recorded migrations, got %v", wantVersions, recorded)
 	}
@@ -1195,8 +1195,8 @@ func TestMigrateColdStartFreshDB(t *testing.T) {
 	`).Scan(&rlsTables); err != nil {
 		t.Fatalf("count public RLS tables: %v", err)
 	}
-	if rlsTables != 22 {
-		t.Fatalf("expected 22 public RLS-forced tables on fresh DB, got %d", rlsTables)
+	if rlsTables != 23 {
+		t.Fatalf("expected 23 public RLS-forced tables on fresh DB, got %d", rlsTables)
 	}
 }
 

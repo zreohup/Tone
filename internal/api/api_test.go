@@ -413,8 +413,8 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 		"admin_login":     "admin02",
 		"admin_pwd":       "StrongPass#2026",
 	}, nil)
-	if rrBoot2.Code != http.StatusConflict {
-		t.Fatalf("second bootstrap status=%d, want 409", rrBoot2.Code)
+	if rrBoot2.Code != http.StatusGone {
+		t.Fatalf("second bootstrap status=%d, want 410", rrBoot2.Code)
 	}
 	if code, _ := decodeErrCode(t, rrBoot2); code != ErrCodeAlreadyBootstrapped {
 		t.Fatalf("code=%q, want %q", code, ErrCodeAlreadyBootstrapped)

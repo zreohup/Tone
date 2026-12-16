@@ -62,7 +62,15 @@ export type TopModalState =
       danger?: boolean
       onConfirm: () => Promise<void>
     }
-  | { kind: 'enroll'; fpPrefix: string }
+  | {
+      kind: 'enroll'
+      fpPrefix: string
+      enrollTicket?: string
+      tenantCode?: string
+      login?: string
+      expiresInSec?: number
+      attemptsLeft?: number
+    }
   | { kind: 'reset_req' }
   | null
 
@@ -154,6 +162,8 @@ interface StoreContextValue {
   diagRefreshTick: number
   dueReminders: BriefReminderEvent[]
   dismissReminder: (briefId: string) => void
+  onboardingOpen: boolean
+  setOnboardingOpen: (open: boolean) => void
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null)
@@ -176,6 +186,15 @@ export function defaultRouteForSession(s: SessionView): AppRoute {
   return '/admin/users'
 }
 
+function initialRouteFromHash(): AppRoute {
+  if (typeof window !== 'undefined') {
+    const hash = window.location.hash || ''
+    if (hash.startsWith('#/bootstrap')) return '/bootstrap'
+    if (hash.startsWith('#/login')) return '/login'
+  }
+  return '/connect'
+}
+
 export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [meta, setMeta] = useState<MetaView | null>({
     serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8080',
@@ -189,7 +208,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     discoverySource: 'endpoint_json',
   })
   const [session, setSessionState] = useState<SessionView | null>(null)
-  const [route, setRoute] = useState<AppRoute>('/connect')
+  const [route, setRoute] = useState<AppRoute>(initialRouteFromHash)
+  const [onboardingOpen, setOnboardingOpen] = useState(false)
   const [locked, setLocked] = useState(false)
   const [callState, setCallState] = useState<CallState>('IDLE')
   const [voiceCallState, setVoiceCallState] = useState<VoiceCallState>('standby')
@@ -536,6 +556,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       diagRefreshTick,
       dueReminders,
       dismissReminder,
+      onboardingOpen,
+      setOnboardingOpen,
     }),
     [
       meta,
@@ -566,6 +588,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       diagRefreshTick,
       dueReminders,
       dismissReminder,
+      onboardingOpen,
     ],
   )
 

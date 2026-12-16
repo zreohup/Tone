@@ -1,14 +1,15 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import type { TrackSoloMode } from '../../lib/audio-player'
-import { apiFetch } from '../../lib/bridge'
+import { apiFetch, downloadWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { AuditItem, BatchItem, CallItem } from '../../lib/types'
+import type { AuditItem, CallItem, RouteItem, SchemaFieldSpec } from '../../lib/types'
 
 interface CallStatsSummary {
   total_calls?: number
@@ -32,9 +33,37 @@ interface CallStatsSummary {
   sched_brief_count?: number
 }
 
+interface BatchRecord {
+  id: string
+  name: string
+  status?: string
+  route_id?: string
+  total_count?: number
+  queued_count?: number
+  dialing_count?: number
+  answered_count?: number
+  failed_count?: number
+  record_count?: number
+  total?: number
+  queued?: number
+  connected?: number
+  confirmed?: number
+}
+
+interface EntryRow {
+  id: string
+  name: string
+  phone: string
+  tags?: string[]
+  note?: string
+  opt_out?: boolean
+  created_at?: string
+}
+
 interface RecordLedgerRow {
   id: string
   call_id: string
+  schema_id?: string
   status: string
   intent: string
   data?: Record<string, unknown>
@@ -61,27 +90,69 @@ interface BriefTimelineRow {
   notes_log?: BriefNoteItem[]
 }
 
+function intentLabel(intent?: string): string {
+  switch (intent) {
+    case 'high':
+      return '高意向'
+    case 'medium':
+      return '常规跟进'
+    case 'low':
+      return '暂缓观察'
+    case 'rejected':
+      return '明确拒绝'
+    default:
+      return intent || '—'
+  }
+}
+
+function briefStatusLabel(status?: string): string {
+  switch (status) {
+    case 'scheduled':
+      return '已预约回访'
+    case 'in_progress':
+      return '跟进中'
+    case 'resolved':
+      return '已办结'
+    default:
+      return '待跟进'
+  }
+}
+
 export function CallsPage() {
   const { player, openModal, notify } = useAppStore()
   const [stats, setStats] = useState<CallStatsSummary | null>(null)
-  const [batches, setBatches] = useState<BatchItem[]>([])
+  const [batches, setBatches] = useState<BatchRecord[]>([])
+  const [routes, setRoutes] = useState<RouteItem[]>([])
+  const [entries, setEntries] = useState<EntryRow[]>([])
   const [calls, setCalls] = useState<CallItem[]>([])
   const [recordsList, setRecordsList] = useState<RecordLedgerRow[]>([])
   const [briefsList, setBriefsList] = useState<BriefTimelineRow[]>([])
   const [audits, setAudits] = useState<AuditItem[]>([])
+  const [schemaFieldLabels, setSchemaFieldLabels] = useState<Record<string, string>>({})
+
   const [selectedCallId, setSelectedCallId] = useState('')
-  const [viewMode, setViewMode] = useState<'qa' | 'records' | 'briefs' | 'audits'>('qa')
+  const [viewMode, setViewMode] = useState<'qa' | 'records' | 'briefs' | 'entries' | 'audits'>('qa')
   const [query, setQuery] = useState('')
   const [solo, setSolo] = useState<TrackSoloMode>('both')
   const [posMs, setPosMs] = useState(0)
   const [playing, setPlaying] = useState(false)
-  const [sealReport, setSealReport] = useState<string>('vox.seal.v2 校验就绪')
+  const [sealReport, setSealReport] = useState<string>('录音防篡改存证校验就绪')
   const [loadError, setLoadError] = useState('')
 
   // Real batch builder inputs
   const [batchName, setBatchName] = useState('')
+  const [batchRouteId, setBatchRouteId] = useState('')
   const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs'>('manual')
   const [batchNumbers, setBatchNumbers] = useState('')
+
+  // Customer entries CRUD + CSV import inputs
+  const [editingEntryId, setEditingEntryId] = useState('')
+  const [entryName, setEntryName] = useState('')
+  const [entryPhone, setEntryPhone] = useState('')
+  const [entryTags, setEntryTags] = useState('')
+  const [entryNote, setEntryNote] = useState('')
+  const [entryOptOut, setEntryOptOut] = useState(false)
+  const [csvImportText, setCsvImportText] = useState('')
 
   // Multi-round followup inputs
   const [selectedBriefId, setSelectedBriefId] = useState('')
@@ -91,57 +162,86 @@ export function CallsPage() {
   const [followupAutoCb, setFollowupAutoCb] = useState(false)
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const mountedRef = useRef(true)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
 
   useEffect(() => {
     player.setOnTick((ms) => setPosMs(ms))
     return () => player.setOnTick(undefined)
   }, [player])
 
-  useEffect(() => {
-    let cancelled = false
-    const load = async () => {
-      setLoadError('')
-      try {
-        const [statRes, batRes, callRes, recRes, brfRes, audRes] = await Promise.allSettled([
-          apiFetch<CallStatsSummary>('GET', '/api/v1/calls/stats?days=7', undefined, true),
-          apiFetch<{ items?: BatchItem[]; batches?: BatchItem[] }>('GET', '/api/v1/batches', undefined, true),
-          apiFetch<{ items?: CallItem[]; calls?: CallItem[] }>('GET', '/api/v1/calls', undefined, true),
-          apiFetch<{ items?: RecordLedgerRow[]; records?: RecordLedgerRow[] }>('GET', '/api/v1/records', undefined, true),
-          apiFetch<{ items?: BriefTimelineRow[]; briefs?: BriefTimelineRow[] }>('GET', '/api/v1/briefs', undefined, true),
-          apiFetch<{ items?: AuditItem[]; audits?: AuditItem[] }>('GET', '/api/v1/audits', undefined, true),
-        ])
-        if (cancelled) return
-        if (statRes.status === 'fulfilled') setStats(statRes.value)
-        if (batRes.status === 'fulfilled') setBatches(batRes.value.batches ?? batRes.value.items ?? [])
-        if (callRes.status === 'fulfilled') {
-          const list = callRes.value.calls ?? callRes.value.items ?? []
-          setCalls(list)
-          if (list.length > 0) setSelectedCallId((prev) => prev || list[0].id)
-        } else {
-          setLoadError(callRes.reason instanceof Error ? callRes.reason.message : '话单列表加载失败')
+  const loadAll = useCallback(async () => {
+    if (!mountedRef.current) return
+    setLoadError('')
+    try {
+      const [statRes, batRes, rtRes, entRes, callRes, recRes, brfRes, audRes, schRes] = await Promise.allSettled([
+        apiFetch<CallStatsSummary>('GET', '/api/v1/calls/stats?days=7', undefined, true),
+        apiFetch<{ items?: BatchRecord[]; batches?: BatchRecord[] }>('GET', '/api/v1/batches', undefined, true),
+        apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
+        apiFetch<{ items?: EntryRow[]; entries?: EntryRow[] }>('GET', '/api/v1/entries', undefined, true),
+        apiFetch<{ items?: CallItem[]; calls?: CallItem[] }>('GET', '/api/v1/calls', undefined, true),
+        apiFetch<{ items?: RecordLedgerRow[]; records?: RecordLedgerRow[] }>('GET', '/api/v1/records', undefined, true),
+        apiFetch<{ items?: BriefTimelineRow[]; briefs?: BriefTimelineRow[] }>('GET', '/api/v1/briefs', undefined, true),
+        apiFetch<{ items?: AuditItem[]; audits?: AuditItem[] }>('GET', '/api/v1/audits', undefined, true),
+        apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
+      ])
+      if (!mountedRef.current) return
+
+      if (statRes.status === 'fulfilled') setStats(statRes.value)
+      if (batRes.status === 'fulfilled') setBatches(batRes.value.batches ?? batRes.value.items ?? [])
+      if (rtRes.status === 'fulfilled') {
+        const list = rtRes.value.routes ?? rtRes.value.items ?? []
+        setRoutes(list)
+        if (list.length > 0) setBatchRouteId((prev) => prev || list[0].id)
+      }
+      if (entRes.status === 'fulfilled') {
+        setEntries(entRes.value.entries ?? entRes.value.items ?? [])
+      }
+      if (callRes.status === 'fulfilled') {
+        const list = callRes.value.calls ?? callRes.value.items ?? []
+        setCalls(list)
+        if (list.length > 0) setSelectedCallId((prev) => prev || list[0].id)
+      } else {
+        setLoadError(formatUserError(callRes.reason, '话单列表加载失败，请稍后重试'))
+      }
+      if (recRes.status === 'fulfilled') {
+        setRecordsList(recRes.value.records ?? recRes.value.items ?? [])
+      }
+      if (brfRes.status === 'fulfilled') {
+        const bList = brfRes.value.briefs ?? brfRes.value.items ?? []
+        setBriefsList(bList)
+        if (bList.length > 0) setSelectedBriefId((prev) => prev || bList[0].id)
+      }
+      if (audRes.status === 'fulfilled') {
+        setAudits(audRes.value.audits ?? audRes.value.items ?? [])
+      }
+      if (schRes.status === 'fulfilled') {
+        const map: Record<string, string> = {}
+        for (const item of schRes.value.items ?? []) {
+          if (Array.isArray(item.spec)) {
+            for (const f of item.spec) {
+              if (f.key && f.label) map[f.key] = f.label
+            }
+          }
         }
-        if (recRes.status === 'fulfilled') {
-          setRecordsList(recRes.value.records ?? recRes.value.items ?? [])
-        }
-        if (brfRes.status === 'fulfilled') {
-          const bList = brfRes.value.briefs ?? brfRes.value.items ?? []
-          setBriefsList(bList)
-          if (bList.length > 0) setSelectedBriefId((prev) => prev || bList[0].id)
-        }
-        if (audRes.status === 'fulfilled') {
-          setAudits(audRes.value.audits ?? audRes.value.items ?? [])
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '加载外呼与质检数据失败')
-        }
+        setSchemaFieldLabels(map)
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setLoadError(formatUserError(err, '加载外呼与质检数据失败，请稍后重试'))
       }
     }
-    void load()
-    return () => {
-      cancelled = true
-    }
   }, [])
+
+  useEffect(() => {
+    void loadAll()
+  }, [loadAll])
 
   const selectedCall = useMemo(
     () => calls.find((c) => c.id === selectedCallId) ?? calls[0] ?? null,
@@ -201,7 +301,7 @@ export function CallsPage() {
     player.setSoloMode('ch1')
     player.jumpToRange(startMs, endMs)
     setPlaying(true)
-    notify('已跳转客户右声道原声', `区间 ${startMs}ms - ${endMs}ms（Ch1 独奏）`, 'info')
+    notify('已跳转客户原声轨', `区间 ${startMs} 毫秒至 ${endMs} 毫秒`, 'info')
   }
 
   const togglePlay = async () => {
@@ -216,17 +316,21 @@ export function CallsPage() {
   }
 
   const startBatch = async () => {
+    if (!batchRouteId) {
+      notify('请选择外呼业务路由', '新建外呼批次必须绑定一条已激活的真实路由', 'error')
+      return
+    }
     try {
       const targets = batchNumbers
         .split(/[\s,;]+/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const res = await apiFetch<{ batch_id?: string; queued?: number }>(
+      const res = await apiFetch<{ batch_id?: string; queued?: number; total_count?: number }>(
         'POST',
         '/api/v1/batches',
         {
           name: batchName.trim() || `外呼批次 ${new Date().toISOString().slice(0, 10)}`,
-          route_id: 'rte_01',
+          route_id: batchRouteId,
           source: batchSource,
           targets,
           numbers_text: batchNumbers,
@@ -235,29 +339,97 @@ export function CallsPage() {
       )
       setBatchName('')
       setBatchNumbers('')
-      notify('外呼批次已创建', `入队 ${res.queued ?? targets.length} 条目标号码`, 'success')
+      notify('外呼批次已创建', `入队 ${res.total_count ?? res.queued ?? targets.length} 条目标号码`, 'success')
+      await loadAll()
     } catch (err) {
-      notify('批次创建失败', err instanceof Error ? err.message : '请核对合规签名或号码格式', 'error')
+      notify('批次创建失败', formatUserError(err, '请核对外呼路由状态、目标号码或名单来源'), 'error')
     }
   }
 
   const exportRecords = async (format: 'csv' | 'json') => {
     try {
-      if (format === 'json') {
-        const data = await apiFetch<{ records?: RecordLedgerRow[] }>('GET', '/api/v1/records/export?format=json', undefined, true)
-        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = `vox-records-${Date.now()}.json`
-        a.click()
-        URL.revokeObjectURL(url)
-      } else {
-        window.open('/api/v1/records/export?format=csv', '_blank', 'noopener')
-      }
-      notify('线索导出已触发', `格式 ${format.toUpperCase()}`, 'success')
+      const ext = format === 'csv' ? 'csv' : 'json'
+      await downloadWithPoP(
+        `/api/v1/records/export?format=${format}`,
+        `vox-records-${new Date().toISOString().slice(0, 10)}.${ext}`,
+      )
+      notify('线索导出已完成', `已下载 ${format.toUpperCase()} 业务台账文件`, 'success')
     } catch (err) {
-      notify('导出失败', err instanceof Error ? err.message : '请求失败', 'error')
+      notify('导出失败', formatUserError(err, '台账导出未完成，请稍后重试'), 'error')
+    }
+  }
+
+  const saveEntry = async () => {
+    if (!entryName.trim() || !entryPhone.trim()) {
+      notify('请填写客户姓名与联系电话', '档案条目至少包含姓名与有效号码', 'error')
+      return
+    }
+    try {
+      const tags = entryTags
+        .split(/[,，\s]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const payload = {
+        name: entryName.trim(),
+        phone: entryPhone.trim(),
+        tags,
+        note: entryNote.trim(),
+        opt_out: entryOptOut,
+      }
+      if (editingEntryId) {
+        await apiFetch('PATCH', `/api/v1/entries/${encodeURIComponent(editingEntryId)}`, payload, true)
+        notify('客户档案已更新', entryName.trim(), 'success')
+      } else {
+        await apiFetch('POST', '/api/v1/entries', payload, true)
+        notify('客户档案已新增', entryName.trim(), 'success')
+      }
+      setEditingEntryId('')
+      setEntryName('')
+      setEntryPhone('')
+      setEntryTags('')
+      setEntryNote('')
+      setEntryOptOut(false)
+      await loadAll()
+    } catch (err) {
+      notify('保存客户档案失败', formatUserError(err, '请核对号码格式后重试'), 'error')
+    }
+  }
+
+  const importEntriesCsv = async (rawText: string) => {
+    if (!rawText.trim()) {
+      notify('请先选择 CSV 文件或粘贴名单内容', '每行格式：姓名,手机号,标签,备注', 'error')
+      return
+    }
+    try {
+      const res = await apiFetch<{ imported?: number; skipped?: number }>(
+        'POST',
+        '/api/v1/entries/import',
+        { csv_text: rawText },
+        true,
+      )
+      setCsvImportText('')
+      notify(
+        '客户档案批量导入完成',
+        `成功导入 ${res.imported ?? 0} 条${res.skipped ? `，跳过重复或无效 ${res.skipped} 条` : ''}`,
+        'success',
+      )
+      await loadAll()
+    } catch (err) {
+      notify('CSV 批量导入失败', formatUserError(err, '请确认 CSV 文件为 UTF-8 编码且包含手机号列'), 'error')
+    }
+  }
+
+  const handleEntriesCsvFile = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    try {
+      const text = await file.text()
+      setCsvImportText(text)
+      await importEntriesCsv(text)
+    } catch (err) {
+      notify('读取 CSV 文件失败', formatUserError(err, '无法读取所选文件'), 'error')
+    } finally {
+      e.target.value = ''
     }
   }
 
@@ -299,7 +471,7 @@ export function CallsPage() {
       setFollowupNote('')
       notify('多轮跟进已追加', remindIso ? '已预约到期自动提醒' : '已同步更新线索状态', 'success')
     } catch (err) {
-      notify('追加跟进失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+      notify('追加跟进失败', formatUserError(err, '跟进记录提交未通过，请稍后重试'), 'error')
     }
   }
 
@@ -320,7 +492,7 @@ export function CallsPage() {
                 value: 'calls',
                 label: '话单',
                 icon: <span className="text-xs">#</span>,
-                items: calls.map((c) => ({ value: c.id, label: `${c.callee} (${c.durationSec}s)` })),
+                items: calls.map((c) => ({ value: c.id, label: `${c.callee} (${c.durationSec}秒)` })),
               },
             ]}
             onAction={(item) => setSelectedCallId(item.value)}
@@ -330,11 +502,12 @@ export function CallsPage() {
           <GlassSelect
             label="工作视图切换"
             value={viewMode}
-            onValueChange={(v) => setViewMode((v as 'qa' | 'records' | 'briefs' | 'audits') ?? 'qa')}
+            onValueChange={(v) => setViewMode((v as 'qa' | 'records' | 'briefs' | 'entries' | 'audits') ?? 'qa')}
             options={[
               { value: 'qa', label: '双轨波形质检台' },
               { value: 'records', label: '跨通话线索与导出' },
               { value: 'briefs', label: '多轮跟进时间轴' },
+              { value: 'entries', label: '客户档案库与导入' },
               { value: 'audits', label: '不可删改审计台账' },
             ]}
             className="w-48"
@@ -357,10 +530,10 @@ export function CallsPage() {
       {/* 7-day Stats KPI strip */}
       <section className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-6">
         {[
-          ['近7日总通话', String(stats?.total_calls ?? stats?.total ?? calls.length), 'text-white'],
+          ['近七日总通话', String(stats?.total_calls ?? stats?.total ?? calls.length), 'text-white'],
           ['呼入与外呼', `${stats?.inbound_calls ?? stats?.inbound ?? 0} · ${stats?.outbound_calls ?? stats?.outbound ?? 0}`, 'text-sky-300'],
           ['接通率', `${Math.round((stats?.answer_rate ?? 0) * 100)}%`, 'text-emerald-300'],
-          ['AI 独立解决率', `${Math.round((stats?.ai_auto_rate ?? 0) * 100)}%`, 'text-emerald-200'],
+          ['智能独立解决率', `${Math.round((stats?.ai_auto_rate ?? 0) * 100)}%`, 'text-emerald-200'],
           ['转人工与拦截', `${Math.round((stats?.takeover_rate ?? 0) * 100)}% · ${Math.round((stats?.guard_rate ?? stats?.guard_intercept_rate ?? 0) * 100)}%`, 'text-amber-300'],
           ['线索与待跟进', `${stats?.record_count ?? stats?.record_cnt ?? recordsList.length} · ${stats?.open_brief_count ?? stats?.open_brief_cnt ?? briefsList.length}`, 'text-sky-200'],
         ].map(([lbl, val, cls]) => (
@@ -384,6 +557,22 @@ export function CallsPage() {
             />
           </Field>
           <Field className="flex flex-col gap-1 md:col-span-3">
+            <FieldLabel className="text-slate-300">绑定激活路由</FieldLabel>
+            <select
+              aria-label="绑定激活路由"
+              value={batchRouteId}
+              onChange={(e) => setBatchRouteId(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+            >
+              <option value="">请选择已激活路由</option>
+              {routes.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}（{r.didOrPrefix}）
+                </option>
+              ))}
+            </select>
+          </Field>
+          <Field className="flex flex-col gap-1 md:col-span-2">
             <FieldLabel className="text-slate-300">目标名单来源</FieldLabel>
             <select
               aria-label="目标名单来源"
@@ -396,8 +585,8 @@ export function CallsPage() {
               <option value="briefs">待回访简报队列</option>
             </select>
           </Field>
-          <Field className="flex flex-col gap-1 md:col-span-6">
-            <FieldLabel className="text-slate-300">目标号码或筛选条件（逗号或换行分隔）</FieldLabel>
+          <Field className="flex flex-col gap-1 md:col-span-4">
+            <FieldLabel className="text-slate-300">目标号码或标签（逗号或换行分隔）</FieldLabel>
             <input
               aria-label="目标号码列表"
               value={batchNumbers}
@@ -414,7 +603,7 @@ export function CallsPage() {
             <div key={b.id} className="space-y-2 border-t border-white/10 pt-2">
               <div className="flex items-center justify-between">
                 <div className="font-semibold text-white">
-                  {b.name} · 清洗剔除：重复 {b.filteredDuplicates} · 退订 {b.filteredOptOut} · 静默 {b.filteredQuiet}
+                  {b.name} · 状态：{b.status === 'aborted' ? '已急停' : b.status === 'completed' ? '已完成' : '运行中'}
                 </div>
                 <button
                   type="button"
@@ -422,13 +611,18 @@ export function CallsPage() {
                     openModal({
                       kind: 'confirm_slide',
                       title: `急停外呼批次 ${b.name}`,
-                      description: '确认后立即停止全部新出局 INVITE 呼叫。',
+                      description: '确认后立即停止该批次全部新发起的外呼呼叫。',
                       confirmLabel: '向右滑动确认全批次急停',
                       danger: true,
                       onConfirm: async () => {
-                        await apiFetch('POST', `/api/v1/batches/${b.id}/abort`, {}, true)
-                        setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
-                        notify('外呼批次已急停', '已停止全部新出局 INVITE 呼叫', 'success')
+                        try {
+                          await apiFetch('POST', `/api/v1/batches/${encodeURIComponent(b.id)}/abort`, {}, true)
+                          setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
+                          notify('外呼批次已急停', '已停止全部新发起的外呼任务', 'success')
+                        } catch (err) {
+                          notify('急停操作失败', formatUserError(err, '无法停止该外呼批次'), 'error')
+                          throw err
+                        }
                       },
                     })
                   }
@@ -439,12 +633,12 @@ export function CallsPage() {
               </div>
               <div className="grid grid-cols-6 gap-2 text-center">
                 {[
-                  ['总数', b.total],
-                  ['待呼', b.queued],
-                  ['早媒探测', b.earlyMediaProbe],
-                  ['接通对话', b.connected],
-                  ['右声道确认', b.confirmed],
-                  ['转人工或回拨', b.escalated],
+                  ['目标总数', b.total_count ?? b.total ?? 0],
+                  ['待拨队列', b.queued_count ?? b.queued ?? 0],
+                  ['正在呼叫', b.dialing_count ?? 0],
+                  ['已接通', b.answered_count ?? b.connected ?? 0],
+                  ['呼叫失败', b.failed_count ?? 0],
+                  ['提取线索', b.record_count ?? b.confirmed ?? 0],
                 ].map(([lbl, cnt]) => (
                   <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
                     <div className="text-slate-400">{lbl}</div>
@@ -464,14 +658,14 @@ export function CallsPage() {
               <span className="font-semibold text-white">
                 通话波形{selectedCall ? `（${selectedCall.callee}）` : ''}
               </span>
-              <span className="font-mono text-emerald-300">{selectedCall?.watermarkPayload ?? '未选中通话'}</span>
+              <span className="font-mono text-emerald-300">{selectedCall?.watermarkPayload || '未选中通话'}</span>
             </div>
 
             <canvas
               ref={canvasRef}
               width={640}
               height={120}
-              aria-label="双声道 2D 波形图"
+              aria-label="双声道波形图"
               className="h-30 w-full rounded-xl border border-white/10"
             />
 
@@ -495,7 +689,7 @@ export function CallsPage() {
                     player.setSoloMode('ch0')
                   }}
                 >
-                  独奏左轨 Ch0
+                  仅听己方轨
                 </GlassButtonGroupItem>
                 <GlassButtonGroupItem
                   onClick={() => {
@@ -503,7 +697,7 @@ export function CallsPage() {
                     player.setSoloMode('ch1')
                   }}
                 >
-                  独奏右轨 Ch1
+                  仅听客户轨
                 </GlassButtonGroupItem>
                 <GlassButtonGroupItem
                   onClick={() => {
@@ -529,21 +723,21 @@ export function CallsPage() {
                     )
                     setSealReport(
                       res.valid
-                        ? 'vox.seal.v2 逐秒哈希链验证通过 · 51-bit BCH 水印完好'
-                        : `司法验真异常：${res.reason ?? '检测到哈希链断点'}`,
+                        ? '录音存证逐秒摘要链验证通过 · 数字水印完好'
+                        : `存证验真异常：${res.reason ?? '检测到摘要链断点'}`,
                     )
                     notify(
-                      res.valid ? '司法离线验真通过' : '司法验真告警',
-                      res.valid ? '零篡改、零合成混入' : res.reason ?? '检测到篡改',
+                      res.valid ? '离线存证验真通过' : '存证验真告警',
+                      res.valid ? '录音完整无篡改' : res.reason ?? '检测到篡改痕迹',
                       res.valid ? 'success' : 'error',
                     )
                   } catch (err) {
-                    notify('验真请求失败', err instanceof Error ? err.message : '请求失败', 'error')
+                    notify('验真请求失败', formatUserError(err, '录音存证验真服务暂不可用'), 'error')
                   }
                 }}
                 className="h-9 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 text-xs text-emerald-200 disabled:opacity-40"
               >
-                司法验真
+                存证验真
               </button>
             </div>
             <div className="text-[11px] text-slate-400">{sealReport}</div>
@@ -559,15 +753,18 @@ export function CallsPage() {
                   if (!selectedCall) return
                   openModal({
                     kind: 'confirm_slide',
-                    title: '导出司法存证包',
-                    description: '包含原始 8kHz 双声道 WAV、.seal.json 与验真报告，强制写入不可篡改审计台账。',
+                    title: '导出录音存证包',
+                    description: '包含原始双轨录音、数字存证清单与验真报告，操作将记入不可篡改审计台账。',
                     confirmLabel: '向右滑动复核导出',
                     onConfirm: async () => {
                       try {
-                        await apiFetch('GET', `/api/v1/calls/${selectedCall.id}/export-evidence`, undefined, true)
+                        await downloadWithPoP(
+                          `/api/v1/calls/${encodeURIComponent(selectedCall.id)}/export-evidence`,
+                          `vox-evidence-${selectedCall.id}.zip`,
+                        )
                         notify('存证包已导出', '已记入高敏审计台账', 'success')
                       } catch (err) {
-                        notify('存证导出失败', err instanceof Error ? err.message : '权限不足', 'error')
+                        notify('存证导出失败', formatUserError(err, '存证包导出未通过，请核对权限'), 'error')
                         throw err
                       }
                     },
@@ -596,7 +793,7 @@ export function CallsPage() {
                     <div className="mt-0.5 text-sm font-semibold text-white">{rec.value}</div>
                   </div>
                   <span className="tabular-nums font-mono text-[11px] text-amber-300">
-                    Ch1 [{rec.startMs}ms, {rec.endMs}ms]
+                    客户原声 {rec.startMs}ms - {rec.endMs}ms
                   </span>
                 </button>
               ))
@@ -608,7 +805,7 @@ export function CallsPage() {
       {viewMode === 'records' && (
         <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <div className="flex items-center justify-between">
-            <h2 className="font-semibold text-white">跨通话右声道证据线索台账（{recordsList.length}）</h2>
+            <h2 className="font-semibold text-white">跨通话客户原声线索台账（{recordsList.length}）</h2>
             <div className="flex gap-2">
               <button
                 type="button"
@@ -630,11 +827,11 @@ export function CallsPage() {
           <table className="w-full text-left">
             <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
               <tr className="h-9">
-                <th className="px-3">记录 ID</th>
+                <th className="px-3">记录编号</th>
                 <th className="px-3">关联通话</th>
                 <th className="px-3">意向等级</th>
                 <th className="px-3">状态</th>
-                <th className="px-3">提取摘要</th>
+                <th className="px-3">提取字段摘要</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
@@ -645,30 +842,228 @@ export function CallsPage() {
                   </td>
                 </tr>
               ) : (
-                recordsList.map((r) => (
-                  <tr
-                    key={r.id}
-                    onClick={() => {
-                      if (r.call_id) {
-                        setSelectedCallId(r.call_id)
-                        setViewMode('qa')
-                      }
-                    }}
-                    className="h-9 cursor-pointer hover:bg-white/[0.03]"
-                  >
-                    <td className="px-3 font-mono text-sky-300">{r.id}</td>
-                    <td className="px-3 font-mono text-slate-300">{r.call_id}</td>
-                    <td className="px-3 text-amber-300">{r.intent}</td>
-                    <td className="px-3 text-emerald-300">{r.status}</td>
-                    <td className="max-w-xs truncate px-3 font-mono text-slate-300">
-                      {r.data ? JSON.stringify(r.data) : '-'}
-                    </td>
-                  </tr>
-                ))
+                recordsList.map((r) => {
+                  const entriesPairs = r.data ? Object.entries(r.data).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '') : []
+                  return (
+                    <tr
+                      key={r.id}
+                      onClick={() => {
+                        if (r.call_id) {
+                          setSelectedCallId(r.call_id)
+                          setViewMode('qa')
+                        }
+                      }}
+                      className="cursor-pointer hover:bg-white/[0.03]"
+                    >
+                      <td className="px-3 py-2 font-mono text-sky-300">{r.id}</td>
+                      <td className="px-3 py-2 font-mono text-slate-300">{r.call_id || '—'}</td>
+                      <td className="px-3 py-2 text-amber-300">{intentLabel(r.intent)}</td>
+                      <td className="px-3 py-2 text-emerald-300">{r.status === 'confirmed' ? '已核验' : r.status || '—'}</td>
+                      <td className="px-3 py-2">
+                        {entriesPairs.length === 0 ? (
+                          <span className="text-slate-400">—</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-1.5">
+                            {entriesPairs.map(([k, v]) => (
+                              <span
+                                key={k}
+                                className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-100"
+                              >
+                                <span className="text-slate-300">{schemaFieldLabels[k] || k}</span>
+                                <span className="font-medium text-white">{String(v)}</span>
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                    </tr>
+                  )
+                })
               )}
             </tbody>
           </table>
         </section>
+      )}
+
+      {viewMode === 'entries' && (
+        <div className="grid grid-cols-12 gap-4 text-xs">
+          <section className="col-span-8 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-semibold text-white">客户档案库（{entries.length}）</h2>
+              <label className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25">
+                导入 CSV 名单
+                <input
+                  type="file"
+                  aria-label="选择客户档案 CSV 文件"
+                  accept=".csv,text/csv,text/plain"
+                  onChange={(e) => void handleEntriesCsvFile(e)}
+                  className="hidden"
+                />
+              </label>
+            </div>
+
+            <table className="w-full text-left">
+              <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <tr className="h-9">
+                  <th className="px-3">姓名</th>
+                  <th className="px-3">联系电话</th>
+                  <th className="px-3">标签</th>
+                  <th className="px-3">外呼状态</th>
+                  <th className="px-3">操作</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-white/5">
+                {entries.length === 0 ? (
+                  <tr>
+                    <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                      暂无客户档案，可在右侧新增单条或点击上方导入 CSV 名单
+                    </td>
+                  </tr>
+                ) : (
+                  entries
+                    .filter((e) => !query || e.name.includes(query) || e.phone.includes(query))
+                    .map((e) => (
+                      <tr key={e.id} className="h-9 hover:bg-white/[0.03]">
+                        <td className="px-3 text-white">{e.name}</td>
+                        <td className="px-3 font-mono text-sky-300">{e.phone}</td>
+                        <td className="px-3 text-slate-300">{(e.tags ?? []).join('、') || '—'}</td>
+                        <td className="px-3">
+                          <span className={e.opt_out ? 'text-rose-300' : 'text-emerald-300'}>
+                            {e.opt_out ? '已退订禁呼' : '可外呼'}
+                          </span>
+                        </td>
+                        <td className="flex items-center gap-2 px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingEntryId(e.id)
+                              setEntryName(e.name)
+                              setEntryPhone(e.phone)
+                              setEntryTags((e.tags ?? []).join(', '))
+                              setEntryNote(e.note ?? '')
+                              setEntryOptOut(Boolean(e.opt_out))
+                            }}
+                            className="text-sky-300 hover:underline"
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              try {
+                                await apiFetch('DELETE', `/api/v1/entries/${encodeURIComponent(e.id)}`, undefined, true)
+                                setEntries((prev) => prev.filter((x) => x.id !== e.id))
+                                notify('客户档案已删除', e.name, 'success')
+                              } catch (err) {
+                                notify('删除档案失败', formatUserError(err, '无法删除该档案条目'), 'error')
+                              }
+                            }}
+                            className="text-rose-300 hover:underline"
+                          >
+                            删除
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                )}
+              </tbody>
+            </table>
+          </section>
+
+          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">{editingEntryId ? '编辑客户档案' : '新增客户档案'}</span>
+              {editingEntryId && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingEntryId('')
+                    setEntryName('')
+                    setEntryPhone('')
+                    setEntryTags('')
+                    setEntryNote('')
+                    setEntryOptOut(false)
+                  }}
+                  className="text-[11px] text-sky-300 hover:underline"
+                >
+                  取消编辑
+                </button>
+              )}
+            </div>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">客户姓名</FieldLabel>
+              <input
+                aria-label="客户姓名"
+                value={entryName}
+                onChange={(e) => setEntryName(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">联系电话</FieldLabel>
+              <input
+                aria-label="联系电话"
+                value={entryPhone}
+                onChange={(e) => setEntryPhone(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">分组标签（逗号分隔）</FieldLabel>
+              <input
+                aria-label="分组标签"
+                value={entryTags}
+                onChange={(e) => setEntryTags(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">备注信息</FieldLabel>
+              <input
+                aria-label="备注信息"
+                value={entryNote}
+                onChange={(e) => setEntryNote(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <label className="inline-flex items-center gap-2 text-slate-300">
+              <input
+                type="checkbox"
+                checked={entryOptOut}
+                onChange={(e) => setEntryOptOut(e.target.checked)}
+                className="size-4 accent-rose-500"
+              />
+              <span>标记为退订禁呼（自动从外呼批次剔除）</span>
+            </label>
+            <button
+              type="button"
+              onClick={() => void saveEntry()}
+              className="w-full rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500"
+            >
+              {editingEntryId ? '保存修改' : '添加至客户档案库'}
+            </button>
+
+            <div className="space-y-2 border-t border-white/10 pt-3">
+              <Field className="flex flex-col gap-1">
+                <FieldLabel className="text-slate-300">粘贴 CSV 批量导入（每行：姓名,号码,标签）</FieldLabel>
+                <textarea
+                  aria-label="粘贴 CSV 批量导入"
+                  rows={3}
+                  value={csvImportText}
+                  onChange={(e) => setCsvImportText(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-white/[0.04] p-2 font-mono text-white outline-none focus:border-sky-400"
+                />
+              </Field>
+              <button
+                type="button"
+                onClick={() => void importEntriesCsv(csvImportText)}
+                className="w-full rounded-lg border border-emerald-400/40 bg-emerald-500/15 py-1.5 font-medium text-emerald-200 hover:bg-emerald-500/25"
+              >
+                执行批量导入
+              </button>
+            </div>
+          </aside>
+        </div>
       )}
 
       {viewMode === 'briefs' && (
@@ -693,7 +1088,7 @@ export function CallsPage() {
                 >
                   <div className="flex items-center justify-between font-medium text-white">
                     <span>{b.title || b.phone || b.id}</span>
-                    <span className="text-[11px] text-amber-300">{b.status || 'open'}</span>
+                    <span className="text-[11px] text-amber-300">{briefStatusLabel(b.status)}</span>
                   </div>
                   <div className="mt-1 truncate text-slate-300">{b.latest_note || '暂无跟进备注'}</div>
                   {b.remind_at && (
@@ -715,8 +1110,10 @@ export function CallsPage() {
                     (selectedBrief.notes_log ?? []).map((item, idx) => (
                       <div key={idx} className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
                         <div className="flex items-center justify-between text-[11px] text-slate-400">
-                          <span>{item.actor || '坐席'} · {item.outcome_tag || '跟进'}</span>
-                          <span className="font-mono">{item.at || '-'}</span>
+                          <span>
+                            {item.actor || '坐席'} · {intentLabel(item.outcome_tag)}
+                          </span>
+                          <span className="font-mono">{item.at || '—'}</span>
                         </div>
                         <div className="mt-1 text-slate-100">{item.note}</div>
                       </div>
@@ -766,12 +1163,12 @@ export function CallsPage() {
                   <label className="inline-flex cursor-pointer items-center gap-2 text-slate-300">
                     <input
                       type="checkbox"
-                      aria-label="到点自动入队 AI 回拨"
+                      aria-label="到点自动入队智能回拨"
                       checked={followupAutoCb}
                       onChange={(e) => setFollowupAutoCb(e.target.checked)}
                       className="size-4 accent-sky-500"
                     />
-                    <span>到点自动入队 AI 回拨</span>
+                    <span>到点自动入队智能回拨</span>
                   </label>
                   <button
                     type="button"
@@ -799,7 +1196,7 @@ export function CallsPage() {
                 <th className="px-3">动作</th>
                 <th className="px-3">认证因子</th>
                 <th className="px-3">摘要</th>
-                <th className="px-3">哈希链</th>
+                <th className="px-3">完整性摘要</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">

@@ -37,6 +37,7 @@ import (
 	"vox/internal/llm"
 	"vox/internal/mcp"
 	"vox/internal/outbox"
+	"vox/internal/seal"
 	"vox/internal/store"
 )
 
@@ -195,9 +196,25 @@ type SandboxGate interface {
 	ForwardChat(ctx context.Context, tenantID string, prompt []byte, body []byte, w http.ResponseWriter, r *http.Request) error
 }
 
+// OIDCProvider describes an enabled external SSO provider advertised by /api/v1/auth/providers.
+type OIDCProvider struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	AuthURL string `json:"auth_url"`
+}
+
 // Config configures the multi-port Vox HTTP/WebSocket Portal.
 type Config struct {
 	Edition            string
+	OpsEnabled         *bool
+	TLSCertSHA256      string
+	CACertPath         string
+	CACertPEM          []byte
+	OIDCProviders      []OIDCProvider
+	LoopbackWSHandler  http.Handler
+	LicenseSignPriv    ed25519.PrivateKey
+	TTSPreviewFn       func(ctx context.Context, tenantID, voiceID, text string) ([]byte, error)
+	Vault              *seal.Vault
 	Store              *store.Store
 	KV                 KVStore
 	Auth               AuthGate
@@ -290,6 +307,8 @@ func ParseSIPSecrets(raw string) ([]byte, [][]byte) {
 type Portal struct {
 	cfg             Config
 	edition         string
+	vault           *seal.Vault
+	netPolicy       seal.NetPolicy
 	store           *store.Store
 	kv              KVStore
 	auth            AuthGate
@@ -447,9 +466,25 @@ func NewPortal(cfg Config) (*Portal, error) {
 		hostAnchor = defaultDiagHostname()
 	}
 
+	vault := cfg.Vault
+	if vault == nil {
+		if loaded, vErr := seal.LoadVault(""); vErr == nil {
+			vault = loaded
+		} else {
+			ephemeralKey := make([]byte, 32)
+			_, _ = rand.Read(ephemeralKey)
+			if v, nErr := seal.NewVault(ephemeralKey, nil); nErr == nil {
+				vault = v
+			}
+			clear(ephemeralKey)
+		}
+	}
+
 	p := &Portal{
 		cfg:             cfg,
 		edition:         ed,
+		vault:           vault,
+		netPolicy:       seal.DefaultNetPolicy(ed),
 		store:           cfg.Store,
 		kv:              kv,
 		mcp:             cfg.MCP,

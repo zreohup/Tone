@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -14,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,20 +33,84 @@ func readLimitedBody(r *http.Request) []byte {
 	return b
 }
 
+func (p *Portal) opsEnabled() bool {
+	if p.cfg.OpsEnabled != nil {
+		return *p.cfg.OpsEnabled
+	}
+	return p.edition == EditionCloud
+}
+
 func (p *Portal) handleMeta(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"edition":        p.edition,
-		"min_client_ver": p.cfg.MinClientVer,
+		"edition":         p.edition,
+		"ops_enabled":     p.opsEnabled(),
+		"tls_cert_sha256": strings.TrimSpace(p.cfg.TLSCertSHA256),
+		"server_unix_ms":  p.nowFn().UTC().UnixMilli(),
+		"min_client_ver":  p.cfg.MinClientVer,
 		"brand": map[string]any{
 			"name":     p.cfg.BrandName,
 			"logo_url": p.cfg.BrandLogoURL,
 		},
 		"vdi_enabled": p.edition == EditionOnPrem,
 	})
+}
+
+func (p *Portal) handlePublicCACert(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	pemBytes := p.cfg.CACertPEM
+	if len(pemBytes) == 0 && strings.TrimSpace(p.cfg.CACertPath) != "" {
+		raw, err := os.ReadFile(strings.TrimSpace(p.cfg.CACertPath))
+		if err != nil {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "ca certificate unavailable")
+			return
+		}
+		pemBytes = raw
+	}
+	if len(pemBytes) == 0 {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "ca certificate not configured")
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
+	w.Header().Set("Content-Disposition", `attachment; filename="vox-lan-ca.crt"`)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(pemBytes)
+}
+
+func (p *Portal) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
+		return
+	}
+	providers := p.cfg.OIDCProviders
+	if providers == nil {
+		providers = []OIDCProvider{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"oidc_enabled": len(providers) > 0,
+		"providers":    providers,
+	})
+}
+
+func burnBootstrapFile(path string) error {
+	clean := strings.TrimSpace(path)
+	if clean == "" {
+		return nil
+	}
+	if info, err := os.Stat(clean); err == nil && info.Size() > 0 {
+		zeros := make([]byte, info.Size())
+		_ = os.WriteFile(clean, zeros, 0o600)
+	}
+	if err := os.Remove(clean); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +125,7 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		BootstrapToken string `json:"bootstrap_token"`
 		LicBase64      string `json:"lic_base64"`
+		EvalLicense    bool   `json:"eval_license"`
 		AdminLogin     string `json:"admin_login"`
 		AdminName      string `json:"admin_name"`
 		AdminPwd       string `json:"admin_pwd"`
@@ -75,12 +142,16 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if cnt > 0 {
-		writeError(w, r, http.StatusConflict, ErrCodeAlreadyBootstrapped, "system already bootstrapped")
+		writeError(w, r, http.StatusGone, ErrCodeAlreadyBootstrapped, "system already bootstrapped")
 		return
 	}
 
 	tokenBytes, err := os.ReadFile(p.cfg.BootstrapTokenPath)
 	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeError(w, r, http.StatusGone, ErrCodeBootstrapBurned, "bootstrap token already consumed")
+			return
+		}
 		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "bootstrap token unavailable")
 		return
 	}
@@ -108,13 +179,21 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	nowUTC := p.nowFn().UTC()
+	licProfile := "baremetal"
+	if p.edition == EditionCloud {
+		licProfile = "cloud"
+	}
 	lic := store.License{
-		SerialNo:   "lic_boot_" + hex.EncodeToString([]byte(wantTok[:minInt(4, len(wantTok))])),
-		Profile:    "baremetal",
+		SerialNo:   "lic_eval_" + hex.EncodeToString([]byte(wantTok[:minInt(4, len(wantTok))])),
+		Profile:    licProfile,
 		MaxDevices: 20,
 		MaxSeats:   10,
 		MaxLines:   30,
 		Packs:      []string{"default"},
+		IssuedAt:   nowUTC,
+		ExpiresAt:  nowUTC.Add(30 * 24 * time.Hour),
+		Status:     "active",
 	}
 	if strings.TrimSpace(req.LicBase64) != "" {
 		parsedLic, lErr := p.licenses.Parse("local", req.LicBase64)
@@ -123,6 +202,8 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lic = parsedLic
+	} else if !req.EvalLicense && p.edition != EditionOnPrem {
+		lic.ExpiresAt = nowUTC.Add(365 * 24 * time.Hour)
 	}
 
 	if err := p.store.BootstrapFirstAdmin(r.Context(), "local", store.User{
@@ -133,17 +214,23 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		MustChangePwd: false,
 	}, lic); err != nil {
 		if errors.Is(err, store.ErrAlreadyBootstrapped) {
-			writeError(w, r, http.StatusConflict, ErrCodeAlreadyBootstrapped, "system already bootstrapped")
+			writeError(w, r, http.StatusGone, ErrCodeAlreadyBootstrapped, "system already bootstrapped")
 			return
 		}
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	if rmErr := os.Remove(p.cfg.BootstrapTokenPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+	if rmErr := burnBootstrapFile(p.cfg.BootstrapTokenPath); rmErr != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "failed to burn bootstrap token")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"bootstrapped": true, "tenant_id": "local"})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"bootstrapped": true,
+		"tenant_id":    "local",
+		"edition":      p.edition,
+		"ops_enabled":  p.opsEnabled(),
+		"license":      lic,
+	})
 }
 
 func (p *Portal) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +367,13 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 			}
 		}
 		if matchedDev.ID == "" || matchedDev.Status == "pending" {
-			writeError(w, r, http.StatusAccepted, ErrCodeDeviceEnrollmentRequired, "device enrollment required")
+			ticket := p.issueEnrollTicket(r, cand, tc, strings.TrimSpace(req.Login), strings.TrimSpace(req.FPSHA256Hex), strings.TrimSpace(req.DevicePubDERB64))
+			extra := map[string]any{}
+			if ticket != "" {
+				extra["enroll_ticket"] = ticket
+				extra["expires_in"] = 300
+			}
+			writeErrorWithExtra(w, r, http.StatusAccepted, ErrCodeDeviceEnrollmentRequired, "device enrollment required", extra)
 			return
 		}
 		if matchedDev.Status == "revoked" {
@@ -341,13 +434,42 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 			_ = p.kv.Set(r.Context(), "vox:dver:"+cand.TenantID+":"+matchedDev.ID, fmt.Sprintf("%d", matchedDev.SessVer), 30*time.Second)
 		}
 		_ = p.kv.Set(r.Context(), "vox:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
+		p.storeRefreshToken(r, toks.RefreshToken, cand, matchedDev, jkt, scope, tc, strings.TrimSpace(req.Login))
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"access_token":  toks.AccessToken,
-		"refresh_token": toks.RefreshToken,
-		"expires_in":    toks.ExpiresIn,
-		"scope":         scope,
+	writeJSON(w, http.StatusOK, p.buildSessionPayload(toks, scope, cand, matchedDev))
+}
+
+type enrollTicketRecord struct {
+	TenantID   string `json:"tenant_id"`
+	TenantCode string `json:"tenant_code"`
+	UserID     string `json:"user_id"`
+	Login      string `json:"login"`
+	FPSHA256   string `json:"fp_sha256_hex"`
+	PubDERB64  string `json:"pub_der_b64"`
+	Attempts   int    `json:"attempts"`
+}
+
+type refreshTokenRecord struct {
+	TenantID   string `json:"tenant_id"`
+	TenantCode string `json:"tenant_code"`
+	UserID     string `json:"user_id"`
+	Login      string `json:"login"`
+	DeviceID   string `json:"device_id"`
+	DeviceKind string `json:"device_kind"`
+	JKT        string `json:"jkt"`
+	Scope      string `json:"scope"`
+}
+
+func (p *Portal) buildSessionPayload(toks TokenPair, scope string, cand store.AuthCandidate, dev store.Device) map[string]any {
+	return map[string]any{
+		"access_token":    toks.AccessToken,
+		"refresh_token":   toks.RefreshToken,
+		"expires_in":      toks.ExpiresIn,
+		"scope":           scope,
+		"edition":         p.edition,
+		"ops_enabled":     p.opsEnabled(),
+		"tls_cert_sha256": strings.TrimSpace(p.cfg.TLSCertSHA256),
 		"user": map[string]any{
 			"id":              cand.UserID,
 			"tenant_id":       cand.TenantID,
@@ -357,10 +479,305 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 			"allowed_rooms":   cand.AllowedRooms,
 		},
 		"device": map[string]any{
-			"id":   matchedDev.ID,
-			"kind": matchedDev.Kind,
+			"id":   dev.ID,
+			"kind": dev.Kind,
 		},
+	}
+}
+
+func (p *Portal) issueEnrollTicket(r *http.Request, cand store.AuthCandidate, tenantCode, login, fpHex, pubB64 string) string {
+	if p.kv == nil {
+		return ""
+	}
+	var rnd [24]byte
+	if _, err := rand.Read(rnd[:]); err != nil {
+		return ""
+	}
+	ticket := "et_" + hex.EncodeToString(rnd[:])
+	rec := enrollTicketRecord{
+		TenantID:   cand.TenantID,
+		TenantCode: tenantCode,
+		UserID:     cand.UserID,
+		Login:      login,
+		FPSHA256:   strings.ToLower(strings.TrimSpace(fpHex)),
+		PubDERB64:  strings.TrimSpace(pubB64),
+		Attempts:   0,
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return ""
+	}
+	if err := p.kv.Set(r.Context(), "vox:enroll_tkt:"+ticket, string(raw), 5*time.Minute); err != nil {
+		return ""
+	}
+	return ticket
+}
+
+func (p *Portal) storeRefreshToken(r *http.Request, rt string, cand store.AuthCandidate, dev store.Device, jkt, scope, tenantCode, login string) {
+	if p.kv == nil || strings.TrimSpace(rt) == "" {
+		return
+	}
+	rec := refreshTokenRecord{
+		TenantID:   cand.TenantID,
+		TenantCode: tenantCode,
+		UserID:     cand.UserID,
+		Login:      login,
+		DeviceID:   dev.ID,
+		DeviceKind: dev.Kind,
+		JKT:        jkt,
+		Scope:      scope,
+	}
+	raw, err := json.Marshal(rec)
+	if err != nil {
+		return
+	}
+	_ = p.kv.Set(r.Context(), "vox:rt:"+sha256Hex([]byte(rt)), string(raw), 24*time.Hour)
+}
+
+func (p *Portal) handleRefresh(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if p.kv == nil || p.store == nil {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "refresh unavailable")
+		return
+	}
+	var req struct {
+		RefreshToken string `json:"refresh_token"`
+	}
+	if err := json.Unmarshal(readLimitedBody(r), &req); err != nil || strings.TrimSpace(req.RefreshToken) == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "refresh_token required")
+		return
+	}
+	rtKey := "vox:rt:" + sha256Hex([]byte(strings.TrimSpace(req.RefreshToken)))
+	raw, ok, err := p.kv.Get(r.Context(), rtKey)
+	if err != nil || !ok || raw == "" {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "invalid or expired refresh token")
+		return
+	}
+	var rec refreshTokenRecord
+	if err := json.Unmarshal([]byte(raw), &rec); err != nil {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "invalid refresh record")
+		return
+	}
+	cand, err := p.store.AuthLookup(r.Context(), nonEmptyOr(rec.TenantCode, rec.TenantID), rec.Login)
+	if err != nil || cand.UserID != rec.UserID || cand.TenantStatus != "active" || cand.Status != "active" {
+		_ = p.kv.Del(r.Context(), rtKey)
+		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "session revoked")
+		return
+	}
+	var dev store.Device
+	if rec.DeviceID != "" {
+		if strings.HasPrefix(rec.DeviceID, "web_") {
+			pubB64, pok, _ := p.kv.Get(r.Context(), "vox:websess:"+rec.TenantID+":"+rec.DeviceID)
+			if !pok || strings.TrimSpace(pubB64) == "" {
+				_ = p.kv.Del(r.Context(), rtKey)
+				writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "web session expired")
+				return
+			}
+			dev = store.Device{ID: rec.DeviceID, TenantID: rec.TenantID, Kind: "web_session", Status: "active", SessVer: 1, PubKey: decodeB64Any(pubB64)}
+		} else {
+			d, dErr := p.store.VerifyDevice(r.Context(), rec.TenantID, rec.DeviceID)
+			if dErr != nil || d.Status != "active" {
+				_ = p.kv.Del(r.Context(), rtKey)
+				if dErr == nil && d.Status == "revoked" {
+					writeError(w, r, http.StatusForbidden, ErrCodeDeviceRevoked, "device revoked")
+					return
+				}
+				writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "device inactive")
+				return
+			}
+			dev = d
+		}
+	}
+	scope := "full"
+	if cand.MustChangePwd {
+		scope = "pwd_reset_only"
+	}
+	toks, err := p.auth.IssueTokens(r.Context(), cand, dev, rec.JKT, scope)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	_ = p.kv.Del(r.Context(), rtKey)
+	p.storeRefreshToken(r, toks.RefreshToken, cand, dev, rec.JKT, scope, rec.TenantCode, rec.Login)
+	writeJSON(w, http.StatusOK, p.buildSessionPayload(toks, scope, cand, dev))
+}
+
+func (p *Portal) handleDeviceEnrollByCode(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if p.store == nil || p.kv == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "enrollment service unavailable")
+		return
+	}
+	var req struct {
+		EnrollTicket    string `json:"enroll_ticket"`
+		Code6           string `json:"code6"`
+		SlotKey         string `json:"slot_key"`
+		Label           string `json:"label"`
+		OSInfo          string `json:"os_info"`
+		PubDERB64       string `json:"pub_der_b64"`
+		FPSHA256Hex     string `json:"fp_sha256_hex"`
+		ChallengeSigB64 string `json:"challenge_sig_b64"`
+		ShiftPIN        string `json:"shift_pin_optional"`
+	}
+	if err := json.Unmarshal(readLimitedBody(r), &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid enroll-by-code json")
+		return
+	}
+	ticket := strings.TrimSpace(req.EnrollTicket)
+	code6 := strings.TrimSpace(req.Code6)
+	if ticket == "" || len(code6) != 6 {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "enroll_ticket and 6-digit code6 required")
+		return
+	}
+	tktKey := "vox:enroll_tkt:" + ticket
+	rawTkt, ok, err := p.kv.Get(r.Context(), tktKey)
+	if err != nil || !ok || rawTkt == "" {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollTicketInvalid, "enroll ticket invalid or expired")
+		return
+	}
+	var tkt enrollTicketRecord
+	if err := json.Unmarshal([]byte(rawTkt), &tkt); err != nil {
+		_ = p.kv.Del(r.Context(), tktKey)
+		writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollTicketInvalid, "corrupt enroll ticket")
+		return
+	}
+	if tkt.Attempts >= 3 {
+		_ = p.kv.Del(r.Context(), tktKey)
+		writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollTicketInvalid, "enroll ticket attempts exhausted")
+		return
+	}
+	bumpTicketAttempt := func() {
+		tkt.Attempts++
+		if tkt.Attempts >= 3 {
+			_ = p.kv.Del(r.Context(), tktKey)
+			return
+		}
+		if b, mErr := json.Marshal(tkt); mErr == nil {
+			_ = p.kv.Set(r.Context(), tktKey, string(b), 5*time.Minute)
+		}
+	}
+
+	pubB64 := nonEmptyOr(req.PubDERB64, tkt.PubDERB64)
+	pubDER := decodeB64Any(pubB64)
+	fpHex := strings.ToLower(nonEmptyOr(req.FPSHA256Hex, tkt.FPSHA256))
+	if len(pubDER) == 0 || fpHex == "" {
+		bumpTicketAttempt()
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "pub_der_b64 and fp_sha256_hex required")
+		return
+	}
+	if tkt.FPSHA256 != "" && subtle.ConstantTimeCompare([]byte(fpHex), []byte(tkt.FPSHA256)) != 1 {
+		bumpTicketAttempt()
+		writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "device fingerprint mismatch")
+		return
+	}
+	fpBytes, fpErr := hex.DecodeString(fpHex)
+	if fpErr != nil || len(fpBytes) == 0 {
+		bumpTicketAttempt()
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid fp_sha256_hex")
+		return
+	}
+	if strings.TrimSpace(req.ChallengeSigB64) == "" {
+		bumpTicketAttempt()
+		writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "challenge_sig_b64 required")
+		return
+	}
+	chPrimary := ticket + "|" + code6 + "|" + fpHex
+	chAlt := tkt.TenantCode + "|" + tkt.Login + "|" + fpHex
+	if p.auth.VerifyChallengeSig(pubDER, chPrimary, req.ChallengeSigB64) != nil &&
+		p.auth.VerifyChallengeSig(pubDER, chAlt, req.ChallengeSigB64) != nil {
+		bumpTicketAttempt()
+		writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "invalid device challenge signature")
+		return
+	}
+
+	// Verify 6-digit activation code with tenant-scoped 5-attempt cumulative lockout.
+	approverUID, locked, codeOK := p.verifyTenantActivationCode(r.Context(), tkt.TenantID, code6)
+	if !codeOK {
+		bumpTicketAttempt()
+		if locked {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollCodeLocked, "activation code locked after repeated failures")
+			return
+		}
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid or expired 6-digit code")
+		return
+	}
+
+	cand, err := p.store.AuthLookup(r.Context(), nonEmptyOr(tkt.TenantCode, tkt.TenantID), tkt.Login)
+	if err != nil || cand.UserID != tkt.UserID || cand.TenantStatus != "active" || cand.Status != "active" {
+		_ = p.kv.Del(r.Context(), tktKey)
+		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "account unavailable")
+		return
+	}
+
+	slotKey := nonEmptyOr(req.SlotKey, "pc_"+fpHex[:minInt(12, len(fpHex))])
+	dev, err := p.store.EnrollPhysicalDevice(r.Context(), tkt.TenantID, store.DeviceEnroll{
+		Kind:       "physical",
+		SlotKey:    slotKey,
+		Label:      nonEmptyOr(req.Label, slotKey),
+		OSInfo:     req.OSInfo,
+		PubKey:     pubDER,
+		FPSHA256:   fpBytes,
+		LastIP:     clientIPFromRequest(r),
+		Status:     "active",
+		ApprovedBy: approverUID,
 	})
+	if err != nil {
+		if errors.Is(err, store.ErrDeviceQuota) {
+			writeError(w, r, http.StatusForbidden, ErrCodeDeviceQuotaExceeded, "organization device quota exceeded")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+
+	_ = p.kv.Del(r.Context(), tktKey)
+
+	rtRaw := make([]byte, 32)
+	_, _ = rand.Read(rtRaw)
+	rtSum := sha256.Sum256(rtRaw)
+	newSessVer, bErr := p.store.BindDeviceSession(r.Context(), cand.TenantID, dev.ID, cand.UserID, rtSum[:], clientIPFromRequest(r))
+	if bErr != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, bErr.Error())
+		return
+	}
+	dev.SessVer = newSessVer
+	if req.ShiftPIN != "" {
+		_ = p.seats.SetUnlockPIN(r.Context(), cand.TenantID, dev.ID, cand.UserID, req.ShiftPIN, 12*time.Hour)
+	}
+	sum := sha256.Sum256(dev.PubKey)
+	jkt := base64.RawURLEncoding.EncodeToString(sum[:])
+	scope := "full"
+	if cand.MustChangePwd {
+		scope = "pwd_reset_only"
+	}
+	toks, err := p.auth.IssueTokens(r.Context(), cand, dev, jkt, scope)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	_ = p.kv.Set(r.Context(), "vox:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
+	_ = p.kv.Set(r.Context(), "vox:ulogin:"+cand.TenantID+":"+cand.UserID, tkt.Login, 24*time.Hour)
+	_ = p.kv.Set(r.Context(), "vox:dver:"+cand.TenantID+":"+dev.ID, fmt.Sprintf("%d", dev.SessVer), 30*time.Second)
+	_ = p.kv.Set(r.Context(), "vox:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
+	p.storeRefreshToken(r, toks.RefreshToken, cand, dev, jkt, scope, tkt.TenantCode, tkt.Login)
+	p.hub.EmitDeviceApproved(cand.TenantID, dev.ID)
+	_ = p.store.AppendAudit(r.Context(), cand.TenantID, store.AuditEntry{
+		ActorID:    cand.UserID,
+		ActorRole:  cand.Role,
+		DeviceID:   dev.ID,
+		AuthFactor: "enroll_by_code",
+		Action:     "device.enroll_by_code",
+		TargetKind: "device",
+		TargetID:   dev.ID,
+		IPAddr:     clientIPFromRequest(r),
+	})
+	writeJSON(w, http.StatusOK, p.buildSessionPayload(toks, scope, cand, dev))
 }
 
 func (p *Portal) handleUnlock(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -574,9 +991,12 @@ func (p *Portal) handleDeviceEnroll(w http.ResponseWriter, r *http.Request, ac *
 		status = "active"
 	case "code6":
 		if p.kv != nil {
-			if _, ok, _ := p.kv.Get(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+strings.TrimSpace(req.Code6)); ok {
-				_ = p.kv.Del(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+strings.TrimSpace(req.Code6))
+			_, locked, ok := p.verifyTenantActivationCode(r.Context(), ac.Claims.TID, strings.TrimSpace(req.Code6))
+			if ok {
 				status = "active"
+			} else if locked {
+				writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollCodeLocked, "activation code locked after repeated failures")
+				return
 			} else {
 				writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid or expired 6-digit code")
 				return
@@ -755,6 +1175,66 @@ func (p *Portal) handleDevicesStatus(w http.ResponseWriter, r *http.Request, ac 
 	writeJSON(w, http.StatusOK, map[string]any{"devices": devs})
 }
 
+func (p *Portal) verifyTenantActivationCode(ctx context.Context, tenantID, guess string) (approverUID string, locked bool, ok bool) {
+	if p.kv == nil {
+		return "", false, false
+	}
+	cleanGuess := strings.TrimSpace(guess)
+	activeKey := "vox:actcode_active:" + tenantID
+	failKey := "vox:actcode_fail:" + tenantID
+
+	// Read currently active code (if any) so we can burn both activeKey and legacy key on lockout.
+	var activeCode, activeApprover string
+	if rawActive, hasActive, _ := p.kv.Get(ctx, activeKey); hasActive && rawActive != "" {
+		if parts := strings.SplitN(rawActive, ":", 2); len(parts) == 2 {
+			activeCode, activeApprover = parts[0], parts[1]
+		}
+	}
+
+	burnActive := func() {
+		_ = p.kv.Del(ctx, activeKey)
+		if activeCode != "" {
+			_ = p.kv.Del(ctx, "vox:actcode:"+tenantID+":"+activeCode)
+		}
+		if cleanGuess != "" {
+			_ = p.kv.Del(ctx, "vox:actcode:"+tenantID+":"+cleanGuess)
+		}
+	}
+
+	if fRaw, hasFail, _ := p.kv.Get(ctx, failKey); hasFail {
+		if fCnt, convErr := strconv.Atoi(strings.TrimSpace(fRaw)); convErr == nil && fCnt >= 5 {
+			burnActive()
+			return "", true, false
+		}
+	}
+
+	matched := false
+	if activeCode != "" && cleanGuess != "" {
+		if subtle.ConstantTimeCompare([]byte(cleanGuess), []byte(activeCode)) == 1 {
+			matched = true
+			approverUID = activeApprover
+		}
+	} else if cleanGuess != "" {
+		if uid, hasLegacy, _ := p.kv.Get(ctx, "vox:actcode:"+tenantID+":"+cleanGuess); hasLegacy && strings.TrimSpace(uid) != "" {
+			matched = true
+			approverUID = strings.TrimSpace(uid)
+		}
+	}
+
+	if matched {
+		burnActive()
+		_ = p.kv.Del(ctx, failKey)
+		return approverUID, false, true
+	}
+
+	fails, _ := p.kv.IncrWithWindow(ctx, failKey, 10*time.Minute)
+	if fails >= 5 {
+		burnActive()
+		return "", true, false
+	}
+	return "", false, false
+}
+
 func (p *Portal) handleActivationCode(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if r.Method != http.MethodPost {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
@@ -769,6 +1249,14 @@ func (p *Portal) handleActivationCode(w http.ResponseWriter, r *http.Request, ac
 	n := (uint32(b[0])<<24 | uint32(b[1])<<16 | uint32(b[2])<<8 | uint32(b[3])) % 1000000
 	code6 := fmt.Sprintf("%06d", n)
 	if p.kv != nil {
+		// Replace any previous active code and reset tenant-scoped brute-force counter.
+		if prevRaw, ok, _ := p.kv.Get(r.Context(), "vox:actcode_active:"+ac.Claims.TID); ok && prevRaw != "" {
+			if parts := strings.SplitN(prevRaw, ":", 2); len(parts) == 2 && parts[0] != "" {
+				_ = p.kv.Del(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+parts[0])
+			}
+		}
+		_ = p.kv.Del(r.Context(), "vox:actcode_fail:"+ac.Claims.TID)
+		_ = p.kv.Set(r.Context(), "vox:actcode_active:"+ac.Claims.TID, code6+":"+ac.Claims.UID, 10*time.Minute)
 		_ = p.kv.Set(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+code6, ac.Claims.UID, 10*time.Minute)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code6": code6, "ttl_sec": 600})

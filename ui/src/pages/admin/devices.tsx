@@ -2,9 +2,23 @@ import { useEffect, useMemo, useState } from 'react'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { DeviceItem } from '../../lib/types'
+
+function deviceKindLabel(kind: string): string {
+  if (kind === 'physical') return '固定物理终端'
+  if (kind === 'vdi_ephemeral') return '还原型桌面槽位'
+  return kind || '—'
+}
+
+function deviceStatusLabel(status: string): string {
+  if (status === 'active') return '已启用'
+  if (status === 'pending') return '待激活'
+  if (status === 'revoked') return '已吊销'
+  return status || '—'
+}
 
 export function DevicesPage() {
   const { navigate, openModal, notify } = useAppStore()
@@ -41,7 +55,7 @@ export function DevicesPage() {
         if (typeof res.max_seats === 'number') setMaxSeats(res.max_seats)
       } catch (err) {
         if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : '设备列表加载失败')
+          setLoadError(formatUserError(err, '设备台账加载失败，请稍后重试'))
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -74,9 +88,9 @@ export function DevicesPage() {
         true,
       )
       setActivationCode(res.code6)
-      notify('已签发 10 分钟装机激活码', '可用于新物理终端准入', 'success')
+      notify('已签发十分钟装机配对码', '坐席在新终端登录弹窗输入该六位码即可五秒入池', 'success')
     } catch (err) {
-      notify('签发激活码失败', err instanceof Error ? err.message : '需要 org_admin 权限', 'error')
+      notify('签发激活码失败', formatUserError(err, '需要机构管理员权限方可签发装机激活码'), 'error')
     }
   }
 
@@ -84,7 +98,7 @@ export function DevicesPage() {
     <div data-testid="page-p4-1-devices" className="space-y-4">
       <div className="flex h-12 items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h1 className="text-base font-semibold text-white">硬件设备与 VDI 槽位台账</h1>
+          <h1 className="text-base font-semibold text-white">硬件设备与桌面槽位台账</h1>
           <button
             type="button"
             onClick={() => navigate('/admin/users')}
@@ -117,7 +131,7 @@ export function DevicesPage() {
             options={[
               { value: 'all', label: '全部类型' },
               { value: 'physical', label: '固定物理终端' },
-              { value: 'vdi_ephemeral', label: '还原型 VDI 槽位' },
+              { value: 'vdi_ephemeral', label: '还原型桌面槽位' },
             ]}
             className="w-44"
           />
@@ -135,16 +149,16 @@ export function DevicesPage() {
         </div>
       </div>
 
-      <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0d1424] px-4 py-2.5 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0d1424] px-4 py-2.5 text-xs">
         <div className="tabular-nums text-slate-200">
-          设备池水位：物理机 <strong className="text-sky-300">{physicalCount}</strong> + VDI 槽{' '}
-          <strong className="text-amber-300">{vdiCount}</strong> / 总上限 <strong>{maxDevices}</strong>
+          设备池水位：物理机 <strong className="text-sky-300">{physicalCount}</strong> · 桌面槽位{' '}
+          <strong className="text-amber-300">{vdiCount}</strong> · 总上限 <strong>{maxDevices}</strong>
         </div>
         <div className="tabular-nums text-slate-300">
-          当前并发在线：<strong className="text-emerald-300">{onlineSeats}</strong> / 席位上限 <strong>{maxSeats}</strong>
+          当前并发在线：<strong className="text-emerald-300">{onlineSeats}</strong> · 席位上限 <strong>{maxSeats}</strong>
           {activationCode && (
             <span className="ml-4 rounded bg-sky-500/20 px-2 py-0.5 font-mono text-sky-200">
-              一次性激活码：{activationCode}
+              六位配对码：{activationCode}
             </span>
           )}
         </div>
@@ -159,7 +173,7 @@ export function DevicesPage() {
                 <th className="px-3">类型</th>
                 <th className="px-3">公钥指纹前缀</th>
                 <th className="px-3">当前坐席</th>
-                <th className="px-3">最近 IP</th>
+                <th className="px-3">最近地址</th>
                 <th className="px-3">状态</th>
               </tr>
             </thead>
@@ -180,13 +194,13 @@ export function DevicesPage() {
                     }`}
                   >
                     <td className="px-3 text-white">{d.label}</td>
-                    <td className="px-3 text-slate-300">{d.kind}</td>
+                    <td className="px-3 text-slate-300">{deviceKindLabel(d.kind)}</td>
                     <td className="px-3 font-mono text-sky-300">{d.fpPrefix}</td>
                     <td className="px-3 text-slate-200">{d.activeUserLogin ?? '空闲'}</td>
-                    <td className="px-3 font-mono text-slate-400">{d.lastIp}</td>
+                    <td className="px-3 font-mono text-slate-400">{d.lastIp || '—'}</td>
                     <td className="px-3">
                       <span className={d.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
-                        {d.status}
+                        {deviceStatusLabel(d.status)}
                       </span>
                     </td>
                   </tr>
@@ -202,8 +216,8 @@ export function DevicesPage() {
             <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
               <div>标签：{selected.label}</div>
               <div>指纹：{selected.fpPrefix}</div>
-              <div>VDI 槽键：{selected.slotKey ?? '物理绑定'}</div>
-              <div>最近活跃：{selected.lastSeenAt}</div>
+              <div>槽位绑定：{selected.slotKey ?? '物理绑定'}</div>
+              <div>最近活跃：{selected.lastSeenAt || '—'}</div>
               <div className="flex gap-2 pt-2">
                 <button
                   type="button"
@@ -211,12 +225,12 @@ export function DevicesPage() {
                     openModal({
                       kind: 'confirm_slide',
                       title: `吊销终端 ${selected.label}`,
-                      description: '吊销后立即断开该设备 WSS 与 SIP 注册并释放 1 个授权名额。',
+                      description: '吊销后立即断开该设备实时连接与话机注册并释放一个授权名额。',
                       confirmLabel: '向右滑动确认一键吊销',
                       danger: true,
                       onConfirm: async () => {
                         try {
-                          await apiFetch('POST', `/api/v1/devices/${selected.id}/revoke`, {}, true)
+                          await apiFetch('POST', `/api/v1/devices/${encodeURIComponent(selected.id)}/revoke`, {}, true)
                           setDevices((prev) =>
                             prev.map((item) =>
                               item.id === selected.id ? { ...item, status: 'revoked', activeUserLogin: undefined } : item,
@@ -224,7 +238,7 @@ export function DevicesPage() {
                           )
                           notify('终端已吊销', `${selected.fpPrefix} 密钥已作废`, 'success')
                         } catch (err) {
-                          notify('吊销失败', err instanceof Error ? err.message : '操作未授权', 'error')
+                          notify('吊销失败', formatUserError(err, '吊销终端请求未通过，请核对管理员权限'), 'error')
                           throw err
                         }
                       },

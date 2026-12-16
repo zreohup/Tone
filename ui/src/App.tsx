@@ -34,36 +34,51 @@ function PageFallback() {
 }
 
 function VoxRouter() {
-  const { route, session, locked } = useAppStore()
+  const { route, session, locked, topModal } = useAppStore()
+
+  const modalSlot = topModal ? (
+    <Suspense fallback={null}>
+      <ModalHost />
+    </Suspense>
+  ) : null
 
   // L-Lock unmounts all business DOM while preserving root audio/WS lifecycle in provider
   if (locked && session) {
     return (
-      <Suspense fallback={<PageFallback />}>
-        <LockScreen />
-      </Suspense>
+      <>
+        <Suspense fallback={<PageFallback />}>
+          <LockScreen />
+        </Suspense>
+        {modalSlot}
+      </>
     )
   }
 
   if (!session) {
     return (
-      <Suspense fallback={<PageFallback />}>
-        {route === '/login' ? (
-          <LoginPage />
-        ) : route === '/bootstrap' ? (
-          <BootstrapPage mode="bootstrap" />
-        ) : (
-          <ConnectPage />
-        )}
-      </Suspense>
+      <>
+        <Suspense fallback={<PageFallback />}>
+          {route === '/login' ? (
+            <LoginPage />
+          ) : route === '/bootstrap' ? (
+            <BootstrapPage mode="bootstrap" />
+          ) : (
+            <ConnectPage />
+          )}
+        </Suspense>
+        {modalSlot}
+      </>
     )
   }
 
   if (route === '/force-password' || session.scope === 'pwd_reset_only' || session.mustChangePwd) {
     return (
-      <Suspense fallback={<PageFallback />}>
-        <BootstrapPage mode="force-password" />
-      </Suspense>
+      <>
+        <Suspense fallback={<PageFallback />}>
+          <BootstrapPage mode="force-password" />
+        </Suspense>
+        {modalSlot}
+      </>
     )
   }
 
@@ -99,12 +114,14 @@ function VoxRouter() {
   }
 
   return (
-    <Suspense fallback={<PageFallback />}>
-      <AppShell>
-        <Suspense fallback={<PageFallback />}>{renderPage()}</Suspense>
-        <ModalHost />
-      </AppShell>
-    </Suspense>
+    <>
+      <Suspense fallback={<PageFallback />}>
+        <AppShell>
+          <Suspense fallback={<PageFallback />}>{renderPage()}</Suspense>
+        </AppShell>
+      </Suspense>
+      {modalSlot}
+    </>
   )
 }
 

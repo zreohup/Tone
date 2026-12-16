@@ -39,6 +39,17 @@ const (
 	ErrCodeSeatLimitReached           = "seat_limit_reached"
 	ErrCodeAudioRateFrozen            = "audio_rate_frozen"
 	ErrCodeConflict                   = "conflict"
+	ErrCodeSecretRequiredOnHost       = "secret_required_on_host_change"
+	ErrCodeSIPLockedByOps             = "sip_locked_by_ops"
+	ErrCodeCredLockedByOps            = "cred_locked_by_ops"
+	ErrCodeLockWithoutResource        = "lock_without_effective_resource"
+	ErrCodeVoiceBoundToRoute          = "voice_bound_to_route"
+	ErrCodeBootstrapBurned            = "bootstrap_token_burned"
+	ErrCodeEnrollCodeLocked           = "enroll_code_locked"
+	ErrCodeEnrollTicketInvalid        = "enroll_ticket_invalid"
+	ErrCodeSensitiveExtraCfg          = "sensitive_extra_cfg_key"
+	ErrCodeSSRFBlocked                = "ssrf_blocked"
+	ErrCodeOpsTenantProtected         = "ops_tenant_protected"
 
 	ErrCodeBadRequest    = "bad_request"
 	ErrCodeForbidden     = "forbidden"
@@ -122,6 +133,10 @@ func RequestIDFromContext(ctx context.Context) string {
 }
 
 func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg string) {
+	writeErrorWithExtra(w, r, status, code, msg, nil)
+}
+
+func writeErrorWithExtra(w http.ResponseWriter, r *http.Request, status int, code, msg string, extra map[string]any) {
 	rid := ""
 	if r != nil {
 		rid = RequestIDFromContext(r.Context())
@@ -133,13 +148,28 @@ func writeError(w http.ResponseWriter, r *http.Request, status int, code, msg st
 	w.WriteHeader(status)
 	enc := json.NewEncoder(w)
 	enc.SetEscapeHTML(true)
-	if err := enc.Encode(ErrorEnvelope{
-		Error: ErrorBody{
-			Code:      code,
-			Message:   msg,
-			RequestID: rid,
-		},
-	}); err != nil {
+	if len(extra) == 0 {
+		if err := enc.Encode(ErrorEnvelope{
+			Error: ErrorBody{
+				Code:      code,
+				Message:   msg,
+				RequestID: rid,
+			},
+		}); err != nil {
+			return
+		}
+		return
+	}
+	payload := make(map[string]any, len(extra)+1)
+	for k, v := range extra {
+		payload[k] = v
+	}
+	payload["error"] = ErrorBody{
+		Code:      code,
+		Message:   msg,
+		RequestID: rid,
+	}
+	if err := enc.Encode(payload); err != nil {
 		return
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,6 +173,59 @@ func newMediaWSServer(cfg mediaWSConfig) *mediaWSServer {
 		cfg.HandoffGrace = defaultHandoffGrace
 	}
 	return &mediaWSServer{cfg: cfg}
+}
+
+// LoopbackHandler serves in-browser / desktop mic loopback test sessions reusing the main pipeline.
+func (s *mediaWSServer) LoopbackHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.Header.Set("X-Call-Direction", "loopback_test")
+		s.serve(w, r2, false)
+	})
+}
+
+type wsSafeConn struct {
+	mu   sync.Mutex
+	conn net.Conn
+}
+
+func newWSSafeConn(conn net.Conn) *wsSafeConn {
+	return &wsSafeConn{conn: conn}
+}
+
+func (c *wsSafeConn) WriteFrame(op byte, payload []byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return writeServerWSFrame(c.conn, op, payload)
+}
+
+func (c *wsSafeConn) WriteJSON(v any) error {
+	raw, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	return c.WriteFrame(0x1, raw)
+}
+
+func normalizePhoneNumber(raw string) string {
+	s := strings.TrimSpace(raw)
+	if idx := strings.Index(strings.ToLower(s), "sip:"); idx >= 0 {
+		s = s[idx+4:]
+	}
+	if at := strings.IndexByte(s, '@'); at >= 0 {
+		s = s[:at]
+	}
+	var b strings.Builder
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			b.WriteRune(r)
+		}
+	}
+	digits := b.String()
+	if strings.HasPrefix(digits, "86") && len(digits) > 10 {
+		digits = digits[2:]
+	}
+	return digits
 }
 
 // PortalHandler returns an http.Handler enforcing single-use vct_* call tickets for :8080/internal/media/ws.
@@ -400,7 +454,7 @@ func (s *mediaWSServer) handleSession(
 	log.Info("media ws session started")
 
 	// Resolve per-route + per-tenant speech_cfg and dual-track UUIDv7 call record.
-	callSpeech := s.resolveCallSpeechProfile(ctx, tenantID, meta.RouteID)
+	callSpeech := s.resolveCallSpeechProfile(ctx, tenantID, meta)
 	dbCallID := callID
 	resolvedEntryID := meta.EntryID
 	if s.cfg.PGStore != nil {
@@ -474,29 +528,23 @@ func (s *mediaWSServer) handleSession(
 		})
 	}
 
-	var writeMu sync.Mutex
+	safeWS := newWSSafeConn(conn)
 	writeFrame := func(op byte, payload []byte) error {
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		return writeServerWSFrame(conn, op, payload)
+		return safeWS.WriteFrame(op, payload)
 	}
 	writeJSON := func(v any) {
-		raw, err := json.Marshal(v)
-		if err != nil {
-			return
-		}
-		if wErr := writeFrame(0x1, raw); wErr != nil {
+		if wErr := safeWS.WriteJSON(v); wErr != nil {
 			log.Warn("media ws write json failed", slog.Any("err", wErr))
 		}
 	}
 
-	// Bounded-memory (<256 KB) incremental 1s stereo WAV + QIM + vox.seal.v2 writer.
+	// Bounded-memory (<256 KB) incremental 1s stereo WAV + QIM + vox.seal.v2 writer bound to dbCallID.
 	var wavWriter *seal.StreamWAVWriter
 	if strings.TrimSpace(s.cfg.AudioDir) != "" {
 		w, wErr := seal.NewStreamWAVWriter(seal.StreamWAVConfig{
 			Dir:         s.cfg.AudioDir,
-			FileStem:    sanitizeCode(callID),
-			CallID:      callID,
+			FileStem:    sanitizeCode(dbCallID),
+			CallID:      dbCallID,
 			SealSecret:  s.cfg.SealSecret,
 			QIMKey:      s.cfg.QIMKey,
 			TenantTag16: s.cfg.TenantTag16,
@@ -1248,9 +1296,9 @@ finalize:
 	paceCancel()
 	handle.ForceDisconnect()
 
-	// Drain async utterance persistence queue under WithoutCancel (10s ceiling).
+	// Drain async utterance persistence queue under WithoutCancel (15s ceiling).
 	closePersist()
-	drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	select {
 	case <-persistDone:
 	case <-drainCtx.Done():
@@ -1513,7 +1561,7 @@ func composeCallSystemPrompt(sp callSpeechProfile) string {
 	return strings.Join(parts, "\n")
 }
 
-func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID, routeID string) callSpeechProfile {
+func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID string, meta mediaSessionMeta) callSpeechProfile {
 	out := callSpeechProfile{AutoExtract: true}
 	if s.cfg.PGStore == nil || strings.TrimSpace(tenantID) == "" {
 		return out
@@ -1521,30 +1569,64 @@ func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID, 
 	rCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 
-	var speechID string
-	if rid := strings.TrimSpace(routeID); rid != "" {
-		if rt, err := s.cfg.PGStore.GetRoute(rCtx, tenantID, rid); err == nil {
-			out.RouteID = rt.ID
-			out.SchemaID = rt.SchemaID
-			out.AutoExtract = rt.AutoExtract
-			out.GroupID = rt.GroupID
-			if strings.TrimSpace(rt.Greeting) != "" {
-				out.Greeting = rt.Greeting
-			}
-			if strings.TrimSpace(rt.SystemPrompt) != "" {
-				out.SystemPrompt = rt.SystemPrompt
-			}
-			if strings.TrimSpace(rt.SoothingText) != "" {
-				out.SoothingText = rt.SoothingText
-			}
-			if strings.TrimSpace(rt.KBID) != "" {
-				for _, k := range strings.Split(rt.KBID, ",") {
-					if tk := strings.TrimSpace(k); tk != "" {
-						out.KBIDs = append(out.KBIDs, tk)
-					}
+	applyRoute := func(rt store.Route) string {
+		out.RouteID = rt.ID
+		out.SchemaID = rt.SchemaID
+		out.AutoExtract = rt.AutoExtract
+		out.GroupID = rt.GroupID
+		if strings.TrimSpace(rt.VoiceID) != "" {
+			out.VoiceID = rt.VoiceID
+		}
+		if strings.TrimSpace(rt.Greeting) != "" {
+			out.Greeting = rt.Greeting
+		}
+		if strings.TrimSpace(rt.SystemPrompt) != "" {
+			out.SystemPrompt = rt.SystemPrompt
+		}
+		if strings.TrimSpace(rt.SoothingText) != "" {
+			out.SoothingText = rt.SoothingText
+		}
+		if strings.TrimSpace(rt.KBID) != "" {
+			for _, k := range strings.Split(rt.KBID, ",") {
+				if tk := strings.TrimSpace(k); tk != "" {
+					out.KBIDs = append(out.KBIDs, tk)
 				}
 			}
-			speechID = rt.SpeechID
+		}
+		return rt.SpeechID
+	}
+
+	var speechID string
+	if rid := strings.TrimSpace(meta.RouteID); rid != "" {
+		if rt, err := s.cfg.PGStore.GetRoute(rCtx, tenantID, rid); err == nil {
+			speechID = applyRoute(rt)
+		}
+	} else if routes, err := s.cfg.PGStore.ListRoutesRich(rCtx, tenantID); err == nil && len(routes) > 0 {
+		targetNum := normalizePhoneNumber(meta.Callee)
+		if strings.EqualFold(meta.Direction, "outbound") {
+			targetNum = normalizePhoneNumber(meta.Caller)
+		}
+		var matched *store.Route
+		var fallback *store.Route
+		for i := range routes {
+			rt := &routes[i]
+			if !rt.Enabled {
+				continue
+			}
+			if fallback == nil {
+				fallback = rt
+			}
+			normDID := normalizePhoneNumber(rt.DID)
+			if targetNum != "" && normDID != "" && (normDID == targetNum || strings.HasSuffix(targetNum, normDID) || strings.HasSuffix(normDID, targetNum)) {
+				matched = rt
+				break
+			}
+		}
+		if matched == nil && (strings.EqualFold(meta.Direction, "loopback_test") || len(routes) == 1) {
+			matched = fallback
+		}
+		if matched != nil {
+			speechID = applyRoute(*matched)
 		}
 	}
 
@@ -1621,11 +1703,20 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 		}
 	}
 
-	// Transaction 2: Auto-extract structured right-channel evidence record (3-layer safety gate).
+	// Transaction 2: Auto-extract structured right-channel evidence record (3-layer schemas.spec safety gate).
 	var savedRecordID string
 	if len(rightUtters) > 0 && strings.TrimSpace(sp.SchemaID) != "" && sp.AutoExtract {
-		recData, evItems := buildRightChannelRecord(rightUtters, validRightSeq)
-		if len(evItems) > 0 {
+		var schemaSpec json.RawMessage
+		if schemas, sErr := s.cfg.PGStore.ListSchemas(ctx, tenantID); sErr == nil {
+			for _, sc := range schemas {
+				if sc.ID == sp.SchemaID || sc.Code == sp.SchemaID {
+					schemaSpec = sc.Spec
+					break
+				}
+			}
+		}
+		recData, evItems := s.extractRightChannelRecord(ctx, tenantID, schemaSpec, rightUtters, validRightSeq)
+		if len(evItems) > 0 && len(recData) > 0 {
 			recID := fmt.Sprintf("rec_%s_%d", sanitizeCode(dbCallID), recordIDSeq.Add(1))
 			if saved, rErr := s.cfg.PGStore.UpsertRecord(ctx, tenantID, store.Record{
 				ID:       recID,
@@ -1697,6 +1788,204 @@ func buildCallSummary(utters []store.Utterance, resolution string) string {
 		joined = string(runes[:180]) + "…"
 	}
 	return fmt.Sprintf("客户发言 %d 轮 / AI 回复 %d 轮（%s）：%s", len(custParts), aiCount, resolution, joined)
+}
+
+type schemaFieldDef struct {
+	Key     string   `json:"key"`
+	Label   string   `json:"label"`
+	Type    string   `json:"type"`
+	Options []string `json:"options"`
+	Pattern string   `json:"pattern"`
+}
+
+func (s *mediaWSServer) extractRightChannelRecord(
+	ctx context.Context,
+	tenantID string,
+	schemaSpec json.RawMessage,
+	rightUtters []store.Utterance,
+	validRightSeq map[int]string,
+) (json.RawMessage, []store.EvidenceItem) {
+	if len(rightUtters) == 0 {
+		return nil, nil
+	}
+	var spec struct {
+		Fields []schemaFieldDef `json:"fields"`
+	}
+	if len(schemaSpec) > 0 {
+		_ = json.Unmarshal(schemaSpec, &spec)
+	}
+	if len(spec.Fields) == 0 {
+		return buildRightChannelRecord(rightUtters, validRightSeq)
+	}
+
+	utterBySeq := make(map[int]store.Utterance, len(rightUtters))
+	for _, u := range rightUtters {
+		utterBySeq[u.Seq] = u
+	}
+
+	// Gate 3a: Try LLM structured extraction with 3s bounded timeout; fall back deterministically on failure/timeout.
+	dataMap := make(map[string]any)
+	evidence := make([]store.EvidenceItem, 0, len(spec.Fields))
+	allowedFields := make(map[string]schemaFieldDef, len(spec.Fields))
+	for _, f := range spec.Fields {
+		if k := strings.TrimSpace(f.Key); k != "" {
+			allowedFields[k] = f
+		}
+	}
+
+	if s.cfg.LLM != nil {
+		llmCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		var lines []string
+		for _, u := range rightUtters {
+			lines = append(lines, fmt.Sprintf("[seq=%d] %s", u.Seq, u.Text))
+		}
+		prompt := "根据以下客户原话，仅提取符合 schema 字段定义的 JSON（格式: {\"values\":{key:val},\"evidence\":[{\"field\":key,\"utterance_seq\":seq}]}），严禁编造。\nSchema: " + string(schemaSpec) + "\n客户发言:\n" + strings.Join(lines, "\n")
+		var sb strings.Builder
+		_, llmErr := s.cfg.LLM.Stream(tenant.WithID(llmCtx, tenantID), llm.TurnReq{
+			Messages: []llm.Message{{Role: "user", Content: prompt}},
+		}, func(delta string) error {
+			sb.WriteString(delta)
+			return nil
+		})
+		cancel()
+		if llmErr == nil {
+			rawOut := strings.TrimSpace(sb.String())
+			if start := strings.IndexByte(rawOut, '{'); start >= 0 {
+				if end := strings.LastIndexByte(rawOut, '}'); end > start {
+					var parsed struct {
+						Values   map[string]any `json:"values"`
+						Evidence []struct {
+							Field        string `json:"field"`
+							UtteranceSeq int    `json:"utterance_seq"`
+						} `json:"evidence"`
+					}
+					if json.Unmarshal([]byte(rawOut[start:end+1]), &parsed) == nil {
+						evSeqByField := make(map[string]int, len(parsed.Evidence))
+						for _, ev := range parsed.Evidence {
+							if _, ok := validRightSeq[ev.UtteranceSeq]; ok {
+								evSeqByField[ev.Field] = ev.UtteranceSeq
+							}
+						}
+						for k, val := range parsed.Values {
+							fdef, ok := allowedFields[k]
+							if !ok || !validateSchemaFieldValue(fdef, val) {
+								continue
+							}
+							seq, hasSeq := evSeqByField[k]
+							if !hasSeq {
+								continue
+							}
+							u := utterBySeq[seq]
+							dataMap[k] = val
+							evidence = append(evidence, store.EvidenceItem{
+								Field:        k,
+								UtteranceSeq: seq,
+								Quote:        trimQuoteRunes(u.Text, 120),
+							})
+						}
+					}
+				}
+			}
+		}
+	}
+
+	// Gate 3b: Deterministic enum/regex extraction for any fields not filled by LLM.
+	for _, f := range spec.Fields {
+		k := strings.TrimSpace(f.Key)
+		if k == "" {
+			continue
+		}
+		if _, exists := dataMap[k]; exists {
+			continue
+		}
+		if len(f.Options) > 0 {
+			for _, u := range rightUtters {
+				matchedOpt := ""
+				for _, opt := range f.Options {
+					if opt != "" && strings.Contains(u.Text, opt) {
+						matchedOpt = opt
+						break
+					}
+				}
+				if matchedOpt != "" {
+					dataMap[k] = matchedOpt
+					evidence = append(evidence, store.EvidenceItem{
+						Field:        k,
+						UtteranceSeq: u.Seq,
+						Quote:        trimQuoteRunes(u.Text, 120),
+					})
+					break
+				}
+			}
+			continue
+		}
+		if strings.TrimSpace(f.Pattern) != "" {
+			if re, rErr := regexp.Compile(f.Pattern); rErr == nil {
+				for _, u := range rightUtters {
+					if m := re.FindString(u.Text); m != "" {
+						dataMap[k] = m
+						evidence = append(evidence, store.EvidenceItem{
+							Field:        k,
+							UtteranceSeq: u.Seq,
+							Quote:        trimQuoteRunes(u.Text, 120),
+						})
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// Zero valid fields -> do not write an empty shell record.
+	if len(dataMap) == 0 || len(evidence) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(dataMap)
+	if err != nil {
+		return nil, nil
+	}
+	return raw, evidence
+}
+
+func validateSchemaFieldValue(f schemaFieldDef, val any) bool {
+	if val == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(f.Type)) {
+	case "enum":
+		s, ok := val.(string)
+		if !ok || strings.TrimSpace(s) == "" {
+			return false
+		}
+		for _, opt := range f.Options {
+			if opt == s {
+				return true
+			}
+		}
+		return false
+	case "number", "integer":
+		switch val.(type) {
+		case float64, int, int64:
+			return true
+		default:
+			return false
+		}
+	case "boolean", "bool":
+		_, ok := val.(bool)
+		return ok
+	default:
+		s, ok := val.(string)
+		return ok && strings.TrimSpace(s) != ""
+	}
+}
+
+func trimQuoteRunes(s string, maxLen int) string {
+	trimmed := strings.TrimSpace(s)
+	rq := []rune(trimmed)
+	if len(rq) > maxLen {
+		return string(rq[:maxLen])
+	}
+	return trimmed
 }
 
 func buildRightChannelRecord(rightUtters []store.Utterance, validRightSeq map[int]string) (json.RawMessage, []store.EvidenceItem) {

@@ -9,16 +9,24 @@ import {
   GlassDialogTitle,
 } from './liquid-glass/glass-dialog'
 import { GlassSlideToConfirm } from './liquid-glass/glass-slide'
-import { apiFetch, formatYuan, getDevicePubKey, setUrgentTopWindow } from '../lib/bridge'
+import {
+  apiFetch,
+  enrollDeviceByCode,
+  formatYuan,
+  getDevicePubKey,
+  setUrgentTopWindow,
+} from '../lib/bridge'
+import { formatUserError } from '../err/auth-err'
 import { useAppStore } from '../lib/store'
 import { claimRedlineCall } from '../rtc/offhook'
 
 // Global single top modal slot (caps modal WebGL2 overhead at +2 contexts)
 export function ModalHost() {
-  const { topModal, closeModal, session, notify, setCallState } = useAppStore()
+  const { topModal, closeModal, session, setSession, notify, setCallState } = useAppStore()
   const [code, setCode] = useState('')
   const [note, setNote] = useState('')
   const [loginInput, setLoginInput] = useState('')
+  const [busy, setBusy] = useState(false)
 
   if (!topModal) return null
 
@@ -91,10 +99,10 @@ export function ModalHost() {
     return (
       <GlassDialog alert open onOpenChange={onOpenChange}>
         <GlassDialogContent className="max-w-lg text-slate-100">
-          <GlassDialogTitle>协同群高危 MCP 动作复核</GlassDialogTitle>
+          <GlassDialogTitle>协同群敏感动作复核</GlassDialogTitle>
           <GlassDialogDescription className="space-y-2 text-xs text-slate-300">
             <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-              <div>工具名称：<span className="font-mono text-sky-300">{item.toolName}</span></div>
+              <div>操作类型：<span className="font-mono text-sky-300">{item.toolName}</span></div>
               <div>目标数量：<span className="tabular-nums font-semibold text-white">{item.targetCount}</span></div>
               <div>外显路由：<span className="text-slate-200">{item.routeLabel}</span></div>
               <div>预估费用：<span className="tabular-nums text-amber-300">{formatYuan(item.estimatedMicros)}</span></div>
@@ -102,7 +110,7 @@ export function ModalHost() {
             <p className="text-slate-300">{item.summary}</p>
             {!canApprove && (
               <p className="rounded bg-amber-500/10 px-2.5 py-1.5 text-amber-200">
-                仅主管或机构管理员可执行硬件签名放行，当前角色为只读视图。
+                仅业务主管或机构管理员可签名放行，当前角色为只读视图。
               </p>
             )}
           </GlassDialogDescription>
@@ -115,7 +123,7 @@ export function ModalHost() {
               successLabel="已批准执行"
               onConfirm={async () => {
                 await apiFetch('POST', `/api/v1/mcp/approvals/${item.id}/confirm`, {}, true)
-                notify('高危 MCP 动作已批准', `${item.toolName} 已推入执行队列`, 'success')
+                notify('协同动作已批准', '已推入执行队列', 'success')
                 closeModal()
               }}
             >
@@ -139,7 +147,7 @@ export function ModalHost() {
           <GlassDialogTitle>人工辅助核身解锁受保护信息</GlassDialogTitle>
           <GlassDialogDescription className="space-y-2 text-xs text-slate-300">
             <p>
-              当前绑定客户右声道证据句序号：<span className="font-mono text-amber-300">#{topModal.utteranceSeq}</span>
+              当前绑定客户核身对话序号：<span className="font-mono text-amber-300">#{topModal.utteranceSeq}</span>
             </p>
             <p>确认服务对象已亲口核对辅助身份要素后，滑动滑轨写入审计并解锁敏感详情。</p>
           </GlassDialogDescription>
@@ -157,7 +165,7 @@ export function ModalHost() {
                   true,
                 )
                 topModal.onUnlocked()
-                notify('受保护信息已解锁', '已绑定右声道核身证据', 'success')
+                notify('受保护信息已解锁', '已绑定客户语音核身记录', 'success')
                 closeModal()
               }}
             >
@@ -207,20 +215,31 @@ export function ModalHost() {
   }
 
   if (topModal.kind === 'enroll') {
+    const hasTicket = Boolean(topModal.enrollTicket)
     return (
       <GlassDialog open onOpenChange={onOpenChange}>
         <GlassDialogContent className="max-w-md text-slate-100">
-          <GlassDialogTitle>终端硬件密钥准入</GlassDialogTitle>
+          <GlassDialogTitle>终端设备 6 位短码配对</GlassDialogTitle>
           <GlassDialogDescription className="space-y-3 text-xs text-slate-300">
-            <div>设备指纹前缀：<span className="font-mono text-sky-300">{topModal.fpPrefix}</span></div>
+            <p>
+              {hasTicket
+                ? '账号验证已通过，请输入管理员提供的 6 位一次性装机激活码，完成后将直接进入工作台。'
+                : '请输入管理员签发的 6 位一次性装机激活码完成当前终端绑定。'}
+            </p>
+            <div>
+              设备指纹前缀：<span className="font-mono text-sky-300">{topModal.fpPrefix || '—'}</span>
+            </div>
             <Field className="flex flex-col gap-1.5">
               <FieldLabel className="text-xs text-slate-300">6 位一次性装机激活码</FieldLabel>
               <input
                 aria-label="6 位一次性装机激活码"
+                inputMode="numeric"
+                maxLength={6}
                 value={code}
-                onChange={(e) => setCode(e.target.value)}
-                className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                onChange={(e) => setCode(e.target.value.replace(/\D+/g, '').slice(0, 6))}
+                className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-sm tracking-[0.25em] text-white outline-none focus:border-sky-400"
               />
+              <span className="text-[11px] text-slate-400">向机构管理员在「成员与终端」页面获取 6 位数字码</span>
             </Field>
             <Field className="flex flex-col gap-1.5">
               <FieldLabel className="text-xs text-slate-300">工位标签备注</FieldLabel>
@@ -230,6 +249,7 @@ export function ModalHost() {
                 onChange={(e) => setNote(e.target.value)}
                 className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
               />
+              <span className="text-[11px] text-slate-400">选填，便于管理员识别工位位置</span>
             </Field>
           </GlassDialogDescription>
           <GlassDialogFooter>
@@ -238,31 +258,52 @@ export function ModalHost() {
             </GlassDialogClose>
             <button
               type="button"
+              disabled={busy || code.trim().length < 6}
               onClick={async () => {
+                setBusy(true)
                 try {
-                  const keyInfo = await getDevicePubKey()
-                  await apiFetch(
-                    'POST',
-                    '/api/v1/devices/enroll',
-                    {
-                      mode: 'code6',
+                  if (topModal.enrollTicket) {
+                    const nextSession = await enrollDeviceByCode({
+                      enrollTicket: topModal.enrollTicket,
                       code6: code.trim(),
-                      slot_key: `slot-${keyInfo.fp_sha256_hex.slice(0, 12) || topModal.fpPrefix}`,
                       label: note.trim(),
-                      pub_der_b64: keyInfo.pub_der_b64,
-                      fp_sha256_hex: keyInfo.fp_sha256_hex,
-                    },
-                    true,
-                  )
-                  notify('终端准入申请已提交', '设备公钥已完成绑定', 'success')
-                  closeModal()
+                      tenantCode: topModal.tenantCode,
+                      login: topModal.login,
+                    })
+                    setCode('')
+                    setNote('')
+                    closeModal()
+                    setSession(nextSession)
+                    notify('终端配对成功', '已自动登录并进入工作台', 'success')
+                  } else {
+                    const keyInfo = await getDevicePubKey()
+                    await apiFetch(
+                      'POST',
+                      '/api/v1/devices/enroll',
+                      {
+                        mode: 'code6',
+                        code6: code.trim(),
+                        slot_key: `slot-${keyInfo.fp_sha256_hex.slice(0, 12) || topModal.fpPrefix}`,
+                        label: note.trim(),
+                        pub_der_b64: keyInfo.pub_der_b64,
+                        fp_sha256_hex: keyInfo.fp_sha256_hex,
+                      },
+                      true,
+                    )
+                    setCode('')
+                    setNote('')
+                    notify('终端准入已完成', '当前设备已成功入池绑定', 'success')
+                    closeModal()
+                  }
                 } catch (err) {
-                  notify('终端准入失败', err instanceof Error ? err.message : '激活码无效', 'error')
+                  notify('终端配对失败', formatUserError(err, '激活码无效或已过期，请向管理员重新获取。'), 'error')
+                } finally {
+                  setBusy(false)
                 }
               }}
-              className="h-10 rounded-full bg-amber-600 px-5 text-xs font-semibold text-white hover:bg-amber-500"
+              className="h-10 rounded-full bg-amber-600 px-5 text-xs font-semibold text-white hover:bg-amber-500 disabled:opacity-50"
             >
-              提交硬件准入
+              {busy ? '配对校验中...' : '确认配对并登录'}
             </button>
           </GlassDialogFooter>
         </GlassDialogContent>
@@ -273,9 +314,9 @@ export function ModalHost() {
   return (
     <GlassDialog open onOpenChange={onOpenChange}>
       <GlassDialogContent className="max-w-md text-slate-100">
-        <GlassDialogTitle>内网受控口令与 MFA 应急重置申请</GlassDialogTitle>
+        <GlassDialogTitle>内网口令与双因素认证应急重置申请</GlassDialogTitle>
         <GlassDialogDescription className="space-y-3 text-xs text-slate-300">
-          <p>提交后将附带本机硬件签名推送至机构管理员核实签发 15 分钟一次性临时码。</p>
+          <p>提交后将推送至机构管理员，核实身份后可为您签发临时重置口令。</p>
           <Field className="flex flex-col gap-1.5">
             <FieldLabel className="text-xs text-slate-300">求助员工工号</FieldLabel>
             <input
@@ -292,7 +333,9 @@ export function ModalHost() {
           </GlassDialogClose>
           <button
             type="button"
+            disabled={busy || !loginInput.trim()}
             onClick={async () => {
+              setBusy(true)
               try {
                 await apiFetch(
                   'POST',
@@ -300,15 +343,18 @@ export function ModalHost() {
                   { tenant_code: 'local', login: loginInput.trim(), reason: 'emergency_reset' },
                   false,
                 )
+                setLoginInput('')
                 notify('应急重置申请已推送', '请联系本机构管理员当面核实', 'success')
                 closeModal()
               } catch (err) {
-                notify('应急申请提交失败', err instanceof Error ? err.message : '请核对工号', 'error')
+                notify('应急申请提交失败', formatUserError(err, '请核对工号后重试。'), 'error')
+              } finally {
+                setBusy(false)
               }
             }}
-            className="h-10 rounded-full bg-sky-600 px-5 text-xs font-semibold text-white hover:bg-sky-500"
+            className="h-10 rounded-full bg-sky-600 px-5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
           >
-            发送申请
+            {busy ? '发送中...' : '发送申请'}
           </button>
         </GlassDialogFooter>
       </GlassDialogContent>

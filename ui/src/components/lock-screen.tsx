@@ -2,6 +2,7 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useState } from 'react'
 import { GlassActionButton } from './liquid-glass/glass-action-button'
 import { GlassInput } from './liquid-glass/glass-input'
+import { formatUserError } from '../err/auth-err'
 import { useAppStore } from '../lib/store'
 
 // L-Lock overlay: strictly 2 WebGL2 contexts (GlassInput + GlassActionButton), full opaque privacy backdrop
@@ -34,8 +35,8 @@ export function LockScreen() {
         await switchShiftLogout()
         return
       }
-      const msg = err instanceof Error ? err.message : '核验未通过'
-      setErrMsg(`${msg}，还可重试 ${3 - nextFail} 次`)
+      const msg = formatUserError(err, '身份核验未通过，请核对口令后重试。')
+      setErrMsg(`${msg}（还可重试 ${3 - nextFail} 次）`)
     }
   }
 

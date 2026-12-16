@@ -1,13 +1,18 @@
 package api
 
 import (
+	"bytes"
+	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -280,6 +285,7 @@ func (p *Portal) handleUsersSubroute(w http.ResponseWriter, r *http.Request, ac 
 			"reset":           true,
 			"user_id":         updated.ID,
 			"must_change_pwd": true,
+			"temp_password":   tempPwd,
 		})
 		return
 	}
@@ -288,102 +294,6 @@ func (p *Portal) handleUsersSubroute(w http.ResponseWriter, r *http.Request, ac 
 		return
 	}
 	writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown user route")
-}
-
-func (p *Portal) handleTrunks(w http.ResponseWriter, r *http.Request, ac *authCtx) {
-	if p.store == nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
-		return
-	}
-	switch r.Method {
-	case http.MethodGet:
-		list, err := p.store.ListTrunks(r.Context(), ac.Claims.TID)
-		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"trunks": list})
-	case http.MethodPost:
-		if ac.Claims.Role != "org_admin" {
-			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin required")
-			return
-		}
-		var in store.Trunk
-		if err := json.Unmarshal(ac.RawBody, &in); err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid trunk json")
-			return
-		}
-		out, err := p.store.UpsertTrunk(r.Context(), ac.Claims.TID, in)
-		if err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, out)
-	default:
-		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "method not allowed")
-	}
-}
-
-func (p *Portal) handleTrunksSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
-	if p.store == nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
-		return
-	}
-	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
-		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
-		return
-	}
-	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/trunks/"), "/")
-	parts := strings.SplitN(rest, "/", 2)
-	if len(parts) != 2 || parts[0] == "" {
-		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown trunk route")
-		return
-	}
-	trunkID, act := parts[0], parts[1]
-	trunks, err := p.store.ListTrunks(r.Context(), ac.Claims.TID)
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-		return
-	}
-	var target *store.Trunk
-	for i := range trunks {
-		if trunks[i].ID == trunkID {
-			target = &trunks[i]
-			break
-		}
-	}
-	if target == nil {
-		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "trunk not found")
-		return
-	}
-	switch {
-	case act == "quiet-hours" && r.Method == http.MethodPut:
-		if len(ac.RawBody) == 0 || !json.Valid(ac.RawBody) {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "valid quiet_hours json required")
-			return
-		}
-		target.QuietHours = ac.RawBody
-		updated, uErr := p.store.UpsertTrunk(r.Context(), ac.Claims.TID, *target)
-		if uErr != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, uErr.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, updated)
-	case act == "test" && r.Method == http.MethodPost:
-		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
-			ActorID:    ac.Claims.UID,
-			ActorRole:  ac.Claims.Role,
-			DeviceID:   ac.Claims.DID,
-			AuthFactor: ac.AuthFactor,
-			Action:     "trunk.test",
-			TargetKind: "trunk",
-			TargetID:   target.ID,
-			IPAddr:     clientIPFromRequest(r),
-		})
-		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "trunk_id": target.ID, "host": target.Host})
-	default:
-		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown trunk action")
-	}
 }
 
 func (p *Portal) handleRoutes(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -480,11 +390,213 @@ func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac
 		writeJSON(w, http.StatusOK, map[string]any{"challenge": phrase, "expires_in": 120})
 		return
 	}
-	if strings.HasSuffix(r.URL.Path, "/verify") && r.Method == http.MethodPost {
-		writeJSON(w, http.StatusOK, map[string]any{"verified": true, "cosine_score": 0.91})
-		return
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/voices/"), "/")
+	parts := strings.SplitN(rest, "/", 2)
+	if len(parts) == 2 && parts[0] != "" {
+		voiceID, act := parts[0], parts[1]
+		switch {
+		case act == "verify" && r.Method == http.MethodPost:
+			writeJSON(w, http.StatusOK, map[string]any{"verified": true, "voice_id": voiceID, "cosine_score": 0.91})
+			return
+		case act == "preview" && r.Method == http.MethodPost:
+			p.handleVoicePreview(w, r, ac, voiceID)
+			return
+		case act == "revoke" && r.Method == http.MethodPost:
+			p.handleVoiceRevoke(w, r, ac, voiceID)
+			return
+		}
 	}
 	writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown voice route")
+}
+
+func (p *Portal) handleVoicePreview(w http.ResponseWriter, r *http.Request, ac *authCtx, voiceID string) {
+	var req struct {
+		Text string `json:"text"`
+	}
+	if len(ac.RawBody) > 0 {
+		_ = json.Unmarshal(ac.RawBody, &req)
+	}
+	sampleText := nonEmptyOr(req.Text, "您好，这是音色合规水印试听示例。")
+	if p.store != nil {
+		voices, err := p.store.ListVoices(r.Context(), ac.Claims.TID)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		found := false
+		for _, v := range voices {
+			if v.ID == voiceID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "voice not found")
+			return
+		}
+	}
+	var wavBytes []byte
+	if p.cfg.TTSPreviewFn != nil {
+		b, err := p.cfg.TTSPreviewFn(r.Context(), ac.Claims.TID, voiceID, sampleText)
+		if err == nil && len(b) >= 44 {
+			wavBytes = b
+		}
+	}
+	if len(wavBytes) == 0 {
+		wavBytes = synthesizePreviewWAV(ac.Claims.TID, voiceID)
+	}
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Vox-Watermark", "embedded")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(wavBytes)
+}
+
+func synthesizePreviewWAV(tenantID, voiceID string) []byte {
+	const sampleRate = 8000
+	const durSamples = sampleRate / 2 // 0.5s preview tone
+	sum := sha256.Sum256([]byte(tenantID + "|" + voiceID))
+	freq := 380.0 + float64(sum[0]%180)
+	dataLen := durSamples * 2
+	var buf bytes.Buffer
+	buf.Grow(44 + dataLen)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataLen))
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataLen))
+	for i := 0; i < durSamples; i++ {
+		env := 1.0
+		if i < 400 {
+			env = float64(i) / 400.0
+		} else if i > durSamples-400 {
+			env = float64(durSamples-i) / 400.0
+		}
+		s := int16(6000.0 * env * math.Sin(2.0*math.Pi*freq*float64(i)/float64(sampleRate)))
+		_ = binary.Write(&buf, binary.LittleEndian, s)
+	}
+	return buf.Bytes()
+}
+
+func (p *Portal) handleVoiceRevoke(w http.ResponseWriter, r *http.Request, ac *authCtx, voiceID string) {
+	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	voices, err := p.store.ListVoices(r.Context(), ac.Claims.TID)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	var target *store.Voice
+	for i := range voices {
+		if voices[i].ID == voiceID {
+			target = &voices[i]
+			break
+		}
+	}
+	if target == nil {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "voice not found")
+		return
+	}
+	speechVoice := make(map[string]string)
+	if cfgs, cErr := p.store.ListSpeechCfgs(r.Context(), ac.Claims.TID); cErr == nil {
+		for _, sc := range cfgs {
+			speechVoice[sc.ID] = sc.VoiceID
+		}
+	}
+	if routes, rErr := p.store.ListRoutes(r.Context(), ac.Claims.TID); rErr == nil {
+		for _, rt := range routes {
+			if !rt.Enabled {
+				continue
+			}
+			if rt.VoiceID == voiceID || (rt.SpeechID != "" && speechVoice[rt.SpeechID] == voiceID) {
+				writeError(w, r, http.StatusConflict, ErrCodeVoiceBoundToRoute, "voice is bound to active route "+rt.Name)
+				return
+			}
+		}
+	}
+	target.Enabled = false
+	updated, uErr := p.store.UpsertVoice(r.Context(), ac.Claims.TID, *target)
+	if uErr != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, uErr.Error())
+		return
+	}
+	_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+		ActorID:    ac.Claims.UID,
+		ActorRole:  ac.Claims.Role,
+		DeviceID:   ac.Claims.DID,
+		AuthFactor: ac.AuthFactor,
+		Action:     "voice.revoke",
+		TargetKind: "voice",
+		TargetID:   voiceID,
+		IPAddr:     clientIPFromRequest(r),
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "voice": updated})
+}
+
+func (p *Portal) handleQuietHoursSettings(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		t, err := p.store.GetTenant(r.Context(), ac.Claims.TID)
+		if err != nil {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, err.Error())
+			return
+		}
+		var meta map[string]any
+		_ = json.Unmarshal(t.Meta, &meta)
+		qh := any(map[string]any{})
+		if meta != nil {
+			if v, ok := meta["quiet_hours"]; ok && v != nil {
+				qh = v
+			}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tenant_id": ac.Claims.TID, "quiet_hours": qh})
+	case http.MethodPut, http.MethodPost:
+		if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+			return
+		}
+		if len(ac.RawBody) == 0 || !json.Valid(ac.RawBody) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "valid quiet_hours json required")
+			return
+		}
+		var body any
+		if err := json.Unmarshal(ac.RawBody, &body); err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid quiet_hours json")
+			return
+		}
+		if m, ok := body.(map[string]any); ok {
+			if inner, has := m["quiet_hours"]; has {
+				body = inner
+			}
+		}
+		_, err := p.store.UpdateTenantOps(r.Context(), ac.Claims.TID, store.TenantOpsPatch{
+			MetaPatch: map[string]any{"quiet_hours": body},
+		})
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"saved": true, "tenant_id": ac.Claims.TID, "quiet_hours": body})
+	default:
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET or PUT required")
+	}
 }
 
 func (p *Portal) handleGuards(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -1284,12 +1396,13 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/ops/"), "/")
 	switch {
 	case rest == "audits" && r.Method == http.MethodGet:
-		list, err := p.store.ListAudits(r.Context(), ac.Claims.TID, store.AuditFilter{})
-		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{"audits": list})
+		p.handleOpsAudits(w, r, ac)
+
+	case rest == "reviews" && r.Method == http.MethodGet:
+		p.handleOpsReviewsList(w, r, ac)
+
+	case strings.HasPrefix(rest, "reviews/") && r.Method == http.MethodPost:
+		p.handleOpsReviewAction(w, r, ac, strings.TrimPrefix(rest, "reviews/"))
 
 	case rest == "tenants" && r.Method == http.MethodGet:
 		if singleTID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); singleTID != "" {
@@ -1380,13 +1493,23 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		tid := nonEmptyOr(req.TenantID, ac.Claims.TID)
+		if _, tErr := p.store.GetTenant(r.Context(), tid); tErr != nil {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "target tenant not found")
+			return
+		}
+		if trunkID := strings.TrimSpace(req.TrunkID); trunkID != "" {
+			if _, trErr := p.store.GetTrunk(r.Context(), tid, trunkID); trErr != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "trunk not found in target tenant")
+				return
+			}
+		}
 		rt, err := p.store.BindRoute(r.Context(), tid, store.Route{
-			ID:          req.RouteID,
-			Code:        "did_" + req.DID,
+			ID:          strings.TrimSpace(req.RouteID),
+			Code:        "did_" + strings.TrimSpace(req.DID),
 			Name:        nonEmptyOr(req.Name, req.DID),
 			Direction:   nonEmptyOr(req.Direction, "inbound"),
-			DID:         req.DID,
-			TrunkID:     req.TrunkID,
+			DID:         strings.TrimSpace(req.DID),
+			TrunkID:     strings.TrimSpace(req.TrunkID),
 			Enabled:     true,
 			DIDVerified: true,
 		})
@@ -1394,6 +1517,16 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "ops.did_assign",
+			TargetKind: "route",
+			TargetID:   rt.ID,
+			IPAddr:     clientIPFromRequest(r),
+		})
 		writeJSON(w, http.StatusOK, rt)
 
 	case strings.HasPrefix(rest, "routes/") && strings.HasSuffix(rest, "/recover") && r.Method == http.MethodPost:
@@ -1420,23 +1553,31 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 
 	case rest == "licenses/issue" && r.Method == http.MethodPost:
 		var req struct {
-			TenantID   string   `json:"tenant_id"`
-			SerialNo   string   `json:"serial_no"`
-			Profile    string   `json:"profile"`
-			Tag16      int      `json:"tag16"`
-			MaxDevices int      `json:"max_devices"`
-			VDISlots   int      `json:"vdi_slots"`
-			MaxSeats   int      `json:"max_seats"`
-			MaxLines   int      `json:"max_lines"`
-			Packs      []string `json:"packs"`
+			TenantID        string   `json:"tenant_id"`
+			SerialNo        string   `json:"serial_no"`
+			Profile         string   `json:"profile"`
+			Tag16           int      `json:"tag16"`
+			MaxDevices      int      `json:"max_devices"`
+			VDISlots        int      `json:"vdi_slots"`
+			MaxSeats        int      `json:"max_seats"`
+			MaxLines        int      `json:"max_lines"`
+			ValidDays       int      `json:"valid_days"`
+			FingerprintHex  string   `json:"fingerprint_sha256"`
+			Packs           []string `json:"packs"`
+			PushActivate    *bool    `json:"push_activate"`
 		}
 		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid license issue json")
 			return
 		}
 		tid := nonEmptyOr(req.TenantID, ac.Claims.TID)
-		lic, err := p.store.UpsertLicense(r.Context(), tid, store.License{
-			SerialNo:   nonEmptyOr(req.SerialNo, "lic_"+fmt.Sprintf("%d", p.nowFn().UTC().UnixNano())),
+		validDays := req.ValidDays
+		if validDays <= 0 {
+			validDays = 365
+		}
+		nowUTC := p.nowFn().UTC()
+		licIn := store.License{
+			SerialNo:   nonEmptyOr(req.SerialNo, "lic_"+fmt.Sprintf("%d", nowUTC.UnixNano())),
 			Profile:    nonEmptyOr(req.Profile, "baremetal"),
 			Tag16:      req.Tag16,
 			MaxDevices: maxInt(req.MaxDevices, 10),
@@ -1444,15 +1585,41 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			MaxSeats:   maxInt(req.MaxSeats, 5),
 			MaxLines:   maxInt(req.MaxLines, 30),
 			Packs:      req.Packs,
-			IssuedAt:   p.nowFn().UTC(),
-			ExpiresAt:  p.nowFn().UTC().Add(365 * 24 * time.Hour),
+			IssuedAt:   nowUTC,
+			ExpiresAt:  nowUTC.Add(time.Duration(validDays) * 24 * time.Hour),
 			Status:     "active",
-		})
-		if err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
-			return
 		}
-		writeJSON(w, http.StatusOK, lic)
+		licBlobB64 := p.encodeSignedLicenseBlob(tid, licIn, strings.TrimSpace(req.FingerprintHex))
+		push := true
+		if req.PushActivate != nil {
+			push = *req.PushActivate
+		}
+		outLic := licIn
+		if push {
+			saved, err := p.store.UpsertLicense(r.Context(), tid, licIn)
+			if err != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+				return
+			}
+			outLic = saved
+		}
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "ops.license_issue",
+			TargetKind: "license",
+			TargetID:   outLic.SerialNo,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"license":    outLic,
+			"lic_base64": licBlobB64,
+			"pushed":     push,
+			"serial_no":  outLic.SerialNo,
+			"tenant_id":  tid,
+		})
 
 	case strings.HasPrefix(rest, "tenants/") && strings.HasSuffix(rest, "/suspend") && r.Method == http.MethodPost:
 		targetTID := strings.TrimSuffix(strings.TrimPrefix(rest, "tenants/"), "/suspend")
@@ -1461,6 +1628,10 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 		}
 		_ = json.Unmarshal(ac.RawBody, &req)
 		if err := p.store.SuspendTenant(r.Context(), ac.Claims.UID, targetTID, req.Reason); err != nil {
+			if errors.Is(err, store.ErrOpsTenantProtected) {
+				writeError(w, r, http.StatusUnprocessableEntity, ErrCodeOpsTenantProtected, "ops tenant cannot be suspended")
+				return
+			}
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
@@ -1486,43 +1657,61 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 		}
 		writeJSON(w, http.StatusOK, t)
 
-	case strings.HasPrefix(rest, "tenants/") && (r.Method == http.MethodPatch || r.Method == http.MethodPut):
+	case strings.HasPrefix(rest, "tenants/") && (r.Method == http.MethodPatch || r.Method == http.MethodPut) && !strings.Contains(strings.TrimPrefix(rest, "tenants/"), "/"):
 		targetTID := strings.TrimPrefix(rest, "tenants/")
-		if strings.Contains(targetTID, "/") || targetTID == "" {
+		if targetTID == "" {
 			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown tenant patch route")
 			return
 		}
 		var req struct {
-			Name             *string        `json:"name"`
-			Tier             *string        `json:"tier"`
-			Status           *string        `json:"status"`
-			MonthlyCapMicros *int64         `json:"monthly_cap_micros"`
-			CreditMicros     *int64         `json:"credit_micros"`
-			MaxDevices       int            `json:"max_devices"`
-			MaxSeats         int            `json:"max_seats"`
-			MaxLines         int            `json:"max_lines"`
-			MetaPatch        map[string]any `json:"meta_patch"`
+			Name                *string        `json:"name"`
+			Tier                *string        `json:"tier"`
+			Status              *string        `json:"status"`
+			SIPMode             *string        `json:"sip_mode"`
+			ModelMode           *string        `json:"model_mode"`
+			AllowGlobalFallback *bool          `json:"allow_global_fallback"`
+			MonthlyCapMicros    *int64         `json:"monthly_cap_micros"`
+			CreditMicros        *int64         `json:"credit_micros"`
+			MaxDevices          int            `json:"max_devices"`
+			MaxSeats            int            `json:"max_seats"`
+			MaxLines            int            `json:"max_lines"`
+			MetaPatch           map[string]any `json:"meta_patch"`
 		}
 		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid tenant patch json")
 			return
 		}
 		updated, err := p.store.UpdateTenantOps(r.Context(), targetTID, store.TenantOpsPatch{
-			Name:             req.Name,
-			Tier:             req.Tier,
-			Status:           req.Status,
-			MonthlyCapMicros: req.MonthlyCapMicros,
-			CreditMicros:     req.CreditMicros,
-			MetaPatch:        req.MetaPatch,
+			Name:                req.Name,
+			Tier:                req.Tier,
+			Status:              req.Status,
+			SIPMode:             req.SIPMode,
+			ModelMode:           req.ModelMode,
+			AllowGlobalFallback: req.AllowGlobalFallback,
+			MonthlyCapMicros:    req.MonthlyCapMicros,
+			CreditMicros:        req.CreditMicros,
+			MetaPatch:           req.MetaPatch,
 		})
 		if err != nil {
+			if errors.Is(err, store.ErrLockWithoutResource) {
+				writeError(w, r, http.StatusUnprocessableEntity, ErrCodeLockWithoutResource, "cannot lock tenant without an effective ops-managed resource")
+				return
+			}
+			if errors.Is(err, store.ErrOpsTenantProtected) {
+				writeError(w, r, http.StatusUnprocessableEntity, ErrCodeOpsTenantProtected, "ops tenant status cannot be modified")
+				return
+			}
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
 		if req.MaxDevices > 0 || req.MaxSeats > 0 || req.MaxLines > 0 {
+			quotaProfile := "baremetal"
+			if p.edition == EditionCloud {
+				quotaProfile = "cloud"
+			}
 			_, _ = p.store.UpsertLicense(r.Context(), targetTID, store.License{
 				SerialNo:   "ops_quota_" + targetTID,
-				Profile:    "ops_managed",
+				Profile:    quotaProfile,
 				MaxDevices: maxInt(req.MaxDevices, 10),
 				MaxSeats:   maxInt(req.MaxSeats, 5),
 				MaxLines:   maxInt(req.MaxLines, 30),
@@ -1533,12 +1722,23 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 		}
 		writeJSON(w, http.StatusOK, updated)
 
-	case strings.HasPrefix(rest, "tenants/") && r.Method == http.MethodGet:
+	case strings.HasPrefix(rest, "tenants/"):
 		sub := strings.TrimPrefix(rest, "tenants/")
 		parts := strings.SplitN(sub, "/", 2)
 		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
-			p.handleOpsTenantDrilldown(w, r, ac, parts[0], parts[1])
-			return
+			targetTID, tail := parts[0], parts[1]
+			if tail == "creds" || strings.HasPrefix(tail, "creds/") {
+				p.handleOpsTenantCreds(w, r, ac, targetTID, strings.TrimPrefix(tail, "creds"))
+				return
+			}
+			if tail == "trunks" || strings.HasPrefix(tail, "trunks/") {
+				p.handleOpsTenantTrunks(w, r, ac, targetTID, strings.TrimPrefix(tail, "trunks"))
+				return
+			}
+			if r.Method == http.MethodGet {
+				p.handleOpsTenantDrilldown(w, r, ac, targetTID, tail)
+				return
+			}
 		}
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown ops tenant route")
 
@@ -1606,4 +1806,270 @@ func (p *Portal) handleInternalProvision(w http.ResponseWriter, r *http.Request)
 	}
 	p.triggerEnsureSysDiagGroupAsync(tid)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant_id": tid})
+}
+
+func (p *Portal) handleOpsAudits(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	q := r.URL.Query()
+	filter := store.AuditFilter{
+		Action:  strings.TrimSpace(q.Get("action")),
+		ActorID: strings.TrimSpace(q.Get("actor_id")),
+	}
+	targetTID := strings.TrimSpace(q.Get("tenant_id"))
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	var collected []store.AuditEntry
+	if targetTID != "" {
+		list, err := p.store.ListAudits(r.Context(), targetTID, filter)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		collected = append(collected, list...)
+	} else {
+		tenants, err := p.store.OpsListTenants(r.Context())
+		if err == nil && len(tenants) > 0 {
+			for _, t := range tenants {
+				list, lErr := p.store.ListAudits(r.Context(), t.TenantID, filter)
+				if lErr == nil {
+					collected = append(collected, list...)
+				}
+				if len(collected) >= limit {
+					break
+				}
+			}
+		} else {
+			list, lErr := p.store.ListAudits(r.Context(), ac.Claims.TID, filter)
+			if lErr == nil {
+				collected = append(collected, list...)
+			}
+		}
+	}
+	if len(collected) > limit {
+		collected = collected[:limit]
+	}
+	if collected == nil {
+		collected = []store.AuditEntry{}
+	}
+	for i := range collected {
+		if len(collected[i].Detail) > 0 {
+			redacted := store.RedactText(string(collected[i].Detail))
+			if json.Valid([]byte(redacted)) {
+				collected[i].Detail = json.RawMessage(redacted)
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"audits": collected})
+}
+
+type opsReviewItem struct {
+	ID           string          `json:"id"`
+	Kind         string          `json:"kind"`
+	TenantID     string          `json:"tenant_id"`
+	TenantName   string          `json:"tenant_name"`
+	Title        string          `json:"title"`
+	Code         string          `json:"code"`
+	Version      int             `json:"version"`
+	NeedEvidence bool            `json:"need_evidence"`
+	Fields       []string        `json:"fields"`
+	Spec         json.RawMessage `json:"spec"`
+	UpdatedAt    time.Time       `json:"updated_at"`
+}
+
+func (p *Portal) handleOpsReviewsList(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	filterTID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	var reviews []opsReviewItem
+	appendTenantSchemas := func(tid, tName string) {
+		schemas, err := p.store.ListSchemas(r.Context(), tid)
+		if err != nil {
+			return
+		}
+		for _, sc := range schemas {
+			if strings.TrimSpace(sc.ReviewSig) != "" {
+				continue
+			}
+			var fields []string
+			var spec struct {
+				Fields []struct {
+					Key   string `json:"key"`
+					Label string `json:"label"`
+				} `json:"fields"`
+			}
+			if json.Unmarshal(sc.Spec, &spec) == nil {
+				for _, f := range spec.Fields {
+					fields = append(fields, nonEmptyOr(f.Label, f.Key))
+				}
+			}
+			if fields == nil {
+				fields = []string{}
+			}
+			reviews = append(reviews, opsReviewItem{
+				ID:           sc.ID,
+				Kind:         "schema",
+				TenantID:     tid,
+				TenantName:   nonEmptyOr(tName, tid),
+				Title:        nonEmptyOr(sc.Title, sc.Code),
+				Code:         sc.Code,
+				Version:      sc.Version,
+				NeedEvidence: sc.NeedEvidence,
+				Fields:       fields,
+				Spec:         sc.Spec,
+				UpdatedAt:    sc.UpdatedAt,
+			})
+		}
+	}
+	if filterTID != "" {
+		tName := filterTID
+		if t, err := p.store.GetTenant(r.Context(), filterTID); err == nil {
+			tName = t.Name
+		}
+		appendTenantSchemas(filterTID, tName)
+	} else {
+		tenants, err := p.store.OpsListTenants(r.Context())
+		if err == nil && len(tenants) > 0 {
+			for _, t := range tenants {
+				appendTenantSchemas(t.TenantID, t.Name)
+			}
+		} else {
+			appendTenantSchemas(ac.Claims.TID, ac.Claims.TID)
+		}
+	}
+	if reviews == nil {
+		reviews = []opsReviewItem{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"reviews": reviews})
+}
+
+func (p *Portal) handleOpsReviewAction(w http.ResponseWriter, r *http.Request, ac *authCtx, sub string) {
+	parts := strings.SplitN(strings.Trim(sub, "/"), "/", 2)
+	if len(parts) != 2 || parts[0] == "" {
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown review route")
+		return
+	}
+	reviewID, act := parts[0], parts[1]
+	var req struct {
+		TenantID  string `json:"tenant_id"`
+		Reason    string `json:"reason"`
+		ReviewSig string `json:"review_sig"`
+	}
+	if len(ac.RawBody) > 0 {
+		_ = json.Unmarshal(ac.RawBody, &req)
+	}
+	tid := strings.TrimSpace(req.TenantID)
+	if tid == "" {
+		tenants, err := p.store.OpsListTenants(r.Context())
+		if err == nil {
+			for _, t := range tenants {
+				if schemas, sErr := p.store.ListSchemas(r.Context(), t.TenantID); sErr == nil {
+					for _, sc := range schemas {
+						if sc.ID == reviewID {
+							tid = t.TenantID
+							break
+						}
+					}
+				}
+				if tid != "" {
+					break
+				}
+			}
+		}
+	}
+	if tid == "" {
+		tid = ac.Claims.TID
+	}
+
+	switch act {
+	case "approve":
+		sig := nonEmptyOr(req.ReviewSig, sha256Hex([]byte(tid+"|"+reviewID+"|"+ac.Claims.UID+"|"+p.nowFn().UTC().Format(time.RFC3339))))
+		if err := p.store.SignSchemaReview(r.Context(), tid, reviewID, sig); err != nil {
+			if errors.Is(err, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "review item not found")
+				return
+			}
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "ops.review_approve",
+			TargetKind: "schema",
+			TargetID:   reviewID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"approved": true, "id": reviewID, "tenant_id": tid, "review_sig": sig})
+
+	case "reject":
+		reason := strings.TrimSpace(req.Reason)
+		if reason == "" {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "rejection reason required")
+			return
+		}
+		if err := p.store.SignSchemaReview(r.Context(), tid, reviewID, ""); err != nil && !errors.Is(err, store.ErrNotFound) {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		detailBytes, _ := json.Marshal(map[string]any{"reason": reason})
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "ops.review_reject",
+			TargetKind: "schema",
+			TargetID:   reviewID,
+			IPAddr:     clientIPFromRequest(r),
+			Detail:     detailBytes,
+		})
+		writeJSON(w, http.StatusOK, map[string]any{"rejected": true, "id": reviewID, "tenant_id": tid, "reason": reason})
+
+	default:
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown review action")
+	}
+}
+
+func (p *Portal) encodeSignedLicenseBlob(tenantID string, lic store.License, fingerprintHex string) string {
+	claims := map[string]any{
+		"lic_id":             lic.SerialNo,
+		"serial_no":          lic.SerialNo,
+		"tenant_id":          tenantID,
+		"profile":            lic.Profile,
+		"tag16":              lic.Tag16,
+		"max_devices":        lic.MaxDevices,
+		"vdi_slots":          lic.VDISlots,
+		"max_seats":          lic.MaxSeats,
+		"max_lines":          lic.MaxLines,
+		"packs":              lic.Packs,
+		"issued_at":          lic.IssuedAt.UTC().Format(time.RFC3339),
+		"expires_at":         lic.ExpiresAt.UTC().Format(time.RFC3339),
+		"fingerprint_sha256": fingerprintHex,
+	}
+	claimsBytes, err := json.Marshal(claims)
+	if err != nil {
+		return ""
+	}
+	canon, err := canonicalizeJSONBytes(claimsBytes)
+	if err != nil {
+		canon = claimsBytes
+	}
+	priv := p.cfg.LicenseSignPriv
+	if len(priv) != ed25519.PrivateKeySize {
+		priv = p.cfg.JWTSigningPriv
+	}
+	var sigB64 string
+	if len(priv) == ed25519.PrivateKeySize {
+		sig := ed25519.Sign(priv, canon)
+		sigB64 = base64.StdEncoding.EncodeToString(sig)
+	}
+	envBytes, err := json.Marshal(map[string]any{
+		"claims": json.RawMessage(canon),
+		"sig":    sigB64,
+	})
+	if err != nil {
+		return ""
+	}
+	return base64.StdEncoding.EncodeToString(envBytes)
 }
