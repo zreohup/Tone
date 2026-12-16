@@ -39,6 +39,7 @@ import (
 	"vox/internal/mcp"
 	"vox/internal/outbox"
 	"vox/internal/seal"
+	"vox/internal/speech"
 	"vox/internal/store"
 	"vox/internal/tenant"
 )
@@ -217,6 +218,7 @@ type Config struct {
 	LoopbackWSHandler  http.Handler
 	LicenseSignPriv    ed25519.PrivateKey
 	TTSPreviewFn       func(ctx context.Context, tenantID, voiceID, text string) ([]byte, error)
+	VoiceRefCache      *speech.VoiceRefCache
 	Vault              *seal.Vault
 	Store              *store.Store
 	KV                 KVStore
@@ -328,6 +330,7 @@ type Portal struct {
 	runner          *outbox.RunnerClient
 	voicePool       *VoicePool
 	voiceVault      *VoiceVault
+	voiceRefCache   *speech.VoiceRefCache
 	hub             *WSHub
 	httpClient      *http.Client
 	sandboxNets     []*net.IPNet
@@ -519,6 +522,11 @@ func NewPortal(cfg Config) (*Portal, error) {
 		hostAnchor = defaultDiagHostname()
 	}
 
+	voiceRefCache := cfg.VoiceRefCache
+	if voiceRefCache == nil {
+		voiceRefCache = speech.NewVoiceRefCache(128, 32<<20)
+	}
+
 	p := &Portal{
 		cfg:             cfg,
 		edition:         ed,
@@ -530,6 +538,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 		kb:              cfg.KB,
 		botClient:       cfg.BotClient,
 		runner:          cfg.Runner,
+		voiceRefCache:   voiceRefCache,
 		httpClient:      &http.Client{Timeout: 15 * time.Second},
 		botAttachSecret: cfg.BotAttachSecret,
 		runnerSecret:    runnerSecret,

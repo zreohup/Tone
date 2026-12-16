@@ -143,6 +143,9 @@ services:
 
   qwen3-tts:
     image: ${VOX_QWEN3_TTS_IMAGE:-vox/qwen3-tts:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/qwen3.Dockerfile
     profiles:
       - gpu-voice-design
     restart: unless-stopped
@@ -166,6 +169,9 @@ services:
 
   moss-voice:
     image: ${VOX_MOSS_VOICE_IMAGE:-vox/moss-voice:latest}
+    build:
+      context: ../..
+      dockerfile: deploy/moss.Dockerfile
     profiles:
       - gpu-voice-design
     restart: unless-stopped

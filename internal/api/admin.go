@@ -10,8 +10,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -581,6 +583,18 @@ func (p *Portal) handleVoiceRevoke(w http.ResponseWriter, r *http.Request, ac *a
 	if uErr != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, uErr.Error())
 		return
+	}
+	if p.voiceRefCache != nil {
+		p.voiceRefCache.Invalidate(ac.Claims.TID, voiceID)
+	}
+	if rp := strings.TrimSpace(target.RefWAVPath); rp != "" {
+		cleanRP := filepath.Clean(rp)
+		expectedSeg := string(filepath.Separator) + "voices" + string(filepath.Separator) + ac.Claims.TID + string(filepath.Separator)
+		if strings.HasSuffix(strings.ToLower(cleanRP), ".wav") && strings.Contains(cleanRP, expectedSeg) && !strings.Contains(cleanRP, "..") {
+			if rmErr := os.Remove(cleanRP); rmErr != nil && !os.IsNotExist(rmErr) {
+				slog.Warn("remove revoked voice ref wav failed", slog.String("voice_id", voiceID), slog.Any("err", rmErr))
+			}
+		}
 	}
 	_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
 		ActorID:    ac.Claims.UID,

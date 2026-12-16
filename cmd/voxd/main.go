@@ -112,6 +112,8 @@ type Config struct {
 	SIPRegAddr              string
 	CACertPath              string
 	TLSCertSHA256           string
+	Qwen3TTSURL             string
+	MOSSLocalTTSURL         string
 }
 
 func firstNonEmptyEnv(lookup EnvLookup, keys ...string) string {
@@ -318,6 +320,8 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		SIPRegAddr:              sipRegAddr,
 		CACertPath:              strings.TrimSpace(lookup("VOX_CA_CERT_PATH")),
 		TLSCertSHA256:           strings.TrimSpace(lookup("VOX_TLS_CERT_SHA256")),
+		Qwen3TTSURL:             strings.TrimRight(strings.TrimSpace(lookup("VOX_QWEN3_TTS_URL")), "/"),
+		MOSSLocalTTSURL:         strings.TrimRight(strings.TrimSpace(lookup("VOX_MOSS_LOCAL_TTS_URL")), "/"),
 	}
 
 	if role == "daemon" && ed == string(tenant.ModeCloud) && cfg.PlatformGateway == "" {
@@ -1102,9 +1106,28 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		mediaBridge.asr,
 		mediaBridge.tts,
 	)
-	if hybridKB != nil {
-		speechRouter.LiveRouter().Register(speech.NewCascadeDriver().WithHybridKB(hybridKB))
+	voiceRefCache := speech.NewVoiceRefCache(128, 32<<20)
+	var voiceLookup speech.VoiceLookup
+	if pgSt != nil {
+		voiceLookup = pgSt
 	}
+	voiceResolver := speech.NewVoiceResolver(voiceLookup, voiceRefCache)
+	var qwen3TTS *speech.Qwen3TTSClient
+	if cfg.Qwen3TTSURL != "" {
+		qwen3TTS = speech.NewQwen3TTSClient(cfg.Qwen3TTSURL, "", safeHTTP)
+	}
+	var mossLocalTTS *speech.MOSSLocalClient
+	if cfg.MOSSLocalTTSURL != "" {
+		mossLocalTTS = speech.NewMOSSLocalClient(cfg.MOSSLocalTTSURL, "", safeHTTP)
+	}
+	cascadeDrv := speech.NewCascadeDriver().
+		WithVoiceResolver(voiceResolver).
+		WithQwen3TTS(qwen3TTS).
+		WithMOSSLocalTTS(mossLocalTTS)
+	if hybridKB != nil {
+		cascadeDrv.WithHybridKB(hybridKB)
+	}
+	speechRouter.LiveRouter().Register(cascadeDrv)
 	liveRouter := speechRouter.LiveRouter()
 	var voiceDispatch *api.VoiceDispatchClient
 	if cfg.Edition == string(tenant.ModeCloud) && cfg.PlatformGateway != "" {
@@ -1134,6 +1157,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Guard:         defaultGuard,
 		LiveRouter:    liveRouter,
 		SpeechRouter:  speechRouter,
+		VoiceResolver: voiceResolver,
 		LLMRouter:     llmRouter,
 		Vault:         vault,
 		VoicePool:     voicePool,
@@ -1248,6 +1272,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		VoicePool:               voicePool,
 		VoiceVault:              voiceVault,
 		TTSPreviewFn:            ttsPreviewFn,
+		VoiceRefCache:           voiceRefCache,
 		WebDistDir:              cfg.WebDistDir,
 		TOTPEncKey:              totpEncKey,
 		JWTSigningPriv:          jwtSignPriv,

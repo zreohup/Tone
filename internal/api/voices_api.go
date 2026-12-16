@@ -805,6 +805,16 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, vErr.Error())
 		return
 	}
+	if p.kv != nil {
+		if cnt, rErr := p.kv.IncrWithWindow(r.Context(), "vox:vdesign_rl:"+ac.Claims.TID, time.Minute); rErr == nil && cnt > 10 {
+			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "voice design rate limit exceeded")
+			return
+		}
+		if active, aErr := p.kv.IncrWithWindow(r.Context(), "vox:vdesign_active:"+ac.Claims.TID, voiceDesignSessionTTL); aErr == nil && active > 12 {
+			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "too many pending voice design sessions")
+			return
+		}
+	}
 
 	candCount := req.Candidates
 	if candCount <= 0 {
@@ -1073,6 +1083,15 @@ func (p *Portal) handleVoicesDesignCommit(w http.ResponseWriter, r *http.Request
 		}
 		refPath = savedPath
 		sealHash = savedHash
+		if p.voiceRefCache != nil {
+			p.voiceRefCache.Put(speech.VoiceRefEntry{
+				TenantID:   ac.Claims.TID,
+				VoiceID:    voiceID,
+				SealHash:   savedHash,
+				Transcript: sess.PreviewText,
+				WAVBytes:   append([]byte(nil), rawWAV...),
+			})
+		}
 	}
 
 	speakerRef := strings.TrimSpace(cand.SpeakerRef)
@@ -1183,7 +1202,7 @@ func (p *Portal) handleVoicePreviewResolved(w http.ResponseWriter, r *http.Reque
 		if p.isOnPremNetMode() {
 			targetEng = "cascade"
 		}
-		resolver := speech.NewVoiceResolver(p.store, speech.NewVoiceRefCache(16, 8<<20))
+		resolver := speech.NewVoiceResolver(p.store, p.voiceRefCache)
 		resolved = resolver.ResolveCallVoice(r.Context(), speech.VoiceResolveInput{
 			TenantID:     ac.Claims.TID,
 			RouteVoiceID: voiceID,

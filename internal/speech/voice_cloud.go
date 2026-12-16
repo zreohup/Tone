@@ -25,7 +25,7 @@ const (
 	defaultBailianPreviewURL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 	defaultDoubaoDesignURL   = "https://openspeech.bytedance.com/api/v3/tts/voice_design"
 	defaultDoubaoPreviewURL  = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
-	defaultMOSSHTTPBase      = "https://api.moss.ai"
+	defaultMOSSHTTPBase      = "https://api.mosi.cn"
 
 	defaultBailianTargetModel = "cosyvoice-v3.5-plus"
 	defaultBailianPreviewMod  = "cosyvoice-v2"

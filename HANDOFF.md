@@ -127,12 +127,15 @@
 
 ---
 
-## 2. 剩余外部环境与发行前置条件（仓内工程零遗留）
+## 2. 剩余权衡说明与外部发行前置条件（仓内 P0/P1/P2 缺口已清零）
 
-1. **真实第三方语音沙盒实网联调**：使用正式凭据对 `MOSS-Live 1.1`、火山豆包 V3、阿里百炼实时语音沙盒执行 3.2 节联调测试。
-2. **运营商真实 SIP Trunk 互通**：在目标机房/专线环境完成早媒体 `183`、传真、彩铃与 RFC2833 DTMF 实网拨测。
-3. **桌面端代码签名与公证**：接入 Apple Developer ID Notarization（macOS）与 Authenticode（Windows）证书完成发行签名。
-4. **企业 Git 远端仓库与 CI/CD 流水线**：对接企业私有 Git 远端与自动化构建发布流水线。
+> Wave 11.1 收口已一次性补齐以下仓内缺口并通过 `./scripts/gate17_voices.sh` 全部 6 项实测：① `cmd/voxd/main.go` 正式读取 `VOX_QWEN3_TTS_URL`/`VOX_MOSS_LOCAL_TTS_URL` 并将共享 `VoiceRefCache`、`VoiceResolver`、`Qwen3TTSClient`、`MOSSLocalClient` 注入 `CascadeDriver`、`mediaWSServer` 与 `api.Portal`；② `internal/speech/voice_cloud.go` 修正 MOSS 默认域名为 `https://api.mosi.cn`；③ 新增 `deploy/qwen3.Dockerfile` 与 `deploy/moss.Dockerfile` 并接入 `deploy/onprem/compose.yaml`；④ `/api/v1/voices/design` 补齐单租户每分钟限流（`10/min`）与在途设计会话上限（`12`），`design/commit` 落盘后立即预热共享 `VoiceRefCache`；⑤ `handleVoiceRevoke` 撤销音色时同步失效缓存并安全删除租户目录内孤儿 `.wav`。
+
+1. **音色工坊试听水印与音质权衡**：预览接口统一经 8kHz 嵌入 51-bit BCH 盲水印以保证与电话存证提取链 100% 一致；如后续需要 24kHz 宽带试听体验，可在保持 8kHz 存证提取不变的前提下引入独立宽带水印方案。
+2. **真实第三方语音沙盒实网联调**：使用正式凭据对 `MOSS-Live 1.1` / `MOSS-Voice-Design 2.0`、火山豆包 V3、阿里百炼 `voice-enrollment` 执行 3.2 节联调测试。
+3. **运营商真实 SIP Trunk 互通**：在目标机房/专线环境完成早媒体 `183`、传真、彩铃与 RFC2833 DTMF 实网拨测。
+4. **桌面端代码签名与公证**：接入 Apple Developer ID Notarization（macOS）与 Authenticode（Windows）证书完成发行签名。
+5. **企业 Git 远端仓库与 CI/CD 流水线**：对接企业私有 Git 远端与自动化构建发布流水线。
 
 ---
 
