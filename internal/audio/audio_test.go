@@ -212,3 +212,27 @@ func TestPacerResetHardReceiptAndDownResampler16to8(t *testing.T) {
 		t.Fatalf("DownResampler16to8.Process: n=%d err=%v", n, err)
 	}
 }
+
+func TestPacerHighWatermarkBackpressureAndQueuedTurnMS(t *testing.T) {
+	p := NewPacer(PacerConfig{
+		RingCapacity: 400,
+		TargetBufMS:  2800,
+		MaxPipeMS:    6400,
+		Backpressure: true,
+	})
+	frame := make([]byte, 320)
+	for i := 0; i < 320; i++ { // 320 * 20ms = 6400ms
+		if err := p.EnqueueTagged(frame, "r1", "t1", "c", 20); err != nil {
+			t.Fatalf("EnqueueTagged %d: %v", i, err)
+		}
+	}
+	if !p.IsHighWatermark() || p.QueuedTurnMS() != 6400 {
+		t.Fatalf("expected high watermark and QueuedTurnMS=6400, got hw=%v q=%d", p.IsHighWatermark(), p.QueuedTurnMS())
+	}
+	if err := p.EnqueueTagged(frame, "r1", "t1", "c", 20); err != ErrPacerBackpressure {
+		t.Fatalf("expected ErrPacerBackpressure at 6400ms cap, got %v", err)
+	}
+	if p.Dropped() != 0 {
+		t.Fatalf("expected 0 dropped frames under backpressure, got %d", p.Dropped())
+	}
+}

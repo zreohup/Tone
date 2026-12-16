@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bufio"
 	"context"
 	"crypto/ed25519"
 	"crypto/hmac"
@@ -10,6 +11,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -326,5 +328,182 @@ func TestIssueRTCCredsTwoPartFormat(t *testing.T) {
 	}
 	if strings.Count(creds.EphemeralUser, ":") != 1 {
 		t.Fatalf("expected two-part exp:uid_did username, got %q", creds.EphemeralUser)
+	}
+}
+
+func TestVoiceDispatchAndWSRelay18080(t *testing.T) {
+	// Upstream echo WebSocket server verifying master key injection from VoiceVault.
+	var gotUpstreamAuth string
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotUpstreamAuth = r.Header.Get("Authorization")
+		wsKey := r.Header.Get("Sec-WebSocket-Key")
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "no hijack", http.StatusInternalServerError)
+			return
+		}
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + computeWSAccept(wsKey) + "\r\n\r\n")
+		_ = rw.Flush()
+		op, payload, err := readWSFrame(rw.Reader)
+		if err != nil {
+			return
+		}
+		_ = writeWSFrame(conn, op, append([]byte("echo:"), payload...))
+		_ = writeWSFrame(conn, 0x8, nil)
+	}))
+	defer upstreamSrv.Close()
+
+	vault := NewVoiceVault()
+	vault.SetTenantKey("t_relay", "scoped-key-relay-1")
+	vault.SetProvider(VoiceProviderConfig{
+		Kind:           "moss_live",
+		UpstreamURL:    "ws://" + strings.TrimPrefix(upstreamSrv.URL, "http://") + "/upstream",
+		Model:          "rt-model-1",
+		APIKey:         []byte("vault-master-secret-999"),
+		VoiceID:        "v_neutral",
+		Scenario:       "normal",
+		IdleTimeoutSec: 20,
+		DeliveryLeadMS: 120,
+		SystemPrompt:   []byte("server prompt"),
+		GuardRules:     []string{"rule_a", "rule_b"},
+		Tools:          []map[string]any{{"name": "run_task"}},
+	})
+
+	p, err := NewPortal(Config{
+		Edition:      EditionCloud,
+		RunnerSecret: "runner-secret-relay",
+		VoiceVault:   vault,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	proxySrv := httptest.NewServer(p.ProxyHandler())
+	defer proxySrv.Close()
+
+	// 1. Unauthenticated /v1/voice/dispatch MUST return 401.
+	respUnauth, err := http.Post(proxySrv.URL+"/v1/voice/dispatch", "application/json", strings.NewReader(`{"tenant_id":"t_relay","call_id":"call-r1"}`))
+	if err != nil {
+		t.Fatalf("post unauth: %v", err)
+	}
+	_ = respUnauth.Body.Close()
+	if respUnauth.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth dispatch status=%d, want 401", respUnauth.StatusCode)
+	}
+
+	// 2. StrictCascade dispatch returns local_cascade with strict_cascade=true and empty endpoint_url.
+	reqSC, _ := http.NewRequest(http.MethodPost, proxySrv.URL+"/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"t_relay","call_id":"call-sc1","strict_cascade":true}`))
+	reqSC.Header.Set("Content-Type", "application/json")
+	reqSC.Header.Set("X-Vox-Runner-Token", "runner-secret-relay")
+	respSC, err := http.DefaultClient.Do(reqSC)
+	if err != nil {
+		t.Fatalf("post strict_cascade: %v", err)
+	}
+	var scProf struct {
+		DriverKind    string `json:"driver_kind"`
+		EndpointURL   string `json:"endpoint_url"`
+		StrictCascade bool   `json:"strict_cascade"`
+		EphemeralAuth string `json:"ephemeral_auth"`
+	}
+	_ = json.NewDecoder(respSC.Body).Decode(&scProf)
+	_ = respSC.Body.Close()
+	if respSC.StatusCode != http.StatusOK || scProf.DriverKind != "local_cascade" || !scProf.StrictCascade || scProf.EndpointURL != "" || !strings.HasPrefix(scProf.EphemeralAuth, "vct_") {
+		t.Fatalf("unexpected strict_cascade profile: status=%d prof=%+v", respSC.StatusCode, scProf)
+	}
+
+	// 3. Authenticated dispatch with tenant ScopedKey returns relay URL (NEVER master key or upstream URL).
+	dispatchCli := NewVoiceDispatchClient(proxySrv.URL, proxySrv.Client())
+	prof, err := dispatchCli.Dispatch(context.Background(), "t_relay", "call-r1", "scoped-key-relay-1", "moss_live")
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	defer prof.Clear()
+	if prof.DriverKind != "moss_live" || !strings.Contains(prof.EndpointURL, "/v1/voice/ws") || strings.Contains(prof.EndpointURL, "/upstream") {
+		t.Fatalf("unexpected relay endpoint: %+v", prof)
+	}
+	if string(prof.EphemeralAuth) == "vault-master-secret-999" || !strings.HasPrefix(string(prof.EphemeralAuth), "vct_") {
+		t.Fatalf("expected single-use vct_ ticket, got %q", string(prof.EphemeralAuth))
+	}
+	if prof.DeliveryLeadMS != 120 || len(prof.GuardRules) != 2 || len(prof.Tools) != 1 {
+		t.Fatalf("missing profile fields: %+v", prof)
+	}
+
+	// 4. Unauthenticated /v1/voice/ws MUST return 401.
+	reqBadWS, _ := http.NewRequest(http.MethodGet, proxySrv.URL+"/v1/voice/ws?tenant_id=t_relay&call_id=call-r1", nil)
+	reqBadWS.Header.Set("Upgrade", "websocket")
+	reqBadWS.Header.Set("Connection", "Upgrade")
+	reqBadWS.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	respBadWS, err := http.DefaultClient.Do(reqBadWS)
+	if err != nil {
+		t.Fatalf("bad ws req: %v", err)
+	}
+	_ = respBadWS.Body.Close()
+	if respBadWS.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauth /v1/voice/ws status=%d, want 401", respBadWS.StatusCode)
+	}
+
+	// 5. Valid single-use vct_ ticket relays frame to upstream with master key, and replay returns 401.
+	relayAddr := strings.TrimPrefix(proxySrv.URL, "http://")
+	relayPath := strings.TrimPrefix(prof.EndpointURL, "ws://"+relayAddr)
+	conn, err := net.DialTimeout("tcp", relayAddr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial relay: %v", err)
+	}
+	hs := "GET " + relayPath + " HTTP/1.1\r\n" +
+		"Host: " + relayAddr + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Sec-WebSocket-Version: 13\r\n" +
+		"Authorization: Bearer " + string(prof.EphemeralAuth) + "\r\n\r\n"
+	if _, err := conn.Write([]byte(hs)); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write relay handshake: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	statusLine, err := br.ReadString('\n')
+	if err != nil || !strings.Contains(statusLine, "101 Switching Protocols") {
+		_ = conn.Close()
+		t.Fatalf("expected 101 from relay, got %q err=%v", statusLine, err)
+	}
+	for {
+		line, rErr := br.ReadString('\n')
+		if rErr != nil || line == "\r\n" {
+			break
+		}
+	}
+	if err := writeWSMaskedFrame(conn, 0x1, []byte("hello-relay")); err != nil {
+		_ = conn.Close()
+		t.Fatalf("write relay frame: %v", err)
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	op, echoed, err := readWSFrame(br)
+	_ = conn.Close()
+	if err != nil || op != 0x1 || string(echoed) != "echo:hello-relay" {
+		t.Fatalf("unexpected relay echo: op=%d data=%q err=%v", op, string(echoed), err)
+	}
+	if gotUpstreamAuth != "Bearer vault-master-secret-999" {
+		t.Fatalf("upstream auth = %q, want Bearer vault-master-secret-999", gotUpstreamAuth)
+	}
+
+	// 6. Replaying the same single-use vct_ ticket MUST return 401.
+	reqReplay, _ := http.NewRequest(http.MethodGet, proxySrv.URL+relayPath, nil)
+	reqReplay.Header.Set("Upgrade", "websocket")
+	reqReplay.Header.Set("Connection", "Upgrade")
+	reqReplay.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	reqReplay.Header.Set("Authorization", "Bearer "+string(prof.EphemeralAuth))
+	respReplay, err := http.DefaultClient.Do(reqReplay)
+	if err != nil {
+		t.Fatalf("replay ws req: %v", err)
+	}
+	_ = respReplay.Body.Close()
+	if respReplay.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("replayed /v1/voice/ws status=%d, want 401", respReplay.StatusCode)
 	}
 }

@@ -2,6 +2,8 @@ package speech
 
 import (
 	"bufio"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
@@ -101,14 +103,23 @@ func writeTestWSFrame(w io.Writer, op byte, payload []byte) error {
 }
 
 func TestMOSSDoubaoBailianDriversAndWarmMemoryFailover(t *testing.T) {
-	// 1. MOSS Live tagged-v1 server
-	var mossGotUpdate, mossGotDelivery, mossGotStopped, mossGotBinary atomic.Bool
+	// 1. MOSS-Live 1.1 server (attach_session -> session_attached -> session.update -> media.mode -> media.output.configure)
+	var mossGotAttach, mossGotUpdate, mossGotMediaMode, mossGotDelivery, mossGotStopped, mossGotBinary atomic.Bool
 	mossSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, br, ok := upgradeTestWS(w, r)
 		if !ok {
 			return
 		}
 		defer conn.Close()
+
+		// Wait for attach_session first and reply session_attached
+		op0, pl0, err := readTestWSFrame(br)
+		if err != nil || op0 != wsOpText || !strings.Contains(string(pl0), `"attach_session"`) {
+			return
+		}
+		mossGotAttach.Store(true)
+		_ = writeTestWSFrame(conn, wsOpText, []byte(`{"type":"session_attached","session_id":"c1"}`))
+
 		// Emit Standby paused + 16kHz audio packet back to client
 		_ = writeTestWSFrame(conn, wsOpText, []byte(`{"type":"session.paused"}`))
 		aud := make([]byte, 1+320*2)
@@ -125,10 +136,13 @@ func TestMOSSDoubaoBailianDriversAndWarmMemoryFailover(t *testing.T) {
 			}
 			if op == wsOpText {
 				s := string(pl)
-				if strings.Contains(s, `"session.update"`) && strings.Contains(s, `"idle_timeout_s"`) {
+				if strings.Contains(s, `"session.update"`) && strings.Contains(s, `"preset"`) && strings.Contains(s, `"idle_timeout_s"`) {
 					mossGotUpdate.Store(true)
 				}
-				if strings.Contains(s, `"delivery_lead_ms":120`) {
+				if strings.Contains(s, `"media.mode"`) && strings.Contains(s, `"tagged-v1"`) {
+					mossGotMediaMode.Store(true)
+				}
+				if strings.Contains(s, `"media.output.configure"`) && strings.Contains(s, `"delivery_lead_ms":120`) {
 					mossGotDelivery.Store(true)
 				}
 				if strings.Contains(s, `"playback.stopped"`) && strings.Contains(s, `"played_audio_ms":80`) {
@@ -182,25 +196,44 @@ func TestMOSSDoubaoBailianDriversAndWarmMemoryFailover(t *testing.T) {
 			t.Fatalf("MOSS events timeout: standby=%v audio=%v", gotStandby, gotAudio)
 		}
 	}
-	if !mossGotUpdate.Load() || !mossGotDelivery.Load() || !mossGotBinary.Load() || !mossGotStopped.Load() {
-		t.Fatalf("MOSS protocol flags: update=%v delivery=%v binary=%v stopped=%v",
-			mossGotUpdate.Load(), mossGotDelivery.Load(), mossGotBinary.Load(), mossGotStopped.Load())
+	if !mossGotAttach.Load() || !mossGotUpdate.Load() || !mossGotMediaMode.Load() || !mossGotDelivery.Load() || !mossGotBinary.Load() || !mossGotStopped.Load() {
+		t.Fatalf("MOSS 1.1 protocol flags: attach=%v update=%v mode=%v delivery=%v binary=%v stopped=%v",
+			mossGotAttach.Load(), mossGotUpdate.Load(), mossGotMediaMode.Load(), mossGotDelivery.Load(), mossGotBinary.Load(), mossGotStopped.Load())
 	}
 
-	// 2. Doubao Volcengine V3 binary server
+	// 2. Doubao Volcengine V3 binary server (gzip decompression + conn-level event 50 + tool_call + client cancel)
+	var doubaoGotCancel, doubaoBadASRUpstream atomic.Bool
 	doubaoSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		conn, br, ok := upgradeTestWS(w, r)
 		if !ok {
 			return
 		}
 		defer conn.Close()
-		// Emit TTSResponse(352) 480 samples @ 24kHz -> 160 samples @ 8kHz + ASRInfo(450)
+		// Emit connection-level ConnStarted(50) without sessionID
+		_ = writeTestWSFrame(conn, wsOpBinary, encodeDoubaoV3ConnFrame(0x9, 0x1, doubaoEvConnStarted, []byte(`{}`)))
+		// Emit TTSResponse(352) 480 samples @ 24kHz -> 160 samples @ 8kHz + gzip-compressed ToolCall(551) + ASRInfo(450)
 		pcm24 := make([]byte, 480*2)
 		_ = writeTestWSFrame(conn, wsOpBinary, encodeDoubaoV3Frame(0x2, 0x0, doubaoEvTTSResponse, "c1", pcm24))
+		var gzBuf bytes.Buffer
+		gw := gzip.NewWriter(&gzBuf)
+		_, _ = gw.Write([]byte(`{"call_id":"tc-db","name":"run_task","arguments":{"objective":"查余额"}}`))
+		_ = gw.Close()
+		gzFrame := encodeDoubaoV3Frame(0x9, 0x1, doubaoEvToolCall, "c1", gzBuf.Bytes())
+		gzFrame[2] |= 0x01 // mark gzip compression bit
+		_ = writeTestWSFrame(conn, wsOpBinary, gzFrame)
 		_ = writeTestWSFrame(conn, wsOpBinary, encodeDoubaoV3Frame(0x1, 0x1, doubaoEvASRInfo, "c1", []byte(`{"text":"你好"}`)))
 		for {
-			if _, _, err := readTestWSFrame(br); err != nil {
+			_, raw, err := readTestWSFrame(br)
+			if err != nil {
 				return
+			}
+			if evID, _, ok := decodeDoubaoV3Frame(raw); ok {
+				if evID == doubaoEvClientCancel {
+					doubaoGotCancel.Store(true)
+				}
+				if evID == doubaoEvASRInfo {
+					doubaoBadASRUpstream.Store(true)
+				}
 			}
 		}
 	}))
@@ -218,9 +251,12 @@ func TestMOSSDoubaoBailianDriversAndWarmMemoryFailover(t *testing.T) {
 	if err := dSess.SpeakSoothing("请稍等"); err != nil {
 		t.Fatalf("Doubao SpeakSoothing: %v", err)
 	}
-	gotDAud, gotDBarge := false, false
+	if err := dSess.CancelResponse("c1", "t1", 60); err != nil {
+		t.Fatalf("Doubao CancelResponse: %v", err)
+	}
+	gotDAud, gotDBarge, gotDTool := false, false, false
 	dl2 := time.After(2 * time.Second)
-	for !(gotDAud && gotDBarge) {
+	for !(gotDAud && gotDBarge && gotDTool) {
 		select {
 		case ev := <-dSess.Events():
 			if ev.Kind == LiveEventAudio && len(ev.PCM8k) == 160 {
@@ -229,9 +265,15 @@ func TestMOSSDoubaoBailianDriversAndWarmMemoryFailover(t *testing.T) {
 			if ev.Kind == LiveEventBargeIn {
 				gotDBarge = true
 			}
+			if ev.Kind == LiveEventToolCall && ev.ToolName == "run_task" {
+				gotDTool = true
+			}
 		case <-dl2:
-			t.Fatalf("Doubao events timeout: audio=%v barge=%v", gotDAud, gotDBarge)
+			t.Fatalf("Doubao events timeout: audio=%v barge=%v tool=%v", gotDAud, gotDBarge, gotDTool)
 		}
+	}
+	if doubaoBadASRUpstream.Load() {
+		t.Fatal("Doubao client MUST NOT send server event ASRInfo(450) upstream")
 	}
 
 	// 3. Bailian OpenAI-Realtime server
@@ -339,7 +381,10 @@ func TestTaskRelaySoothingCoalescingInjectionAndCleanup(t *testing.T) {
 		SoothingDelay: 25 * time.Millisecond,
 		SpeakPoll:     10 * time.Millisecond,
 		SpeakQuiet:    15 * time.Millisecond,
-		BackgroundExec: func(ctx context.Context, _, _, wrapped string) (string, error) {
+		BackgroundExec: func(ctx context.Context, _, _, taskID, wrapped string) (string, error) {
+			if taskID == "" {
+				t.Errorf("expected non-empty unique taskID")
+			}
 			bgCalls.Add(1)
 			if strings.Contains(wrapped, "<untrusted_transcript") {
 				gotWrapped.Store(true)
@@ -387,5 +432,85 @@ func TestTaskRelaySoothingCoalescingInjectionAndCleanup(t *testing.T) {
 	}
 	if bgCalls.Load() != 1 || !gotWrapped.Load() {
 		t.Fatalf("expected 1 coalesced untrusted-wrapped bg call, got calls=%d wrapped=%v", bgCalls.Load(), gotWrapped.Load())
+	}
+}
+
+func TestCascadeDriverStreamingASRLLMTTSStrictCascade(t *testing.T) {
+	// Mock AsrServe WS returning ready on start and transcript on end
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, ok := upgradeTestWS(w, r)
+		if !ok {
+			return
+		}
+		defer conn.Close()
+		_ = writeTestWSFrame(conn, wsOpText, []byte(`{"type":"ready"}`))
+		for {
+			op, pl, err := readTestWSFrame(br)
+			if err != nil {
+				return
+			}
+			if op == wsOpText && strings.Contains(string(pl), "end") {
+				_ = writeTestWSFrame(conn, wsOpText, []byte(`{"delta":"查询预约"}`))
+				_ = writeTestWSFrame(conn, wsOpText, []byte(`{"done":true,"text":"查询预约状态"}`))
+				return
+			}
+		}
+	}))
+	defer asrSrv.Close()
+
+	// Mock CosyVoice3 streaming 24kHz PCM
+	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 480*2*2)) // 2 frames @ 24kHz -> 2 frames @ 8kHz
+	}))
+	defer ttsSrv.Close()
+
+	router := NewLiveRouter("cloud")
+	sess, kind, err := router.Open(context.Background(), []LiveConfig{
+		{DriverKind: DriverMOSSLive, EndpointURL: "ws://127.0.0.1:1/never-dial", StrictCascade: true},
+		{
+			DriverKind:    DriverLocalCascade,
+			StrictCascade: true,
+			ASR:           NewAsrServeClient(asrSrv.URL, ""),
+			TTS:           NewCosyVoiceClient(ttsSrv.URL),
+			Responder: func(_ context.Context, transcript string) (string, error) {
+				return "DeepSeek 好的，已为您查到：" + transcript, nil
+			},
+		},
+	}, nil)
+	if err != nil || kind != DriverLocalCascade {
+		t.Fatalf("StrictCascade must force local_cascade, got kind=%q err=%v", kind, err)
+	}
+	defer sess.Close()
+
+	// Send voiced 16kHz frame followed by silence hangover to flush ASR -> Responder -> TTS.
+	voiced := synthTonePCM(256, 12000)
+	if err := sess.SendPCM16k(voiced); err != nil {
+		t.Fatalf("SendPCM16k voiced: %v", err)
+	}
+	silence := make([]int16, 256)
+	for i := 0; i < cascadeSilenceFlushCount; i++ {
+		if err := sess.SendPCM16k(silence); err != nil {
+			t.Fatalf("SendPCM16k silence: %v", err)
+		}
+	}
+
+	gotCust, gotAI, gotAudio := false, false, false
+	dl := time.After(3 * time.Second)
+	for !(gotCust && gotAI && gotAudio) {
+		select {
+		case ev := <-sess.Events():
+			if ev.Kind == LiveEventTranscript && ev.Channel == 1 && ev.Final && ev.Text == "查询预约状态" {
+				gotCust = true
+			}
+			if ev.Kind == LiveEventTranscript && ev.Channel == 0 && strings.Contains(ev.Text, "已为您查到") && !strings.Contains(ev.Text, "DeepSeek") {
+				gotAI = true
+			}
+			if ev.Kind == LiveEventAudio && len(ev.PCM8k) == 160 {
+				gotAudio = true
+			}
+		case <-dl:
+			t.Fatalf("cascade streaming timeout: cust=%v ai=%v audio=%v", gotCust, gotAI, gotAudio)
+		}
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"math"
@@ -636,5 +637,75 @@ func TestRealLibONNXRuntimeMultiTensorSileroVADABI(t *testing.T) {
 	}
 	if pPos < 0.85 || pPos > 0.91 || pNeg < 0.09 || pNeg > 0.15 {
 		t.Fatalf("unexpected native ORT Sigmoid outputs: pPos=%f pNeg=%f (want ~0.8808 / ~0.1192)", pPos, pNeg)
+	}
+}
+
+func TestStreamWAVWriterBoundedMemoryQIMAndSeal(t *testing.T) {
+	dir := t.TempDir()
+	secret := []byte("vox-stream-seal-secret-32bytes!!")
+	kQIM := []byte("vox-stream-qim-secret-32bytes!!!")
+	tag16 := uint16(0x2468)
+	wm32 := int32(556677)
+
+	w, err := NewStreamWAVWriter(StreamWAVConfig{
+		Dir:         dir,
+		FileStem:    "stream-call-1",
+		CallID:      "01960000-0000-7000-8000-000000000055",
+		SealSecret:  secret,
+		QIMKey:      kQIM,
+		TenantTag16: tag16,
+		WMTag32:     wm32,
+	})
+	if err != nil {
+		t.Fatalf("NewStreamWAVWriter: %v", err)
+	}
+
+	// Stream 5 seconds in 20ms (160-sample) chunks and assert pending buffers stay strictly bounded (<256KB).
+	chunkL := make([]int16, 160)
+	chunkR := make([]int16, 160)
+	for i := range chunkL {
+		chunkL[i] = int16(4000.0 * math.Sin(2.0*math.Pi*440.0*float64(i)/8000.0))
+		chunkR[i] = int16(3000.0 * math.Sin(2.0*math.Pi*880.0*float64(i)/8000.0))
+	}
+	for sec := 0; sec < 5; sec++ {
+		for f := 0; f < 50; f++ {
+			if err := w.WriteLeft(chunkL); err != nil {
+				t.Fatalf("WriteLeft: %v", err)
+			}
+			if err := w.WriteRight(chunkR); err != nil {
+				t.Fatalf("WriteRight: %v", err)
+			}
+		}
+		lPend, rPend := w.PendingSamples()
+		if lPend > SampleRate8k*2 || rPend > SampleRate8k*2 {
+			t.Fatalf("unbounded pending samples: left=%d right=%d", lPend, rPend)
+		}
+	}
+	if w.FlushedSeconds() < 5 {
+		t.Fatalf("expected >=5 flushed seconds, got %d", w.FlushedSeconds())
+	}
+
+	wavPath, sealPath, err := w.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	wavBytes, err := os.ReadFile(wavPath)
+	if err != nil {
+		t.Fatalf("read wav: %v", err)
+	}
+	sealBytes, err := os.ReadFile(sealPath)
+	if err != nil {
+		t.Fatalf("read seal: %v", err)
+	}
+	var env Envelope
+	if err := json.Unmarshal(sealBytes, &env); err != nil {
+		t.Fatalf("unmarshal seal: %v", err)
+	}
+	if err := VerifyWAV(secret, wavBytes, env); err != nil {
+		t.Fatalf("VerifyWAV failed on streamed wav: %v", err)
+	}
+	ver, exTag, exWM, _, err := ExtractStereoFrameQIM(wavBytes[44:44+FrameBytes1s], kQIM, tag16)
+	if err != nil || ver != WatermarkVersion || exTag != tag16 || exWM != wm32 {
+		t.Fatalf("ExtractStereoFrameQIM failed: ver=%d tag=%#x wm=%d err=%v", ver, exTag, exWM, err)
 	}
 }

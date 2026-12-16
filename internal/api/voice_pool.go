@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -67,28 +68,23 @@ type CallTicket struct {
 	ExpiresAt time.Time `json:"expires_at"`
 }
 
-// VoiceToolSpec describes a non-blocking tool exposed to a realtime voice session.
-type VoiceToolSpec struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	Parameters  map[string]any `json:"parameters,omitempty"`
-}
-
 // LiveProfile carries ephemeral server-dispatched realtime voice configuration.
 // Callers MUST invoke Clear() via defer to zeroize sensitive credentials and prompts.
 type LiveProfile struct {
-	DriverKind     string          `json:"driver_kind"`
-	EndpointURL    string          `json:"endpoint_url"`
-	Model          string          `json:"model"`
-	EphemeralAuth  []byte          `json:"ephemeral_auth"`
-	SystemPrompt   []byte          `json:"system_prompt"`
-	VoiceID        string          `json:"voice_id"`
-	Scenario       string          `json:"scenario"`
-	ReplyLanguage  string          `json:"reply_language,omitempty"`
-	IdleTimeoutSec int             `json:"idle_timeout_sec"`
-	GuardRules     []string        `json:"guard_rules,omitempty"`
-	Tools          []VoiceToolSpec `json:"tools,omitempty"`
-	ExpiresAt      time.Time       `json:"expires_at"`
+	DriverKind     string           `json:"driver_kind"`
+	EndpointURL    string           `json:"endpoint_url"`
+	Model          string           `json:"model"`
+	EphemeralAuth  []byte           `json:"ephemeral_auth"`
+	SystemPrompt   []byte           `json:"system_prompt"`
+	VoiceID        string           `json:"voice_id"`
+	Scenario       string           `json:"scenario"`
+	ReplyLanguage  string           `json:"reply_language,omitempty"`
+	IdleTimeoutSec int              `json:"idle_timeout_sec"`
+	DeliveryLeadMS int              `json:"delivery_lead_ms,omitempty"`
+	StrictCascade  bool             `json:"strict_cascade,omitempty"`
+	GuardRules     []string         `json:"guard_rules,omitempty"`
+	Tools          []map[string]any `json:"tools,omitempty"`
+	ExpiresAt      time.Time        `json:"expires_at"`
 }
 
 // Clear zeroizes all sensitive credential and prompt byte slices in memory.
@@ -104,6 +100,225 @@ func (p *LiveProfile) Clear() {
 		clear(p.SystemPrompt)
 		p.SystemPrompt = nil
 	}
+}
+
+// VoiceProviderConfig holds server-side upstream realtime voice provider settings loaded from env/config.
+// Zero third-party domains or API keys are hardcoded in Go source.
+type VoiceProviderConfig struct {
+	Kind           string            `json:"kind"`
+	UpstreamURL    string            `json:"upstream_url"`
+	Model          string            `json:"model,omitempty"`
+	APIKey         []byte            `json:"-"`
+	Headers        map[string]string `json:"headers,omitempty"`
+	VoiceID        string            `json:"voice_id,omitempty"`
+	Scenario       string            `json:"scenario,omitempty"`
+	ReplyLanguage  string            `json:"reply_language,omitempty"`
+	IdleTimeoutSec int               `json:"idle_timeout_sec,omitempty"`
+	DeliveryLeadMS int               `json:"delivery_lead_ms,omitempty"`
+	SystemPrompt   []byte            `json:"-"`
+	GuardRules     []string          `json:"guard_rules,omitempty"`
+	Tools          []map[string]any  `json:"tools,omitempty"`
+	StrictCascade  bool              `json:"strict_cascade,omitempty"`
+}
+
+// Clear zeroizes sensitive upstream key and prompt buffers on a provider config copy.
+func (c *VoiceProviderConfig) Clear() {
+	if c == nil {
+		return
+	}
+	if len(c.APIKey) > 0 {
+		clear(c.APIKey)
+		c.APIKey = nil
+	}
+	if len(c.SystemPrompt) > 0 {
+		clear(c.SystemPrompt)
+		c.SystemPrompt = nil
+	}
+}
+
+func cloneVoiceProviderConfig(in VoiceProviderConfig) VoiceProviderConfig {
+	out := in
+	if len(in.APIKey) > 0 {
+		out.APIKey = append([]byte(nil), in.APIKey...)
+	}
+	if len(in.SystemPrompt) > 0 {
+		out.SystemPrompt = append([]byte(nil), in.SystemPrompt...)
+	}
+	if len(in.Headers) > 0 {
+		out.Headers = make(map[string]string, len(in.Headers))
+		for k, val := range in.Headers {
+			out.Headers[k] = val
+		}
+	}
+	if len(in.GuardRules) > 0 {
+		out.GuardRules = append([]string(nil), in.GuardRules...)
+	}
+	if len(in.Tools) > 0 {
+		out.Tools = append([]map[string]any(nil), in.Tools...)
+	}
+	return out
+}
+
+// VoiceVault stores server-only upstream voice provider configs and tenant scoped keys in memory.
+type VoiceVault struct {
+	mu               sync.RWMutex
+	providers        map[string]VoiceProviderConfig
+	tenantScopedKeys map[string]string
+}
+
+// NewVoiceVault creates an empty in-memory VoiceVault.
+func NewVoiceVault() *VoiceVault {
+	return &VoiceVault{
+		providers:        make(map[string]VoiceProviderConfig),
+		tenantScopedKeys: make(map[string]string),
+	}
+}
+
+// LoadVoiceVaultFromEnv populates a VoiceVault from VOX_VOICE_VAULT_JSON and VOX_TENANT_SCOPED_KEYS.
+func LoadVoiceVaultFromEnv() *VoiceVault {
+	vv := NewVoiceVault()
+	if raw := strings.TrimSpace(os.Getenv("VOX_VOICE_VAULT_JSON")); raw != "" {
+		type envProv struct {
+			Kind           string            `json:"kind"`
+			UpstreamURL    string            `json:"upstream_url"`
+			Model          string            `json:"model"`
+			APIKey         string            `json:"api_key"`
+			Headers        map[string]string `json:"headers"`
+			VoiceID        string            `json:"voice_id"`
+			Scenario       string            `json:"scenario"`
+			ReplyLanguage  string            `json:"reply_language"`
+			IdleTimeoutSec int               `json:"idle_timeout_sec"`
+			DeliveryLeadMS int               `json:"delivery_lead_ms"`
+			SystemPrompt   string            `json:"system_prompt"`
+			GuardRules     []string          `json:"guard_rules"`
+			Tools          []map[string]any  `json:"tools"`
+			StrictCascade  bool              `json:"strict_cascade"`
+		}
+		var list []envProv
+		if err := json.Unmarshal([]byte(raw), &list); err == nil {
+			for _, p := range list {
+				if strings.TrimSpace(p.Kind) == "" {
+					continue
+				}
+				vv.SetProvider(VoiceProviderConfig{
+					Kind:           strings.TrimSpace(p.Kind),
+					UpstreamURL:    strings.TrimSpace(p.UpstreamURL),
+					Model:          strings.TrimSpace(p.Model),
+					APIKey:         []byte(strings.TrimSpace(p.APIKey)),
+					Headers:        p.Headers,
+					VoiceID:        strings.TrimSpace(p.VoiceID),
+					Scenario:       strings.TrimSpace(p.Scenario),
+					ReplyLanguage:  strings.TrimSpace(p.ReplyLanguage),
+					IdleTimeoutSec: p.IdleTimeoutSec,
+					DeliveryLeadMS: p.DeliveryLeadMS,
+					SystemPrompt:   []byte(p.SystemPrompt),
+					GuardRules:     p.GuardRules,
+					Tools:          p.Tools,
+					StrictCascade:  p.StrictCascade,
+				})
+			}
+		}
+	}
+	if rawKeys := strings.TrimSpace(os.Getenv("VOX_TENANT_SCOPED_KEYS")); rawKeys != "" {
+		var m map[string]string
+		if err := json.Unmarshal([]byte(rawKeys), &m); err == nil {
+			for tid, key := range m {
+				vv.SetTenantKey(tid, key)
+			}
+		} else {
+			for _, part := range strings.Split(rawKeys, ",") {
+				kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
+				if len(kv) == 2 {
+					vv.SetTenantKey(kv[0], kv[1])
+				}
+			}
+		}
+	}
+	return vv
+}
+
+// SetProvider registers or updates an upstream voice provider in server memory.
+func (v *VoiceVault) SetProvider(cfg VoiceProviderConfig) {
+	if v == nil || strings.TrimSpace(cfg.Kind) == "" {
+		return
+	}
+	v.mu.Lock()
+	v.providers[strings.TrimSpace(cfg.Kind)] = cloneVoiceProviderConfig(cfg)
+	v.mu.Unlock()
+}
+
+// GetProvider returns a deep copy of the configured upstream voice provider.
+func (v *VoiceVault) GetProvider(kind string) (VoiceProviderConfig, bool) {
+	if v == nil {
+		return VoiceProviderConfig{}, false
+	}
+	v.mu.RLock()
+	cfg, ok := v.providers[strings.TrimSpace(kind)]
+	v.mu.RUnlock()
+	if !ok {
+		return VoiceProviderConfig{}, false
+	}
+	return cloneVoiceProviderConfig(cfg), true
+}
+
+// FirstProvider returns any configured upstream provider as a fallback when no specific tier matches.
+func (v *VoiceVault) FirstProvider() (VoiceProviderConfig, bool) {
+	if v == nil {
+		return VoiceProviderConfig{}, false
+	}
+	v.mu.RLock()
+	defer v.mu.RUnlock()
+	for _, cfg := range v.providers {
+		return cloneVoiceProviderConfig(cfg), true
+	}
+	return VoiceProviderConfig{}, false
+}
+
+// SetTenantKey binds a tenant-scoped dispatch credential in memory.
+func (v *VoiceVault) SetTenantKey(tenantID, scopedKey string) {
+	tid := strings.TrimSpace(tenantID)
+	key := strings.TrimSpace(scopedKey)
+	if v == nil || tid == "" || key == "" {
+		return
+	}
+	v.mu.Lock()
+	v.tenantScopedKeys[tid] = key
+	v.mu.Unlock()
+}
+
+// VerifyTenantKey validates a tenant scoped credential in constant time.
+func (v *VoiceVault) VerifyTenantKey(tenantID, scopedKey string) bool {
+	if v == nil {
+		return false
+	}
+	tid := strings.TrimSpace(tenantID)
+	got := strings.TrimSpace(scopedKey)
+	if tid == "" || got == "" {
+		return false
+	}
+	v.mu.RLock()
+	want := v.tenantScopedKeys[tid]
+	v.mu.RUnlock()
+	if want == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(got), []byte(want)) == 1
+}
+
+// Clear zeroizes all stored upstream API keys and prompts in memory.
+func (v *VoiceVault) Clear() {
+	if v == nil {
+		return
+	}
+	v.mu.Lock()
+	for k, cfg := range v.providers {
+		cfg.Clear()
+		delete(v.providers, k)
+	}
+	for k := range v.tenantScopedKeys {
+		delete(v.tenantScopedKeys, k)
+	}
+	v.mu.Unlock()
 }
 
 const luaAcquireVoiceSlot = `
@@ -486,18 +701,20 @@ func (c *VoiceDispatchClient) Dispatch(ctx context.Context, tenantID, callID, te
 	}
 
 	var wire struct {
-		DriverKind     string          `json:"driver_kind"`
-		EndpointURL    string          `json:"endpoint_url"`
-		Model          string          `json:"model"`
-		EphemeralAuth  string          `json:"ephemeral_auth"`
-		SystemPrompt   string          `json:"system_prompt"`
-		VoiceID        string          `json:"voice_id"`
-		Scenario       string          `json:"scenario"`
-		ReplyLanguage  string          `json:"reply_language"`
-		IdleTimeoutSec int             `json:"idle_timeout_sec"`
-		GuardRules     []string        `json:"guard_rules"`
-		Tools          []VoiceToolSpec `json:"tools"`
-		ExpiresAt      time.Time       `json:"expires_at"`
+		DriverKind     string           `json:"driver_kind"`
+		EndpointURL    string           `json:"endpoint_url"`
+		Model          string           `json:"model"`
+		EphemeralAuth  string           `json:"ephemeral_auth"`
+		SystemPrompt   string           `json:"system_prompt"`
+		VoiceID        string           `json:"voice_id"`
+		Scenario       string           `json:"scenario"`
+		ReplyLanguage  string           `json:"reply_language"`
+		IdleTimeoutSec int              `json:"idle_timeout_sec"`
+		DeliveryLeadMS int              `json:"delivery_lead_ms"`
+		StrictCascade  bool             `json:"strict_cascade"`
+		GuardRules     []string         `json:"guard_rules"`
+		Tools          []map[string]any `json:"tools"`
+		ExpiresAt      time.Time        `json:"expires_at"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
 		return nil, fmt.Errorf("api: decode voice dispatch profile: %w", err)
@@ -512,6 +729,8 @@ func (c *VoiceDispatchClient) Dispatch(ctx context.Context, tenantID, callID, te
 		Scenario:       wire.Scenario,
 		ReplyLanguage:  wire.ReplyLanguage,
 		IdleTimeoutSec: wire.IdleTimeoutSec,
+		DeliveryLeadMS: wire.DeliveryLeadMS,
+		StrictCascade:  wire.StrictCascade,
 		GuardRules:     wire.GuardRules,
 		Tools:          wire.Tools,
 		ExpiresAt:      wire.ExpiresAt,

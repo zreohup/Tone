@@ -494,6 +494,43 @@ func (c *DSBotClient) SendGroupMessage(ctx context.Context, groupID string, req 
 	return &out, nil
 }
 
+// RunVoiceTask dispatches an untrusted-isolated voice task to ds-bot using a unique
+// idempotency key (callID:taskID) and returns the assistant reply text when available.
+func (c *DSBotClient) RunVoiceTask(ctx context.Context, groupID, callID, taskID, wrappedObjective string, waitSeconds int) (string, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return "", ErrEmptyGroupID
+	}
+	idem := strings.TrimSpace(callID) + ":" + strings.TrimSpace(taskID)
+	if waitSeconds <= 0 {
+		waitSeconds = 15
+	}
+	path := "/v1/groups/" + url.PathEscape(gid) + "/messages"
+	var resp struct {
+		RunID   string `json:"runId"`
+		Reply   string `json:"reply"`
+		Text    string `json:"text"`
+		Summary string `json:"summary"`
+		Output  string `json:"output"`
+		Message struct {
+			Text string `json:"text"`
+		} `json:"message"`
+	}
+	err := c.postJSON(ctx, path, GroupMessageRequest{
+		Text:        wrappedObjective,
+		WaitSeconds: waitSeconds,
+	}, idem, &resp)
+	if err != nil {
+		return "", err
+	}
+	for _, candidate := range []string{resp.Reply, resp.Output, resp.Message.Text, resp.Text, resp.Summary} {
+		if s := strings.TrimSpace(candidate); s != "" {
+			return s, nil
+		}
+	}
+	return "", nil
+}
+
 // IngestEvent calls POST /v1/events (scope event:ingest) with target: {kind: "group", id: groupID}.
 func (c *DSBotClient) IngestEvent(ctx context.Context, req EventRequest, idempotencyKey string) (*EventReceipt, error) {
 	if req.Target.Kind == "" {

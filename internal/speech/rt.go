@@ -43,6 +43,7 @@ type LiveConfig struct {
 	ReplyLanguage  string
 	IdleTimeoutSec int
 	DeliveryLeadMS int
+	StrictCascade  bool
 	EphemeralAuth  []byte
 	SystemPrompt   []byte
 	Headers        map[string]string
@@ -161,9 +162,16 @@ func (r *LiveRouter) Register(d LiveDriver) {
 }
 
 // Open dials the first available candidate tier and replays warmMemory if non-empty.
-// On EDITION=onprem, Open strictly forces air-gapped local_cascade and never dials cloud URLs.
+// On EDITION=onprem or when StrictCascade is enabled, Open strictly forces local_cascade.
 func (r *LiveRouter) Open(ctx context.Context, candidates []LiveConfig, warmMemory []MemoryTurn) (LiveSession, string, error) {
-	if r.edition == "onprem" {
+	forceCascade := r.edition == "onprem"
+	for _, c := range candidates {
+		if c.StrictCascade {
+			forceCascade = true
+			break
+		}
+	}
+	if forceCascade {
 		var cascadeCfg LiveConfig
 		for _, c := range candidates {
 			if c.DriverKind == DriverLocalCascade {
@@ -172,6 +180,7 @@ func (r *LiveRouter) Open(ctx context.Context, candidates []LiveConfig, warmMemo
 			}
 		}
 		cascadeCfg.DriverKind = DriverLocalCascade
+		cascadeCfg.StrictCascade = true
 		return r.dialOne(ctx, cascadeCfg, warmMemory)
 	}
 

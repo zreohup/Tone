@@ -81,8 +81,9 @@ type TaskRelayConfig struct {
 	Session        LiveSession
 	IsSpeaking     func() bool
 	FastMCPExec    func(ctx context.Context, tenantID, callID, toolHint string, args map[string]any) (string, error)
-	BackgroundExec func(ctx context.Context, tenantID, callID, wrappedObjective string) (string, error)
+	BackgroundExec func(ctx context.Context, tenantID, callID, taskID, wrappedObjective string) (string, error)
 	OnStateChange  func(running bool)
+	OnTaskEvent    func(taskID, status string)
 	SoothingText   string
 	SoothingDelay  time.Duration
 	FastDeadline   time.Duration
@@ -99,6 +100,8 @@ type TaskRelay struct {
 	ctx      context.Context
 	cancel   context.CancelFunc
 	seq      atomic.Uint64
+	sessMu   sync.RWMutex
+	session  LiveSession
 	mu       sync.Mutex
 	tasks    map[string]*TaskRecord
 	inflight map[string]string // normalized(callID|objective) -> taskID
@@ -133,9 +136,27 @@ func NewTaskRelay(parentCtx context.Context, cfg TaskRelayConfig) *TaskRelay {
 		cfg:      cfg,
 		ctx:      ctx,
 		cancel:   cancel,
+		session:  cfg.Session,
 		tasks:    make(map[string]*TaskRecord),
 		inflight: make(map[string]string),
 	}
+}
+
+// SetSession rebinds TaskRelay to a new LiveSession during mid-call failover or 55m Session Handoff.
+func (tr *TaskRelay) SetSession(sess LiveSession) {
+	if tr == nil {
+		return
+	}
+	tr.sessMu.Lock()
+	tr.session = sess
+	tr.sessMu.Unlock()
+}
+
+func (tr *TaskRelay) currentSession() LiveSession {
+	tr.sessMu.RLock()
+	s := tr.session
+	tr.sessMu.RUnlock()
+	return s
 }
 
 // HandleToolCall dispatches run_task or task_status immediately and returns the non-blocking tool response JSON.
@@ -188,6 +209,9 @@ func (tr *TaskRelay) startTask(toolCallID string, args RunTaskArgs) (string, boo
 	if tr.cfg.OnStateChange != nil {
 		tr.cfg.OnStateChange(true)
 	}
+	if tr.cfg.OnTaskEvent != nil {
+		tr.cfg.OnTaskEvent(taskID, "running")
+	}
 
 	tr.wg.Add(1)
 	go tr.runAsync(toolCallID, normKey, rec, args)
@@ -196,7 +220,8 @@ func (tr *TaskRelay) startTask(toolCallID string, args RunTaskArgs) (string, boo
 
 func isFastMCPHint(hint string) bool {
 	switch strings.TrimSpace(hint) {
-	case "find_entry", "get_schedule", "put_schedule", "save_record", "send_sms", "push_alert":
+	case "bind_route", "put_schema", "put_guard", "find_entry", "get_schedule",
+		"put_schedule", "save_record", "send_sms", "push_alert", "queue_calls":
 		return true
 	default:
 		return false
@@ -225,8 +250,8 @@ func (tr *TaskRelay) runAsync(toolCallID, normKey string, rec *TaskRecord, args 
 		case <-taskCtx.Done():
 			return
 		case <-soothTimer.C:
-			if tr.cfg.Session != nil {
-				_ = tr.cfg.Session.SpeakSoothing(tr.cfg.SoothingText)
+			if sess := tr.currentSession(); sess != nil {
+				_ = sess.SpeakSoothing(tr.cfg.SoothingText)
 			}
 		}
 	}()
@@ -242,7 +267,7 @@ func (tr *TaskRelay) runAsync(toolCallID, normKey string, rec *TaskRecord, args 
 		if wErr != nil {
 			err = wErr
 		} else {
-			res, err = tr.cfg.BackgroundExec(taskCtx, tr.cfg.TenantID, tr.cfg.CallID, wrapped)
+			res, err = tr.cfg.BackgroundExec(taskCtx, tr.cfg.TenantID, tr.cfg.CallID, rec.ID, wrapped)
 		}
 	} else {
 		err = fmt.Errorf("speech: no task executor configured for %q", args.ToolHint)
@@ -264,19 +289,25 @@ func (tr *TaskRelay) runAsync(toolCallID, normKey string, rec *TaskRecord, args 
 		rec.Status = "done"
 		rec.Result = scrubbed
 	}
+	finalStatus := rec.Status
 	stillRunning := len(tr.inflight) > 0
 	tr.mu.Unlock()
 
+	if tr.cfg.OnTaskEvent != nil {
+		tr.cfg.OnTaskEvent(rec.ID, finalStatus)
+	}
 	if tr.cfg.OnStateChange != nil && !stillRunning {
 		tr.cfg.OnStateChange(false)
 	}
-	if tr.ctx.Err() != nil || err != nil || scrubbed == "" || tr.cfg.Session == nil {
+	if tr.ctx.Err() != nil || err != nil || scrubbed == "" {
 		return
 	}
 
 	// Speech-aware proactive injection: wait until AI is quiet (400ms debounce, max 8s defer).
 	if tr.waitQuietForInjection() {
-		_ = tr.cfg.Session.InjectToolResult(toolCallID, scrubbed, true)
+		if sess := tr.currentSession(); sess != nil {
+			_ = sess.InjectToolResult(toolCallID, scrubbed, true)
+		}
 	}
 }
 

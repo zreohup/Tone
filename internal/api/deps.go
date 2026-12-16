@@ -237,6 +237,8 @@ type Config struct {
 	RunnerSecret            string
 	MediaWSHandler          http.Handler
 	VoicePool               *VoicePool
+	VoiceVault              *VoiceVault
+	VoiceRelayBaseURL       string
 	WebAuthnVerifier        func(context.Context, string) bool
 	AudioBaseDir            string
 	Now                     func() time.Time
@@ -295,6 +297,7 @@ type Portal struct {
 	botClient       *outbox.DSBotClient
 	runner          *outbox.RunnerClient
 	voicePool       *VoicePool
+	voiceVault      *VoiceVault
 	hub             *WSHub
 	httpClient      *http.Client
 	sandboxNets     []*net.IPNet
@@ -449,6 +452,11 @@ func NewPortal(cfg Config) (*Portal, error) {
 		vp.SetNow(nowFn)
 		p.voicePool = vp
 	}
+	if cfg.VoiceVault != nil {
+		p.voiceVault = cfg.VoiceVault
+	} else {
+		p.voiceVault = LoadVoiceVaultFromEnv()
+	}
 	if cfg.Auth != nil {
 		p.auth = cfg.Auth
 	} else {
@@ -532,6 +540,9 @@ func (p *Portal) Hub() *WSHub { return p.hub }
 
 // VoicePool returns the Redis-backed realtime voice slot pool and ticket issuer.
 func (p *Portal) VoicePool() *VoicePool { return p.voicePool }
+
+// VoiceVault returns the server-side upstream realtime voice provider vault.
+func (p *Portal) VoiceVault() *VoiceVault { return p.voiceVault }
 
 func nonEmptyOr(v, fallback string) string {
 	if strings.TrimSpace(v) != "" {

@@ -14,8 +14,9 @@ const (
 )
 
 var (
-	ErrPacerClosed = errors.New("audio: pacer stopped")
-	ErrFrameTooBig = errors.New("audio: frame exceeds 640-byte pool buffer")
+	ErrPacerClosed       = errors.New("audio: pacer stopped")
+	ErrFrameTooBig       = errors.New("audio: frame exceeds 640-byte pool buffer")
+	ErrPacerBackpressure = errors.New("audio: pacer high-watermark backpressure")
 )
 
 var (
@@ -87,6 +88,7 @@ type PlaybackReceipt struct {
 	TurnID        string `json:"turn_id,omitempty"`
 	ChunkID       string `json:"chunk_id,omitempty"`
 	PlayedAudioMS int64  `json:"played_audio_ms"`
+	QueuedTurnMS  int64  `json:"queued_turn_ms,omitempty"`
 	DrainedFrames int    `json:"drained_frames,omitempty"`
 	Epoch         uint64 `json:"epoch"`
 	Stopped       bool   `json:"stopped,omitempty"`
@@ -98,6 +100,7 @@ type PacerConfig struct {
 	Interval           time.Duration
 	TargetBufMS        int
 	MaxPipeMS          int
+	Backpressure       bool
 	EmitSilenceOnEmpty bool
 	SilenceByte        byte
 	SilenceLen         int
@@ -118,6 +121,7 @@ type Pacer struct {
 	activeTurnID  string
 	lastChunkID   string
 	playedMS      int64
+	queuedTurnMS  int64
 	mu            sync.Mutex
 	epoch         atomic.Uint64
 	dropped       atomic.Uint64
@@ -184,6 +188,11 @@ func (p *Pacer) EnqueueTagged(frame []byte, runID, turnID, chunkID string, durMS
 	if p.maxPipeFrames > 0 && p.maxPipeFrames < limit {
 		limit = p.maxPipeFrames
 	}
+	if p.cfg.Backpressure && p.count >= limit {
+		p.mu.Unlock()
+		ReleaseFrame640(buf)
+		return ErrPacerBackpressure
+	}
 	for p.count >= limit {
 		evicted := p.ring[p.head]
 		p.ring[p.head] = queuedFrame{}
@@ -194,6 +203,12 @@ func (p *Pacer) EnqueueTagged(frame []byte, runID, turnID, chunkID string, durMS
 		}
 		p.dropped.Add(1)
 	}
+	if (runID != "" && runID != p.activeRunID) || (turnID != "" && turnID != p.activeTurnID) {
+		if p.count == 0 {
+			p.queuedTurnMS = 0
+		}
+	}
+	p.queuedTurnMS += durMS
 	p.ring[p.tail] = queuedFrame{
 		buf:     buf,
 		n:       len(frame),
@@ -206,6 +221,19 @@ func (p *Pacer) EnqueueTagged(frame []byte, runID, turnID, chunkID string, durMS
 	p.count++
 	p.mu.Unlock()
 	return nil
+}
+
+// IsHighWatermark reports whether buffered outbound audio meets or exceeds TargetBufMS.
+func (p *Pacer) IsHighWatermark() bool {
+	return p.BufferedMS() >= int64(p.cfg.TargetBufMS)
+}
+
+// QueuedTurnMS returns the total milliseconds enqueued for the current turn.
+func (p *Pacer) QueuedTurnMS() int64 {
+	p.mu.Lock()
+	ms := p.queuedTurnMS
+	p.mu.Unlock()
+	return ms
 }
 
 // PlayedAudioMS returns the monotonic played_audio_ms accumulated for the current response turn.
@@ -279,6 +307,7 @@ func (p *Pacer) ResetHardReceipt() PlaybackReceipt {
 		TurnID:        p.activeTurnID,
 		ChunkID:       p.lastChunkID,
 		PlayedAudioMS: p.playedMS,
+		QueuedTurnMS:  p.queuedTurnMS,
 		DrainedFrames: drained,
 		Epoch:         epoch,
 		Stopped:       true,
@@ -287,6 +316,7 @@ func (p *Pacer) ResetHardReceipt() PlaybackReceipt {
 	p.activeTurnID = ""
 	p.lastChunkID = ""
 	p.playedMS = 0
+	p.queuedTurnMS = 0
 	p.mu.Unlock()
 
 	if p.cfg.OnReset != nil {

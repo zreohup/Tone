@@ -2,14 +2,22 @@ package speech
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"vox/internal/audio"
+	"vox/internal/llm"
+)
+
+const (
+	cascadeSpeechRMSThreshDB = -42.0
+	cascadeSilenceFlushCount = 12 // ~192ms @ 16ms frames triggers utterance finalization
 )
 
 // CascadeDriver runs the 100% air-gapped local ASR + LLM + CosyVoice3 cascade behind LiveDriver.
-// Primary driver for EDITION=onprem; Tier-4 fallback for EDITION=cloud.
+// Primary driver for EDITION=onprem and StrictCascade; Tier-4 fallback for EDITION=cloud.
 type CascadeDriver struct{}
 
 func NewCascadeDriver() *CascadeDriver { return &CascadeDriver{} }
@@ -20,7 +28,7 @@ func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, er
 	s := &cascadeSession{
 		cfg:    cfg,
 		down24: audio.NewDownResampler24to8(),
-		events: make(chan LiveEvent, 64),
+		events: make(chan LiveEvent, 128),
 		quit:   make(chan struct{}),
 	}
 	s.emit(LiveEvent{Kind: LiveEventState, State: "live"})
@@ -28,19 +36,26 @@ func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, er
 }
 
 type cascadeSession struct {
-	cfg       LiveConfig
-	down24    *audio.DownResampler24to8
-	events    chan LiveEvent
-	quit      chan struct{}
-	mu        sync.Mutex
-	history   []MemoryTurn
-	ttsCancel context.CancelFunc
-	closeOnce sync.Once
-	closed    atomic.Bool
+	cfg           LiveConfig
+	down24        *audio.DownResampler24to8
+	events        chan LiveEvent
+	quit          chan struct{}
+	mu            sync.Mutex
+	history       []MemoryTurn
+	asrStream     *ASRStream
+	asrCancel     context.CancelFunc
+	turnCancel    context.CancelFunc
+	inSpeech      bool
+	silenceFrames int
+	turnSeq       atomic.Uint64
+	closeOnce     sync.Once
+	closed        atomic.Bool
 }
 
 func (s *cascadeSession) Kind() string { return DriverLocalCascade }
 
+// SendPCM16k streams 16kHz PCM into AsrServeClient; when speech ends (silence hangover),
+// it finalizes the ASR stream, invokes Responder (KB+LLM+ScrubText), and streams CosyVoice3 24k->8k.
 func (s *cascadeSession) SendPCM16k(pcm16 []int16) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
@@ -48,7 +63,170 @@ func (s *cascadeSession) SendPCM16k(pcm16 []int16) error {
 	if s.cfg.ASR == nil || len(pcm16) == 0 {
 		return nil
 	}
+
+	rmsDB := FrameRMSDB(pcm16)
+	isVoiced := rmsDB >= cascadeSpeechRMSThreshDB
+
+	s.mu.Lock()
+	if isVoiced {
+		s.inSpeech = true
+		s.silenceFrames = 0
+		if s.asrStream == nil {
+			asrCtx, cancel := context.WithCancel(context.Background())
+			st, err := s.cfg.ASR.OpenStream(asrCtx, string(s.cfg.SystemPrompt))
+			if err != nil {
+				cancel()
+				s.mu.Unlock()
+				s.emit(LiveEvent{Kind: LiveEventError, Err: err})
+				return err
+			}
+			s.asrStream = st
+			s.asrCancel = cancel
+		}
+		st := s.asrStream
+		s.mu.Unlock()
+		return st.SendPCM16k(pcm16)
+	}
+
+	// Silence frame
+	if !s.inSpeech || s.asrStream == nil {
+		s.mu.Unlock()
+		return nil
+	}
+	st := s.asrStream
+	s.silenceFrames++
+	shouldFlush := s.silenceFrames >= cascadeSilenceFlushCount
+	var cancelASR context.CancelFunc
+	if shouldFlush {
+		s.asrStream = nil
+		cancelASR = s.asrCancel
+		s.asrCancel = nil
+		s.inSpeech = false
+		s.silenceFrames = 0
+	}
+	s.mu.Unlock()
+
+	if err := st.SendPCM16k(pcm16); err != nil {
+		if cancelASR != nil {
+			cancelASR()
+		}
+		return err
+	}
+	if shouldFlush {
+		go s.finalizeASRAndRespond(st, cancelASR)
+	}
 	return nil
+}
+
+func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.CancelFunc) {
+	defer func() {
+		_ = st.Close()
+		if cancelASR != nil {
+			cancelASR()
+		}
+	}()
+	if err := st.End(); err != nil {
+		return
+	}
+
+	var fullText strings.Builder
+	for {
+		ev, err := st.Recv()
+		if err != nil {
+			break
+		}
+		if ev.Delta != "" {
+			fullText.WriteString(ev.Delta)
+			s.emit(LiveEvent{
+				Kind:    LiveEventTranscript,
+				Text:    ev.Delta,
+				Channel: 1,
+				Final:   false,
+			})
+		}
+		if ev.Done {
+			if ev.Text != "" {
+				fullText.Reset()
+				fullText.WriteString(ev.Text)
+			}
+			break
+		}
+	}
+
+	finalCustomer := strings.TrimSpace(fullText.String())
+	if finalCustomer == "" || s.closed.Load() {
+		return
+	}
+	s.emit(LiveEvent{
+		Kind:    LiveEventTranscript,
+		Text:    finalCustomer,
+		Channel: 1,
+		Final:   true,
+	})
+
+	if s.cfg.Responder == nil {
+		return
+	}
+	turnCtx, turnCancel := context.WithCancel(context.Background())
+	s.mu.Lock()
+	if s.turnCancel != nil {
+		s.turnCancel()
+	}
+	s.turnCancel = turnCancel
+	s.mu.Unlock()
+	defer turnCancel()
+
+	reply, err := s.cfg.Responder(turnCtx, finalCustomer)
+	if err != nil || turnCtx.Err() != nil {
+		return
+	}
+	cleanReply := llm.ScrubText(strings.TrimSpace(reply))
+	if cleanReply == "" {
+		return
+	}
+	s.synthesizeAndEmit(turnCtx, cleanReply)
+}
+
+func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
+	turnID := fmt.Sprintf("cas_%d", s.turnSeq.Add(1))
+	s.emit(LiveEvent{
+		Kind:    LiveEventTranscript,
+		Text:    text,
+		Channel: 0,
+		RunID:   turnID,
+		TurnID:  turnID,
+		Final:   true,
+	})
+	if s.cfg.TTS == nil {
+		return
+	}
+	downBuf := audio.AcquireFrame160()
+	defer audio.ReleaseFrame160(downBuf)
+	var chunkSeq int
+	_, _ = s.cfg.TTS.SynthesizeStream(ctx, TTSRequest{
+		Text:      text,
+		SpeakerID: s.cfg.VoiceID,
+		Mode:      "sft",
+	}, func(pcm24k []int16) error {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		n, err := s.down24.Process(downBuf[:], pcm24k)
+		if err != nil {
+			return err
+		}
+		chunkSeq++
+		frame := make([]int16, n)
+		copy(frame, downBuf[:n])
+		s.emit(LiveEvent{
+			Kind:    LiveEventAudio,
+			PCM8k:   frame,
+			RunID:   turnID,
+			TurnID:  turnID,
+			ChunkID: fmt.Sprintf("%s_%d", turnID, chunkSeq),
+		})
+		return nil
+	})
 }
 
 func (s *cascadeSession) SendPlaybackReceipt(r PlaybackReceipt) error {
@@ -60,11 +238,23 @@ func (s *cascadeSession) SendPlaybackReceipt(r PlaybackReceipt) error {
 
 func (s *cascadeSession) CancelResponse(_ string, _ string, _ int64) error {
 	s.mu.Lock()
-	cancel := s.ttsCancel
-	s.ttsCancel = nil
+	tCan := s.turnCancel
+	s.turnCancel = nil
+	aCan := s.asrCancel
+	s.asrCancel = nil
+	st := s.asrStream
+	s.asrStream = nil
+	s.inSpeech = false
+	s.silenceFrames = 0
 	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
+	if tCan != nil {
+		tCan()
+	}
+	if aCan != nil {
+		aCan()
+	}
+	if st != nil {
+		_ = st.Close()
 	}
 	s.down24.Reset()
 	return nil
@@ -94,36 +284,21 @@ func (s *cascadeSession) SpeakSoothing(text string) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
-	s.emit(LiveEvent{Kind: LiveEventTranscript, Text: text, Channel: 0, Final: true})
-	if s.cfg.TTS == nil {
+	clean := llm.ScrubText(strings.TrimSpace(text))
+	if clean == "" {
 		return nil
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.mu.Lock()
-	if s.ttsCancel != nil {
-		s.ttsCancel()
+	if s.turnCancel != nil {
+		s.turnCancel()
 	}
-	s.ttsCancel = cancel
+	s.turnCancel = cancel
 	s.mu.Unlock()
 
 	go func() {
 		defer cancel()
-		downBuf := audio.AcquireFrame160()
-		defer audio.ReleaseFrame160(downBuf)
-		_, _ = s.cfg.TTS.SynthesizeStream(ctx, TTSRequest{
-			Text:      text,
-			SpeakerID: s.cfg.VoiceID,
-			Mode:      "sft",
-		}, func(pcm24k []int16) error {
-			n, err := s.down24.Process(downBuf[:], pcm24k)
-			if err != nil {
-				return err
-			}
-			frame := make([]int16, n)
-			copy(frame, downBuf[:n])
-			s.emit(LiveEvent{Kind: LiveEventAudio, PCM8k: frame})
-			return nil
-		})
+		s.synthesizeAndEmit(ctx, clean)
 	}()
 	return nil
 }

@@ -48,12 +48,18 @@ func (d *BailianDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, 
 	if err := s.writeJSON(map[string]any{
 		"type": "session.update",
 		"session": map[string]any{
-			"modalities":         []string{"text", "audio"},
-			"instructions":       string(cfg.SystemPrompt),
-			"voice":              cfg.VoiceID,
-			"input_audio_format": "pcm16",
+			"modalities":          []string{"text", "audio"},
+			"instructions":        string(cfg.SystemPrompt),
+			"voice":               cfg.VoiceID,
+			"input_audio_format":  "pcm16",
 			"output_audio_format": "pcm16",
-			"tools":              cfg.Tools,
+			"turn_detection": map[string]any{
+				"type":                "server_vad",
+				"threshold":           0.60,
+				"prefix_padding_ms":   200,
+				"silence_duration_ms": 500,
+			},
+			"tools": cfg.Tools,
 		},
 	}); err != nil {
 		_ = ws.close()
@@ -111,10 +117,14 @@ func (s *bailianSession) CancelResponse(_ string, itemID string, playedMS int64)
 	if err := s.writeJSON(map[string]any{"type": "response.cancel"}); err != nil {
 		return err
 	}
-	if strings.TrimSpace(itemID) != "" {
+	trimmedID := strings.TrimSpace(itemID)
+	if trimmedID != "" {
+		if playedMS < 0 {
+			playedMS = 0
+		}
 		return s.writeJSON(map[string]any{
 			"type":          "conversation.item.truncate",
-			"item_id":       itemID,
+			"item_id":       trimmedID,
 			"content_index": 0,
 			"audio_end_ms":  playedMS,
 		})

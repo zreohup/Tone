@@ -290,6 +290,21 @@ func TestRedisPubSubFanoutAndAtomicLuaSeatsAndStreams(t *testing.T) {
 		t.Fatalf("cross-pod seat.promoted failed: err=%v raw=%s", err, string(promRaw))
 	}
 
+	// 2b. Cross-instance EmitVoiceState and EmitTaskStatus via Redis Pub/Sub!
+	p1.Hub().EmitVoiceState(tid, "call-cross-1", "live")
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, vsRaw, err := readWSFrame(br2)
+	if err != nil || !strings.Contains(string(vsRaw), `"type":"call.voice_state"`) || !strings.Contains(string(vsRaw), `"state":"live"`) {
+		t.Fatalf("cross-pod call.voice_state failed: err=%v raw=%s", err, string(vsRaw))
+	}
+
+	p1.Hub().EmitTaskStatus(tid, "call-cross-1", "task-42", "running")
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, tsRaw, err := readWSFrame(br2)
+	if err != nil || !strings.Contains(string(tsRaw), `"type":"call.task_status"`) || !strings.Contains(string(tsRaw), `"task_id":"task-42"`) {
+		t.Fatalf("cross-pod call.task_status failed: err=%v raw=%s", err, string(tsRaw))
+	}
+
 	// 3. Cross-instance EvictDevice on p1 kicks conn2 on p2!
 	p1.Hub().EvictDevice(context.Background(), tid, "usr_b", "dev_b", "cross_pod_kick")
 	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))

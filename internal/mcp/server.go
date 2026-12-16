@@ -964,3 +964,161 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 
 	return srv
 }
+
+// InvokeTool executes any of the 10 registered MCP tools in-process under tenantID,
+// preserving UntrustedTurnFromContext approval locks on high-risk actions.
+func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, rawArgs json.RawMessage) (string, error) {
+	ctx, tid, err := g.prepareToolContext(ctx, strings.TrimSpace(tenantID))
+	if err != nil {
+		return "", err
+	}
+	if len(rawArgs) == 0 {
+		rawArgs = json.RawMessage("{}")
+	}
+	_, untrusted := UntrustedTurnFromContext(ctx)
+	marshalOut := func(v any, callErr error) (string, error) {
+		if callErr != nil {
+			return "", callErr
+		}
+		b, mErr := json.Marshal(v)
+		if mErr != nil {
+			return "", mErr
+		}
+		return string(b), nil
+	}
+
+	switch strings.TrimSpace(toolName) {
+	case "bind_route":
+		var in BindRouteInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode bind_route: %w", err)
+		}
+		if untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "bind_route", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.BindRoute(ctx, tid, in))
+
+	case "put_schema":
+		var in PutSchemaInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode put_schema: %w", err)
+		}
+		if untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "put_schema", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.PutSchema(ctx, tid, in))
+
+	case "put_guard":
+		var in PutGuardInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode put_guard: %w", err)
+		}
+		if untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "put_guard", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.PutGuard(ctx, tid, in))
+
+	case "find_entry":
+		var in FindEntryInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode find_entry: %w", err)
+		}
+		out, callErr := g.backend.FindEntry(ctx, tid, in)
+		if out.Items == nil {
+			out.Items = []EntryItem{}
+		}
+		return marshalOut(out, callErr)
+
+	case "get_schedule":
+		var in GetScheduleInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode get_schedule: %w", err)
+		}
+		out, callErr := g.backend.GetSchedule(ctx, tid, in)
+		if out.Slots == nil {
+			out.Slots = []ScheduleSlot{}
+		}
+		return marshalOut(out, callErr)
+
+	case "put_schedule":
+		var in PutScheduleInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode put_schedule: %w", err)
+		}
+		in.Status = strings.ToUpper(strings.TrimSpace(in.Status))
+		if in.Status != ScheduleOpen && in.Status != ScheduleClosed {
+			return "", ErrInvalidScheduleState
+		}
+		if untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "put_schedule", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.PutSchedule(ctx, tid, in))
+
+	case "save_record":
+		var in SaveRecordInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode save_record: %w", err)
+		}
+		if in.Channel != RightEvidenceChannel {
+			return "", fmt.Errorf("%w: got channel=%d", ErrRightChannelRequired, in.Channel)
+		}
+		if in.StartMS < 0 || in.EndMS <= in.StartMS {
+			return "", ErrInvalidEvidenceSpan
+		}
+		return marshalOut(g.backend.SaveRecord(ctx, tid, in))
+
+	case "send_sms":
+		var in SendSMSInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode send_sms: %w", err)
+		}
+		if untrusted && isBatchSMS(in) {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "send_sms", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.SendSMS(ctx, tid, in))
+
+	case "push_alert":
+		var in PushAlertInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode push_alert: %w", err)
+		}
+		return marshalOut(g.backend.PushAlert(ctx, tid, in))
+
+	case "queue_calls":
+		var in QueueCallsInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode queue_calls: %w", err)
+		}
+		if untrusted {
+			apr, aErr := g.enqueuePendingApproval(ctx, tid, "queue_calls", in)
+			if aErr != nil {
+				return "", aErr
+			}
+			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
+		}
+		return marshalOut(g.backend.QueueCalls(ctx, tid, in))
+
+	default:
+		return "", fmt.Errorf("mcp: unknown tool %q", toolName)
+	}
+}

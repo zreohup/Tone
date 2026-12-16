@@ -266,3 +266,27 @@ func TestVoiceDispatchProfileClearAndDisconnectAIBeforeBridge(t *testing.T) {
 		t.Fatalf("expected DisconnectAI before BridgeCall, got %v", events)
 	}
 }
+
+func TestVoiceVaultEnvLoadAndClear(t *testing.T) {
+	t.Setenv("VOX_VOICE_VAULT_JSON", `[{"kind":"moss_live","upstream_url":"wss://relay.internal/ws","api_key":"k-secret-1","system_prompt":"p-secret-1","delivery_lead_ms":100}]`)
+	t.Setenv("VOX_TENANT_SCOPED_KEYS", "t1=tk1,t2=tk2")
+	vv := LoadVoiceVaultFromEnv()
+	if !vv.VerifyTenantKey("t1", "tk1") || vv.VerifyTenantKey("t1", "wrong") {
+		t.Fatal("tenant scoped key check failed")
+	}
+	cfg, ok := vv.GetProvider("moss_live")
+	if !ok || string(cfg.APIKey) != "k-secret-1" || cfg.DeliveryLeadMS != 100 {
+		t.Fatalf("unexpected vault provider: ok=%v cfg=%+v", ok, cfg)
+	}
+	keyBacking := cfg.APIKey
+	cfg.Clear()
+	for i, b := range keyBacking {
+		if b != 0 {
+			t.Fatalf("provider copy APIKey byte %d not zeroed", i)
+		}
+	}
+	vv.Clear()
+	if _, ok := vv.GetProvider("moss_live"); ok {
+		t.Fatal("expected cleared vault to have no providers")
+	}
+}

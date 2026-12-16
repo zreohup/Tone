@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
@@ -19,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -850,4 +853,514 @@ func TestWave5CallTicketReplayAndDisconnectAI(t *testing.T) {
 	if time.Since(start) > 35*time.Millisecond {
 		t.Fatalf("DisconnectAI took %v (>35ms)", time.Since(start))
 	}
+}
+
+func TestWave6FailoverHandoffMCPAll10AndDeltaTruncation(t *testing.T) {
+	// 1. Proportional PlayedAudioMS text truncation
+	got := truncateTextByPlayback("一二三四五六七八九十", 300, 1000)
+	if got != "一二三" {
+		t.Fatalf("truncateTextByPlayback = %q, want 一二三", got)
+	}
+
+	// 2. All 10 MCP tools routed via Gateway.InvokeTool with untrusted approval lock
+	cfg := Config{
+		Edition:         "cloud",
+		Role:            "daemon",
+		PortalAddr:      ":0",
+		ProxyAddr:       ":0",
+		MCPListenAddr:   ":0",
+		TenantHeader:    "X-Tenant-ID",
+		PlatformGateway: "https://platform.example.com/v1",
+		MediaToken:      "internal-media-secret-xyz",
+		SIPDomain:       "vox.internal",
+		SIPWSURL:        "wss://127.0.0.1:7443",
+		SealSecret:      []byte("seal-secret-32bytes-key-material!"),
+	}
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store:        &memRuntimeStore{},
+		SkipAutoSeed: true,
+	})
+	if err != nil {
+		t.Fatalf("Assemble: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if out, err := rt.MediaWS.execFastMCP(context.Background(), "org_a", "call-mcp-1", "find_entry", map[string]any{"query": "test"}); err != nil || !strings.Contains(out, `"items"`) {
+		t.Fatalf("find_entry failed: out=%s err=%v", out, err)
+	}
+	if _, err := rt.MediaWS.execFastMCP(context.Background(), "org_a", "call-mcp-1", "queue_calls", map[string]any{"route_pattern": "1000", "targets": []map[string]any{{"phone": "13800138000"}}}); err == nil || !strings.Contains(err.Error(), "403 mcp_approval_required") {
+		t.Fatalf("expected queue_calls under untrusted voice to enforce 403 mcp_approval_required, got err=%v", err)
+	}
+
+	// 3. :8080 PortalHandler strictly requires vct_* ticket; :8090 InternalHandler validates VOX_MEDIA_TOKEN
+	pReq := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=c1&tenant_id=org_a", nil)
+	pRec := httptest.NewRecorder()
+	rt.MediaWS.PortalHandler().ServeHTTP(pRec, pReq)
+	if pRec.Code != http.StatusUnauthorized {
+		t.Fatalf(":8080 PortalHandler without ticket = %d, want 401", pRec.Code)
+	}
+
+	iReqBad := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=c1&tenant_id=org_a", nil)
+	iRecBad := httptest.NewRecorder()
+	rt.MediaWS.InternalHandler().ServeHTTP(iRecBad, iReqBad)
+	if iRecBad.Code != http.StatusUnauthorized {
+		t.Fatalf(":8090 InternalHandler without VOX_MEDIA_TOKEN = %d, want 401", iRecBad.Code)
+	}
+
+	iReqOK := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=c1&tenant_id=org_a", nil)
+	iReqOK.Header.Set("X-Vox-Media-Token", "internal-media-secret-xyz")
+	iRecOK := httptest.NewRecorder()
+	rt.MediaWS.InternalHandler().ServeHTTP(iRecOK, iReqOK)
+	if iRecOK.Code != http.StatusUpgradeRequired {
+		t.Fatalf(":8090 InternalHandler with valid VOX_MEDIA_TOKEN = %d, want 426", iRecOK.Code)
+	}
+}
+
+type g12TestSession struct {
+	kind     string
+	events   chan speech.LiveEvent
+	mu       sync.Mutex
+	injected []string
+	memory   []speech.MemoryTurn
+	closed   atomic.Bool
+}
+
+func (s *g12TestSession) Kind() string                                { return s.kind }
+func (s *g12TestSession) SendPCM16k([]int16) error                    { return nil }
+func (s *g12TestSession) SendPlaybackReceipt(speech.PlaybackReceipt) error { return nil }
+func (s *g12TestSession) CancelResponse(string, string, int64) error  { return nil }
+func (s *g12TestSession) SpeakSoothing(string) error                  { return nil }
+func (s *g12TestSession) InjectToolResult(_ string, summary string, _ bool) error {
+	s.mu.Lock()
+	s.injected = append(s.injected, summary)
+	s.mu.Unlock()
+	return nil
+}
+func (s *g12TestSession) InjectMemory(turns []speech.MemoryTurn) error {
+	s.mu.Lock()
+	s.memory = append(s.memory, turns...)
+	s.mu.Unlock()
+	return nil
+}
+func (s *g12TestSession) Events() <-chan speech.LiveEvent { return s.events }
+func (s *g12TestSession) Close() error {
+	if s.closed.CompareAndSwap(false, true) {
+		close(s.events)
+	}
+	return nil
+}
+
+type g12TestDriver struct {
+	kind  string
+	mu    sync.Mutex
+	opens int
+	last  *g12TestSession
+	onDial func(openIdx int, s *g12TestSession)
+}
+
+func (d *g12TestDriver) Kind() string { return d.kind }
+func (d *g12TestDriver) Dial(_ context.Context, _ speech.LiveConfig) (speech.LiveSession, error) {
+	s := &g12TestSession{kind: d.kind, events: make(chan speech.LiveEvent, 64)}
+	d.mu.Lock()
+	d.opens++
+	idx := d.opens
+	d.last = s
+	d.mu.Unlock()
+	if d.onDial != nil {
+		d.onDial(idx, s)
+	}
+	return s, nil
+}
+
+func dialLocalMediaWS(t *testing.T, srvURL, path string) (net.Conn, *bufio.Reader, func(byte, []byte)) {
+	addr := strings.TrimPrefix(srvURL, "http://")
+	conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial media ws: %v", err)
+	}
+	reqStr := "GET " + path + " HTTP/1.1\r\n" +
+		"Host: " + addr + "\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+		"Sec-WebSocket-Version: 13\r\n\r\n"
+	if _, err := conn.Write([]byte(reqStr)); err != nil {
+		t.Fatalf("write ws upgrade: %v", err)
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, nil)
+	if err != nil || resp.StatusCode != http.StatusSwitchingProtocols {
+		t.Fatalf("ws upgrade failed: resp=%v err=%v", resp, err)
+	}
+	writeMasked := func(op byte, payload []byte) {
+		var hdr [14]byte
+		hdr[0] = 0x80 | (op & 0x0F)
+		hlen := 2
+		if len(payload) <= 125 {
+			hdr[1] = 0x80 | byte(len(payload))
+		} else {
+			hdr[1] = 0x80 | 126
+			binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
+			hlen = 4
+		}
+		mask := [4]byte{0x21, 0x43, 0x65, 0x87}
+		copy(hdr[hlen:hlen+4], mask[:])
+		masked := make([]byte, len(payload))
+		for i := range payload {
+			masked[i] = payload[i] ^ mask[i%4]
+		}
+		_, _ = conn.Write(hdr[:hlen+4])
+		_, _ = conn.Write(masked)
+	}
+	return conn, br, writeMasked
+}
+
+func TestGate12Wave6RealClosureProof(t *testing.T) {
+	// 12.1: EDITION=onprem /internal/media/ws real 8kHz PCM binary push -> CascadeDriver ASR -> KB/LLM(ScrubText) -> TTS audio back
+	t.Run("12.1_OnPremMediaWSCascadeE2E", func(t *testing.T) {
+		asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				return
+			}
+			conn, rw, err := hj.Hijack()
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			h := sha1.Sum([]byte(strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key")) + mediaWSGUID))
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + base64.StdEncoding.EncodeToString(h[:]) + "\r\n\r\n")
+			_ = rw.Flush()
+			_ = writeServerWSFrame(conn, 0x1, []byte(`{"type":"ready"}`))
+			for {
+				op, pl, err := readClientWSFrame(rw.Reader)
+				if err != nil {
+					return
+				}
+				if op == 0x1 && strings.Contains(string(pl), "end") {
+					_ = writeServerWSFrame(conn, 0x1, []byte(`{"done":true,"text":"请问明天营业时间"}`))
+					return
+				}
+			}
+		}))
+		defer asrSrv.Close()
+
+		ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusOK)
+			// 3 frames @ 24kHz (480 samples * 2B * 3) -> 3 frames @ 8kHz PCM16
+			buf := make([]byte, 480*2*3)
+			for i := 0; i < 480*3; i++ {
+				s := int16(8000 * math.Sin(2.0*math.Pi*440.0*float64(i)/24000.0))
+				binary.LittleEndian.PutUint16(buf[i*2:i*2+2], uint16(s))
+			}
+			_, _ = w.Write(buf)
+		}))
+		defer ttsSrv.Close()
+
+		cfg := Config{
+			Edition:       "onprem",
+			Role:          "daemon",
+			PortalAddr:    ":0",
+			ProxyAddr:     ":0",
+			MCPListenAddr: ":0",
+			TenantHeader:  "X-Tenant-ID",
+			ASRURL:        asrSrv.URL,
+			TTSURL:        ttsSrv.URL,
+			SIPDomain:     "vox.internal",
+			SIPWSURL:      "wss://127.0.0.1:7443",
+			AudioDir:      t.TempDir(),
+			SealSecret:    []byte("seal-secret-32bytes-key-material!"),
+		}
+		var logBuf bytes.Buffer
+		rt, err := Assemble(context.Background(), cfg, NewLogger(&logBuf, slog.LevelDebug), Dependencies{
+			Store:        &memRuntimeStore{},
+			SkipAutoSeed: true,
+		})
+		if err != nil {
+			t.Fatalf("Assemble onprem: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		var responderSaw string
+		rt.MediaWS.cfg.CascadeResponder = func(_ context.Context, transcript string) (string, error) {
+			responderSaw = transcript
+			return "DeepSeek 您好，明天上午九点开始营业。", nil
+		}
+
+		wsSrv := httptest.NewServer(rt.MediaWS.InternalHandler())
+		defer wsSrv.Close()
+
+		conn, br, writeMasked := dialLocalMediaWS(t, wsSrv.URL, "/internal/media/ws?call_id=call-g12-1&tenant_id=local")
+		defer conn.Close()
+
+		// Read media.ready
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		op, pl, err := readClientWSFrame(br)
+		if err != nil || op != 0x1 || !strings.Contains(string(pl), `"media.ready"`) {
+			t.Fatalf("expected media.ready, got op=%d pl=%s err=%v", op, string(pl), err)
+		}
+
+		// Push voiced 8kHz PCM (256 samples -> 512 @ 16kHz = 2 VAD frames) then silence hangover (16 frames)
+		voiced := make([]byte, 256*2)
+		for i := 0; i < 256; i++ {
+			s := int16(12000 * math.Sin(2.0*math.Pi*500.0*float64(i)/8000.0))
+			binary.LittleEndian.PutUint16(voiced[i*2:i*2+2], uint16(s))
+		}
+		writeMasked(0x2, voiced)
+		silence := make([]byte, 128*2)
+		for i := 0; i < 16; i++ {
+			writeMasked(0x2, silence)
+		}
+
+		gotAudioBin := false
+		deadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(deadline) {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			op, pl, rErr := readClientWSFrame(br)
+			if rErr != nil {
+				continue
+			}
+			if op == 0x2 && len(pl) > 0 {
+				gotAudioBin = true
+				break
+			}
+		}
+		if !gotAudioBin || responderSaw != "请问明天营业时间" {
+			t.Fatalf("12.1 onprem cascade E2E failed: gotAudioBin=%v responderSaw=%q logs=%s", gotAudioBin, responderSaw, logBuf.String())
+		}
+	})
+
+	// 12.4: Mid-call forced primary WS drop -> <100ms failover carrying 20-delta coalesced warmMemory + silent-window Session Handoff
+	t.Run("12.4_MidCallFailover20DeltaCoalesceAndHandoff", func(t *testing.T) {
+		router := speech.NewLiveRouter("onprem")
+		var dropAt atomic.Int64
+		var failAt atomic.Int64
+		drv := &g12TestDriver{
+			kind: speech.DriverLocalCascade,
+			onDial: func(openIdx int, s *g12TestSession) {
+				if openIdx == 1 {
+					go func() {
+						// Emit 20 streaming deltas + 1 Final -> must coalesce into 1 MemoryTurn
+						for i := 0; i < 20; i++ {
+							s.events <- speech.LiveEvent{Kind: speech.LiveEventTranscript, Channel: 0, Text: "字", Final: false}
+						}
+						s.events <- speech.LiveEvent{Kind: speech.LiveEventTranscript, Channel: 0, Text: "。", Final: true}
+						<-time.After(30 * time.Millisecond)
+						dropAt.Store(time.Now().UnixNano())
+						_ = s.Close()
+					}()
+				} else if openIdx == 2 {
+					failAt.Store(time.Now().UnixNano())
+				}
+			},
+		}
+		router.Register(drv)
+
+		mws := newMediaWSServer(mediaWSConfig{
+			Edition:         "onprem",
+			LiveRouter:      router,
+			HandoffInterval: 150 * time.Millisecond,
+			HandoffGrace:    100 * time.Millisecond,
+			Logger:          NewLogger(&bytes.Buffer{}, slog.LevelInfo),
+		})
+		wsSrv := httptest.NewServer(mws.InternalHandler())
+		defer wsSrv.Close()
+
+		conn, br, _ := dialLocalMediaWS(t, wsSrv.URL, "/internal/media/ws?call_id=call-g12-4&tenant_id=local")
+		defer conn.Close()
+
+		gotFailover, gotHandoff := false, false
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && !(gotFailover && gotHandoff) {
+			_ = conn.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+			op, pl, err := readClientWSFrame(br)
+			if err != nil {
+				continue
+			}
+			if op == 0x1 {
+				txt := string(pl)
+				if strings.Contains(txt, `"media.failover"`) {
+					gotFailover = true
+				}
+				if strings.Contains(txt, `"media.handoff"`) {
+					gotHandoff = true
+				}
+			}
+		}
+		if !gotFailover || !gotHandoff {
+			t.Fatalf("expected both media.failover and media.handoff, got failover=%v handoff=%v", gotFailover, gotHandoff)
+		}
+		failLatency := time.Duration(failAt.Load() - dropAt.Load())
+		if failLatency <= 0 || failLatency >= 100*time.Millisecond {
+			t.Fatalf("mid-call failover latency = %v, want <100ms", failLatency)
+		}
+		drv.mu.Lock()
+		lastSess := drv.last
+		opens := drv.opens
+		drv.mu.Unlock()
+		if opens < 3 || lastSess == nil {
+			t.Fatalf("expected >=3 opens (initial + failover + handoff), got %d", opens)
+		}
+		lastSess.mu.Lock()
+		mem := append([]speech.MemoryTurn(nil), lastSess.memory...)
+		lastSess.mu.Unlock()
+		if len(mem) != 1 || mem[0].Role != "assistant" || len([]rune(mem[0].Text)) != 21 {
+			t.Fatalf("expected 20 streaming deltas + final coalesced into 1 MemoryTurn (21 runes), got %+v", mem)
+		}
+	})
+
+	// 12.6: Two consecutive async ds-bot tasks in SAME call (distinct Idempotency-Key + scrubbed injection), ALL 10 MCP tools, WSHub voice_state + task_status
+	t.Run("12.6_DualDSBotTasksAll10MCPAndWSHubEvents", func(t *testing.T) {
+		var keyMu sync.Mutex
+		seenKeys := make(map[string]int)
+		var callCount atomic.Int32
+		botSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodPost && strings.Contains(r.URL.Path, "/v1/groups/") && strings.HasSuffix(r.URL.Path, "/messages") {
+				ik := r.Header.Get("Idempotency-Key")
+				keyMu.Lock()
+				seenKeys[ik]++
+				keyMu.Unlock()
+				n := callCount.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusOK)
+				_, _ = w.Write([]byte(`{"reply":"DeepSeek 任务` + string(rune('0'+n)) + `已完成"}`))
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		defer botSrv.Close()
+
+		cfg := Config{
+			Edition:         "cloud",
+			Role:            "daemon",
+			PortalAddr:      ":0",
+			ProxyAddr:       ":0",
+			MCPListenAddr:   ":0",
+			TenantHeader:    "X-Tenant-ID",
+			PlatformGateway: "https://platform.example.com/v1",
+			DSBotURL:        botSrv.URL,
+			DSBotToken:      "dsb_live_12345678_secretvalue",
+			SIPDomain:       "vox.internal",
+			SIPWSURL:        "wss://127.0.0.1:7443",
+			SealSecret:      []byte("seal-secret-32bytes-key-material!"),
+		}
+		var logBuf bytes.Buffer
+		rt, err := Assemble(context.Background(), cfg, NewLogger(&logBuf, slog.LevelDebug), Dependencies{
+			Store:        &memRuntimeStore{},
+			SkipAutoSeed: true,
+		})
+		if err != nil {
+			t.Fatalf("Assemble: %v", err)
+		}
+		defer func() { _ = rt.Close() }()
+
+		// Verify ALL 10 MCP tools routed via execFastMCP:
+		// Read/safe tools succeed; high-risk tools enforce 403 mcp_approval_required under untrusted voice.
+		safeCases := []struct {
+			name string
+			args map[string]any
+		}{
+			{"find_entry", map[string]any{"query": "q"}},
+			{"get_schedule", map[string]any{"resource_id": "r1", "slot_date": "2026-12-16"}},
+			{"save_record", map[string]any{"call_id": "call-g12-6", "schema_code": "s1", "payload": map[string]any{"k": "v"}, "channel": 1, "start_ms": 0, "end_ms": 500}},
+			{"push_alert", map[string]any{"group_id": "grp-1", "severity": "info", "summary": "ok"}},
+		}
+		for _, tc := range safeCases {
+			if _, err := rt.MediaWS.execFastMCP(context.Background(), "org_a", "call-g12-6", tc.name, tc.args); err != nil {
+				t.Fatalf("safe MCP tool %s failed: %v", tc.name, err)
+			}
+		}
+		highRiskCases := []struct {
+			name string
+			args map[string]any
+		}{
+			{"bind_route", map[string]any{"pattern": "1000"}},
+			{"put_schema", map[string]any{"code": "s1"}},
+			{"put_guard", map[string]any{"code": "g1"}},
+			{"put_schedule", map[string]any{"resource_id": "r1", "slot_date": "2026-12-16", "slot_code": "AM", "status": "OPEN", "source_rank": 1}},
+			{"send_sms", map[string]any{"recipient": "13800138000,13900139000", "template_code": "tpl1"}},
+			{"queue_calls", map[string]any{"route_pattern": "1000", "targets": []map[string]any{{"phone": "13800138000"}}}},
+		}
+		for _, tc := range highRiskCases {
+			if _, err := rt.MediaWS.execFastMCP(context.Background(), "org_a", "call-g12-6", tc.name, tc.args); err == nil || !strings.Contains(err.Error(), "403 mcp_approval_required") {
+				t.Fatalf("high-risk MCP tool %s must enforce 403 mcp_approval_required, got err=%v", tc.name, err)
+			}
+		}
+
+		// Track WSHub voice_state & task_status sequence forwarded through rt.Media -> rt.Portal.Hub()
+		var evMu sync.Mutex
+		var voiceStates, taskStatuses []string
+
+		// Run two consecutive async ds-bot tasks in the SAME call via TaskRelay
+		fakeSess := &g12TestSession{kind: "mock", events: make(chan speech.LiveEvent, 16)}
+		tr := speech.NewTaskRelay(context.Background(), speech.TaskRelayConfig{
+			TenantID:   "org_a",
+			CallID:     "call-g12-6",
+			Session:    fakeSess,
+			IsSpeaking: func() bool { return false },
+			SpeakPoll:  5 * time.Millisecond,
+			SpeakQuiet: 5 * time.Millisecond,
+			OnStateChange: func(running bool) {
+				st := "live"
+				if running {
+					st = "task_running"
+				}
+				evMu.Lock()
+				voiceStates = append(voiceStates, st)
+				evMu.Unlock()
+				rt.Media.emitVoiceState("org_a", "call-g12-6", st)
+			},
+			OnTaskEvent: func(taskID, status string) {
+				evMu.Lock()
+				taskStatuses = append(taskStatuses, taskID+":"+status)
+				evMu.Unlock()
+				rt.Media.emitTaskStatus("org_a", "call-g12-6", taskID, status)
+			},
+			BackgroundExec: func(tCtx context.Context, _, cid, taskID, wrappedObj string) (string, error) {
+				return rt.MediaWS.cfg.BotClient.RunVoiceTask(tCtx, "grp-1", cid, taskID, wrappedObj, 5)
+			},
+		})
+		defer tr.CancelAll()
+
+		_ = tr.HandleToolCall("tc-a", speech.ToolRunTask, json.RawMessage(`{"objective":"查询工单A"}`))
+		_ = tr.HandleToolCall("tc-b", speech.ToolRunTask, json.RawMessage(`{"objective":"查询工单B"}`))
+
+		dl := time.After(3 * time.Second)
+		for {
+			fakeSess.mu.Lock()
+			n := len(fakeSess.injected)
+			fakeSess.mu.Unlock()
+			if n >= 2 {
+				break
+			}
+			select {
+			case <-dl:
+				t.Fatalf("timed out waiting for 2 ds-bot task injections, got %d", n)
+			case <-time.After(15 * time.Millisecond):
+			}
+		}
+
+		fakeSess.mu.Lock()
+		inj := append([]string(nil), fakeSess.injected...)
+		fakeSess.mu.Unlock()
+		for _, s := range inj {
+			if strings.Contains(s, "DeepSeek") {
+				t.Fatalf("ds-bot injected reply leaked brand token: %q", s)
+			}
+		}
+		keyMu.Lock()
+		nUniqueKeys := len(seenKeys)
+		keyMu.Unlock()
+		if nUniqueKeys != 2 {
+			t.Fatalf("expected 2 distinct Idempotency-Key values for 2 consecutive tasks in same call, got %d (%+v)", nUniqueKeys, seenKeys)
+		}
+
+		evMu.Lock()
+		vs := append([]string(nil), voiceStates...)
+		ts := append([]string(nil), taskStatuses...)
+		evMu.Unlock()
+		if len(vs) < 2 || len(ts) < 2 {
+			t.Fatalf("expected full call.voice_state & call.task_status sequence, got voiceStates=%v taskStatuses=%v", vs, ts)
+		}
+	})
 }

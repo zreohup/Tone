@@ -95,6 +95,8 @@ type Config struct {
 	SecondaryLicensePubKeys []ed25519.PublicKey
 	VDISealPubKey           ed25519.PublicKey
 	ProvisionKey            []byte
+	RunnerSecret            string
+	MediaToken              string
 	SIPSecret               []byte
 	SecondarySIPSecrets     [][]byte
 	SealSecret              []byte
@@ -259,6 +261,8 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		SecondaryLicensePubKeys: secLicPubs,
 		VDISealPubKey:           vdiPub,
 		ProvisionKey:            []byte(strings.TrimSpace(lookup("VOX_PROVISION_HMAC_KEY"))),
+		RunnerSecret:            strings.TrimSpace(lookup("VOX_RUNNER_SECRET")),
+		MediaToken:              strings.TrimSpace(lookup("VOX_MEDIA_TOKEN")),
 		SIPSecret:               sipSecret,
 		SecondarySIPSecrets:     secSIPSecrets,
 		SealSecret:              []byte(strings.TrimSpace(lookup("VOX_SEAL_SECRET"))),
@@ -816,10 +820,15 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		qimTag16 = uint16(unsealed.Claims.Tag16)
 	}
 	voicePool := api.NewVoicePool(kv)
+	voiceVault := api.LoadVoiceVaultFromEnv()
 	liveRouter := speech.NewLiveRouter(cfg.Edition)
 	var voiceDispatch *api.VoiceDispatchClient
 	if cfg.Edition == string(tenant.ModeCloud) && cfg.PlatformGateway != "" {
 		voiceDispatch = api.NewVoiceDispatchClient(cfg.PlatformGateway, nil)
+	}
+	dispatchTok := cfg.RunnerSecret
+	if dispatchTok == "" {
+		dispatchTok = string(cfg.ProvisionKey)
 	}
 	mediaWS := newMediaWSServer(mediaWSConfig{
 		Edition:       cfg.Edition,
@@ -828,7 +837,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		LiveRouter:    liveRouter,
 		VoicePool:     voicePool,
 		VoiceDispatch: voiceDispatch,
+		DispatchToken: dispatchTok,
+		MediaToken:    cfg.MediaToken,
+		MCPGateway:    mcpGW,
 		Store:         st,
+		KBClient:      kbCli,
+		LLM:           llmSrc,
 		BotClient:     botCli,
 		AudioDir:      cfg.AudioDir,
 		SealSecret:    cfg.SealSecret,
@@ -864,9 +878,11 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Store:                   pgSt,
 		KV:                      kv,
 		VoicePool:               voicePool,
+		VoiceVault:              voiceVault,
+		RunnerSecret:            cfg.RunnerSecret,
 		Billing:                 billingGate,
 		Media:                   portalMedia,
-		MediaWSHandler:          mediaWS,
+		MediaWSHandler:          mediaWS.PortalHandler(),
 		Seal:                    sealVer,
 		MCP:                     mcpGW,
 		KB:                      kbCli,
@@ -908,7 +924,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	mcpMux.Handle(mcp.MountPath, mcpGW.Handler())
 	mcpMux.Handle(mcp.MountPath+"/", mcpGW.Handler())
 	mcpMux.Handle("/metrics", metrics)
-	mcpMux.Handle("/internal/media/ws", mediaWS)
+	mcpMux.Handle("/internal/media/ws", mediaWS.InternalHandler())
 	mcpMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		health := map[string]any{
@@ -1351,6 +1367,24 @@ func (b *voxMediaBridge) emitCallUtterance(tenantID, callID string, seq int, cha
 	b.hubMu.RUnlock()
 	if h != nil {
 		h.EmitCallUtterance(tenantID, callID, seq, channel, text)
+	}
+}
+
+func (b *voxMediaBridge) emitVoiceState(tenantID, callID, state string) {
+	b.hubMu.RLock()
+	h := b.hub
+	b.hubMu.RUnlock()
+	if h != nil {
+		h.EmitVoiceState(tenantID, callID, state)
+	}
+}
+
+func (b *voxMediaBridge) emitTaskStatus(tenantID, callID, taskID, status string) {
+	b.hubMu.RLock()
+	h := b.hub
+	b.hubMu.RUnlock()
+	if h != nil {
+		h.EmitTaskStatus(tenantID, callID, taskID, status)
 	}
 }
 

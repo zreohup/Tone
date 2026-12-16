@@ -1,15 +1,26 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"crypto/tls"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"vox/internal/kb"
 )
@@ -18,6 +29,8 @@ func (p *Portal) buildProxyHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", p.requireSandboxAuth(p.handleProxyChatCompletions))
 	mux.HandleFunc("/weknora/", p.requireSandboxAuth(p.handleProxyWeKnora))
+	mux.HandleFunc("/v1/voice/dispatch", p.handleVoiceDispatch)
+	mux.HandleFunc("/v1/voice/ws", p.handleVoiceWSRelay)
 	mux.HandleFunc("/internal/sandbox/register", p.handleSandboxRegister)
 	mux.HandleFunc("/internal/sandbox/revoke", p.handleSandboxRevoke)
 	return p.requestIDMiddleware(mux)
@@ -269,3 +282,474 @@ func (p *Portal) handleProxyWeKnora(w http.ResponseWriter, r *http.Request, sb S
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
 }
+
+func (p *Portal) authenticateVoiceDispatch(r *http.Request, bodyTenantID string) (string, bool) {
+	// Path 1: X-Vox-Runner-Token matching VOX_RUNNER_SECRET
+	runnerSecret := strings.TrimSpace(p.runnerSecret)
+	if runnerSecret == "" {
+		runnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+	}
+	if runnerSecret != "" {
+		if got := strings.TrimSpace(r.Header.Get("X-Vox-Runner-Token")); got != "" &&
+			subtle.ConstantTimeCompare([]byte(got), []byte(runnerSecret)) == 1 {
+			tid := nonEmptyOr(r.Header.Get("X-Tenant-ID"), bodyTenantID)
+			return tid, tid != ""
+		}
+	}
+
+	rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+	tok := ""
+	if len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+		tok = strings.TrimSpace(rawAuth[7:])
+	}
+	if tok == "" {
+		return "", false
+	}
+
+	// Path 2: Dynamic vst_* sandbox token + source IP binding
+	if strings.HasPrefix(tok, "vst_") {
+		sb, ok := p.sandbox.LookupByToken(r.Context(), tok)
+		if !ok || strings.TrimSpace(sb.TenantID) == "" {
+			return "", false
+		}
+		srcIP := clientIPFromRequest(r)
+		if srcIP == "" || subtle.ConstantTimeCompare([]byte(srcIP), []byte(strings.TrimSpace(sb.ExpectedIP))) != 1 {
+			return "", false
+		}
+		return strings.TrimSpace(sb.TenantID), true
+	}
+
+	// Path 3: Tenant ScopedKey in VoiceVault
+	tid := nonEmptyOr(r.Header.Get("X-Tenant-ID"), bodyTenantID)
+	if tid != "" && p.voiceVault != nil && p.voiceVault.VerifyTenantKey(tid, tok) {
+		return tid, true
+	}
+	return "", false
+}
+
+func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<16))
+	if err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "failed to read dispatch body")
+		return
+	}
+	var req struct {
+		TenantID      string `json:"tenant_id"`
+		CallID        string `json:"call_id"`
+		UserID        string `json:"user_id"`
+		ProviderHint  string `json:"provider_hint"`
+		StrictCascade bool   `json:"strict_cascade"`
+	}
+	if len(bytes.TrimSpace(rawBody)) > 0 {
+		if jErr := json.Unmarshal(rawBody, &req); jErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid voice dispatch json")
+			return
+		}
+	}
+
+	tenantID, ok := p.authenticateVoiceDispatch(r, req.TenantID)
+	if !ok {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "voice dispatch authentication required")
+		return
+	}
+	callID := strings.TrimSpace(req.CallID)
+	if callID == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "call_id required")
+		return
+	}
+	if p.voicePool == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "voice pool unavailable")
+		return
+	}
+
+	if p.edition == EditionCloud && p.billing != nil && p.store != nil {
+		if _, bErr := p.billing.AcquireCallLease(r.Context(), tenantID, callID, 1_000_000, false); bErr != nil {
+			writeError(w, r, http.StatusPaymentRequired, ErrCodeInsufficientFunds, bErr.Error())
+			return
+		}
+	}
+
+	var preferred []string
+	if hint := strings.TrimSpace(req.ProviderHint); hint != "" {
+		preferred = append(preferred, hint)
+	}
+
+	strictCascade := req.StrictCascade
+	if !strictCascade && len(preferred) > 0 && p.voiceVault != nil {
+		if hintCfg, found := p.voiceVault.GetProvider(preferred[0]); found {
+			strictCascade = hintCfg.StrictCascade
+			hintCfg.Clear()
+		}
+	}
+
+	if strictCascade {
+		ct, tErr := p.voicePool.IssueCallTicket(r.Context(), tenantID, callID, req.UserID, DefaultVoiceTicketTTL)
+		if tErr != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, tErr.Error())
+			return
+		}
+		var provCfg VoiceProviderConfig
+		if p.voiceVault != nil {
+			if cfg, found := p.voiceVault.GetProvider("local_cascade"); found {
+				provCfg = cfg
+			} else if len(preferred) > 0 {
+				if cfg, found := p.voiceVault.GetProvider(preferred[0]); found {
+					provCfg = cfg
+				}
+			}
+		}
+		defer provCfg.Clear()
+		writeJSON(w, http.StatusOK, map[string]any{
+			"driver_kind":      "local_cascade",
+			"endpoint_url":     "",
+			"model":            provCfg.Model,
+			"ephemeral_auth":   ct.Ticket,
+			"system_prompt":    string(provCfg.SystemPrompt),
+			"voice_id":         provCfg.VoiceID,
+			"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
+			"reply_language":   provCfg.ReplyLanguage,
+			"idle_timeout_sec": provCfg.IdleTimeoutSec,
+			"delivery_lead_ms": provCfg.DeliveryLeadMS,
+			"strict_cascade":   true,
+			"guard_rules":      provCfg.GuardRules,
+			"tools":            provCfg.Tools,
+			"expires_at":       ct.ExpiresAt.UTC().Format(time.RFC3339),
+		})
+		return
+	}
+
+	lease, lErr := p.voicePool.AcquireSlot(r.Context(), tenantID, callID, DefaultVoiceSlotTTL, preferred...)
+	if lErr != nil {
+		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, lErr.Error())
+		return
+	}
+
+	var provCfg VoiceProviderConfig
+	hasUpstream := false
+	if p.voiceVault != nil && lease.Provider != "local_cascade" {
+		if cfg, found := p.voiceVault.GetProvider(lease.Provider); found && strings.TrimSpace(cfg.UpstreamURL) != "" {
+			provCfg = cfg
+			hasUpstream = true
+		} else if cfg, found := p.voiceVault.FirstProvider(); found && strings.TrimSpace(cfg.UpstreamURL) != "" {
+			provCfg = cfg
+			hasUpstream = true
+		}
+	}
+	defer provCfg.Clear()
+
+	driverKind := lease.Provider
+	if !hasUpstream {
+		driverKind = "local_cascade"
+	} else if provCfg.Kind != "" {
+		driverKind = provCfg.Kind
+	}
+
+	ct, tErr := p.voicePool.IssueCallTicket(r.Context(), tenantID, callID, req.UserID, DefaultVoiceTicketTTL)
+	if tErr != nil {
+		_ = p.voicePool.ReleaseSlot(r.Context(), lease)
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, tErr.Error())
+		return
+	}
+
+	endpointURL := ""
+	if hasUpstream {
+		if p.kv != nil {
+			_ = p.kv.Set(r.Context(), "vox:vrelay:"+ct.JTI, driverKind, DefaultVoiceTicketTTL)
+		}
+		relayBase := strings.TrimRight(strings.TrimSpace(p.cfg.VoiceRelayBaseURL), "/")
+		if relayBase == "" {
+			scheme := "ws"
+			if r.TLS != nil {
+				scheme = "wss"
+			}
+			host := nonEmptyOr(r.Host, "127.0.0.1:18080")
+			relayBase = scheme + "://" + host
+		}
+		q := url.Values{}
+		q.Set("tenant_id", tenantID)
+		q.Set("call_id", callID)
+		q.Set("provider", driverKind)
+		endpointURL = relayBase + "/v1/voice/ws?" + q.Encode()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"driver_kind":      driverKind,
+		"endpoint_url":     endpointURL,
+		"model":            provCfg.Model,
+		"ephemeral_auth":   ct.Ticket,
+		"system_prompt":    string(provCfg.SystemPrompt),
+		"voice_id":         provCfg.VoiceID,
+		"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
+		"reply_language":   provCfg.ReplyLanguage,
+		"idle_timeout_sec": provCfg.IdleTimeoutSec,
+		"delivery_lead_ms": provCfg.DeliveryLeadMS,
+		"strict_cascade":   false,
+		"guard_rules":      provCfg.GuardRules,
+		"tools":            provCfg.Tools,
+		"expires_at":       ct.ExpiresAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
+	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")
+		return
+	}
+	wsKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	if wsKey == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "missing Sec-WebSocket-Key")
+		return
+	}
+	if p.voicePool == nil || p.voiceVault == nil {
+		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "voice relay unavailable")
+		return
+	}
+
+	tenantID := nonEmptyOr(r.URL.Query().Get("tenant_id"), r.Header.Get("X-Tenant-ID"))
+	callID := nonEmptyOr(r.URL.Query().Get("call_id"), r.Header.Get("X-Call-ID"))
+	rawTicket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	if rawTicket == "" {
+		rawAuth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if len(rawAuth) > 7 && strings.EqualFold(rawAuth[:7], "Bearer ") {
+			rawTicket = strings.TrimSpace(rawAuth[7:])
+		}
+	}
+
+	ct, err := p.voicePool.ConsumeCallTicket(r.Context(), tenantID, callID, rawTicket)
+	if err != nil {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, err.Error())
+		return
+	}
+
+	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	if p.kv != nil && ct.JTI != "" {
+		if mapped, ok, kErr := p.kv.Get(r.Context(), "vox:vrelay:"+ct.JTI); kErr == nil && ok && mapped != "" {
+			provider = mapped
+		}
+		_ = p.kv.Del(r.Context(), "vox:vrelay:"+ct.JTI)
+	}
+
+	provCfg, found := p.voiceVault.GetProvider(provider)
+	if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+		provCfg, found = p.voiceVault.FirstProvider()
+	}
+	defer provCfg.Clear()
+	if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "upstream voice provider not configured")
+		return
+	}
+
+	upConn, upBR, dialErr := dialRelayWS(r.Context(), provCfg.UpstreamURL, provCfg.APIKey, provCfg.Headers)
+	provCfg.Clear()
+	if dialErr != nil {
+		writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, dialErr.Error())
+		return
+	}
+	defer func() { _ = upConn.Close() }()
+
+	hijacker, ok := w.(http.Hijacker)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "websocket hijack unsupported")
+		return
+	}
+	clientConn, clientRW, hErr := hijacker.Hijack()
+	if hErr != nil {
+		return
+	}
+	defer func() { _ = clientConn.Close() }()
+
+	accept := computeWSAccept(wsKey)
+	hsResp := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+	if _, wErr := clientRW.WriteString(hsResp); wErr != nil {
+		return
+	}
+	if fErr := clientRW.Flush(); fErr != nil {
+		return
+	}
+
+	var clientWriteMu, upWriteMu sync.Mutex
+	done := make(chan struct{}, 2)
+
+	// Client -> Upstream (masked per RFC 6455)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			op, payload, rErr := readWSFrame(clientRW.Reader)
+			if rErr != nil {
+				return
+			}
+			upWriteMu.Lock()
+			wErr := writeWSMaskedFrame(upConn, op, payload)
+			upWriteMu.Unlock()
+			clear(payload)
+			if wErr != nil || op == 0x8 {
+				return
+			}
+		}
+	}()
+
+	// Upstream -> Client (unmasked server-to-client)
+	go func() {
+		defer func() { done <- struct{}{} }()
+		for {
+			op, payload, rErr := readWSFrame(upBR)
+			if rErr != nil {
+				return
+			}
+			clientWriteMu.Lock()
+			wErr := writeWSFrame(clientConn, op, payload)
+			clientWriteMu.Unlock()
+			clear(payload)
+			if wErr != nil || op == 0x8 {
+				return
+			}
+		}
+	}()
+
+	<-done
+	_ = clientConn.Close()
+	_ = upConn.Close()
+	<-done
+}
+
+func dialRelayWS(ctx context.Context, rawURL string, apiKey []byte, extraHeaders map[string]string) (net.Conn, *bufio.Reader, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return nil, nil, fmt.Errorf("invalid upstream ws url: %w", err)
+	}
+	host := u.Host
+	if !strings.Contains(host, ":") {
+		if strings.EqualFold(u.Scheme, "wss") {
+			host += ":443"
+		} else {
+			host += ":80"
+		}
+	}
+	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	rawConn, err := dialer.DialContext(ctx, "tcp", host)
+	if err != nil {
+		return nil, nil, err
+	}
+	conn := rawConn
+	if strings.EqualFold(u.Scheme, "wss") {
+		tlsConn := tls.Client(rawConn, &tls.Config{
+			ServerName: u.Hostname(),
+			MinVersion: tls.VersionTLS12,
+		})
+		if hErr := tlsConn.HandshakeContext(ctx); hErr != nil {
+			_ = rawConn.Close()
+			return nil, nil, hErr
+		}
+		conn = tlsConn
+	}
+
+	var keyBytes [16]byte
+	if _, rErr := rand.Read(keyBytes[:]); rErr != nil {
+		_ = conn.Close()
+		return nil, nil, rErr
+	}
+	wsKey := base64.StdEncoding.EncodeToString(keyBytes[:])
+	reqPath := u.RequestURI()
+	if reqPath == "" {
+		reqPath = "/"
+	}
+
+	var sb strings.Builder
+	sb.WriteString("GET " + reqPath + " HTTP/1.1\r\n")
+	sb.WriteString("Host: " + u.Host + "\r\n")
+	sb.WriteString("Upgrade: websocket\r\n")
+	sb.WriteString("Connection: Upgrade\r\n")
+	sb.WriteString("Sec-WebSocket-Key: " + wsKey + "\r\n")
+	sb.WriteString("Sec-WebSocket-Version: 13\r\n")
+	if len(apiKey) > 0 {
+		sb.WriteString("Authorization: Bearer " + string(apiKey) + "\r\n")
+	}
+	for k, v := range extraHeaders {
+		if strings.TrimSpace(k) != "" {
+			sb.WriteString(strings.TrimSpace(k) + ": " + strings.TrimSpace(v) + "\r\n")
+		}
+	}
+	sb.WriteString("\r\n")
+
+	if dl, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(dl)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+	}
+	if _, wErr := io.WriteString(conn, sb.String()); wErr != nil {
+		_ = conn.Close()
+		return nil, nil, wErr
+	}
+	br := bufio.NewReaderSize(conn, 32*1024)
+	statusLine, err := br.ReadString('\n')
+	if err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
+	if !strings.Contains(statusLine, " 101 ") {
+		_ = conn.Close()
+		return nil, nil, fmt.Errorf("upstream ws upgrade rejected: %s", strings.TrimSpace(statusLine))
+	}
+	for {
+		line, rErr := br.ReadString('\n')
+		if rErr != nil {
+			_ = conn.Close()
+			return nil, nil, rErr
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return conn, br, nil
+}
+
+func writeWSMaskedFrame(w io.Writer, opcode byte, payload []byte) error {
+	var mask [4]byte
+	if _, err := rand.Read(mask[:]); err != nil {
+		return err
+	}
+	n := len(payload)
+	var hdr [14]byte
+	hdr[0] = 0x80 | (opcode & 0x0f)
+	off := 2
+	switch {
+	case n < 126:
+		hdr[1] = 0x80 | byte(n)
+	case n <= 65535:
+		hdr[1] = 0x80 | 126
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(n))
+		off = 4
+	default:
+		hdr[1] = 0x80 | 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(n))
+		off = 10
+	}
+	copy(hdr[off:off+4], mask[:])
+	off += 4
+
+	masked := make([]byte, n)
+	for i := 0; i < n; i++ {
+		masked[i] = payload[i] ^ mask[i%4]
+	}
+	defer clear(masked)
+
+	if _, err := w.Write(hdr[:off]); err != nil {
+		return err
+	}
+	if n > 0 {
+		if _, err := w.Write(masked); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+var _ = errors.New

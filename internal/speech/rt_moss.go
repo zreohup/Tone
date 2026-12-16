@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"vox/internal/audio"
 )
@@ -17,9 +18,10 @@ import (
 const (
 	mossTaggedAudioPrefix = byte(0x00)
 	mossFrameSamples16k   = 640 // 40ms @ 16kHz
+	mossKeepaliveInterval = 15 * time.Second
 )
 
-// MOSSDriver implements tagged-v1 realtime voice WebSocket protocol (16kHz in/out -> 8kHz).
+// MOSSDriver implements MOSS-Live 1.1 realtime voice WebSocket protocol (16kHz in/out -> 8kHz).
 type MOSSDriver struct{}
 
 func NewMOSSDriver() *MOSSDriver { return &MOSSDriver{} }
@@ -49,6 +51,19 @@ func (d *MOSSDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, err
 		quit:   make(chan struct{}),
 	}
 
+	// Step 1: attach_session -> wait for session_attached ack.
+	if err := s.writeJSON(map[string]any{
+		"type":       "attach_session",
+		"session_id": cfg.CallID,
+	}); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
+	if err := s.awaitSessionAttached(ctx); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
+
 	scenario := cfg.Scenario
 	if scenario == "" {
 		scenario = "normal"
@@ -60,39 +75,76 @@ func (d *MOSSDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, err
 		idleSec = 60
 	}
 
-	// Send session.update with scenario, reply_language, Standby idle_timeout_s & wake_policy.
-	sessionPayload := map[string]any{
+	// Step 2: session.update with scenario:{preset}, reply_language, idle_timeout_s, wake_policy:{type}.
+	if err := s.writeJSON(map[string]any{
 		"type": "session.update",
 		"session": map[string]any{
-			"protocol":       "tagged-v1",
 			"model":          cfg.Model,
 			"voice":          cfg.VoiceID,
-			"scenario":       scenario,
+			"scenario":       map[string]any{"preset": scenario},
 			"reply_language": cfg.ReplyLanguage,
 			"instructions":   string(cfg.SystemPrompt),
-			"standby": map[string]any{
-				"idle_timeout_s": idleSec,
-				"wake_policy":    "speech",
-			},
-			"tools": cfg.Tools,
+			"idle_timeout_s": idleSec,
+			"wake_policy":    map[string]any{"type": "speech"},
+			"tools":          cfg.Tools,
 		},
-	}
-	if err := s.writeJSON(sessionPayload); err != nil {
+	}); err != nil {
 		_ = ws.close()
 		return nil, err
 	}
 
-	// Separate delivery_lead_ms frame (kept decoupled from speed parameter).
+	// Step 3: media.mode (tagged-v1) + media.configure + mic_state.
+	if err := s.writeJSON(map[string]any{
+		"type": "media.mode",
+		"mode": "tagged-v1",
+	}); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
+	if err := s.writeJSON(map[string]any{
+		"type": "media.configure",
+		"input": map[string]any{
+			"encoding":    "pcm16",
+			"sample_rate": audio.SampleRate16k,
+			"channels":    1,
+			"frame_ms":    40,
+		},
+		"output": map[string]any{
+			"encoding":    "pcm16",
+			"sample_rate": audio.SampleRate16k,
+			"channels":    1,
+		},
+	}); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
+	if err := s.writeJSON(map[string]any{
+		"type":  "mic_state",
+		"muted": false,
+	}); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
+
+	// Step 4: media.output.configure with separate delivery_lead_ms and speed frames.
 	if cfg.DeliveryLeadMS > 0 {
 		if err := s.writeJSON(map[string]any{
-			"type":             "session.delivery",
+			"type":             "media.output.configure",
 			"delivery_lead_ms": cfg.DeliveryLeadMS,
 		}); err != nil {
 			_ = ws.close()
 			return nil, err
 		}
 	}
+	if err := s.writeJSON(map[string]any{
+		"type":  "media.output.configure",
+		"speed": 1.0,
+	}); err != nil {
+		_ = ws.close()
+		return nil, err
+	}
 
+	go s.keepaliveLoop()
 	go s.readLoop()
 	return s, nil
 }
@@ -109,6 +161,56 @@ type mossSession struct {
 }
 
 func (s *mossSession) Kind() string { return DriverMOSSLive }
+
+func (s *mossSession) awaitSessionAttached(ctx context.Context) error {
+	deadline := time.Now().Add(5 * time.Second)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	_ = s.ws.conn.SetReadDeadline(deadline)
+	defer func() { _ = s.ws.conn.SetReadDeadline(time.Time{}) }()
+
+	for {
+		op, payload, err := s.ws.readFrame()
+		if err != nil {
+			return fmt.Errorf("moss: await session_attached: %w", err)
+		}
+		if op == wsOpClose {
+			return ErrSessionClosed
+		}
+		if op != wsOpText {
+			continue
+		}
+		var ack struct {
+			Type string `json:"type"`
+			Text string `json:"text"`
+		}
+		if jErr := json.Unmarshal(payload, &ack); jErr != nil {
+			continue
+		}
+		if ack.Type == "session_attached" {
+			return nil
+		}
+		if ack.Type == "error" {
+			return fmt.Errorf("moss: attach error: %s", ack.Text)
+		}
+	}
+}
+
+func (s *mossSession) keepaliveLoop() {
+	ticker := time.NewTicker(mossKeepaliveInterval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-s.quit:
+			return
+		case <-ticker.C:
+			if err := s.writeJSON(map[string]any{"type": "ping"}); err != nil {
+				return
+			}
+		}
+	}
+}
 
 func (s *mossSession) writeJSON(v any) error {
 	if s.closed.Load() {
@@ -230,6 +332,8 @@ func (s *mossSession) readLoop() {
 		case wsOpClose:
 			s.emit(LiveEvent{Kind: LiveEventState, State: "closed"})
 			return
+		case wsOpPing:
+			_ = s.ws.writeFrame(wsOpPong, payload)
 		case wsOpBinary:
 			if len(payload) > 1 && payload[0] == mossTaggedAudioPrefix {
 				pcm8 := s.decimate16to8(payload[1:])
@@ -239,23 +343,26 @@ func (s *mossSession) readLoop() {
 			}
 		case wsOpText:
 			var msg struct {
-				Type       string          `json:"type"`
-				RunID      string          `json:"run_id"`
-				TurnID     string          `json:"turn_id"`
-				ChunkID    string          `json:"chunk_id"`
-				Delta      string          `json:"delta"`
-				Text       string          `json:"text"`
-				AudioB64   string          `json:"audio"`
-				Channel    int16           `json:"channel"`
-				Final      bool            `json:"final"`
-				CallID     string          `json:"call_id"`
-				Name       string          `json:"name"`
-				Arguments  json.RawMessage `json:"arguments"`
+				Type      string          `json:"type"`
+				RunID     string          `json:"run_id"`
+				TurnID    string          `json:"turn_id"`
+				ChunkID   string          `json:"chunk_id"`
+				Delta     string          `json:"delta"`
+				Text      string          `json:"text"`
+				AudioB64  string          `json:"audio"`
+				Channel   int16           `json:"channel"`
+				Final     bool            `json:"final"`
+				CallID    string          `json:"call_id"`
+				Name      string          `json:"name"`
+				Arguments json.RawMessage `json:"arguments"`
 			}
 			if jErr := json.Unmarshal(payload, &msg); jErr != nil {
 				continue
 			}
 			switch msg.Type {
+			case "ping":
+				_ = s.writeJSON(map[string]any{"type": "pong"})
+			case "pong":
 			case "session.paused":
 				s.emit(LiveEvent{Kind: LiveEventState, State: "standby"})
 			case "session.resumed":
@@ -282,6 +389,8 @@ func (s *mossSession) readLoop() {
 					Kind:    LiveEventTranscript,
 					Text:    txt,
 					Channel: 1,
+					RunID:   msg.RunID,
+					TurnID:  msg.TurnID,
 					Final:   msg.Type == "input_audio_transcription.completed" || msg.Final,
 				})
 			case "response.text.delta", "response.text.done":
@@ -293,6 +402,8 @@ func (s *mossSession) readLoop() {
 					Kind:    LiveEventTranscript,
 					Text:    txt,
 					Channel: 0,
+					RunID:   msg.RunID,
+					TurnID:  msg.TurnID,
 					Final:   msg.Type == "response.text.done" || msg.Final,
 				})
 			case "response.function_call":

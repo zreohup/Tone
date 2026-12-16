@@ -430,6 +430,39 @@ func (h *WSHub) EmitDeviceApproved(tenantID, deviceID string) {
 	})
 }
 
+// EmitVoiceState pushes call.voice_state locally and fans out across replicas via Pub/Sub.
+func (h *WSHub) EmitVoiceState(tenantID, callID, state string) {
+	payload := map[string]any{
+		"type":      "call.voice_state",
+		"call_id":   callID,
+		"state":     state,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
+// EmitTaskStatus pushes call.task_status locally and fans out across replicas via Pub/Sub.
+func (h *WSHub) EmitTaskStatus(tenantID, callID, taskID, status string) {
+	payload := map[string]any{
+		"type":      "call.task_status",
+		"call_id":   callID,
+		"task_id":   taskID,
+		"status":    status,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
 func (p *Portal) handleWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")
