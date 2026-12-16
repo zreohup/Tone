@@ -9,7 +9,6 @@ const target = process.env.VITE_TARGET === 'web' ? 'web' : 'desktop'
 
 function voxTargetAndBridgePlugin(): Plugin {
   const emptyRtcId = '\0vox-empty-rtc'
-  const emptyOpsId = '\0vox-empty-ops'
 
   const resolveBridge = (source: string): string | null => {
     const clean = source.replace(/\\/g, '/')
@@ -44,21 +43,10 @@ function voxTargetAndBridgePlugin(): Plugin {
           return emptyRtcId
         }
       }
-      if (target === 'desktop') {
-        if (norm.includes('pages/ops/') || norm.endsWith('/pages/ops')) {
-          return emptyOpsId
-        }
-      }
       if (importer && target === 'web') {
         const resolved = path.resolve(path.dirname(importer), source).replace(/\\/g, '/')
         if (resolved.endsWith('/src/rtc/softphone.ts') || resolved.endsWith('/src/rtc/offhook.ts')) {
           return emptyRtcId
-        }
-      }
-      if (importer && target === 'desktop') {
-        const resolved = path.resolve(path.dirname(importer), source).replace(/\\/g, '/')
-        if (resolved.includes('/src/pages/ops/')) {
-          return emptyOpsId
         }
       }
       return null
@@ -87,15 +75,6 @@ export function createSoftphoneController() {
 export function claimRedlineCall() {
   return Promise.reject(new Error('desktop_client_required'));
 }
-export default null;
-`
-      }
-      if (id === emptyOpsId) {
-        return `
-export const OPS_AVAILABLE = false;
-export function TenantsPage() { return null; }
-export function TrunksPage() { return null; }
-export function LicensesPage() { return null; }
 export default null;
 `
       }

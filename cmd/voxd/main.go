@@ -619,9 +619,14 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		}
 	}
 
+	var hybridKB *kb.HybridRetriever
+	if pgSt != nil || kbCli != nil {
+		hybridKB = kb.NewHybridRetriever(pgSt, kbCli)
+	}
 	mcpGW, err := mcp.NewGateway(mcp.Config{
 		Edition:        cfg.Edition,
 		Backend:        st,
+		HybridKB:       hybridKB,
 		TenantHeader:   cfg.TenantHeader,
 		BearerToken:    cfg.MCPAuthToken,
 		InjectContext:  injectFn,
@@ -1207,9 +1212,11 @@ func (rt *Runtime) Run(ctx context.Context) error {
 			reapTicker := time.NewTicker(30 * time.Second)
 			partTicker := time.NewTicker(6 * time.Hour)
 			pruneTicker := time.NewTicker(1 * time.Hour)
+			briefTicker := time.NewTicker(15 * time.Second)
 			defer reapTicker.Stop()
 			defer partTicker.Stop()
 			defer pruneTicker.Stop()
+			defer briefTicker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
@@ -1228,6 +1235,14 @@ func (rt *Runtime) Run(ctx context.Context) error {
 						rt.Logger.Warn("prune diag incidents failed", slog.Any("err", dErr))
 					} else if n > 0 {
 						rt.Logger.Info("pruned expired diag incidents", slog.Int64("deleted", n))
+					}
+					cancel()
+				case <-briefTicker.C:
+					bCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					if fired, bErr := rt.RunDueBriefPatrolOnce(bCtx, time.Now().UTC()); bErr != nil {
+						rt.Logger.Warn("due brief reminder patrol failed", slog.Any("err", bErr))
+					} else if fired > 0 {
+						rt.Logger.Info("dispatched due brief reminders", slog.Int("count", fired))
 					}
 					cancel()
 				}
@@ -1858,4 +1873,116 @@ func main() {
 		logger.Error("voxd exited with error", slog.Any("err", err))
 		os.Exit(1)
 	}
+}
+
+// RunDueBriefPatrolOnce scans tenants with due scheduled briefs via vox_sys.sys_due_brief_tenants,
+// atomically marks each brief reminded, emits brief.reminder_due over WSHub, optionally enqueues
+// auto-callback into call_queue, and pushes a structured follow-up card to grp_general_ops via outbox.
+func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (int, error) {
+	if rt == nil || rt.PGStore == nil {
+		return 0, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	tids, err := rt.PGStore.DueBriefTenants(ctx, now)
+	if err != nil {
+		return 0, err
+	}
+	fired := 0
+	for _, tid := range tids {
+		briefs, lErr := rt.PGStore.ListDueBriefs(ctx, tid, now, 50)
+		if lErr != nil {
+			rt.Logger.Warn("list due briefs failed", slog.String("tenant_id", tid), slog.Any("err", lErr))
+			continue
+		}
+		groupID := "grp_general_ops"
+		if ten, tErr := rt.PGStore.GetTenant(ctx, tid); tErr == nil && strings.TrimSpace(ten.GroupID) != "" {
+			groupID = strings.TrimSpace(ten.GroupID)
+		}
+		for _, b := range briefs {
+			marked, mErr := rt.PGStore.MarkBriefReminded(ctx, tid, b.ID, now)
+			if mErr != nil {
+				continue
+			}
+			fired++
+
+			phone := ""
+			if marked.CallID != "" {
+				if c, cErr := rt.PGStore.GetCallByAnyID(ctx, tid, marked.CallID); cErr == nil {
+					phone = firstNonEmpty(c.Caller, c.Callee)
+				}
+			}
+			remindAtStr := ""
+			if marked.RemindAt != nil {
+				remindAtStr = marked.RemindAt.UTC().Format(time.RFC3339)
+			}
+
+			// 1. Real-time WSS push to online agents and admins.
+			if rt.Portal != nil && rt.Portal.Hub() != nil {
+				rt.Portal.Hub().EmitBriefReminder(tid, map[string]any{
+					"brief_id":      marked.ID,
+					"call_id":       marked.CallID,
+					"entry_id":      marked.EntryID,
+					"title":         marked.Title,
+					"phone":         phone,
+					"latest_note":   firstNonEmpty(marked.LatestNote, marked.Summary),
+					"outcome_tag":   marked.OutcomeTag,
+					"remind_at":     remindAtStr,
+					"auto_callback": marked.AutoCallback,
+				})
+			}
+
+			// 2. Optional AI auto-callback enqueue with historical follow-up context.
+			if marked.AutoCallback && phone != "" {
+				cbPayload, pErr := json.Marshal(mcp.QueueCallsInput{
+					RoutePattern: "default",
+					Targets: []mcp.CallTarget{{
+						Phone: phone,
+						Variables: map[string]any{
+							"entry_id":    marked.EntryID,
+							"brief_id":    marked.ID,
+							"latest_note": firstNonEmpty(marked.LatestNote, marked.Summary),
+							"outcome_tag": marked.OutcomeTag,
+						},
+					}},
+				})
+				if pErr == nil {
+					if _, eErr := rt.PGStore.EnqueueOutbox(ctx, tid, store.OutboxItem{
+						Topic:    outbox.TopicCallQueue,
+						GroupID:  firstNonEmpty(marked.GroupID, groupID),
+						DedupKey: "brief_cb:" + marked.ID + ":" + remindAtStr,
+						Payload:  cbPayload,
+					}); eErr != nil {
+						rt.Logger.Warn("enqueue brief auto_callback failed", slog.String("brief_id", marked.ID), slog.Any("err", eErr))
+					}
+				}
+			}
+
+			// 3. Structured follow-up card to ds-bot business collaboration group via outbox.
+			targetGroup := firstNonEmpty(marked.GroupID, groupID)
+			cardPayload, cErr := json.Marshal(map[string]any{
+				"kind":          "brief.reminder_due",
+				"brief_id":      marked.ID,
+				"call_id":       marked.CallID,
+				"title":         marked.Title,
+				"phone":         phone,
+				"latest_note":   firstNonEmpty(marked.LatestNote, marked.Summary),
+				"outcome_tag":   marked.OutcomeTag,
+				"remind_at":     remindAtStr,
+				"auto_callback": marked.AutoCallback,
+			})
+			if cErr == nil {
+				if _, eErr := rt.PGStore.EnqueueOutbox(ctx, tid, store.OutboxItem{
+					Topic:    outbox.TopicAlertEvent,
+					GroupID:  targetGroup,
+					DedupKey: "brief_remind:" + marked.ID + ":" + remindAtStr,
+					Payload:  cardPayload,
+				}); eErr != nil {
+					rt.Logger.Warn("enqueue brief reminder card failed", slog.String("brief_id", marked.ID), slog.Any("err", eErr))
+				}
+			}
+		}
+	}
+	return fired, nil
 }

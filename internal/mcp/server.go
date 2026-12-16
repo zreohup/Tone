@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"vox/internal/kb"
 )
 
 const (
@@ -314,6 +316,7 @@ type SandboxAuthorizer func(r *http.Request, bearerToken string) (tenantID strin
 type Config struct {
 	Edition           string
 	Backend           Backend
+	HybridKB          *kb.HybridRetriever
 	TenantHeader      string
 	BearerToken       string
 	RequireDualFactor bool
@@ -331,6 +334,7 @@ type Config struct {
 type Gateway struct {
 	edition           string
 	backend           Backend
+	hybridKB          *kb.HybridRetriever
 	tenantHeader      string
 	bearerToken       string
 	requireDualFactor bool
@@ -399,6 +403,7 @@ func NewGateway(cfg Config) (*Gateway, error) {
 	g := &Gateway{
 		edition:           ed,
 		backend:           cfg.Backend,
+		hybridKB:          cfg.HybridKB,
 		tenantHeader:      hdr,
 		bearerToken:       strings.TrimSpace(cfg.BearerToken),
 		requireDualFactor: cfg.RequireDualFactor,
@@ -827,10 +832,7 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 		if strings.TrimSpace(in.Query) == "" {
 			return nil, FindEntryOutput{}, errors.New("mcp: query is required")
 		}
-		out, err := g.backend.FindEntry(ctx, tid, in)
-		if out.Items == nil {
-			out.Items = []EntryItem{}
-		}
+		out, err := g.findEntryMerged(ctx, tid, in)
 		return nil, out, err
 	})
 
@@ -1035,10 +1037,7 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 		if err := json.Unmarshal(rawArgs, &in); err != nil {
 			return "", fmt.Errorf("mcp: decode find_entry: %w", err)
 		}
-		out, callErr := g.backend.FindEntry(ctx, tid, in)
-		if out.Items == nil {
-			out.Items = []EntryItem{}
-		}
+		out, callErr := g.findEntryMerged(ctx, tid, in)
 		return marshalOut(out, callErr)
 
 	case "get_schedule":
@@ -1121,4 +1120,51 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 	default:
 		return "", fmt.Errorf("mcp: unknown tool %q", toolName)
 	}
+}
+
+func (g *Gateway) findEntryMerged(ctx context.Context, tid string, in FindEntryInput) (FindEntryOutput, error) {
+	out, err := g.backend.FindEntry(ctx, tid, in)
+	if out.Items == nil {
+		out.Items = []EntryItem{}
+	}
+	if g.hybridKB == nil {
+		return out, err
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 8
+	}
+	res, kErr := g.hybridKB.Search(ctx, kb.HybridSearchRequest{
+		TenantID:         tid,
+		Query:            in.Query,
+		Limit:            limit,
+		KnowledgeBaseIDs: in.KnowledgeBaseIDs,
+	})
+	if kErr != nil || len(res.Hits) == 0 {
+		return out, err
+	}
+	seen := make(map[string]struct{}, len(out.Items)+len(res.Hits))
+	for _, it := range out.Items {
+		seen[it.ID] = struct{}{}
+	}
+	for _, h := range res.Hits {
+		if _, dup := seen[h.ID]; dup {
+			continue
+		}
+		seen[h.ID] = struct{}{}
+		title := h.DocTitle
+		if h.Heading != "" {
+			title = strings.TrimSpace(title + " " + h.Heading)
+		}
+		out.Items = append(out.Items, EntryItem{
+			ID:      h.ID,
+			Title:   title,
+			Content: h.Content,
+			Score:   h.Score,
+		})
+	}
+	if len(out.Items) > limit {
+		out.Items = out.Items[:limit]
+	}
+	return out, nil
 }

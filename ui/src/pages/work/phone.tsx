@@ -48,6 +48,8 @@ export function PhonePage() {
     draftText,
     setDraftText,
     setActiveBriefId,
+    dueReminders,
+    dismissReminder,
   } = useAppStore()
   const { liteMode, setLiteMode } = useGlassEnv()
 
@@ -254,6 +256,66 @@ export function PhonePage() {
   return (
     <div data-testid="page-p2" className="grid grid-cols-12 gap-4">
       <section className="col-span-3 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+        {dueReminders.length > 0 && (
+          <div data-testid="due-reminders-panel" className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 p-2.5 text-xs">
+            <div className="font-semibold text-amber-200">到点待回访提醒（{dueReminders.length}）</div>
+            {dueReminders.slice(0, 3).map((r) => (
+              <div key={r.brief_id} className="space-y-1 rounded-lg bg-slate-950/60 p-2">
+                <div className="font-medium text-white">{r.title || r.phone || r.brief_id}</div>
+                {r.latest_note && <div className="text-[11px] text-slate-300">{r.latest_note}</div>}
+                <div className="flex gap-1.5 pt-1">
+                  {r.phone && (
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await softphoneRef.current?.dial(r.phone!)
+                          setCallState('IN_CALL')
+                          setVoiceCallState('live')
+                          dismissReminder(r.brief_id)
+                        } catch (err) {
+                          notify('回拨失败', err instanceof Error ? err.message : '软电话未就绪', 'error')
+                        }
+                      }}
+                      className="rounded bg-sky-600 px-2 py-0.5 text-[11px] text-white"
+                    >
+                      一键直拨
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const nextAt = new Date(Date.now() + 15 * 60_000).toISOString()
+                      try {
+                        await apiFetch(
+                          'POST',
+                          `/api/v1/briefs/${encodeURIComponent(r.brief_id)}/followup`,
+                          { note: '延后 15 分钟再回访', remind_at: nextAt, status: 'scheduled' },
+                          true,
+                        )
+                        dismissReminder(r.brief_id)
+                        notify('已延后 15 分钟', r.title || r.brief_id, 'info')
+                      } catch (err) {
+                        notify('延后失败', err instanceof Error ? err.message : '请求失败', 'error')
+                      }
+                    }}
+                    className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-slate-200"
+                  >
+                    延后 15m
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => dismissReminder(r.brief_id)}
+                    className="rounded border border-white/10 px-2 py-0.5 text-[11px] text-slate-400"
+                  >
+                    忽略
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="flex items-center justify-between">
           <h1 className="text-sm font-semibold text-white">通话控制</h1>
           <span className="text-[11px] text-slate-400">

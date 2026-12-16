@@ -17,6 +17,17 @@ export interface DiagWsEvent {
   server_ts?: number
 }
 
+export interface BriefReminderEvent {
+  brief_id: string
+  call_id?: string
+  title?: string
+  phone?: string
+  latest_note?: string
+  remind_at?: string
+  auto_callback?: boolean
+  server_ts?: number
+}
+
 export type WsMessage =
   | { type: 'guard.alert'; payload: GuardAlertEvent }
   | { type: 'guard.claimed'; payload: { callId: string; claimedBy: string } }
@@ -29,6 +40,9 @@ export type WsMessage =
   | { type: 'session.revoked'; payload: { reason: string } }
   | ({ type: 'diag.alert'; payload?: DiagWsEvent } & DiagWsEvent)
   | ({ type: 'diag.resolved'; payload?: DiagWsEvent } & DiagWsEvent)
+  | ({ type: 'brief.reminder_due'; payload?: BriefReminderEvent } & Partial<BriefReminderEvent>)
+  | { type: 'ws.hello'; conn_id?: string; payload?: { conn_id?: string } }
+  | { type: 'ws.ready'; conn_id?: string; payload?: { conn_id?: string } }
 
 export type WsHandler = (msg: WsMessage) => void
 
@@ -61,16 +75,34 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
     }
   }
 
-  const open = () => {
+  const open = async () => {
     if (closed) return
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const url = `${proto}//${window.location.host}/api/v1/ws`
+    let url = `${proto}//${window.location.host}/api/v1/ws`
+    const isDesktopBridge = Boolean(window.go?.main?.Bridge || window.go?.voxapp?.Bridge)
+    if (!isDesktopBridge) {
+      try {
+        const popMod = await import('./web-pop')
+        const tok = popMod.getWebAccessToken()
+        if (tok) {
+          const params = new URLSearchParams({ token: tok })
+          if (popMod.isWebCryptoAvailable()) {
+            const popHdr = await popMod.signWebPoPHeader('GET', '/api/v1/ws', '', 'BOOTSTRAP')
+            params.set('pop', popHdr)
+          }
+          url = `${url}?${params.toString()}`
+        }
+      } catch {
+        // proceed with plain WS URL if WebCrypto unavailable
+      }
+    }
+    if (closed) return
     try {
       ws = new WebSocket(url)
     } catch (err) {
       onStatus?.(false)
       recordWsDisconnect(err instanceof Error ? err.message : 'ws_construct_failed')
-      timer = setTimeout(open, 3000)
+      timer = setTimeout(() => void open(), 3000)
       return
     }
     ws.onopen = () => {
@@ -81,7 +113,7 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
       onStatus?.(false)
       if (!closed) {
         recordWsDisconnect(`close_code_${ev?.code ?? 0}`)
-        timer = setTimeout(open, 2500)
+        timer = setTimeout(() => void open(), 2500)
       }
     }
     ws.onerror = () => {
@@ -91,6 +123,12 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
       try {
         const parsed = JSON.parse(String(ev.data)) as WsMessage
         if (parsed && typeof parsed.type === 'string') {
+          if (parsed.type === 'ws.hello' || parsed.type === 'ws.ready') {
+            const cid = parsed.conn_id ?? parsed.payload?.conn_id ?? ''
+            if (cid && !isDesktopBridge) {
+              void import('./web-pop').then((m) => m.setWebSessionConnId(cid)).catch(() => {})
+            }
+          }
           onMessage(parsed)
         }
       } catch {
@@ -99,7 +137,7 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
     }
   }
 
-  open()
+  void open()
   return () => {
     closed = true
     if (timer) clearTimeout(timer)
@@ -141,6 +179,7 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
         'seat.promoted',
         'diag.alert',
         'diag.resolved',
+        'brief.reminder_due',
       ] as const
     ).map((type) =>
       onEvt(type, (raw) => {

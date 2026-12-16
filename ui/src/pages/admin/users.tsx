@@ -1,5 +1,5 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
@@ -18,28 +18,40 @@ export function UsersPage() {
   const [newLogin, setNewLogin] = useState('')
   const [newName, setNewName] = useState('')
   const [newRole, setNewRole] = useState<UserRole>('agent')
+  const [grantCode, setGrantCode] = useState('')
+  const [grantExpiresAt, setGrantExpiresAt] = useState('')
   const [loading, setLoading] = useState(false)
   const [loadError, setLoadError] = useState('')
+  const mountedRef = useRef(true)
 
   const loadUsers = async () => {
+    if (!mountedRef.current) return
     setLoading(true)
     setLoadError('')
     try {
       const res = await apiFetch<{ items?: UserItem[]; users?: UserItem[] }>('GET', '/api/v1/users', undefined, true)
+      if (!mountedRef.current) return
       const list = res.items ?? res.users ?? []
       setUsers(list)
       if (list.length > 0) {
         setSelectedId((prev) => prev || list[0].id)
       }
     } catch (err) {
+      if (!mountedRef.current) return
       setLoadError(err instanceof Error ? err.message : '成员列表加载失败')
     } finally {
-      setLoading(false)
+      if (mountedRef.current) {
+        setLoading(false)
+      }
     }
   }
 
   useEffect(() => {
+    mountedRef.current = true
     void loadUsers()
+    return () => {
+      mountedRef.current = false
+    }
   }, [])
 
   const depts = useMemo(() => {
@@ -320,6 +332,60 @@ export function UsersPage() {
                 <option value="org_admin">org_admin 机构管理员</option>
               </select>
             </Field>
+          </div>
+
+          <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="font-semibold text-white">4 小时排障授权码</div>
+            <p className="text-[11px] text-slate-400">
+              签发后可提供给总后台临时解锁本组织明文线索与录音排障，4 小时自动失效且可随时吊销。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    const res = await apiFetch<{ code: string; expires_at: string }>(
+                      'POST',
+                      '/api/v1/support-grants',
+                      { ttl_hours: 4 },
+                      true,
+                    )
+                    setGrantCode(res.code)
+                    setGrantExpiresAt(res.expires_at)
+                    notify('已签发 4 小时排障授权码', res.code, 'success')
+                  } catch (err) {
+                    notify('签发授权码失败', err instanceof Error ? err.message : '需要机构管理员权限', 'error')
+                  }
+                }}
+                className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-sky-200 hover:bg-sky-500/25"
+              >
+                签发 4h 授权码
+              </button>
+              {grantCode && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await apiFetch('DELETE', `/api/v1/support-grants/${encodeURIComponent(grantCode)}`, undefined, true)
+                      setGrantCode('')
+                      setGrantExpiresAt('')
+                      notify('排障授权码已吊销', '总后台已立即恢复脱敏只读视图', 'success')
+                    } catch (err) {
+                      notify('吊销失败', err instanceof Error ? err.message : '请求失败', 'error')
+                    }
+                  }}
+                  className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-3 py-1.5 text-rose-200 hover:bg-rose-500/25"
+                >
+                  立即吊销
+                </button>
+              )}
+            </div>
+            {grantCode && (
+              <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[11px] text-emerald-200">
+                <div>授权码：{grantCode}</div>
+                {grantExpiresAt && <div className="text-slate-300">到期：{grantExpiresAt}</div>}
+              </div>
+            )}
           </div>
         </aside>
       </div>

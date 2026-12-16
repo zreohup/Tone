@@ -34,7 +34,14 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/bot", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleBotProxy))
 	mux.HandleFunc("/api/bot/file/", p.requireAuth(authOpts{requirePoP: false}, p.handleBotFile))
 
+	mux.HandleFunc("/api/v1/calls", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsList))
+	mux.HandleFunc("/api/v1/calls/stats", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsStats))
 	mux.HandleFunc("/api/v1/calls/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsSubroute))
+	mux.HandleFunc("/api/v1/records", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecords))
+	mux.HandleFunc("/api/v1/records/export", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecordsExport))
+	mux.HandleFunc("/api/v1/speech-configs", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSpeechConfigs))
+	mux.HandleFunc("/api/v1/support-grants", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSupportGrants))
+	mux.HandleFunc("/api/v1/support-grants/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSupportGrantsSubroute))
 	mux.HandleFunc("/api/v1/seal/verify", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleSealVerify))
 
 	mux.HandleFunc("/api/v1/users", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleUsers))

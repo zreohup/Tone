@@ -165,6 +165,7 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 		PasswordOrSSO   string `json:"password_or_sso_code"`
 		Password        string `json:"password"`
 		TOTPCode        string `json:"totp_code"`
+		ClientMode      string `json:"client_mode"`
 		DevicePubDERB64 string `json:"device_pub_der_b64"`
 		FPSHA256Hex     string `json:"fp_sha256_hex"`
 		Challenge       string `json:"challenge"`
@@ -196,12 +197,17 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	if (opsOnly || isWebClientRequest(r)) && (cand.Role == "agent" || cand.Role == "supervisor") {
+	isWebSession := strings.EqualFold(strings.TrimSpace(req.ClientMode), "web_session")
+	if (opsOnly || isWebSession || isWebClientRequest(r)) && (cand.Role == "agent" || cand.Role == "supervisor") {
 		writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "desktop voxapp client required for agent and supervisor")
 		return
 	}
 	if opsOnly && cand.Role != "org_admin" && cand.Role != "auditor" {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "only org_admin or auditor allowed on ops portal")
+		return
+	}
+	if isWebSession && cand.Role != "super_admin" && cand.Role != "org_admin" && cand.Role != "auditor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "web_session only allowed for admin or auditor roles")
 		return
 	}
 
@@ -223,7 +229,42 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 	var matchedDev store.Device
 	var pubDER []byte
 	var jkt string
-	if !opsOnly {
+	if isWebSession {
+		pubDER = decodeB64Any(req.DevicePubDERB64)
+		if len(pubDER) == 0 {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "web_session requires ECDSA P-256 public key")
+			return
+		}
+		sum := sha256.Sum256(pubDER)
+		fpHex := strings.TrimSpace(req.FPSHA256Hex)
+		if fpHex == "" {
+			fpHex = hex.EncodeToString(sum[:])
+		}
+		ch := tc + "|" + strings.TrimSpace(req.Login) + "|" + fpHex
+		if strings.TrimSpace(req.ChallengeSigB64) == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "web_session challenge signature required")
+			return
+		}
+		if cErr := p.auth.VerifyChallengeSig(pubDER, ch, req.ChallengeSigB64); cErr != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodePoPSignatureInvalid, "web_session challenge signature invalid")
+			return
+		}
+		var webRnd [8]byte
+		_, _ = rand.Read(webRnd[:])
+		webDevID := "web_" + hex.EncodeToString(webRnd[:])
+		matchedDev = store.Device{
+			ID:       webDevID,
+			TenantID: cand.TenantID,
+			Kind:     "web_session",
+			Status:   "active",
+			SessVer:  1,
+			PubKey:   pubDER,
+		}
+		jkt = base64.RawURLEncoding.EncodeToString(sum[:])
+		if p.kv != nil {
+			_ = p.kv.Set(r.Context(), "vox:websess:"+cand.TenantID+":"+webDevID, base64.StdEncoding.EncodeToString(pubDER), 8*time.Hour)
+		}
+	} else if !opsOnly {
 		pubDER = decodeB64Any(req.DevicePubDERB64)
 		fpBytes, _ := hex.DecodeString(strings.TrimSpace(req.FPSHA256Hex))
 		devs, dErr := p.store.ListDevices(r.Context(), cand.TenantID)
@@ -272,7 +313,7 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 	rtRaw := make([]byte, 32)
 	_, _ = rand.Read(rtRaw)
 	rtSum := sha256.Sum256(rtRaw)
-	if matchedDev.ID != "" {
+	if matchedDev.ID != "" && !isWebSession {
 		newSessVer, bErr := p.store.BindDeviceSession(r.Context(), cand.TenantID, matchedDev.ID, cand.UserID, rtSum[:], clientIPFromRequest(r))
 		if bErr != nil {
 			if errors.Is(bErr, store.ErrDeviceRevoked) {

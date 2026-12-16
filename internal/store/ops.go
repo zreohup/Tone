@@ -224,9 +224,21 @@ func (s *Store) UpsertSpeechCfg(ctx context.Context, tenantID string, in SpeechC
 	if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Code) == "" || strings.TrimSpace(in.Name) == "" {
 		return SpeechCfg{}, fmt.Errorf("%w: speech_cfg id, code, and name are required", ErrInvalidArgument)
 	}
-	if strings.TrimSpace(in.ASRKind) == "" || strings.TrimSpace(in.ASRURL) == "" ||
-		strings.TrimSpace(in.TTSKind) == "" || strings.TrimSpace(in.TTSURL) == "" {
-		return SpeechCfg{}, fmt.Errorf("%w: speech_cfg asr and tts endpoints are required", ErrInvalidArgument)
+	asrKind := strings.TrimSpace(in.ASRKind)
+	if asrKind == "" {
+		asrKind = "local"
+	}
+	asrURL := strings.TrimSpace(in.ASRURL)
+	if asrURL == "" {
+		asrURL = "http://127.0.0.1:8001"
+	}
+	ttsKind := strings.TrimSpace(in.TTSKind)
+	if ttsKind == "" {
+		ttsKind = "local"
+	}
+	ttsURL := strings.TrimSpace(in.TTSURL)
+	if ttsURL == "" {
+		ttsURL = "http://127.0.0.1:8002"
 	}
 	speed := in.Speed
 	if speed <= 0 {
@@ -262,10 +274,12 @@ func (s *Store) UpsertSpeechCfg(ctx context.Context, tenantID string, in SpeechC
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO speech_cfg (
 				tenant_id, id, code, name, is_default, asr_kind, asr_url,
-				tts_kind, tts_url, speed, silence_ms, barge_ms, hotwords
+				tts_kind, tts_url, speed, silence_ms, barge_ms, hotwords,
+				voice_id, system_prompt, greeting, soothing_text, objective, strict_cascade
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7,
-				$8, $9, $10::float8, $11, $12, $13::text::jsonb
+				$8, $9, $10::float8, $11, $12, $13::text::jsonb,
+				$14, $15, $16, $17, $18, $19
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				code = EXCLUDED.code,
@@ -279,15 +293,24 @@ func (s *Store) UpsertSpeechCfg(ctx context.Context, tenantID string, in SpeechC
 				silence_ms = EXCLUDED.silence_ms,
 				barge_ms = EXCLUDED.barge_ms,
 				hotwords = EXCLUDED.hotwords,
+				voice_id = EXCLUDED.voice_id,
+				system_prompt = EXCLUDED.system_prompt,
+				greeting = EXCLUDED.greeting,
+				soothing_text = EXCLUDED.soothing_text,
+				objective = EXCLUDED.objective,
+				strict_cascade = EXCLUDED.strict_cascade,
 				updated_at = NOW()
 			RETURNING tenant_id, id, code, name, is_default, asr_kind, asr_url,
 			          tts_kind, tts_url, speed::float8, silence_ms, barge_ms, hotwords::text,
+			          voice_id, system_prompt, greeting, soothing_text, objective, strict_cascade,
 			          created_at, updated_at
-		`, tid, in.ID, in.Code, in.Name, in.IsDefault, in.ASRKind, in.ASRURL,
-			in.TTSKind, in.TTSURL, speed, silenceMS, bargeMS, hotwordsJSON,
+		`, tid, in.ID, in.Code, in.Name, in.IsDefault, asrKind, asrURL,
+			ttsKind, ttsURL, speed, silenceMS, bargeMS, hotwordsJSON,
+			in.VoiceID, in.SystemPrompt, in.Greeting, in.SoothingText, in.Objective, in.StrictCascade,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Code, &out.Name, &out.IsDefault, &out.ASRKind, &out.ASRURL,
 			&out.TTSKind, &out.TTSURL, &out.Speed, &out.SilenceMS, &out.BargeMS, &hotwordsRaw,
+			&out.VoiceID, &out.SystemPrompt, &out.Greeting, &out.SoothingText, &out.Objective, &out.StrictCascade,
 			&out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
@@ -537,11 +560,11 @@ func (s *Store) BindRoute(ctx context.Context, tenantID string, in Route) (Route
 			INSERT INTO routes (
 				tenant_id, id, code, name, direction, did,
 				trunk_id, speech_id, schema_id, voice_id,
-				kb_id, group_id, greeting, enabled
+				kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
 				$7, $8, $9, $10,
-				$11, $12, $13, $14
+				$11, $12, $13, $14, $15, $16, $17
 			)
 			ON CONFLICT (tenant_id, code) DO UPDATE SET
 				name = EXCLUDED.name,
@@ -554,18 +577,21 @@ func (s *Store) BindRoute(ctx context.Context, tenantID string, in Route) (Route
 				kb_id = EXCLUDED.kb_id,
 				group_id = EXCLUDED.group_id,
 				greeting = EXCLUDED.greeting,
+				system_prompt = EXCLUDED.system_prompt,
+				soothing_text = EXCLUDED.soothing_text,
+				auto_extract = EXCLUDED.auto_extract,
 				enabled = EXCLUDED.enabled,
 				updated_at = NOW()
 			RETURNING tenant_id, id, code, name, direction, did,
 			          COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
-			          kb_id, group_id, greeting, enabled, created_at, updated_at
+			          kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled, created_at, updated_at
 		`, strings.TrimSpace(tenantID), id, code, in.Name, in.Direction, in.DID,
 			nullIfEmpty(in.TrunkID), nullIfEmpty(in.SpeechID), nullIfEmpty(in.SchemaID), nullIfEmpty(in.VoiceID),
-			in.KBID, in.GroupID, in.Greeting, in.Enabled,
+			in.KBID, in.GroupID, in.Greeting, in.SystemPrompt, in.SoothingText, in.AutoExtract, in.Enabled,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Code, &out.Name, &out.Direction, &out.DID,
 			&out.TrunkID, &out.SpeechID, &out.SchemaID, &out.VoiceID,
-			&out.KBID, &out.GroupID, &out.Greeting, &out.Enabled, &out.CreatedAt, &out.UpdatedAt,
+			&out.KBID, &out.GroupID, &out.Greeting, &out.SystemPrompt, &out.SoothingText, &out.AutoExtract, &out.Enabled, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("bind route: %w", qErr)
@@ -920,33 +946,42 @@ func (s *Store) CreateCall(ctx context.Context, tenantID string, in Call) (Call,
 		wmTag = int32(binary.BigEndian.Uint32(sum[0:4]))
 	}
 
+	resolution := strings.TrimSpace(in.Resolution)
+	if resolution == "" {
+		resolution = "ai_auto"
+	}
+
 	var out Call
 	err = s.WithTx(ctx, tid, func(tx pgx.Tx) error {
 		var metaRaw, protRaw, sealRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO calls (
-				tenant_id, id, route_id, trunk_id, entry_id, direction, caller, callee,
-				status, started_at, answered_at, ended_at, duration_sec,
+				tenant_id, id, ext_call_id, batch_id, route_id, trunk_id, entry_id, direction, caller, callee,
+				status, resolution, guard_hits, ai_turns, cust_turns, summary,
+				started_at, answered_at, ended_at, duration_sec,
 				wav_path, seal_hash, hangup_cause, meta,
 				wm_tag32, gate_state, protected_meta, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7, $8,
-				$9, $10, $11, $12, $13,
-				$14, $15, $16, $17::text::jsonb,
-				$18, $19, $20::text::jsonb, $21, $22, $23, $24, $25::text::jsonb
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+				$11, $12, $13, $14, $15, $16,
+				$17, $18, $19, $20,
+				$21, $22, $23, $24::text::jsonb,
+				$25, $26, $27::text::jsonb, $28, $29, $30, $31, $32::text::jsonb
 			)
-			RETURNING tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
-			          direction, caller, callee, status, started_at, answered_at, ended_at,
+			RETURNING tenant_id, id, ext_call_id, batch_id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
+			          direction, caller, callee, status, resolution, guard_hits, ai_turns, cust_turns, summary,
+			          started_at, answered_at, ended_at,
 			          duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
 			          wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
 			          created_at
-		`, tid, in.ID, nullIfEmpty(in.RouteID), nullIfEmpty(in.TrunkID), nullIfEmpty(in.EntryID),
-			in.Direction, in.Caller, in.Callee, status, in.StartedAt, in.AnsweredAt, in.EndedAt, in.DurationSec,
+		`, tid, in.ID, in.ExtCallID, in.BatchID, nullIfEmpty(in.RouteID), nullIfEmpty(in.TrunkID), nullIfEmpty(in.EntryID),
+			in.Direction, in.Caller, in.Callee, status, resolution, in.GuardHits, in.AITurns, in.CustTurns, in.Summary,
+			in.StartedAt, in.AnsweredAt, in.EndedAt, in.DurationSec,
 			in.WAVPath, in.SealHash, in.HangupCause, metaJSON,
 			wmTag, gateState, protJSON, in.LeaseID, in.ReservedMicros, in.CostMicros, in.SealBits, sealJSON,
 		).Scan(
-			&out.TenantID, &out.ID, &out.RouteID, &out.TrunkID, &out.EntryID,
-			&out.Direction, &out.Caller, &out.Callee, &out.Status,
+			&out.TenantID, &out.ID, &out.ExtCallID, &out.BatchID, &out.RouteID, &out.TrunkID, &out.EntryID,
+			&out.Direction, &out.Caller, &out.Callee, &out.Status, &out.Resolution, &out.GuardHits, &out.AITurns, &out.CustTurns, &out.Summary,
 			&out.StartedAt, &out.AnsweredAt, &out.EndedAt, &out.DurationSec,
 			&out.WAVPath, &out.SealHash, &out.HangupCause, &metaRaw,
 			&out.WMTag32, &out.GateState, &protRaw, &out.LeaseID, &out.ReservedMicros, &out.CostMicros, &out.SealBits, &sealRaw,
@@ -976,12 +1011,18 @@ func (s *Store) ListCalls(ctx context.Context, tenantID string, filter CallFilte
 	if offset < 0 {
 		offset = 0
 	}
+	kw := strings.TrimSpace(filter.Query)
+	likePat := ""
+	if kw != "" {
+		likePat = "%" + escapeLike(kw) + "%"
+	}
 
 	var list []Call
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
-			       direction, caller, callee, status, started_at, answered_at, ended_at,
+			SELECT tenant_id, id, ext_call_id, batch_id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
+			       direction, caller, callee, status, resolution, guard_hits, ai_turns, cust_turns, summary,
+			       started_at, answered_at, ended_at,
 			       duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
 			       wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
 			       created_at
@@ -990,10 +1031,17 @@ func (s *Store) ListCalls(ctx context.Context, tenantID string, filter CallFilte
 			  AND ($2 = '' OR status = $2)
 			  AND ($3 = '' OR direction = $3)
 			  AND ($4 = '' OR entry_id = $4)
+			  AND ($5 = '' OR batch_id = $5)
+			  AND ($6 = '' OR resolution = $6)
+			  AND ($7 = '' OR caller ILIKE $7 ESCAPE '\' OR callee ILIKE $7 ESCAPE '\' OR ext_call_id ILIKE $7 ESCAPE '\' OR summary ILIKE $7 ESCAPE '\')
+			  AND ($8::timestamptz IS NULL OR created_at >= $8)
+			  AND ($9::timestamptz IS NULL OR created_at <= $9)
 			ORDER BY created_at DESC, id DESC
-			LIMIT $5 OFFSET $6
+			LIMIT $10 OFFSET $11
 		`, strings.TrimSpace(tenantID), strings.TrimSpace(filter.Status),
 			strings.TrimSpace(filter.Direction), strings.TrimSpace(filter.EntryID),
+			strings.TrimSpace(filter.BatchID), strings.TrimSpace(filter.Resolution),
+			likePat, filter.From, filter.To,
 			limit, offset,
 		)
 		if qErr != nil {
@@ -1010,8 +1058,8 @@ func (s *Store) ListCalls(ctx context.Context, tenantID string, filter CallFilte
 				sealRaw string
 			)
 			if sErr := rows.Scan(
-				&item.TenantID, &item.ID, &item.RouteID, &item.TrunkID, &item.EntryID,
-				&item.Direction, &item.Caller, &item.Callee, &item.Status,
+				&item.TenantID, &item.ID, &item.ExtCallID, &item.BatchID, &item.RouteID, &item.TrunkID, &item.EntryID,
+				&item.Direction, &item.Caller, &item.Callee, &item.Status, &item.Resolution, &item.GuardHits, &item.AITurns, &item.CustTurns, &item.Summary,
 				&item.StartedAt, &item.AnsweredAt, &item.EndedAt, &item.DurationSec,
 				&item.WAVPath, &item.SealHash, &item.HangupCause, &metaRaw,
 				&item.WMTag32, &item.GateState, &protRaw, &item.LeaseID, &item.ReservedMicros, &item.CostMicros, &item.SealBits, &sealRaw,
@@ -1054,18 +1102,31 @@ func (s *Store) AppendUtterance(ctx context.Context, tenantID string, in Utteran
 		return Utterance{}, fmt.Errorf("%w: confidence must be within [0, 1]", ErrInvalidArgument)
 	}
 
+	kind := strings.TrimSpace(in.Kind)
+	if kind == "" {
+		kind = "speech"
+	}
+
 	var out Utterance
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO utterances (
-				tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence, audio_hash, speaker, interrupted
+				tenant_id, call_id, seq, channel, kind, start_ms, end_ms, text, confidence, audio_hash, speaker, interrupted
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7, $8::float8, $9, $10, $11
+				$1, $2, $3, $4, $5, $6, $7, $8, $9::float8, $10, $11, $12
 			)
-			RETURNING tenant_id, call_id, seq, channel, start_ms, end_ms, text, confidence::float8, audio_hash, speaker, interrupted, created_at
-		`, strings.TrimSpace(tenantID), in.CallID, in.Seq, in.Channel, in.StartMS, in.EndMS, in.Text, conf, in.AudioHash, in.Speaker, in.Interrupted,
+			ON CONFLICT (tenant_id, call_id, seq) DO UPDATE SET
+				kind = EXCLUDED.kind,
+				end_ms = EXCLUDED.end_ms,
+				text = EXCLUDED.text,
+				confidence = EXCLUDED.confidence,
+				audio_hash = EXCLUDED.audio_hash,
+				speaker = EXCLUDED.speaker,
+				interrupted = EXCLUDED.interrupted
+			RETURNING tenant_id, call_id, seq, channel, kind, start_ms, end_ms, text, confidence::float8, audio_hash, speaker, interrupted, created_at
+		`, strings.TrimSpace(tenantID), in.CallID, in.Seq, in.Channel, kind, in.StartMS, in.EndMS, in.Text, conf, in.AudioHash, in.Speaker, in.Interrupted,
 		).Scan(
-			&out.TenantID, &out.CallID, &out.Seq, &out.Channel,
+			&out.TenantID, &out.CallID, &out.Seq, &out.Channel, &out.Kind,
 			&out.StartMS, &out.EndMS, &out.Text, &out.Confidence, &out.AudioHash, &out.Speaker, &out.Interrupted, &out.CreatedAt,
 		)
 		if qErr != nil {
@@ -1118,24 +1179,36 @@ func (s *Store) SaveRecord(ctx context.Context, tenantID string, in Record) (Rec
 			}
 		}
 
+		recStatus := strings.TrimSpace(in.Status)
+		if recStatus == "" {
+			recStatus = "new"
+		}
+		recIntent := strings.TrimSpace(in.Intent)
+		if recIntent == "" {
+			recIntent = "medium"
+		}
+
 		var dataRaw, evRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO records (
-				tenant_id, id, call_id, schema_id, entry_id, data, evidence
+				tenant_id, id, call_id, schema_id, entry_id, data, evidence, status, intent
 			) VALUES (
-				$1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb
+				$1, $2, $3, $4, $5, $6::text::jsonb, $7::text::jsonb, $8, $9
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				call_id = EXCLUDED.call_id,
 				schema_id = EXCLUDED.schema_id,
 				entry_id = EXCLUDED.entry_id,
 				data = EXCLUDED.data,
-				evidence = EXCLUDED.evidence
-			RETURNING tenant_id, id, call_id, schema_id, COALESCE(entry_id, ''), data::text, evidence::text, created_at
-		`, tid, in.ID, in.CallID, in.SchemaID, nullIfEmpty(in.EntryID), dataJSON, string(evBytes),
+				evidence = EXCLUDED.evidence,
+				status = EXCLUDED.status,
+				intent = EXCLUDED.intent,
+				updated_at = NOW()
+			RETURNING tenant_id, id, call_id, schema_id, COALESCE(entry_id, ''), data::text, evidence::text, status, intent, created_at, updated_at
+		`, tid, in.ID, in.CallID, in.SchemaID, nullIfEmpty(in.EntryID), dataJSON, string(evBytes), recStatus, recIntent,
 		).Scan(
 			&out.TenantID, &out.ID, &out.CallID, &out.SchemaID,
-			&out.EntryID, &dataRaw, &evRaw, &out.CreatedAt,
+			&out.EntryID, &dataRaw, &evRaw, &out.Status, &out.Intent, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			if strings.Contains(qErr.Error(), "right_channel_evidence_required") {
@@ -1171,29 +1244,55 @@ func (s *Store) SaveBrief(ctx context.Context, tenantID string, in Brief) (Brief
 		return Brief{}, err
 	}
 
+	status := strings.TrimSpace(in.Status)
+	if status == "" {
+		status = "open"
+	}
+	notesBytes, err := json.Marshal(in.NotesLog)
+	if err != nil {
+		return Brief{}, fmt.Errorf("marshal brief notes_log: %w", err)
+	}
+	if in.NotesLog == nil {
+		notesBytes = []byte("[]")
+	}
+
 	var out Brief
 	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		var tagsRaw string
+		var tagsRaw, notesRaw string
 		qErr := tx.QueryRow(ctx, `
 			INSERT INTO briefs (
-				tenant_id, id, call_id, entry_id, kind, title, summary, level, tags, group_id
+				tenant_id, id, call_id, entry_id, record_id, kind, title, summary, level, tags, group_id,
+				status, outcome_tag, latest_note, notes_log, remind_at, remind_fired_at, auto_callback
 			) VALUES (
-				$1, $2, $3, $4, $5, $6, $7, $8, $9::text::jsonb, $10
+				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10::text::jsonb, $11,
+				$12, $13, $14, $15::text::jsonb, $16, $17, $18
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				entry_id = COALESCE(EXCLUDED.entry_id, briefs.entry_id),
+				record_id = CASE WHEN EXCLUDED.record_id <> '' THEN EXCLUDED.record_id ELSE briefs.record_id END,
 				kind = EXCLUDED.kind,
 				title = EXCLUDED.title,
 				summary = EXCLUDED.summary,
 				level = EXCLUDED.level,
 				tags = EXCLUDED.tags,
-				group_id = EXCLUDED.group_id
-			RETURNING tenant_id, id, call_id, COALESCE(entry_id, ''), kind, title, summary, level, tags::text, group_id,
-			          COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at
-		`, strings.TrimSpace(tenantID), in.ID, in.CallID, nullIfEmpty(in.EntryID), kind, in.Title, in.Summary, level, tagsJSON, in.GroupID,
+				group_id = EXCLUDED.group_id,
+				status = EXCLUDED.status,
+				outcome_tag = EXCLUDED.outcome_tag,
+				latest_note = EXCLUDED.latest_note,
+				notes_log = CASE WHEN jsonb_array_length(EXCLUDED.notes_log) > 0 THEN EXCLUDED.notes_log ELSE briefs.notes_log END,
+				remind_at = COALESCE(EXCLUDED.remind_at, briefs.remind_at),
+				auto_callback = EXCLUDED.auto_callback,
+				updated_at = NOW()
+			RETURNING tenant_id, id, call_id, COALESCE(entry_id, ''), record_id, kind, title, summary, level, tags::text, group_id,
+			          status, outcome_tag, latest_note, notes_log::text, remind_at, remind_fired_at, auto_callback,
+			          COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at, updated_at
+		`, strings.TrimSpace(tenantID), in.ID, in.CallID, nullIfEmpty(in.EntryID), in.RecordID, kind, in.Title, in.Summary, level, tagsJSON, in.GroupID,
+			status, in.OutcomeTag, in.LatestNote, string(notesBytes), in.RemindAt, in.RemindFiredAt, in.AutoCallback,
 		).Scan(
-			&out.TenantID, &out.ID, &out.CallID, &out.EntryID, &out.Kind, &out.Title,
-			&out.Summary, &out.Level, &tagsRaw, &out.GroupID, &out.ClaimedBy, &out.ClaimedUntil, &out.ResolvedAt, &out.CreatedAt,
+			&out.TenantID, &out.ID, &out.CallID, &out.EntryID, &out.RecordID, &out.Kind, &out.Title,
+			&out.Summary, &out.Level, &tagsRaw, &out.GroupID,
+			&out.Status, &out.OutcomeTag, &out.LatestNote, &notesRaw, &out.RemindAt, &out.RemindFiredAt, &out.AutoCallback,
+			&out.ClaimedBy, &out.ClaimedUntil, &out.ResolvedAt, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("save brief: %w", qErr)
@@ -1203,6 +1302,12 @@ func (s *Store) SaveBrief(ctx context.Context, tenantID string, in Brief) (Brief
 			return uErr
 		}
 		out.Tags = parsedTags
+		if nErr := json.Unmarshal([]byte(notesRaw), &out.NotesLog); nErr != nil {
+			return fmt.Errorf("unmarshal brief notes_log: %w", nErr)
+		}
+		if out.NotesLog == nil {
+			out.NotesLog = []FollowupNote{}
+		}
 		return nil
 	})
 	return out, err

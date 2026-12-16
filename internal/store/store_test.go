@@ -54,6 +54,7 @@ func setupRLSStore(t *testing.T) (*Store, *pgxpool.Pool) {
 			t.Fatalf("set cleanup tenant: %v", abortTx(ctx, cleanTx, sErr))
 		}
 		tables := []string{
+			"kb_chunks", "kb_docs",
 			"diag_incidents", "outbox", "briefs", "records", "utterances", "calls",
 			"schedules", "resources", "entries", "routes",
 			"guards", "schemas", "voices", "speech_cfg", "trunks", "tenants",
@@ -1100,7 +1101,7 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 		}
 		recorded = append(recorded, v)
 	}
-	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql"}
+	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql", "005_biz_loop.sql"}
 	if len(recorded) != len(wantVersions) {
 		t.Fatalf("expected %v recorded migrations, got %v", wantVersions, recorded)
 	}
@@ -1194,8 +1195,8 @@ func TestMigrateColdStartFreshDB(t *testing.T) {
 	`).Scan(&rlsTables); err != nil {
 		t.Fatalf("count public RLS tables: %v", err)
 	}
-	if rlsTables != 20 {
-		t.Fatalf("expected 20 public RLS-forced tables on fresh DB, got %d", rlsTables)
+	if rlsTables != 22 {
+		t.Fatalf("expected 22 public RLS-forced tables on fresh DB, got %d", rlsTables)
 	}
 }
 
@@ -1357,5 +1358,300 @@ func TestDiagAckAndPrune(t *testing.T) {
 	}
 	if len(remaining) != 2 {
 		t.Fatalf("expected 2 remaining incidents (openOld + recentRes), got %d: %+v", len(remaining), remaining)
+	}
+}
+
+func TestWave8KBHybridSearchChineseAndRLS(t *testing.T) {
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: "org_alpha", Name: "Alpha Org", Edition: "onprem"}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: "org_beta", Name: "Beta Org", Edition: "onprem"}); err != nil {
+		t.Fatalf("upsert org_beta: %v", err)
+	}
+
+	doc, err := st.UpsertKBDoc(ctx, "org_alpha", KBDoc{
+		Title:   "售后与计费常见问答",
+		Kind:    "faq",
+		RawText: "Q: 退费流程是什么？\nA: 支持7天无理由退费，提交工单后24小时内原路退回。\n\nQ: 企业版报价多少？\nA: 标准版每年9800元，旗舰版按坐席阶梯报价。\n\nQ: 实施排期需要几天？\nA: 私有化标准交付排期为3个工作日。",
+	}, []KBChunk{
+		{Seq: 1, Heading: "售后", FAQQ: "退费流程是什么？", Content: "Q: 退费流程是什么？\nA: 支持7天无理由退费，提交工单后24小时内原路退回。"},
+		{Seq: 2, Heading: "商务", FAQQ: "企业版报价多少？", Content: "Q: 企业版报价多少？\nA: 标准版每年9800元，旗舰版按坐席阶梯报价。"},
+		{Seq: 3, Heading: "交付", FAQQ: "实施排期需要几天？", Content: "Q: 实施排期需要几天？\nA: 私有化标准交付排期为3个工作日。"},
+	})
+	if err != nil {
+		t.Fatalf("UpsertKBDoc: %v", err)
+	}
+	if doc.ChunkCnt != 3 || doc.IdxState != "ready" {
+		t.Fatalf("unexpected doc metadata: %+v", doc)
+	}
+
+	// Verify 100% offline Chinese short-term (<=3 chars) hybrid retrieval hits top-1.
+	for _, tc := range []struct {
+		query  string
+		expect string
+	}{
+		{query: "退费", expect: "7天无理由退费"},
+		{query: "报价", expect: "9800元"},
+		{query: "排期", expect: "3个工作日"},
+	} {
+		hits, err := st.SearchKBChunks(ctx, "org_alpha", tc.query, 5)
+		if err != nil {
+			t.Fatalf("SearchKBChunks(%q): %v", tc.query, err)
+		}
+		if len(hits) == 0 || !strings.Contains(hits[0].Content, tc.expect) {
+			t.Fatalf("SearchKBChunks(%q) top hit = %+v, want substring %q", tc.query, hits, tc.expect)
+		}
+		if hits[0].Source != "pg_hybrid" {
+			t.Fatalf("expected source pg_hybrid, got %q", hits[0].Source)
+		}
+	}
+
+	// Strict RLS isolation: org_beta must see 0 docs and 0 search hits.
+	betaDocs, err := st.ListKBDocs(ctx, "org_beta")
+	if err != nil {
+		t.Fatalf("ListKBDocs(org_beta): %v", err)
+	}
+	if len(betaDocs) != 0 {
+		t.Fatalf("expected 0 kb_docs for org_beta, got %d", len(betaDocs))
+	}
+	betaHits, err := st.SearchKBChunks(ctx, "org_beta", "退费", 5)
+	if err != nil {
+		t.Fatalf("SearchKBChunks(org_beta): %v", err)
+	}
+	if len(betaHits) != 0 {
+		t.Fatalf("expected 0 kb hits for org_beta, got %d", len(betaHits))
+	}
+
+	// Delete cascades to kb_chunks.
+	if err := st.DeleteKBDoc(ctx, "org_alpha", doc.ID); err != nil {
+		t.Fatalf("DeleteKBDoc: %v", err)
+	}
+	afterChunks, err := st.ListKBChunks(ctx, "org_alpha", doc.ID)
+	if err != nil {
+		t.Fatalf("ListKBChunks after delete: %v", err)
+	}
+	if len(afterChunks) != 0 {
+		t.Fatalf("expected 0 chunks after cascade delete, got %d", len(afterChunks))
+	}
+}
+
+func TestWave8BizLoopEndToEndStore(t *testing.T) {
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: "org_alpha", Name: "Alpha Org", Edition: "onprem"}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: "org_beta", Name: "Beta Org", Edition: "cloud"}); err != nil {
+		t.Fatalf("upsert org_beta: %v", err)
+	}
+
+	// 1. SpeechCfg persona + greeting + strict_cascade
+	sc, err := st.UpsertSpeechCfg(ctx, "org_alpha", SpeechCfg{
+		ID:            "sc_default",
+		Code:          "default",
+		Name:          "标准客服人设",
+		IsDefault:     true,
+		VoiceID:       "v_warm_01",
+		SystemPrompt:  "你是专业客服助理。",
+		Greeting:      "您好，请问有什么可以帮您？",
+		SoothingText:  "请稍候，我正在为您核查。",
+		Objective:     "核实客户意向并预约回访",
+		StrictCascade: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertSpeechCfg: %v", err)
+	}
+	gotSC, err := st.GetSpeechCfg(ctx, "org_alpha", "")
+	if err != nil || gotSC.ID != sc.ID || gotSC.Greeting != sc.Greeting || !gotSC.StrictCascade {
+		t.Fatalf("GetSpeechCfg default mismatch: got=%+v err=%v", gotSC, err)
+	}
+
+	// 2. EnsureEntryByPhone auto-creates unknown inbound caller and deduplicates repeat lookups.
+	ent, created, err := st.EnsureEntryByPhone(ctx, "org_alpha", "+86 138-0013-8000", "")
+	if err != nil || !created || ent.Phone != "8613800138000" {
+		t.Fatalf("EnsureEntryByPhone create: ent=%+v created=%v err=%v", ent, created, err)
+	}
+	ent2, created2, err := st.EnsureEntryByPhone(ctx, "org_alpha", "8613800138000", "ignored")
+	if err != nil || created2 || ent2.ID != ent.ID {
+		t.Fatalf("EnsureEntryByPhone reuse: ent=%+v created=%v err=%v", ent2, created2, err)
+	}
+
+	// 3. UpsertCallTrack with non-UUIDv7 external ID + missing FK safely nulled.
+	now := time.Now().UTC()
+	call, err := st.UpsertCallTrack(ctx, "org_alpha", Call{
+		ID:         "fs-chan-abc-123",
+		RouteID:    "nonexistent_route",
+		EntryID:    ent.ID,
+		Direction:  "inbound",
+		Caller:     ent.Phone,
+		Callee:     "4001002000",
+		Status:     "active",
+		StartedAt:  &now,
+		AnsweredAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCallTrack: %v", err)
+	}
+	if !IsUUIDv7(call.ID) || call.ExtCallID != "fs-chan-abc-123" || call.RouteID != "" || call.EntryID != ent.ID {
+		t.Fatalf("unexpected tracked call: %+v", call)
+	}
+	byExt, err := st.GetCallByAnyID(ctx, "org_alpha", "fs-chan-abc-123")
+	if err != nil || byExt.ID != call.ID {
+		t.Fatalf("GetCallByAnyID: got=%+v err=%v", byExt, err)
+	}
+
+	// 4. Persist Turn-0 greeting, channel=1 customer speech, and channel=0 AI turns.
+	for _, u := range []Utterance{
+		{CallID: call.ID, Seq: 1, Channel: 0, Kind: "greeting", StartMS: 0, EndMS: 1200, Text: sc.Greeting},
+		{CallID: call.ID, Seq: 2, Channel: 1, Kind: "speech", StartMS: 1500, EndMS: 3800, Text: "我想了解企业版报价，明天下午联系我。"},
+		{CallID: call.ID, Seq: 3, Channel: 0, Kind: "barge_truncated", StartMS: 3900, EndMS: 4500, Text: "好的，企业版标准报价...", Interrupted: true},
+		{CallID: call.ID, Seq: 4, Channel: 0, Kind: "tool_reply", StartMS: 4600, EndMS: 6200, Text: "已为您查询到标准版9800元/年。"},
+	} {
+		if _, err := st.InsertUtterance(ctx, "org_alpha", u); err != nil {
+			t.Fatalf("InsertUtterance seq=%d: %v", u.Seq, err)
+		}
+	}
+	utts, err := st.ListCallUtterances(ctx, "org_alpha", "fs-chan-abc-123")
+	if err != nil || len(utts) != 4 || utts[0].Kind != "greeting" || utts[2].Kind != "barge_truncated" {
+		t.Fatalf("ListCallUtterances: len=%d err=%v utts=%+v", len(utts), err, utts)
+	}
+
+	// 5. FinalizeCall + Schema + right-channel Record + Brief + multi-round followup + due reminder patrol.
+	fin, err := st.FinalizeCall(ctx, "org_alpha", call.ID, CallFinalizeInput{
+		Status:      "completed",
+		DurationSec: 42,
+		Resolution:  "ai_auto",
+		AITurns:     3,
+		CustTurns:   1,
+		Summary:     "客户咨询企业版报价并预约明日回访",
+	})
+	if err != nil || fin.DurationSec != 42 || fin.AITurns != 3 || fin.Summary == "" {
+		t.Fatalf("FinalizeCall: fin=%+v err=%v", fin, err)
+	}
+
+	schemaRow, err := st.PutSchema(ctx, "org_alpha", Schema{
+		Code:         "lead_v1",
+		Title:        "线索采集表",
+		Spec:         json.RawMessage(`{"fields":["intent","budget"]}`),
+		NeedEvidence: true,
+	})
+	if err != nil {
+		t.Fatalf("PutSchema: %v", err)
+	}
+	rec, err := st.UpsertRecord(ctx, "org_alpha", Record{
+		CallID:   call.ID,
+		SchemaID: schemaRow.ID,
+		EntryID:  ent.ID,
+		Data:     json.RawMessage(`{"topic":"企业版报价"}`),
+		Evidence: []EvidenceItem{{Field: "topic", UtteranceSeq: 2, Quote: "我想了解企业版报价"}},
+		Status:   "new",
+		Intent:   "high",
+	})
+	if err != nil {
+		t.Fatalf("UpsertRecord: %v", err)
+	}
+
+	brief, err := st.CreateBrief(ctx, "org_alpha", Brief{
+		CallID:   call.ID,
+		EntryID:  ent.ID,
+		RecordID: rec.ID,
+		Title:    "企业版报价跟进",
+		Summary:  fin.Summary,
+		Level:    "urgent",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrief: %v", err)
+	}
+
+	dueTime := time.Now().UTC().Add(-2 * time.Minute)
+	autoCB := true
+	b1, err := st.UpdateBriefFollowup(ctx, "org_alpha", brief.ID, BriefFollowupInput{
+		ActorID:      "agent-1",
+		ActorName:    "王坐席",
+		OutcomeTag:   "interested",
+		Intent:       "high",
+		RecordStatus: "qualified",
+		Note:         "第一轮沟通：客户确认需要私有化部署",
+		RemindAt:     &dueTime,
+		AutoCallback: &autoCB,
+	})
+	if err != nil {
+		t.Fatalf("UpdateBriefFollowup round 1: %v", err)
+	}
+	b2, err := st.UpdateBriefFollowup(ctx, "org_alpha", brief.ID, BriefFollowupInput{
+		ActorID:   "agent-1",
+		ActorName: "王坐席",
+		Note:      "第二轮补充：已发送报价单 PDF",
+	})
+	if err != nil {
+		t.Fatalf("UpdateBriefFollowup round 2: %v", err)
+	}
+	if len(b2.NotesLog) != 2 || b2.Status != "scheduled" || !b2.AutoCallback || b1.ID != b2.ID {
+		t.Fatalf("expected 2 appended notes_log entries in scheduled status, got %+v", b2)
+	}
+
+	// Verify linked record status synced to qualified.
+	recs, err := st.ListRecordsFiltered(ctx, "org_alpha", RecordFilter{Status: "qualified"})
+	if err != nil || len(recs) != 1 || recs[0].ID != rec.ID {
+		t.Fatalf("expected linked record synced to qualified, got %+v err=%v", recs, err)
+	}
+
+	// Verify vox_sys.sys_due_brief_tenants finds org_alpha and MarkBriefReminded fires once.
+	dueTenants, err := st.DueBriefTenants(ctx, time.Now().UTC())
+	if err != nil || len(dueTenants) == 0 || dueTenants[0] != "org_alpha" {
+		t.Fatalf("DueBriefTenants = %v err=%v", dueTenants, err)
+	}
+	dueBriefs, err := st.ListDueBriefs(ctx, "org_alpha", time.Now().UTC(), 10)
+	if err != nil || len(dueBriefs) != 1 || dueBriefs[0].ID != brief.ID {
+		t.Fatalf("ListDueBriefs = %+v err=%v", dueBriefs, err)
+	}
+	if _, err := st.MarkBriefReminded(ctx, "org_alpha", brief.ID, time.Now().UTC()); err != nil {
+		t.Fatalf("MarkBriefReminded first: %v", err)
+	}
+	if _, err := st.MarkBriefReminded(ctx, "org_alpha", brief.ID, time.Now().UTC()); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound on duplicate MarkBriefReminded, got %v", err)
+	}
+
+	// 6. CreateBatch & ListBatches + GetCallStats + OpsListTenants
+	bat, err := st.CreateBatch(ctx, "org_alpha", BatchCreate{
+		Name:   "高意向回访批次",
+		Source: "briefs",
+		Targets: []BatchTarget{
+			{EntryID: ent.ID, BriefID: brief.ID, Name: ent.Name, Phone: ent.Phone},
+			{Phone: "13900139000", Name: "新名单"},
+		},
+	})
+	if err != nil || bat.TotalCount != 2 || bat.QueuedCount != 2 {
+		t.Fatalf("CreateBatch: bat=%+v err=%v", bat, err)
+	}
+	batches, err := st.ListBatches(ctx, "org_alpha", 20)
+	if err != nil || len(batches) != 1 || batches[0].TotalCount != 2 {
+		t.Fatalf("ListBatches: %+v err=%v", batches, err)
+	}
+
+	stats, err := st.GetCallStats(ctx, "org_alpha", nil, nil)
+	if err != nil || stats.TotalCalls != 3 || stats.InboundCalls != 1 || stats.OutboundCalls != 2 || stats.RecordCount != 1 {
+		t.Fatalf("GetCallStats: %+v err=%v", stats, err)
+	}
+
+	opsTenants, err := st.OpsListTenants(ctx)
+	if err != nil {
+		t.Fatalf("OpsListTenants: %v", err)
+	}
+	foundAlpha := false
+	for _, ot := range opsTenants {
+		if ot.TenantID == "org_alpha" {
+			foundAlpha = true
+			if ot.InboundCallCount != 1 || ot.OutboundCallCount != 2 || ot.RecordCount != 1 {
+				t.Fatalf("unexpected org_alpha ops summary: %+v", ot)
+			}
+		}
+	}
+	if !foundAlpha {
+		t.Fatalf("org_alpha not returned by OpsListTenants: %+v", opsTenants)
 	}
 }

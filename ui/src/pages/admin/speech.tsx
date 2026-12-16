@@ -71,6 +71,14 @@ export function SpeechPage() {
   const [sandboxText, setSandboxText] = useState('')
   const [sandboxResult, setSandboxResult] = useState('输入测试语句后点击测试规则匹配')
   const [loadError, setLoadError] = useState('')
+  const [cfgId, setCfgId] = useState('')
+  const [cfgName, setCfgName] = useState('默认语音人设')
+  const [cfgVoiceId, setCfgVoiceId] = useState('')
+  const [cfgPrompt, setCfgPrompt] = useState('')
+  const [cfgGreeting, setCfgGreeting] = useState('')
+  const [cfgObjective, setCfgObjective] = useState('')
+  const [cfgSoothing, setCfgSoothing] = useState('')
+  const [strictCascade, setStrictCascade] = useState(false)
 
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -85,9 +93,21 @@ export function SpeechPage() {
     const load = async () => {
       setLoadError('')
       try {
-        const [vRes, gRes] = await Promise.allSettled([
+        const [vRes, gRes, cRes] = await Promise.allSettled([
           apiFetch<{ items?: VoiceItem[]; voices?: VoiceItem[] }>('GET', '/api/v1/voices', undefined, true),
           apiFetch<{ items?: GuardItem[]; guards?: GuardItem[] }>('GET', '/api/v1/guards', undefined, true),
+          apiFetch<{
+            configs?: Array<{
+              id?: string
+              name?: string
+              voice_id?: string
+              system_prompt?: string
+              greeting?: string
+              objective?: string
+              soothing_text?: string
+              strict_cascade?: boolean
+            }>
+          }>('GET', '/api/v1/speech-configs', undefined, true),
         ])
         if (cancelled) return
         if (vRes.status === 'fulfilled') {
@@ -97,6 +117,17 @@ export function SpeechPage() {
         }
         if (gRes.status === 'fulfilled') {
           setGuards(gRes.value.items ?? gRes.value.guards ?? [])
+        }
+        if (cRes.status === 'fulfilled' && Array.isArray(cRes.value.configs) && cRes.value.configs.length > 0) {
+          const first = cRes.value.configs[0]
+          setCfgId(first.id ?? '')
+          setCfgName(first.name || '默认语音人设')
+          setCfgVoiceId(first.voice_id ?? '')
+          setCfgPrompt(first.system_prompt ?? '')
+          setCfgGreeting(first.greeting ?? '')
+          setCfgObjective(first.objective ?? '')
+          setCfgSoothing(first.soothing_text ?? '')
+          setStrictCascade(Boolean(first.strict_cascade))
         }
       } catch (err) {
         if (!cancelled) {
@@ -349,6 +380,31 @@ export function SpeechPage() {
     }
   }
 
+  const saveSpeechConfig = async () => {
+    try {
+      const saved = await apiFetch<{ id?: string }>(
+        'POST',
+        '/api/v1/speech-configs',
+        {
+          id: cfgId || undefined,
+          name: cfgName.trim() || '默认语音人设',
+          voice_id: cfgVoiceId.trim(),
+          system_prompt: cfgPrompt.trim(),
+          greeting: cfgGreeting.trim(),
+          objective: cfgObjective.trim(),
+          soothing_text: cfgSoothing.trim(),
+          strict_cascade: strictCascade,
+          is_default: true,
+        },
+        true,
+      )
+      if (saved.id) setCfgId(saved.id)
+      notify('AI 人设与开场白已保存', '新通话接通后将自动生效', 'success')
+    } catch (err) {
+      notify('保存人设配置失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+    }
+  }
+
   const visibleGuards = guards.filter((g) => !query || g.keyword.includes(query) || g.code.includes(query))
 
   return (
@@ -569,6 +625,88 @@ export function SpeechPage() {
             热更新发布规则
           </GlassActionButton>
         </div>
+      </section>
+
+      <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-white">AI 语音人设与首轮开场白</h2>
+            <p className="text-[11px] text-slate-400">实时通话接通后自动下发首轮开场白、业务目标与后台查询安抚语</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void saveSpeechConfig()}
+            className="h-9 rounded-full bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500"
+          >
+            保存人设配置
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">配置名称</FieldLabel>
+            <input
+              aria-label="配置名称"
+              value={cfgName}
+              onChange={(e) => setCfgName(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">默认绑定音色 ID</FieldLabel>
+            <input
+              aria-label="默认绑定音色 ID"
+              value={cfgVoiceId}
+              onChange={(e) => setCfgVoiceId(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">业务沟通目标</FieldLabel>
+            <input
+              aria-label="业务沟通目标"
+              value={cfgObjective}
+              onChange={(e) => setCfgObjective(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1 md:col-span-2">
+            <FieldLabel className="text-slate-300">系统人设提示词</FieldLabel>
+            <textarea
+              aria-label="系统人设提示词"
+              rows={2}
+              value={cfgPrompt}
+              onChange={(e) => setCfgPrompt(e.target.value)}
+              className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <div className="flex flex-col justify-between gap-2">
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">接通首轮开场白</FieldLabel>
+              <input
+                aria-label="接通首轮开场白"
+                value={cfgGreeting}
+                onChange={(e) => setCfgGreeting(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">后台查询安抚语</FieldLabel>
+              <input
+                aria-label="后台查询安抚语"
+                value={cfgSoothing}
+                onChange={(e) => setCfgSoothing(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+          </div>
+        </div>
+
+        <CheckboxField
+          label="高合规模式（强制本地语音级联，禁用云端直连）"
+          checked={strictCascade}
+          onCheckedChange={setStrictCascade}
+        />
       </section>
     </div>
   )

@@ -12,6 +12,7 @@ import type { StereoRingPlayer, TrackSoloMode } from './audio-player'
 import {
   apiFetch,
   clearMemoryDrafts,
+  clearWebAuthSession,
   getWailsBridge,
   isDesktopTarget,
   popDraftFromHost,
@@ -29,7 +30,7 @@ import type {
   UtteranceItem,
   VoiceCallState,
 } from './types'
-import type { DiagWsEvent, WsMessage } from './ws'
+import type { BriefReminderEvent, DiagWsEvent, WsMessage } from './ws'
 
 export type AppRoute =
   | '/connect'
@@ -151,6 +152,8 @@ interface StoreContextValue {
   setTargetCollabRoomId: (roomId: string) => void
   diagAlerts: DiagWsEvent[]
   diagRefreshTick: number
+  dueReminders: BriefReminderEvent[]
+  dismissReminder: (briefId: string) => void
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null)
@@ -165,12 +168,12 @@ export function useAppStore(): StoreContextValue {
 
 export function defaultRouteForSession(s: SessionView): AppRoute {
   if (s.scope === 'pwd_reset_only' || s.mustChangePwd) return '/force-password'
-  if (s.role === 'super_admin' && !isDesktopTarget()) return '/ops/tenants'
-  if (s.role === 'agent') return '/workspace/phone'
-  if (s.role === 'supervisor') return '/workspace/phone'
+  if (s.role === 'super_admin') return '/ops/tenants'
+  if (s.role === 'agent') return isDesktopTarget() ? '/workspace/phone' : '/workspace/collab'
+  if (s.role === 'supervisor') return isDesktopTarget() ? '/workspace/phone' : '/workspace/collab'
   if (s.role === 'org_admin') return '/admin/users'
   if (s.role === 'auditor') return '/admin/calls'
-  return '/workspace/phone'
+  return '/admin/users'
 }
 
 export function AppStoreProvider({ children }: { children: ReactNode }) {
@@ -201,6 +204,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [targetCollabRoomId, setTargetCollabRoomId] = useState('')
   const [diagAlerts, setDiagAlerts] = useState<DiagWsEvent[]>([])
   const [diagRefreshTick, setDiagRefreshTick] = useState(0)
+  const [dueReminders, setDueReminders] = useState<BriefReminderEvent[]>([])
   const sessionRoleRef = useRef<string>('')
   sessionRoleRef.current = session?.role ?? ''
 
@@ -227,10 +231,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   )
 
   const navigate = useCallback((next: AppRoute) => {
-    if (isDesktopTarget() && next.startsWith('/ops/')) {
-      return
-    }
     setRoute(next)
+  }, [])
+
+  const dismissReminder = useCallback((briefId: string) => {
+    setDueReminders((prev) => prev.filter((r) => r.brief_id !== briefId))
   }, [])
 
   const setSession = useCallback((next: SessionView | null) => {
@@ -327,6 +332,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setSessionState(null)
     setSeatState('offline')
     setVoiceCallState('standby')
+    setDueReminders([])
+    void clearWebAuthSession()
     setRoute('/login')
   }, [])
 
@@ -412,6 +419,18 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           const role = sessionRoleRef.current
           if (role === 'org_admin' || role === 'super_admin') {
             notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
+          }
+          break
+        }
+        case 'brief.reminder_due': {
+          const ev = (msg.payload ?? msg) as BriefReminderEvent
+          if (ev.brief_id) {
+            setDueReminders((prev) => [ev, ...prev.filter((x) => x.brief_id !== ev.brief_id)].slice(0, 10))
+            notify(
+              '待回访提醒已到点',
+              `${ev.title || ev.phone || ev.brief_id}：${ev.latest_note || '请及时跟进回拨'}`,
+              'info',
+            )
           }
           break
         }
@@ -515,6 +534,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       setTargetCollabRoomId,
       diagAlerts,
       diagRefreshTick,
+      dueReminders,
+      dismissReminder,
     }),
     [
       meta,
@@ -543,6 +564,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       targetCollabRoomId,
       diagAlerts,
       diagRefreshTick,
+      dueReminders,
+      dismissReminder,
     ],
   )
 

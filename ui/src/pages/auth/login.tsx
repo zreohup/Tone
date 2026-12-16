@@ -4,7 +4,7 @@ import { CheckboxField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ApiError, getDevicePubKey, isDesktopTarget, signInSession } from '../../lib/bridge'
+import { ApiError, getDevicePubKey, getWailsBridge, isDesktopTarget, signInSession } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 
 export function LoginPage() {
@@ -16,6 +16,9 @@ export function LoginPage() {
   const [unlockPin, setUnlockPin] = useState('')
   const [trustDevice, setTrustDevice] = useState(true)
   const [errMsg, setErrMsg] = useState('')
+  const insecureBrowserHttp =
+    typeof window !== 'undefined' && !getWailsBridge() && window.isSecureContext === false
+  const httpsHintHost = typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1'
 
   const handleLogin = async () => {
     setErrMsg('')
@@ -68,6 +71,17 @@ export function LoginPage() {
             TLS
           </GlassBadge>
         </div>
+
+        {insecureBrowserHttp && (
+          <div
+            data-testid="insecure-context-warning"
+            role="alert"
+            className="mb-4 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-200"
+          >
+            当前处于非安全 HTTP 上下文，浏览器不支持原生 P-256 会话签名。请访问{' '}
+            <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或改用桌面端登录。
+          </div>
+        )}
 
         <div className="space-y-3.5">
           <Field className="flex flex-col gap-1.5">

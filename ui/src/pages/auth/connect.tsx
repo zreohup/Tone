@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ApiError, discoverMeta } from '../../lib/bridge'
+import { ApiError, discoverMeta, getWailsBridge } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 
 export function ConnectPage() {
@@ -11,6 +11,9 @@ export function ConnectPage() {
   const [serverAddr, setServerAddr] = useState(meta?.serverUrl ?? 'https://127.0.0.1:8080')
   const [spaceCode, setSpaceCode] = useState('')
   const [errMsg, setErrMsg] = useState('')
+  const insecureBrowserHttp =
+    typeof window !== 'undefined' && !getWailsBridge() && window.isSecureContext === false
+  const httpsHintHost = typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1'
 
   const handleConnect = async () => {
     setErrMsg('')
@@ -48,6 +51,17 @@ export function ConnectPage() {
             {meta?.certPinned ? 'TLS' : '直连'}
           </GlassBadge>
         </div>
+
+        {insecureBrowserHttp && (
+          <div
+            data-testid="insecure-context-warning"
+            role="alert"
+            className="mb-4 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-200"
+          >
+            当前为明文 HTTP 访问，浏览器已屏蔽 WebCrypto 硬件级签名接口。请切换至{' '}
+            <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或使用 Vox 桌面客户端登录。
+          </div>
+        )}
 
         <div className="space-y-4">
           <Field className="flex flex-col gap-1.5">

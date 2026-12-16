@@ -935,6 +935,11 @@ func CanonicalPoPString(method, pathWithQuery string, tsMS int64, nonce, connID 
 
 func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claims, dev store.Device, body []byte, activeConnID string, allowBootstrap bool) error {
 	hdr := strings.TrimSpace(r.Header.Get("X-Vox-PoP"))
+	fromQueryPoP := false
+	if hdr == "" && r.URL != nil && r.URL.Path == "/api/v1/ws" {
+		hdr = strings.TrimSpace(r.URL.Query().Get("pop"))
+		fromQueryPoP = hdr != ""
+	}
 	if hdr == "" {
 		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "missing X-Vox-PoP header"}
 	}
@@ -957,8 +962,9 @@ func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claim
 		}
 	}
 
+	isWebSess := dev.Kind == "web_session" || strings.HasPrefix(claims.DID, "web_")
 	if cid == "BOOTSTRAP" {
-		if !allowBootstrap {
+		if !allowBootstrap && !isWebSess {
 			return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "live WSS conn_id required"}
 		}
 	} else {
@@ -1006,6 +1012,9 @@ func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claim
 		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "non-ECDSA device public key"}
 	}
 	pathWithQuery := r.URL.RequestURI()
+	if fromQueryPoP {
+		pathWithQuery = r.URL.Path
+	}
 	canon := CanonicalPoPString(r.Method, pathWithQuery, tsMS, nonce, cid, body)
 	digest := sha256.Sum256([]byte(canon))
 	if !ecdsa.VerifyASN1(ecPub, digest[:], sig) {

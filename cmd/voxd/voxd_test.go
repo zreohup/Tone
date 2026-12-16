@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"vox/internal/auth"
 	"vox/internal/kb"
 	"vox/internal/mcp"
@@ -32,6 +34,7 @@ import (
 	"vox/internal/seal"
 	"vox/internal/seed"
 	"vox/internal/speech"
+	"vox/internal/store"
 )
 
 func init() {
@@ -1385,5 +1388,398 @@ func TestCLIMigrate(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "migrations applied cleanly") {
 		t.Fatalf("unexpected voxd migrate output: %q", out.String())
+	}
+}
+
+func TestCLIInitOps(t *testing.T) {
+	t.Setenv("DATABASE_URL", "")
+	var errOut bytes.Buffer
+	if err := runCLI([]string{"init-ops", "--user", "ops_w8"}, &errOut); err == nil {
+		t.Fatalf("expected error when --password/--dsn missing")
+	}
+
+	adminDSN := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if adminDSN == "" {
+		t.Skip("VOX_TEST_PG_DSN not set; skipping live voxd init-ops test")
+	}
+
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+	if err := store.Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	const appRole, appPass = "vox_rls_app", "vox_rls_secret_2026"
+	if err := store.EnsureAppRole(ctx, adminPool, appRole, appPass); err != nil {
+		t.Fatalf("EnsureAppRole: %v", err)
+	}
+	appCfg, err := pgxpool.ParseConfig(adminDSN)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appDSN := "postgres://" + appRole + ":" + appPass + "@" + appCfg.ConnConfig.Host + ":" +
+		strconvItoa(int(appCfg.ConnConfig.Port)) + "/" + appCfg.ConnConfig.Database + "?sslmode=disable"
+
+	var out1 bytes.Buffer
+	if err := runCLI([]string{
+		"init-ops", "--user", "ops_w8", "--password", "VoxOps2026!Secure", "--edition", "onprem", "--dsn", appDSN,
+	}, &out1); err != nil {
+		t.Fatalf("init-ops run 1 failed: %v", err)
+	}
+	if !strings.Contains(out1.String(), "tenant=ops") {
+		t.Fatalf("unexpected init-ops output: %q", out1.String())
+	}
+
+	// Second run must be 100% idempotent (updates existing super_admin).
+	var out2 bytes.Buffer
+	if err := runCLI([]string{
+		"init-ops", "--user", "ops_w8", "--password", "VoxOps2026!Updated", "--edition", "cloud", "--dsn", appDSN,
+	}, &out2); err != nil {
+		t.Fatalf("init-ops run 2 failed: %v", err)
+	}
+	if !strings.Contains(out2.String(), "updated=ops_w8") {
+		t.Fatalf("expected idempotent update on run 2, got %q", out2.String())
+	}
+
+	st, err := store.Open(ctx, appDSN)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+	cand, err := st.AuthLookup(ctx, "ops", "ops_w8")
+	if err != nil || cand.Role != auth.RoleSuperAdmin {
+		t.Fatalf("expected super_admin ops_w8 in ops tenant, got %+v err=%v", cand, err)
+	}
+}
+
+func strconvItoa(n int) string {
+	if n == 0 {
+		return "5432"
+	}
+	var buf [16]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}
+
+func TestWave8CallPersistenceGreetingExtractAndDueBriefPatrol(t *testing.T) {
+	adminDSN := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if adminDSN == "" {
+		t.Skip("VOX_TEST_PG_DSN not set; skipping Wave 8 PG17 end-to-end persistence & patrol test")
+	}
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, adminDSN)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+	if err := store.Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	const appRole, appPass = "vox_rls_app", "vox_rls_secret_2026"
+	if err := store.EnsureAppRole(ctx, adminPool, appRole, appPass); err != nil {
+		t.Fatalf("EnsureAppRole: %v", err)
+	}
+
+	const tid = "org_w8_media"
+	// Clean tenant fixtures before test.
+	cleanTx, err := adminPool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin clean tx: %v", err)
+	}
+	_, _ = cleanTx.Exec(ctx, "SELECT set_config('app.tenant_id', $1, true)", tid)
+	for _, tbl := range []string{
+		"outbox", "briefs", "records", "utterances", "calls",
+		"kb_chunks", "kb_docs", "routes", "schemas", "speech_cfg", "entries", "tenants",
+	} {
+		_, _ = cleanTx.Exec(ctx, "DELETE FROM "+tbl+" WHERE tenant_id = $1", tid)
+	}
+	if err := cleanTx.Commit(ctx); err != nil {
+		t.Fatalf("commit clean tx: %v", err)
+	}
+
+	appCfg, err := pgxpool.ParseConfig(adminDSN)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appDSN := "postgres://" + appRole + ":" + appPass + "@" + appCfg.ConnConfig.Host + ":" +
+		strconvItoa(int(appCfg.ConnConfig.Port)) + "/" + appCfg.ConnConfig.Database + "?sslmode=disable"
+	st, err := store.Open(ctx, appDSN)
+	if err != nil {
+		t.Fatalf("store.Open: %v", err)
+	}
+	defer st.Close()
+
+	if _, err := st.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid, Name: "Wave 8 Media Tenant", Edition: "onprem", GroupID: "grp_general_ops", Status: "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	// 1. Seed tenant speech_cfg, schema, route, and Chinese FAQ KB doc (100% offline).
+	if _, err := st.UpsertSpeechCfg(ctx, tid, store.SpeechCfg{
+		ID:           "sp_w8",
+		Code:         "sp_w8",
+		Name:         "Wave8 默认语音配置",
+		VoiceID:      "cosy_zh_female",
+		SystemPrompt: "你是专业客服助理，回答简明准确。",
+		Greeting:     "您好，这里是Wave8智能客服中心，请问有什么可以帮您？",
+		SoothingText: "正在为您查询，请稍候。",
+		Objective:    "确认客户退费与预约需求",
+		IsDefault:    true,
+	}); err != nil {
+		t.Fatalf("UpsertSpeechCfg: %v", err)
+	}
+	if _, err := st.PutSchema(ctx, tid, store.Schema{
+		ID:           "sch_w8",
+		Code:         "sch_w8",
+		Title:        "通用跟进线索表",
+		Version:      1,
+		Spec:         json.RawMessage(`{"type":"object","properties":{"customer_request":{"type":"string"}}}`),
+		NeedEvidence: true,
+	}); err != nil {
+		t.Fatalf("PutSchema: %v", err)
+	}
+	if _, err := st.BindRoute(ctx, tid, store.Route{
+		ID:          "rt_w8",
+		Code:        "rt_w8",
+		Name:        "Wave8 呼入主线",
+		Direction:   "inbound",
+		DID:         "4008001234",
+		SpeechID:    "sp_w8",
+		SchemaID:    "sch_w8",
+		GroupID:     "grp_general_ops",
+		AutoExtract: true,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	faqText := "Q: 退费规则是什么？\nA: 订单生效后7天内支持无理由全额退费，1-3个工作日原路退回。"
+	chunks := kb.ChunkDocument("faq", "退费政策", faqText, kb.ChunkOptions{})
+	if _, err := st.UpsertKBDoc(ctx, tid, store.KBDoc{
+		ID:       "kbd_w8_faq",
+		Title:    "退费政策",
+		Kind:     "faq",
+		RawText:  faqText,
+		IdxState: "ready",
+	}, chunks); err != nil {
+		t.Fatalf("UpsertKBDoc: %v", err)
+	}
+
+	// Verify offline PG hybrid KB works via BOTH MCP find_entry AND mediaWS defaultCascadeResponder.
+	pgBackend := newPGStore(st, nil, "onprem")
+	hybridKB := kb.NewHybridRetriever(st, nil)
+	mcpGW, err := mcp.NewGateway(mcp.Config{
+		Edition:  "cloud",
+		Backend:  pgBackend,
+		HybridKB: hybridKB,
+	})
+	if err != nil {
+		t.Fatalf("mcp.NewGateway: %v", err)
+	}
+	findOutRaw, err := mcpGW.InvokeTool(ctx, tid, "find_entry", json.RawMessage(`{"query":"退费","limit":5}`))
+	if err != nil || !strings.Contains(findOutRaw, "全额退费") {
+		t.Fatalf("expected MCP find_entry to hit offline PG KB for '退费', got %s err=%v", findOutRaw, err)
+	}
+
+	mws := newMediaWSServer(mediaWSConfig{
+		Edition:        "onprem",
+		PGStore:        st,
+		Store:          pgBackend,
+		MCPGateway:     mcpGW,
+		DefaultGroupID: "grp_general_ops",
+		AudioDir:       t.TempDir(),
+		SealSecret:     []byte("wave8-seal-secret-32-bytes-key!!"),
+		Logger:         NewLogger(&bytes.Buffer{}, slog.LevelInfo),
+	})
+	respFn := mws.defaultCascadeResponder(tid, callSpeechProfile{})
+	kbAnswer, err := respFn(ctx, "退费规则")
+	if err != nil || !strings.Contains(kbAnswer, "全额退费") {
+		t.Fatalf("expected offline defaultCascadeResponder to return KB hit, got %q err=%v", kbAnswer, err)
+	}
+
+	// 2. Open real media WS with non-UUIDv7 ext_call_id + unknown inbound caller.
+	srv := httptest.NewServer(mws)
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatalf("dial media ws: %v", err)
+	}
+	const extCallID = "fs-v4-wave8-call-001"
+	_, _ = conn.Write([]byte("GET /internal/media/ws?call_id=" + extCallID + "&tenant_id=" + tid +
+		"&direction=inbound&caller=13911112222&callee=4008001234&route_id=rt_w8 HTTP/1.1\r\n" +
+		"Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
+	br := bufio.NewReader(conn)
+	for {
+		line, rErr := br.ReadString('\n')
+		if rErr != nil {
+			t.Fatalf("read ws handshake: %v", rErr)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+
+	_, readyPayload, err := readClientWSFrame(br)
+	if err != nil || !strings.Contains(string(readyPayload), `"media.ready"`) {
+		t.Fatalf("expected media.ready, got %s err=%v", string(readyPayload), err)
+	}
+	var readyObj struct {
+		DBCallID string `json:"db_call_id"`
+	}
+	if err := json.Unmarshal(readyPayload, &readyObj); err != nil || !store.IsUUIDv7(readyObj.DBCallID) {
+		t.Fatalf("expected canonical UUIDv7 db_call_id in media.ready, got %s", string(readyPayload))
+	}
+
+	// Turn-0 greeting frame must be emitted automatically from speech_cfg.
+	_, greetPayload, err := readClientWSFrame(br)
+	if err != nil || !strings.Contains(string(greetPayload), "Wave8智能客服中心") {
+		t.Fatalf("expected Turn-0 greeting.sent from speech_cfg, got %s err=%v", string(greetPayload), err)
+	}
+
+	sendJSONFrame := func(v any) {
+		raw, _ := json.Marshal(v)
+		var hdr [14]byte
+		hdr[0] = 0x81
+		hlen := 2
+		if len(raw) <= 125 {
+			hdr[1] = 0x80 | byte(len(raw))
+		} else {
+			hdr[1] = 0x80 | 126
+			binary.BigEndian.PutUint16(hdr[2:4], uint16(len(raw)))
+			hlen = 4
+		}
+		mask := [4]byte{0x11, 0x22, 0x33, 0x44}
+		copy(hdr[hlen:hlen+4], mask[:])
+		masked := make([]byte, len(raw))
+		for i := range raw {
+			masked[i] = raw[i] ^ mask[i%4]
+		}
+		_, _ = conn.Write(hdr[:hlen+4])
+		_, _ = conn.Write(masked)
+	}
+
+	// Send customer channel=1 + AI channel=0 (speech, barge_truncated, soothing, tool_reply) utterances.
+	utterEvents := []mediaWSControl{
+		{Type: "transcript", Channel: 1, Final: true, Text: "我想确认一下7天退费规则并预约明天上午回访。"},
+		{Type: "transcript", Channel: 0, Final: true, Kind: "soothing", Text: "正在为您查询，请稍候。"},
+		{Type: "transcript", Channel: 0, Final: true, Kind: "tool_reply", Text: "已查到7天内无理由全额退费。"},
+		{Type: "transcript", Channel: 0, Final: true, Kind: "barge_truncated", Interrupted: true, Text: "请问您还有其他"},
+		{Type: "transcript", Channel: 1, Final: true, Text: "好的，请确认帮我安排明天上午10点回访。"},
+	}
+	for _, ev := range utterEvents {
+		sendJSONFrame(ev)
+		_, ackPayload, aErr := readClientWSFrame(br)
+		if aErr != nil || !strings.Contains(string(ackPayload), `"utterance.ack"`) {
+			t.Fatalf("expected utterance.ack, got %s err=%v", string(ackPayload), aErr)
+		}
+	}
+
+	// Close WS cleanly and wait for persistCh drain + post-hangup finalize/brief/record extraction.
+	_ = conn.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	var finalCall store.Call
+	var briefs []store.Brief
+	for time.Now().Before(deadline) {
+		c, cErr := st.GetCallByAnyID(ctx, tid, extCallID)
+		if cErr == nil && c.Status == "completed" {
+			finalCall = c
+			if bList, bErr := st.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: c.ID, Limit: 10}); bErr == nil && len(bList) > 0 {
+				briefs = bList
+				break
+			}
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if finalCall.Status != "completed" {
+		t.Fatalf("expected call %s finalized to completed, got %+v", extCallID, finalCall)
+	}
+	if finalCall.ExtCallID != extCallID || !store.IsUUIDv7(finalCall.ID) {
+		t.Fatalf("unexpected dual-track call IDs: id=%s ext=%s", finalCall.ID, finalCall.ExtCallID)
+	}
+	if finalCall.EntryID == "" {
+		t.Fatalf("expected unknown inbound caller 13911112222 to auto-create entry_id")
+	}
+	if finalCall.Summary == "" || finalCall.CustTurns < 2 || finalCall.AITurns < 4 {
+		t.Fatalf("unexpected finalized call stats: summary=%q cust=%d ai=%d", finalCall.Summary, finalCall.CustTurns, finalCall.AITurns)
+	}
+
+	utters, err := st.ListCallUtterances(ctx, tid, extCallID)
+	if err != nil {
+		t.Fatalf("ListCallUtterances: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, u := range utters {
+		kinds[u.Kind] = true
+	}
+	for _, wantKind := range []string{"greeting", "speech", "soothing", "tool_reply", "barge_truncated"} {
+		if !kinds[wantKind] {
+			t.Fatalf("expected persisted utterance kind=%q in %+v", wantKind, utters)
+		}
+	}
+
+	recs, err := st.ListRecordsFiltered(ctx, tid, store.RecordFilter{CallID: finalCall.ID, Limit: 10})
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("expected 1 auto-extracted right-channel record, got %d (err=%v)", len(recs), err)
+	}
+	if len(recs[0].Evidence) == 0 {
+		t.Fatalf("expected right-channel evidence on auto-extracted record: %+v", recs[0])
+	}
+
+	if len(briefs) != 1 {
+		t.Fatalf("expected 1 post-hangup follow-up brief, got %d", len(briefs))
+	}
+
+	// 3. Schedule due reminder + auto_callback and run 15s patrol deterministically.
+	past := time.Now().UTC().Add(-2 * time.Minute)
+	autoCB := true
+	if _, err := st.UpdateBriefFollowup(ctx, tid, briefs[0].ID, store.BriefFollowupInput{
+		ActorID:      "agent-1",
+		ActorName:    "座席小王",
+		Status:       "scheduled",
+		OutcomeTag:   "callback_confirmed",
+		Intent:       "high",
+		Note:         "客户要求明天上午10点回访确认退费进度",
+		RemindAt:     &past,
+		AutoCallback: &autoCB,
+	}); err != nil {
+		t.Fatalf("UpdateBriefFollowup: %v", err)
+	}
+
+	rt := &Runtime{
+		PGStore: st,
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelInfo),
+	}
+	fired1, err := rt.RunDueBriefPatrolOnce(ctx, time.Now().UTC())
+	if err != nil || fired1 != 1 {
+		t.Fatalf("expected RunDueBriefPatrolOnce fired=1, got %d err=%v", fired1, err)
+	}
+	// Second run must fire 0 (RemindFiredAt prevents duplicate firing).
+	fired2, err := rt.RunDueBriefPatrolOnce(ctx, time.Now().UTC())
+	if err != nil || fired2 != 0 {
+		t.Fatalf("expected second RunDueBriefPatrolOnce fired=0, got %d err=%v", fired2, err)
+	}
+
+	// Verify outbox enqueued BOTH grp_general_ops alert card AND call_queue auto_callback.
+	items, err := st.ClaimOutbox(ctx, tid, 10, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimOutbox: %v", err)
+	}
+	topics := map[string]bool{}
+	for _, it := range items {
+		topics[it.Topic] = true
+	}
+	if !topics[outbox.TopicAlertEvent] || !topics[outbox.TopicCallQueue] {
+		t.Fatalf("expected both alert_event & call_queue outbox items from due brief patrol, got %+v", items)
 	}
 }

@@ -1,3 +1,4 @@
+import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
@@ -9,19 +10,86 @@ import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { AuditItem, BatchItem, CallItem } from '../../lib/types'
 
+interface CallStatsSummary {
+  total_calls?: number
+  total?: number
+  inbound_calls?: number
+  inbound?: number
+  outbound_calls?: number
+  outbound?: number
+  answered_calls?: number
+  answered?: number
+  answer_rate?: number
+  avg_duration_sec?: number
+  ai_auto_rate?: number
+  takeover_rate?: number
+  guard_rate?: number
+  guard_intercept_rate?: number
+  record_count?: number
+  record_cnt?: number
+  open_brief_count?: number
+  open_brief_cnt?: number
+  sched_brief_count?: number
+}
+
+interface RecordLedgerRow {
+  id: string
+  call_id: string
+  status: string
+  intent: string
+  data?: Record<string, unknown>
+  created_at?: string
+}
+
+interface BriefNoteItem {
+  at?: string
+  actor?: string
+  note?: string
+  outcome_tag?: string
+}
+
+interface BriefTimelineRow {
+  id: string
+  call_id?: string
+  title?: string
+  phone?: string
+  status?: string
+  outcome_tag?: string
+  latest_note?: string
+  remind_at?: string
+  auto_callback?: boolean
+  notes_log?: BriefNoteItem[]
+}
+
 export function CallsPage() {
   const { player, openModal, notify } = useAppStore()
+  const [stats, setStats] = useState<CallStatsSummary | null>(null)
   const [batches, setBatches] = useState<BatchItem[]>([])
   const [calls, setCalls] = useState<CallItem[]>([])
+  const [recordsList, setRecordsList] = useState<RecordLedgerRow[]>([])
+  const [briefsList, setBriefsList] = useState<BriefTimelineRow[]>([])
   const [audits, setAudits] = useState<AuditItem[]>([])
   const [selectedCallId, setSelectedCallId] = useState('')
-  const [viewMode, setViewMode] = useState<'qa' | 'audits'>('qa')
+  const [viewMode, setViewMode] = useState<'qa' | 'records' | 'briefs' | 'audits'>('qa')
   const [query, setQuery] = useState('')
   const [solo, setSolo] = useState<TrackSoloMode>('both')
   const [posMs, setPosMs] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [sealReport, setSealReport] = useState<string>('vox.seal.v2 校验就绪')
   const [loadError, setLoadError] = useState('')
+
+  // Real batch builder inputs
+  const [batchName, setBatchName] = useState('')
+  const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs'>('manual')
+  const [batchNumbers, setBatchNumbers] = useState('')
+
+  // Multi-round followup inputs
+  const [selectedBriefId, setSelectedBriefId] = useState('')
+  const [followupNote, setFollowupNote] = useState('')
+  const [followupOutcome, setFollowupOutcome] = useState('high')
+  const [followupRemindAt, setFollowupRemindAt] = useState('')
+  const [followupAutoCb, setFollowupAutoCb] = useState(false)
+
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
   useEffect(() => {
@@ -34,24 +102,34 @@ export function CallsPage() {
     const load = async () => {
       setLoadError('')
       try {
-        const [batRes, callRes, audRes] = await Promise.allSettled([
+        const [statRes, batRes, callRes, recRes, brfRes, audRes] = await Promise.allSettled([
+          apiFetch<CallStatsSummary>('GET', '/api/v1/calls/stats?days=7', undefined, true),
           apiFetch<{ items?: BatchItem[]; batches?: BatchItem[] }>('GET', '/api/v1/batches', undefined, true),
           apiFetch<{ items?: CallItem[]; calls?: CallItem[] }>('GET', '/api/v1/calls', undefined, true),
+          apiFetch<{ items?: RecordLedgerRow[]; records?: RecordLedgerRow[] }>('GET', '/api/v1/records', undefined, true),
+          apiFetch<{ items?: BriefTimelineRow[]; briefs?: BriefTimelineRow[] }>('GET', '/api/v1/briefs', undefined, true),
           apiFetch<{ items?: AuditItem[]; audits?: AuditItem[] }>('GET', '/api/v1/audits', undefined, true),
         ])
         if (cancelled) return
-        if (batRes.status === 'fulfilled') {
-          setBatches(batRes.value.items ?? batRes.value.batches ?? [])
-        }
+        if (statRes.status === 'fulfilled') setStats(statRes.value)
+        if (batRes.status === 'fulfilled') setBatches(batRes.value.batches ?? batRes.value.items ?? [])
         if (callRes.status === 'fulfilled') {
-          const list = callRes.value.items ?? callRes.value.calls ?? []
+          const list = callRes.value.calls ?? callRes.value.items ?? []
           setCalls(list)
           if (list.length > 0) setSelectedCallId((prev) => prev || list[0].id)
         } else {
           setLoadError(callRes.reason instanceof Error ? callRes.reason.message : '话单列表加载失败')
         }
+        if (recRes.status === 'fulfilled') {
+          setRecordsList(recRes.value.records ?? recRes.value.items ?? [])
+        }
+        if (brfRes.status === 'fulfilled') {
+          const bList = brfRes.value.briefs ?? brfRes.value.items ?? []
+          setBriefsList(bList)
+          if (bList.length > 0) setSelectedBriefId((prev) => prev || bList[0].id)
+        }
         if (audRes.status === 'fulfilled') {
-          setAudits(audRes.value.items ?? audRes.value.audits ?? [])
+          setAudits(audRes.value.audits ?? audRes.value.items ?? [])
         }
       } catch (err) {
         if (!cancelled) {
@@ -70,9 +148,13 @@ export function CallsPage() {
     [calls, selectedCallId],
   )
 
+  const selectedBrief = useMemo(
+    () => briefsList.find((b) => b.id === selectedBriefId) ?? briefsList[0] ?? null,
+    [briefsList, selectedBriefId],
+  )
+
   const durationMs = Math.max(1000, (selectedCall?.durationSec ?? 1) * 1000)
 
-  // Draw lightweight 2D canvas dual-track waveform (0 WebGL2 contexts)
   useEffect(() => {
     const canvas = canvasRef.current
     if (!canvas) return
@@ -135,15 +217,89 @@ export function CallsPage() {
 
   const startBatch = async () => {
     try {
-      await apiFetch(
+      const targets = batchNumbers
+        .split(/[\s,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+      const res = await apiFetch<{ batch_id?: string; queued?: number }>(
         'POST',
         '/api/v1/batches',
-        { route_id: 'rte_01', targets: [] },
+        {
+          name: batchName.trim() || `外呼批次 ${new Date().toISOString().slice(0, 10)}`,
+          route_id: 'rte_01',
+          source: batchSource,
+          targets,
+          numbers_text: batchNumbers,
+        },
         true,
       )
-      notify('外呼批次已创建', '已完成名单清洗：剔除退订、重复号与静默时段', 'success')
+      setBatchName('')
+      setBatchNumbers('')
+      notify('外呼批次已创建', `入队 ${res.queued ?? targets.length} 条目标号码`, 'success')
     } catch (err) {
-      notify('批次创建失败', err instanceof Error ? err.message : '请核对合规签名或余额', 'error')
+      notify('批次创建失败', err instanceof Error ? err.message : '请核对合规签名或号码格式', 'error')
+    }
+  }
+
+  const exportRecords = async (format: 'csv' | 'json') => {
+    try {
+      if (format === 'json') {
+        const data = await apiFetch<{ records?: RecordLedgerRow[] }>('GET', '/api/v1/records/export?format=json', undefined, true)
+        const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const a = document.createElement('a')
+        a.href = url
+        a.download = `vox-records-${Date.now()}.json`
+        a.click()
+        URL.revokeObjectURL(url)
+      } else {
+        window.open('/api/v1/records/export?format=csv', '_blank', 'noopener')
+      }
+      notify('线索导出已触发', `格式 ${format.toUpperCase()}`, 'success')
+    } catch (err) {
+      notify('导出失败', err instanceof Error ? err.message : '请求失败', 'error')
+    }
+  }
+
+  const submitFollowup = async () => {
+    if (!selectedBrief || !followupNote.trim()) {
+      notify('请填写跟进备注', '每次跟进都会追加至不可覆盖时间轴', 'error')
+      return
+    }
+    try {
+      const remindIso = followupRemindAt ? new Date(followupRemindAt).toISOString() : undefined
+      const res = await apiFetch<{ brief?: BriefTimelineRow; notes_log?: BriefNoteItem[] }>(
+        'POST',
+        `/api/v1/briefs/${encodeURIComponent(selectedBrief.id)}/followup`,
+        {
+          note: followupNote.trim(),
+          outcome_tag: followupOutcome,
+          intent: followupOutcome,
+          status: remindIso ? 'scheduled' : 'in_progress',
+          remind_at: remindIso,
+          auto_callback: followupAutoCb,
+        },
+        true,
+      )
+      setBriefsList((prev) =>
+        prev.map((b) =>
+          b.id === selectedBrief.id
+            ? {
+                ...b,
+                ...(res.brief ?? {}),
+                latest_note: followupNote.trim(),
+                notes_log: res.notes_log ?? [
+                  ...(b.notes_log ?? []),
+                  { at: new Date().toISOString(), note: followupNote.trim(), outcome_tag: followupOutcome },
+                ],
+              }
+            : b,
+        ),
+      )
+      setFollowupNote('')
+      notify('多轮跟进已追加', remindIso ? '已预约到期自动提醒' : '已同步更新线索状态', 'success')
+    } catch (err) {
+      notify('追加跟进失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
   }
 
@@ -151,14 +307,7 @@ export function CallsPage() {
     <div data-testid="page-p4-5" className="space-y-4">
       <div className="flex h-12 items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <h1 className="text-base font-semibold text-white">批次外呼与双轨质检</h1>
-          <button
-            type="button"
-            onClick={() => setViewMode(viewMode === 'qa' ? 'audits' : 'qa')}
-            className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-xs text-sky-300"
-          >
-            {viewMode === 'qa' ? '切换审计台账' : '返回质检回放'}
-          </button>
+          <h1 className="text-base font-semibold text-white">统计大盘、外呼与质检</h1>
         </div>
 
         <div className="flex items-center gap-3">
@@ -175,18 +324,20 @@ export function CallsPage() {
               },
             ]}
             onAction={(item) => setSelectedCallId(item.value)}
-            className="w-64"
+            className="w-60"
           />
 
           <GlassSelect
-            label="质检筛选"
+            label="工作视图切换"
             value={viewMode}
-            onValueChange={(v) => setViewMode((v as 'qa' | 'audits') ?? 'qa')}
+            onValueChange={(v) => setViewMode((v as 'qa' | 'records' | 'briefs' | 'audits') ?? 'qa')}
             options={[
               { value: 'qa', label: '双轨波形质检台' },
+              { value: 'records', label: '跨通话线索与导出' },
+              { value: 'briefs', label: '多轮跟进时间轴' },
               { value: 'audits', label: '不可删改审计台账' },
             ]}
-            className="w-44"
+            className="w-48"
           />
 
           <GlassActionButton
@@ -203,12 +354,64 @@ export function CallsPage() {
         </div>
       </div>
 
-      <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+      {/* 7-day Stats KPI strip */}
+      <section className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-6">
+        {[
+          ['近7日总通话', String(stats?.total_calls ?? stats?.total ?? calls.length), 'text-white'],
+          ['呼入与外呼', `${stats?.inbound_calls ?? stats?.inbound ?? 0} · ${stats?.outbound_calls ?? stats?.outbound ?? 0}`, 'text-sky-300'],
+          ['接通率', `${Math.round((stats?.answer_rate ?? 0) * 100)}%`, 'text-emerald-300'],
+          ['AI 独立解决率', `${Math.round((stats?.ai_auto_rate ?? 0) * 100)}%`, 'text-emerald-200'],
+          ['转人工与拦截', `${Math.round((stats?.takeover_rate ?? 0) * 100)}% · ${Math.round((stats?.guard_rate ?? stats?.guard_intercept_rate ?? 0) * 100)}%`, 'text-amber-300'],
+          ['线索与待跟进', `${stats?.record_count ?? stats?.record_cnt ?? recordsList.length} · ${stats?.open_brief_count ?? stats?.open_brief_cnt ?? briefsList.length}`, 'text-sky-200'],
+        ].map(([lbl, val, cls]) => (
+          <div key={lbl} className="rounded-xl border border-white/10 bg-[#0d1424] p-3">
+            <div className="text-[11px] text-slate-400">{lbl}</div>
+            <div className={`mt-1 tabular-nums text-base font-semibold ${cls}`}>{val}</div>
+          </div>
+        ))}
+      </section>
+
+      {/* Batch Builder + Active Batches */}
+      <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
+          <Field className="flex flex-col gap-1 md:col-span-3">
+            <FieldLabel className="text-slate-300">外呼批次名称</FieldLabel>
+            <input
+              aria-label="外呼批次名称"
+              value={batchName}
+              onChange={(e) => setBatchName(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1 md:col-span-3">
+            <FieldLabel className="text-slate-300">目标名单来源</FieldLabel>
+            <select
+              aria-label="目标名单来源"
+              value={batchSource}
+              onChange={(e) => setBatchSource(e.target.value as 'manual' | 'entries' | 'briefs')}
+              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+            >
+              <option value="manual">粘贴号码列表</option>
+              <option value="entries">客户档案库筛选</option>
+              <option value="briefs">待回访简报队列</option>
+            </select>
+          </Field>
+          <Field className="flex flex-col gap-1 md:col-span-6">
+            <FieldLabel className="text-slate-300">目标号码或筛选条件（逗号或换行分隔）</FieldLabel>
+            <input
+              aria-label="目标号码列表"
+              value={batchNumbers}
+              onChange={(e) => setBatchNumbers(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+        </div>
+
         {batches.length === 0 ? (
           <div className="text-slate-400">暂无运行中的外呼批次</div>
         ) : (
           batches.map((b) => (
-            <div key={b.id} className="space-y-2">
+            <div key={b.id} className="space-y-2 border-t border-white/10 pt-2">
               <div className="flex items-center justify-between">
                 <div className="font-semibold text-white">
                   {b.name} · 清洗剔除：重复 {b.filteredDuplicates} · 退订 {b.filteredOptOut} · 静默 {b.filteredQuiet}
@@ -254,7 +457,7 @@ export function CallsPage() {
         )}
       </section>
 
-      {viewMode === 'qa' ? (
+      {viewMode === 'qa' && (
         <div className="grid grid-cols-12 gap-4">
           <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
             <div className="flex items-center justify-between text-xs">
@@ -400,7 +603,193 @@ export function CallsPage() {
             )}
           </section>
         </div>
-      ) : (
+      )}
+
+      {viewMode === 'records' && (
+        <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <div className="flex items-center justify-between">
+            <h2 className="font-semibold text-white">跨通话右声道证据线索台账（{recordsList.length}）</h2>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => void exportRecords('csv')}
+                className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25"
+              >
+                导出 CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => void exportRecords('json')}
+                className="rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1 text-slate-200 hover:bg-white/[0.12]"
+              >
+                导出 JSON
+              </button>
+            </div>
+          </div>
+
+          <table className="w-full text-left">
+            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <tr className="h-9">
+                <th className="px-3">记录 ID</th>
+                <th className="px-3">关联通话</th>
+                <th className="px-3">意向等级</th>
+                <th className="px-3">状态</th>
+                <th className="px-3">提取摘要</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/5">
+              {recordsList.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                    暂无跨通话提取线索
+                  </td>
+                </tr>
+              ) : (
+                recordsList.map((r) => (
+                  <tr
+                    key={r.id}
+                    onClick={() => {
+                      if (r.call_id) {
+                        setSelectedCallId(r.call_id)
+                        setViewMode('qa')
+                      }
+                    }}
+                    className="h-9 cursor-pointer hover:bg-white/[0.03]"
+                  >
+                    <td className="px-3 font-mono text-sky-300">{r.id}</td>
+                    <td className="px-3 font-mono text-slate-300">{r.call_id}</td>
+                    <td className="px-3 text-amber-300">{r.intent}</td>
+                    <td className="px-3 text-emerald-300">{r.status}</td>
+                    <td className="max-w-xs truncate px-3 font-mono text-slate-300">
+                      {r.data ? JSON.stringify(r.data) : '-'}
+                    </td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </section>
+      )}
+
+      {viewMode === 'briefs' && (
+        <div className="grid grid-cols-12 gap-4 text-xs">
+          <section className="col-span-5 space-y-2 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+            <h2 className="font-semibold text-white">待办与预约回访单（{briefsList.length}）</h2>
+            {briefsList.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+                暂无待跟进回访单
+              </div>
+            ) : (
+              briefsList.map((b) => (
+                <button
+                  key={b.id}
+                  type="button"
+                  onClick={() => setSelectedBriefId(b.id)}
+                  className={`w-full rounded-xl border p-3 text-left ${
+                    selectedBrief?.id === b.id
+                      ? 'border-sky-400/50 bg-sky-500/10'
+                      : 'border-white/10 bg-white/[0.03]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between font-medium text-white">
+                    <span>{b.title || b.phone || b.id}</span>
+                    <span className="text-[11px] text-amber-300">{b.status || 'open'}</span>
+                  </div>
+                  <div className="mt-1 truncate text-slate-300">{b.latest_note || '暂无跟进备注'}</div>
+                  {b.remind_at && (
+                    <div className="mt-1 font-mono text-[11px] text-sky-300">预约提醒：{b.remind_at}</div>
+                  )}
+                </button>
+              ))
+            )}
+          </section>
+
+          <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+            <h2 className="font-semibold text-white">多轮跟进时间轴与到期预约</h2>
+            {selectedBrief ? (
+              <>
+                <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                  {(selectedBrief.notes_log ?? []).length === 0 ? (
+                    <div className="text-slate-400">暂无历史跟进记录，提交后将按时间顺序追加</div>
+                  ) : (
+                    (selectedBrief.notes_log ?? []).map((item, idx) => (
+                      <div key={idx} className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
+                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                          <span>{item.actor || '坐席'} · {item.outcome_tag || '跟进'}</span>
+                          <span className="font-mono">{item.at || '-'}</span>
+                        </div>
+                        <div className="mt-1 text-slate-100">{item.note}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">意向与结果标签</FieldLabel>
+                    <select
+                      aria-label="意向与结果标签"
+                      value={followupOutcome}
+                      onChange={(e) => setFollowupOutcome(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                    >
+                      <option value="high">高意向待推进</option>
+                      <option value="medium">常规跟进中</option>
+                      <option value="low">暂缓观察</option>
+                      <option value="rejected">明确拒绝</option>
+                    </select>
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-300">下次到点提醒时间（选填）</FieldLabel>
+                    <input
+                      aria-label="下次到点提醒时间"
+                      type="datetime-local"
+                      value={followupRemindAt}
+                      onChange={(e) => setFollowupRemindAt(e.target.value)}
+                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                </div>
+
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">追加跟进备注</FieldLabel>
+                  <textarea
+                    aria-label="追加跟进备注"
+                    rows={2}
+                    value={followupNote}
+                    onChange={(e) => setFollowupNote(e.target.value)}
+                    className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                <div className="flex items-center justify-between">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-slate-300">
+                    <input
+                      type="checkbox"
+                      aria-label="到点自动入队 AI 回拨"
+                      checked={followupAutoCb}
+                      onChange={(e) => setFollowupAutoCb(e.target.checked)}
+                      className="size-4 accent-sky-500"
+                    />
+                    <span>到点自动入队 AI 回拨</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => void submitFollowup()}
+                    className="h-9 rounded-full bg-sky-600 px-4 font-medium text-white hover:bg-sky-500"
+                  >
+                    追加跟进记录
+                  </button>
+                </div>
+              </>
+            ) : (
+              <div className="text-slate-400">选中左侧跟进单后可查看完整多轮时间轴</div>
+            )}
+          </section>
+        </div>
+      )}
+
+      {viewMode === 'audits' && (
         <section className="overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
           <table className="w-full text-left text-xs">
             <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">

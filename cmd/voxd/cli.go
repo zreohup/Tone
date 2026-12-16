@@ -43,8 +43,10 @@ func runCLI(args []string, stdout io.Writer) error {
 		return runDiagCLI(args[1:], stdout, nil)
 	case "migrate":
 		return cliMigrate(args[1:], stdout)
+	case "init-ops":
+		return cliInitOps(args[1:], stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag, migrate)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag, migrate, init-ops)", args[0])
 	}
 }
 
@@ -423,5 +425,105 @@ func cliMigrate(args []string, stdout io.Writer) error {
 		return err
 	}
 	_, err = fmt.Fprintln(stdout, "migrations applied cleanly")
+	return err
+}
+
+func cliInitOps(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("init-ops", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	login := fs.String("user", "opsadmin", "super_admin login in ops tenant")
+	name := fs.String("name", "Platform Super Admin", "super_admin display name")
+	pwd := fs.String("password", "", "super_admin password (>= 10 chars)")
+	edition := fs.String("edition", strings.TrimSpace(os.Getenv("EDITION")), "deployment edition (cloud or onprem)")
+	dsn := fs.String("dsn", os.Getenv("DATABASE_URL"), "PostgreSQL application DSN")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	userLogin := strings.TrimSpace(*login)
+	userPwd := strings.TrimSpace(*pwd)
+	targetDSN := strings.TrimSpace(*dsn)
+	if userLogin == "" || userPwd == "" || targetDSN == "" {
+		return fmt.Errorf("--user, --password, and DATABASE_URL/--dsn are required")
+	}
+	if err := auth.ValidatePasswordComplexity(userPwd); err != nil {
+		return err
+	}
+	ed := strings.ToLower(strings.TrimSpace(*edition))
+	if ed != "cloud" && ed != "onprem" {
+		ed = "onprem"
+	}
+	hash, err := auth.HashPassword(userPwd)
+	if err != nil {
+		return err
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	st, err := store.Open(ctx, targetDSN)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	if _, err := st.UpsertTenant(ctx, store.Tenant{
+		TenantID: "ops",
+		Name:     "Operations Control",
+		Edition:  ed,
+		Status:   "active",
+	}); err != nil {
+		return fmt.Errorf("upsert ops tenant: %w", err)
+	}
+
+	var userID string
+	var created bool
+	cand, lookupErr := st.AuthLookup(ctx, "ops", userLogin)
+	if lookupErr == nil {
+		userID = cand.UserID
+		role := auth.RoleSuperAdmin
+		active := "active"
+		mustChange := false
+		displayName := strings.TrimSpace(*name)
+		if _, err := st.UpdateUser(ctx, "ops", store.UserPatch{
+			ID:            cand.UserID,
+			Name:          &displayName,
+			PwdHash:       &hash,
+			Role:          &role,
+			MustChangePwd: &mustChange,
+			Status:        &active,
+		}); err != nil {
+			return fmt.Errorf("update ops super_admin: %w", err)
+		}
+	} else {
+		u, cErr := st.CreateUser(ctx, "ops", store.User{
+			Login:         userLogin,
+			Name:          strings.TrimSpace(*name),
+			PwdHash:       hash,
+			Role:          auth.RoleSuperAdmin,
+			MustChangePwd: false,
+			Status:        "active",
+		})
+		if cErr != nil {
+			return fmt.Errorf("create ops super_admin: %w", cErr)
+		}
+		userID = u.ID
+		created = true
+	}
+
+	if err := st.AppendAudit(ctx, "ops", store.AuditEntry{
+		ActorID:    "cli_operator",
+		ActorRole:  "system",
+		AuthFactor: "local_cli",
+		Action:     "auth.init_ops",
+		TargetKind: "user",
+		TargetID:   userID,
+	}); err != nil {
+		return fmt.Errorf("append init-ops audit: %w", err)
+	}
+
+	action := "updated"
+	if created {
+		action = "created"
+	}
+	_, err = fmt.Fprintf(stdout, "ops super_admin %s=%s (tenant=ops, edition=%s, user_id=%s)\n", action, userLogin, ed, userID)
 	return err
 }

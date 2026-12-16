@@ -10,10 +10,10 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
-	"vox/internal/kb"
 	"vox/internal/mcp"
 	"vox/internal/store"
 )
@@ -625,83 +625,15 @@ func (p *Portal) handleKBSubroute(w http.ResponseWriter, r *http.Request, ac *au
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"kb_space_id": spaceID})
 	case "/api/v1/kb/search":
-		var req struct {
-			Query            string   `json:"query"`
-			KnowledgeBaseIDs []string `json:"knowledge_base_ids"`
-		}
-		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid kb search json")
-			return
-		}
-		var spaceID int64
-		if p.store != nil {
-			if t, err := p.store.GetTenant(r.Context(), ac.Claims.TID); err == nil {
-				spaceID = t.KBSpaceID
-			}
-		}
-		if p.kb == nil {
-			writeJSON(w, http.StatusOK, kb.SearchResult{Hits: []kb.Hit{}, Degraded: true})
-			return
-		}
-		res, err := p.kb.SearchFailOpen(r.Context(), kb.SearchRequest{
-			Query:            req.Query,
-			KnowledgeBaseIDs: req.KnowledgeBaseIDs,
-			KBSpaceID:        spaceID,
-			TenantHeader:     ac.Claims.TID,
-		})
-		if err != nil {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
-			return
-		}
-		writeJSON(w, http.StatusOK, res)
+		p.handleKBHybridSearch(w, r, ac)
 	case "/api/v1/kb/docs":
-		var spaceID int64
-		if p.store != nil {
-			if t, err := p.store.GetTenant(r.Context(), ac.Claims.TID); err == nil {
-				spaceID = t.KBSpaceID
-			}
-		}
-		if r.Method == http.MethodGet {
-			writeJSON(w, http.StatusOK, map[string]any{"kb_space_id": spaceID, "docs": []any{}})
-			return
-		}
-		if r.Method != http.MethodPost {
-			writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET or POST required")
-			return
-		}
-		if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
-			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
-			return
-		}
-		var req struct {
-			DocID   string `json:"doc_id"`
-			Title   string `json:"title"`
-			Content string `json:"content"`
-		}
-		if err := json.Unmarshal(ac.RawBody, &req); err != nil || strings.TrimSpace(req.Title) == "" {
-			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "title required")
-			return
-		}
-		docID := strings.TrimSpace(req.DocID)
-		if docID == "" {
-			var b [6]byte
-			_, _ = rand.Read(b[:])
-			docID = "kb_" + hex.EncodeToString(b[:])
-		}
-		if p.store != nil {
-			_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
-				ActorID:    ac.Claims.UID,
-				ActorRole:  ac.Claims.Role,
-				DeviceID:   ac.Claims.DID,
-				AuthFactor: ac.AuthFactor,
-				Action:     "kb.doc_upsert",
-				TargetKind: "kb_doc",
-				TargetID:   docID,
-				IPAddr:     clientIPFromRequest(r),
-			})
-		}
-		writeJSON(w, http.StatusCreated, map[string]any{"doc_id": docID, "kb_space_id": spaceID, "title": req.Title})
+		p.handleKBDocsRoute(w, r, ac, "")
 	default:
+		if strings.HasPrefix(r.URL.Path, "/api/v1/kb/docs/") {
+			sub := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/kb/docs/"), "/")
+			p.handleKBDocsRoute(w, r, ac, sub)
+			return
+		}
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown kb route")
 	}
 }
@@ -902,8 +834,25 @@ func (p *Portal) handleBatchesSubroute(w http.ResponseWriter, r *http.Request, a
 }
 
 func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method == http.MethodGet {
+		if p.store == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"batches": []any{}})
+			return
+		}
+		limit, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+		list, err := p.store.ListBatches(r.Context(), ac.Claims.TID, limit)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		if list == nil {
+			list = []store.Batch{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"batches": list})
+		return
+	}
 	if r.Method != http.MethodPost {
-		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET or POST required")
 		return
 	}
 	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
@@ -918,38 +867,112 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		}
 	}
 	var req struct {
-		RouteID string   `json:"route_id"`
-		Targets []string `json:"targets"`
+		Name        string   `json:"name"`
+		Source      string   `json:"source"`
+		RouteID     string   `json:"route_id"`
+		TrunkID     string   `json:"trunk_id"`
+		Targets     []string `json:"targets"`
+		NumbersText string   `json:"numbers_text"`
+		EntryTag    string   `json:"entry_tag"`
+		BriefIDs    []string `json:"brief_ids"`
 	}
-	if err := json.Unmarshal(ac.RawBody, &req); err != nil || len(req.Targets) == 0 {
-		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "route_id and non-empty targets required")
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid batch json")
+		return
+	}
+
+	var batchTargets []store.BatchTarget
+	for _, raw := range req.Targets {
+		if phone := strings.TrimSpace(raw); phone != "" {
+			batchTargets = append(batchTargets, store.BatchTarget{Phone: phone})
+		}
+	}
+	if strings.TrimSpace(req.NumbersText) != "" {
+		for _, line := range strings.FieldsFunc(req.NumbersText, func(c rune) bool {
+			return c == '\n' || c == '\r' || c == ',' || c == ';'
+		}) {
+			if phone := strings.TrimSpace(line); phone != "" {
+				batchTargets = append(batchTargets, store.BatchTarget{Phone: phone})
+			}
+		}
+	}
+	if len(batchTargets) == 0 && p.store != nil {
+		switch strings.ToLower(strings.TrimSpace(req.Source)) {
+		case "entries":
+			entries, eErr := p.store.FindEntries(r.Context(), ac.Claims.TID, store.EntryQuery{
+				Query:         strings.TrimSpace(req.EntryTag),
+				ExcludeOptOut: true,
+				Limit:         200,
+			})
+			if eErr == nil {
+				for _, e := range entries {
+					if strings.TrimSpace(e.Phone) != "" {
+						batchTargets = append(batchTargets, store.BatchTarget{EntryID: e.ID, Name: e.Name, Phone: e.Phone})
+					}
+				}
+			}
+		case "briefs":
+			briefs, bErr := p.store.ListBriefsFiltered(r.Context(), ac.Claims.TID, store.BriefFilter{Limit: 200})
+			if bErr == nil {
+				wantSet := make(map[string]bool, len(req.BriefIDs))
+				for _, id := range req.BriefIDs {
+					wantSet[strings.TrimSpace(id)] = true
+				}
+				for _, br := range briefs {
+					if len(wantSet) > 0 && !wantSet[br.ID] {
+						continue
+					}
+					if br.CallID != "" {
+						if c, cErr := p.store.GetCallByAnyID(r.Context(), ac.Claims.TID, br.CallID); cErr == nil {
+							peer := c.Caller
+							if c.Direction == "outbound" && strings.TrimSpace(c.Callee) != "" {
+								peer = c.Callee
+							}
+							if strings.TrimSpace(peer) != "" {
+								batchTargets = append(batchTargets, store.BatchTarget{BriefID: br.ID, EntryID: br.EntryID, Phone: peer})
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(batchTargets) == 0 {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "non-empty targets required")
 		return
 	}
 	if p.edition == EditionCloud {
-		if _, err := p.billing.AcquireCallLease(r.Context(), ac.Claims.TID, "batch_probe", int64(len(req.Targets))*10000, false); err != nil {
+		if _, err := p.billing.AcquireCallLease(r.Context(), ac.Claims.TID, "batch_probe", int64(len(batchTargets))*10000, false); err != nil {
 			if errors.Is(err, store.ErrInsufficientFunds) {
 				writeError(w, r, http.StatusPaymentRequired, ErrCodeInsufficientFunds, "insufficient balance for outbound batch")
 				return
 			}
 		}
 	}
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	dedup := "batch_" + hex.EncodeToString(b[:])
 	if p.store != nil {
-		ob, err := p.store.EnqueueOutbox(r.Context(), ac.Claims.TID, store.OutboxItem{
-			Topic:    "call_queue",
-			DedupKey: dedup,
-			Payload:  ac.RawBody,
+		batch, err := p.store.CreateBatch(r.Context(), ac.Claims.TID, store.BatchCreate{
+			Name:      nonEmptyOr(req.Name, "外呼批次"),
+			Source:    nonEmptyOr(req.Source, "manual"),
+			RouteID:   strings.TrimSpace(req.RouteID),
+			TrunkID:   strings.TrimSpace(req.TrunkID),
+			CreatedBy: ac.Claims.UID,
+			Targets:   batchTargets,
 		})
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusAccepted, ob)
+		writeJSON(w, http.StatusAccepted, map[string]any{
+			"batch":    batch,
+			"batch_id": batch.ID,
+			"queued":   batch.QueuedCount,
+		})
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]any{"dedup_key": dedup, "queued": len(req.Targets)})
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	dedup := "batch_" + hex.EncodeToString(b[:])
+	writeJSON(w, http.StatusAccepted, map[string]any{"batch_id": dedup, "dedup_key": dedup, "queued": len(batchTargets)})
 }
 
 func (p *Portal) handleBriefs(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -961,10 +984,24 @@ func (p *Portal) handleBriefs(w http.ResponseWriter, r *http.Request, ac *authCt
 		writeJSON(w, http.StatusOK, map[string]any{"briefs": []any{}})
 		return
 	}
-	list, err := p.store.ListBriefs(r.Context(), ac.Claims.TID, r.URL.Query().Get("level"))
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(strings.TrimSpace(q.Get("limit")))
+	offset, _ := strconv.Atoi(strings.TrimSpace(q.Get("offset")))
+	list, err := p.store.ListBriefsFiltered(r.Context(), ac.Claims.TID, store.BriefFilter{
+		Level:   strings.TrimSpace(q.Get("level")),
+		Status:  strings.TrimSpace(q.Get("status")),
+		EntryID: strings.TrimSpace(q.Get("entry_id")),
+		CallID:  strings.TrimSpace(q.Get("call_id")),
+		DueOnly: strings.EqualFold(strings.TrimSpace(q.Get("due_only")), "true"),
+		Limit:   limit,
+		Offset:  offset,
+	})
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
+	}
+	if list == nil {
+		list = []store.Brief{}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"briefs": list})
 }
@@ -993,8 +1030,40 @@ func (p *Portal) handleBriefsSubroute(w http.ResponseWriter, r *http.Request, ac
 			return
 		}
 		writeJSON(w, http.StatusOK, b)
-	case "resolve":
-		if err := p.store.ResolveBrief(r.Context(), ac.Claims.TID, id, ac.Claims.UID); err != nil {
+	case "followup", "resolve":
+		var req struct {
+			Note         string `json:"note"`
+			OutcomeTag   string `json:"outcome_tag"`
+			Status       string `json:"status"`
+			Intent       string `json:"intent"`
+			RecordStatus string `json:"record_status"`
+			RemindAt     string `json:"remind_at"`
+			AutoCallback *bool  `json:"auto_callback"`
+		}
+		if len(ac.RawBody) > 0 {
+			_ = json.Unmarshal(ac.RawBody, &req)
+		}
+		var remindAt *time.Time
+		if ts := strings.TrimSpace(req.RemindAt); ts != "" {
+			if parsed, pErr := time.Parse(time.RFC3339, ts); pErr == nil {
+				u := parsed.UTC()
+				remindAt = &u
+			}
+		}
+		in := store.BriefFollowupInput{
+			ActorID:      ac.Claims.UID,
+			ActorName:    ac.UserName,
+			Status:       strings.TrimSpace(req.Status),
+			OutcomeTag:   strings.TrimSpace(req.OutcomeTag),
+			Intent:       strings.TrimSpace(req.Intent),
+			RecordStatus: strings.TrimSpace(req.RecordStatus),
+			Note:         strings.TrimSpace(req.Note),
+			RemindAt:     remindAt,
+			AutoCallback: req.AutoCallback,
+			Resolve:      act == "resolve",
+		}
+		updated, err := p.store.UpdateBriefFollowup(r.Context(), ac.Claims.TID, id, in)
+		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "brief not found")
 				return
@@ -1002,7 +1071,12 @@ func (p *Portal) handleBriefsSubroute(w http.ResponseWriter, r *http.Request, ac
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"resolved": true, "id": id})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"brief":     updated,
+			"notes_log": updated.NotesLog,
+			"resolved":  updated.Status == "resolved" || updated.Status == "closed",
+			"id":        updated.ID,
+		})
 	default:
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown brief action")
 	}
@@ -1199,15 +1273,15 @@ func (p *Portal) handleOpsClockGrant(w http.ResponseWriter, r *http.Request, ac 
 }
 
 func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
-	if p.edition != EditionCloud || ac.Claims.Role != "super_admin" {
-		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "cloud super_admin required")
+	if ac.Claims.Role != "super_admin" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "super_admin required")
 		return
 	}
 	if p.store == nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
 		return
 	}
-	rest := strings.TrimPrefix(r.URL.Path, "/api/v1/ops/")
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/ops/"), "/")
 	switch {
 	case rest == "audits" && r.Method == http.MethodGet:
 		list, err := p.store.ListAudits(r.Context(), ac.Claims.TID, store.AuditFilter{})
@@ -1218,12 +1292,24 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 		writeJSON(w, http.StatusOK, map[string]any{"audits": list})
 
 	case rest == "tenants" && r.Method == http.MethodGet:
-		t, err := p.store.GetTenant(r.Context(), nonEmptyOr(r.URL.Query().Get("tenant_id"), ac.Claims.TID))
-		if err != nil {
-			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, err.Error())
+		if singleTID := strings.TrimSpace(r.URL.Query().Get("tenant_id")); singleTID != "" {
+			t, err := p.store.GetTenant(r.Context(), singleTID)
+			if err != nil {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, t)
 			return
 		}
-		writeJSON(w, http.StatusOK, t)
+		list, err := p.store.OpsListTenants(r.Context())
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		if list == nil {
+			list = []store.OpsTenantSummary{}
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tenants": list})
 
 	case rest == "tenants" && r.Method == http.MethodPost:
 		var req struct {
@@ -1232,6 +1318,7 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			Code          string `json:"code"`
 			Name          string `json:"name"`
 			Edition       string `json:"edition"`
+			Tier          string `json:"tier"`
 			KBSpaceID     int64  `json:"kb_space_id"`
 			BalanceMicros int64  `json:"balance_micros"`
 			AdminLogin    string `json:"admin_login"`
@@ -1259,7 +1346,8 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			TenantID:      reqTID,
 			Code:          req.Code,
 			Name:          nonEmptyOr(req.Name, req.Code),
-			Edition:       nonEmptyOr(req.Edition, EditionCloud),
+			Edition:       nonEmptyOr(req.Edition, p.edition),
+			Tier:          nonEmptyOr(req.Tier, "standard"),
 			Status:        "active",
 			KBSpaceID:     req.KBSpaceID,
 			BalanceMicros: req.BalanceMicros,
@@ -1268,6 +1356,13 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
+		_, _ = p.store.UpsertSpeechCfg(r.Context(), tid, store.SpeechCfg{
+			ID:        "sc_default",
+			Code:      "default",
+			Name:      "默认语音话术",
+			Greeting:  "您好，请问有什么可以帮您？",
+			IsDefault: true,
+		})
 		p.triggerEnsureSysDiagGroupAsync(tid)
 		writeJSON(w, http.StatusCreated, map[string]any{"tenant_id": tid, "code": req.Code})
 
@@ -1390,6 +1485,62 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		writeJSON(w, http.StatusOK, t)
+
+	case strings.HasPrefix(rest, "tenants/") && (r.Method == http.MethodPatch || r.Method == http.MethodPut):
+		targetTID := strings.TrimPrefix(rest, "tenants/")
+		if strings.Contains(targetTID, "/") || targetTID == "" {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown tenant patch route")
+			return
+		}
+		var req struct {
+			Name             *string        `json:"name"`
+			Tier             *string        `json:"tier"`
+			Status           *string        `json:"status"`
+			MonthlyCapMicros *int64         `json:"monthly_cap_micros"`
+			CreditMicros     *int64         `json:"credit_micros"`
+			MaxDevices       int            `json:"max_devices"`
+			MaxSeats         int            `json:"max_seats"`
+			MaxLines         int            `json:"max_lines"`
+			MetaPatch        map[string]any `json:"meta_patch"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid tenant patch json")
+			return
+		}
+		updated, err := p.store.UpdateTenantOps(r.Context(), targetTID, store.TenantOpsPatch{
+			Name:             req.Name,
+			Tier:             req.Tier,
+			Status:           req.Status,
+			MonthlyCapMicros: req.MonthlyCapMicros,
+			CreditMicros:     req.CreditMicros,
+			MetaPatch:        req.MetaPatch,
+		})
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		if req.MaxDevices > 0 || req.MaxSeats > 0 || req.MaxLines > 0 {
+			_, _ = p.store.UpsertLicense(r.Context(), targetTID, store.License{
+				SerialNo:   "ops_quota_" + targetTID,
+				Profile:    "ops_managed",
+				MaxDevices: maxInt(req.MaxDevices, 10),
+				MaxSeats:   maxInt(req.MaxSeats, 5),
+				MaxLines:   maxInt(req.MaxLines, 30),
+				IssuedAt:   p.nowFn().UTC(),
+				ExpiresAt:  p.nowFn().UTC().Add(365 * 24 * time.Hour),
+				Status:     "active",
+			})
+		}
+		writeJSON(w, http.StatusOK, updated)
+
+	case strings.HasPrefix(rest, "tenants/") && r.Method == http.MethodGet:
+		sub := strings.TrimPrefix(rest, "tenants/")
+		parts := strings.SplitN(sub, "/", 2)
+		if len(parts) == 2 && parts[0] != "" && parts[1] != "" {
+			p.handleOpsTenantDrilldown(w, r, ac, parts[0], parts[1])
+			return
+		}
+		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown ops tenant route")
 
 	default:
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown ops route")

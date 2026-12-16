@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,6 +280,18 @@ func (s *mediaWSServer) serve(w http.ResponseWriter, r *http.Request, requireTic
 		}
 	}
 	reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+	meta := mediaSessionMeta{
+		Direction: firstNonEmpty(r.URL.Query().Get("direction"), r.Header.Get("X-Call-Direction")),
+		Caller:    firstNonEmpty(r.URL.Query().Get("caller"), r.URL.Query().Get("from"), r.Header.Get("X-Caller")),
+		Callee:    firstNonEmpty(r.URL.Query().Get("callee"), r.URL.Query().Get("to"), r.Header.Get("X-Callee")),
+		RouteID:   firstNonEmpty(r.URL.Query().Get("route_id"), r.Header.Get("X-Route-ID")),
+		TrunkID:   firstNonEmpty(r.URL.Query().Get("trunk_id"), r.Header.Get("X-Trunk-ID")),
+		EntryID:   firstNonEmpty(r.URL.Query().Get("entry_id"), r.Header.Get("X-Entry-ID")),
+		BatchID:   firstNonEmpty(r.URL.Query().Get("batch_id"), r.Header.Get("X-Batch-ID")),
+	}
+	if meta.Direction == "" {
+		meta.Direction = "inbound"
+	}
 
 	conn, rw, err := hj.Hijack()
 	if err != nil {
@@ -299,16 +312,51 @@ func (s *mediaWSServer) serve(w http.ResponseWriter, r *http.Request, requireTic
 		return
 	}
 
-	s.handleSession(r.Context(), conn, rw.Reader, tenantID, callID, reqID, wmTag32)
+	s.handleSession(r.Context(), conn, rw.Reader, tenantID, callID, reqID, wmTag32, meta)
+}
+
+type mediaSessionMeta struct {
+	Direction string
+	Caller    string
+	Callee    string
+	RouteID   string
+	TrunkID   string
+	EntryID   string
+	BatchID   string
+}
+
+type callSpeechProfile struct {
+	VoiceID       string
+	SystemPrompt  string
+	Greeting      string
+	SoothingText  string
+	Objective     string
+	StrictCascade bool
+	RouteID       string
+	SchemaID      string
+	AutoExtract   bool
+	GroupID       string
+	KBIDs         []string
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 type mediaWSControl struct {
-	Type    string `json:"type"`
-	Text    string `json:"text,omitempty"`
-	Channel int16  `json:"channel,omitempty"`
-	Final   bool   `json:"final,omitempty"`
-	PCMB64  string `json:"pcm_b64,omitempty"`
-	Active  *bool  `json:"active,omitempty"`
+	Type        string `json:"type"`
+	Text        string `json:"text,omitempty"`
+	Channel     int16  `json:"channel,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Interrupted bool   `json:"interrupted,omitempty"`
+	Final       bool   `json:"final,omitempty"`
+	PCMB64      string `json:"pcm_b64,omitempty"`
+	Active      *bool  `json:"active,omitempty"`
 }
 
 // truncateTextByPlayback truncates an AI utterance proportionally to playedMS / queuedMS on barge-in.
@@ -337,17 +385,94 @@ func (s *mediaWSServer) handleSession(
 	br *bufio.Reader,
 	tenantID, callID, reqID string,
 	wmTag32 int32,
+	meta mediaSessionMeta,
 ) {
 	if s.cfg.Metrics != nil {
 		s.cfg.Metrics.activeCalls.Add(1)
 		defer s.cfg.Metrics.activeCalls.Add(-1)
 	}
+	callStart := time.Now().UTC()
 	log := s.cfg.Logger.With(
 		slog.String("call_id", callID),
 		slog.String("tenant_id", tenantID),
 		slog.String("request_id", reqID),
 	)
 	log.Info("media ws session started")
+
+	// Resolve per-route + per-tenant speech_cfg and dual-track UUIDv7 call record.
+	callSpeech := s.resolveCallSpeechProfile(ctx, tenantID, meta.RouteID)
+	dbCallID := callID
+	resolvedEntryID := meta.EntryID
+	if s.cfg.PGStore != nil {
+		initCtx, initCancel := context.WithTimeout(ctx, 5*time.Second)
+		if strings.EqualFold(meta.Direction, "inbound") && resolvedEntryID == "" && meta.Caller != "" {
+			if ent, _, eErr := s.cfg.PGStore.EnsureEntryByPhone(initCtx, tenantID, meta.Caller, ""); eErr == nil {
+				resolvedEntryID = ent.ID
+			} else {
+				log.Warn("ensure inbound entry by phone failed", slog.Any("err", eErr))
+			}
+		}
+		if tracked, tErr := s.cfg.PGStore.UpsertCallTrack(initCtx, tenantID, store.Call{
+			ID:        callID,
+			ExtCallID: callID,
+			Direction: meta.Direction,
+			TrunkID:   meta.TrunkID,
+			RouteID:   firstNonEmpty(meta.RouteID, callSpeech.RouteID),
+			EntryID:   resolvedEntryID,
+			BatchID:   meta.BatchID,
+			Caller:    meta.Caller,
+			Callee:    meta.Callee,
+			Status:    "active",
+			StartedAt: &callStart,
+			WMTag32:   wmTag32,
+		}); tErr == nil {
+			dbCallID = tracked.ID
+			if tracked.EntryID != "" {
+				resolvedEntryID = tracked.EntryID
+			}
+		} else {
+			log.Warn("upsert call track failed", slog.Any("err", tErr))
+		}
+		initCancel()
+	}
+
+	// Per-call non-blocking async utterance persistence queue (drained with WithoutCancel on hangup).
+	persistCh := make(chan store.Utterance, 128)
+	persistDone := make(chan struct{})
+	var (
+		committedMu     sync.Mutex
+		committedUtters []store.Utterance
+		persistOnce     sync.Once
+		persistClosed   atomic.Bool
+	)
+	drainBaseCtx := context.WithoutCancel(ctx)
+	go func() {
+		defer close(persistDone)
+		for u := range persistCh {
+			if s.cfg.PGStore != nil {
+				uCtx, uCancel := context.WithTimeout(drainBaseCtx, 3*time.Second)
+				saved, iErr := s.cfg.PGStore.InsertUtterance(uCtx, tenantID, u)
+				uCancel()
+				if iErr != nil {
+					log.Warn("persist call utterance failed", slog.Int("seq", u.Seq), slog.Int("channel", int(u.Channel)), slog.Any("err", iErr))
+					continue
+				}
+				committedMu.Lock()
+				committedUtters = append(committedUtters, saved)
+				committedMu.Unlock()
+			} else {
+				committedMu.Lock()
+				committedUtters = append(committedUtters, u)
+				committedMu.Unlock()
+			}
+		}
+	}()
+	closePersist := func() {
+		persistOnce.Do(func() {
+			persistClosed.Store(true)
+			close(persistCh)
+		})
+	}
 
 	var writeMu sync.Mutex
 	writeFrame := func(op byte, payload []byte) error {
@@ -419,19 +544,68 @@ func (s *mediaWSServer) handleSession(
 	}()
 
 	var (
-		memMu       sync.Mutex
-		warmMemory  []speech.MemoryTurn
-		turnMu      sync.Mutex
-		aiTurnBuf   strings.Builder
-		custTurnBuf strings.Builder
-		aiTurnSeq   int
-		custTurnSeq int
-		utterSeq    int
-		pcm16Queue  []int16
-		bargeCount  int
-		echoBlocked int
-		lastNearAt  atomic.Int64
+		memMu          sync.Mutex
+		warmMemory     []speech.MemoryTurn
+		turnMu         sync.Mutex
+		aiTurnBuf      strings.Builder
+		custTurnBuf    strings.Builder
+		aiTurnSeq      int
+		custTurnSeq    int
+		aiTurnStartMS  int
+		custTurnStart  int
+		utterSeq       int
+		pendingAIKind  string
+		aiTurns        atomic.Int64
+		custTurns      atomic.Int64
+		guardHits      atomic.Int64
+		resolutionMu   sync.Mutex
+		callResolution = "ai_auto"
+		pcm16Queue     []int16
+		bargeCount     int
+		echoBlocked    int
+		lastNearAt     atomic.Int64
 	)
+	setResolution := func(res string) {
+		resolutionMu.Lock()
+		callResolution = res
+		resolutionMu.Unlock()
+	}
+	enqueueUtterance := func(seq int, ch int16, startMS, endMS int, text, kind string, interrupted bool) {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" || persistClosed.Load() {
+			return
+		}
+		if kind == "" {
+			kind = "speech"
+		}
+		if startMS < 0 {
+			startMS = 0
+		}
+		if endMS < startMS {
+			endMS = startMS
+		}
+		if ch == 1 {
+			custTurns.Add(1)
+		} else {
+			aiTurns.Add(1)
+		}
+		item := store.Utterance{
+			TenantID:    tenantID,
+			CallID:      dbCallID,
+			Seq:         seq,
+			Channel:     ch,
+			StartMS:     startMS,
+			EndMS:       endMS,
+			Text:        trimmed,
+			Kind:        kind,
+			Interrupted: interrupted,
+		}
+		select {
+		case persistCh <- item:
+		default:
+			log.Warn("persistCh full; dropping utterance", slog.Int("seq", seq), slog.String("kind", kind))
+		}
+	}
 
 	appendMemory := func(role, text string) {
 		trimmed := strings.TrimSpace(text)
@@ -501,23 +675,32 @@ func (s *mediaWSServer) handleSession(
 			}
 		},
 		FastMCPExec: func(tCtx context.Context, tid, cid, toolHint string, args map[string]any) (string, error) {
-			return s.execFastMCP(tCtx, tid, cid, toolHint, args)
+			out, fErr := s.execFastMCP(tCtx, tid, cid, toolHint, args)
+			if fErr == nil && strings.TrimSpace(out) != "" {
+				turnMu.Lock()
+				pendingAIKind = "tool_reply"
+				turnMu.Unlock()
+			}
+			return out, fErr
 		},
 		BackgroundExec: func(tCtx context.Context, _ string, cid, taskID, wrappedObj string) (string, error) {
 			if s.cfg.BotClient == nil {
 				return "", errors.New("ds-bot client unavailable")
 			}
-			gid := strings.TrimSpace(s.cfg.DefaultGroupID)
-			if gid == "" {
-				gid = "default"
-			}
+			gid := firstNonEmpty(callSpeech.GroupID, s.cfg.DefaultGroupID, "default")
 			reply, bErr := s.cfg.BotClient.RunVoiceTask(tCtx, gid, cid, taskID, wrappedObj, 15)
 			if bErr != nil {
 				if errors.Is(bErr, context.DeadlineExceeded) {
+					turnMu.Lock()
+					pendingAIKind = "tool_reply"
+					turnMu.Unlock()
 					return "已为您登记工单跟进，稍后会有专人回电通知。", nil
 				}
 				return "", bErr
 			}
+			turnMu.Lock()
+			pendingAIKind = "tool_reply"
+			turnMu.Unlock()
 			if strings.TrimSpace(reply) == "" {
 				return "后台协同任务已处理完成。", nil
 			}
@@ -567,24 +750,33 @@ func (s *mediaWSServer) handleSession(
 						}
 					}
 				case speech.LiveEventTranscript:
+					nowMS := int(time.Since(callStart).Milliseconds())
 					if ev.Channel == 0 {
 						clean := llm.ScrubText(ev.Text)
 						turnMu.Lock()
 						if aiTurnSeq == 0 {
 							utterSeq++
 							aiTurnSeq = utterSeq
+							aiTurnStartMS = nowMS
 						}
 						seq := aiTurnSeq
+						startMS := aiTurnStartMS
 						if ev.Final {
 							finalText := clean
 							if aiTurnBuf.Len() > 0 && !strings.HasPrefix(clean, aiTurnBuf.String()) {
 								aiTurnBuf.WriteString(clean)
 								finalText = aiTurnBuf.String()
 							}
+							kind := pendingAIKind
+							if kind == "" {
+								kind = "speech"
+							}
+							pendingAIKind = ""
 							aiTurnBuf.Reset()
 							aiTurnSeq = 0
 							turnMu.Unlock()
 							appendMemory("assistant", finalText)
+							enqueueUtterance(seq, 0, startMS, nowMS, finalText, kind, false)
 							if s.cfg.Bridge != nil {
 								s.cfg.Bridge.emitCallUtterance(tenantID, callID, seq, 0, finalText)
 							}
@@ -601,8 +793,10 @@ func (s *mediaWSServer) handleSession(
 						if custTurnSeq == 0 {
 							utterSeq++
 							custTurnSeq = utterSeq
+							custTurnStart = nowMS
 						}
 						seq := custTurnSeq
+						startMS := custTurnStart
 						var evalText string
 						if ev.Final {
 							evalText = ev.Text
@@ -621,6 +815,26 @@ func (s *mediaWSServer) handleSession(
 						if cg := callGuardPtr.Load(); cg != nil && evalText != "" {
 							gres := cg.EvaluatePartial(callID, evalText)
 							if gres.FlushTransfer && gres.TopHit != nil {
+								guardHits.Add(1)
+								setResolution("guard_intercepted")
+								// Flush any in-flight AI utterance as guard_cutoff before ForceDisconnect.
+								turnMu.Lock()
+								if aiTurnBuf.Len() > 0 {
+									cutSeq := aiTurnSeq
+									if cutSeq == 0 {
+										utterSeq++
+										cutSeq = utterSeq
+									}
+									cutText := aiTurnBuf.String()
+									cutStart := aiTurnStartMS
+									aiTurnBuf.Reset()
+									aiTurnSeq = 0
+									turnMu.Unlock()
+									enqueueUtterance(cutSeq, 0, cutStart, nowMS, cutText, "guard_cutoff", true)
+								} else {
+									turnMu.Unlock()
+								}
+								enqueueUtterance(seq, 1, startMS, nowMS, evalText, "speech", false)
 								handle.ForceDisconnect()
 								if s.cfg.Bridge != nil {
 									s.cfg.Bridge.emitVoiceState(tenantID, callID, "takeover")
@@ -642,12 +856,19 @@ func (s *mediaWSServer) handleSession(
 						}
 						if ev.Final {
 							appendMemory("user", evalText)
+							enqueueUtterance(seq, 1, startMS, nowMS, evalText, "speech", false)
 						}
 						if s.cfg.Bridge != nil {
 							s.cfg.Bridge.emitCallUtterance(tenantID, callID, seq, 1, evalText)
 						}
 					}
 				case speech.LiveEventToolCall:
+					if ev.ToolName == speech.ToolRunTask && callSpeech.SoothingText != "" {
+						turnMu.Lock()
+						pendingAIKind = "soothing"
+						turnMu.Unlock()
+						_ = sess.SpeakSoothing(callSpeech.SoothingText)
+					}
 					ack := taskRelay.HandleToolCall(ev.ToolCallID, ev.ToolName, ev.ToolArgs)
 					_ = sess.InjectToolResult(ev.ToolCallID, ack, false)
 				}
@@ -666,7 +887,7 @@ func (s *mediaWSServer) handleSession(
 		if s.cfg.LiveRouter == nil {
 			return "", nil
 		}
-		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider)
+		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider, callSpeech)
 		baseGuard := s.resolveBaseGuard(sessCtx, tenantID)
 		if prof != nil && len(prof.GuardRules) > 0 {
 			callGuardPtr.Store(mergeDynamicGuardRules(baseGuard, prof.GuardRules))
@@ -777,11 +998,49 @@ func (s *mediaWSServer) handleSession(
 	}()
 
 	writeJSON(map[string]any{
-		"type":      "media.ready",
-		"call_id":   callID,
-		"tenant_id": tenantID,
-		"wm_tag32":  wmTag32,
+		"type":       "media.ready",
+		"call_id":    callID,
+		"db_call_id": dbCallID,
+		"tenant_id":  tenantID,
+		"wm_tag32":   wmTag32,
 	})
+
+	// Turn-0 Greeting: speak via active live session or emit/persist directly when configured.
+	if greet := llm.ScrubText(strings.TrimSpace(callSpeech.Greeting)); greet != "" {
+		if sess := handle.getSession(); sess != nil {
+			turnMu.Lock()
+			pendingAIKind = "greeting"
+			turnMu.Unlock()
+			if gErr := sess.SpeakSoothing(greet); gErr != nil {
+				turnMu.Lock()
+				pendingAIKind = ""
+				utterSeq++
+				gSeq := utterSeq
+				turnMu.Unlock()
+				appendMemory("assistant", greet)
+				enqueueUtterance(gSeq, 0, 0, int(time.Since(callStart).Milliseconds()), greet, "greeting", false)
+				if s.cfg.Bridge != nil {
+					s.cfg.Bridge.emitCallUtterance(tenantID, callID, gSeq, 0, greet)
+				}
+			}
+		} else {
+			turnMu.Lock()
+			utterSeq++
+			gSeq := utterSeq
+			turnMu.Unlock()
+			appendMemory("assistant", greet)
+			enqueueUtterance(gSeq, 0, 0, int(time.Since(callStart).Milliseconds()), greet, "greeting", false)
+			if s.cfg.Bridge != nil {
+				s.cfg.Bridge.emitCallUtterance(tenantID, callID, gSeq, 0, greet)
+			}
+			writeJSON(map[string]any{
+				"type":    "greeting.sent",
+				"call_id": callID,
+				"seq":     gSeq,
+				"text":    greet,
+			})
+		}
+	}
 
 	for {
 		op, payload, err := readClientWSFrame(br)
@@ -845,14 +1104,22 @@ func (s *mediaWSServer) handleSession(
 					} else if ev.BargeIn {
 						bargeCount++
 						rec := pacer.ResetHardReceipt()
-						// Calibrate AI warmMemory by PlayedAudioMS / QueuedTurnMS before cancelling upstream.
+						// Calibrate AI warmMemory and persist barge_truncated utterance by PlayedAudioMS / QueuedTurnMS.
 						turnMu.Lock()
 						if aiTurnBuf.Len() > 0 {
 							truncated := truncateTextByPlayback(aiTurnBuf.String(), rec.PlayedAudioMS, rec.QueuedTurnMS)
+							bSeq := aiTurnSeq
+							if bSeq == 0 {
+								utterSeq++
+								bSeq = utterSeq
+							}
+							bStart := aiTurnStartMS
 							aiTurnBuf.Reset()
 							aiTurnSeq = 0
+							pendingAIKind = ""
 							turnMu.Unlock()
 							appendMemory("assistant", truncated)
+							enqueueUtterance(bSeq, 0, bStart, int(time.Since(callStart).Milliseconds()), truncated, "barge_truncated", true)
 						} else {
 							turnMu.Unlock()
 						}
@@ -914,28 +1181,47 @@ func (s *mediaWSServer) handleSession(
 				}
 
 			case "transcript":
+				turnMu.Lock()
 				utterSeq++
+				seq := utterSeq
+				turnMu.Unlock()
 				ch := msg.Channel
+				nowMS := int(time.Since(callStart).Milliseconds())
+				textOut := msg.Text
+				if ch == 0 {
+					textOut = llm.ScrubText(msg.Text)
+				}
 				if s.cfg.Bridge != nil {
-					s.cfg.Bridge.emitCallUtterance(tenantID, callID, utterSeq, ch, msg.Text)
+					s.cfg.Bridge.emitCallUtterance(tenantID, callID, seq, ch, textOut)
+				}
+				kind := strings.TrimSpace(msg.Kind)
+				if kind == "" {
+					kind = "speech"
 				}
 				if ch == 1 {
 					if msg.Final {
-						appendMemory("user", msg.Text)
+						appendMemory("user", textOut)
+						enqueueUtterance(seq, 1, nowMS, nowMS, textOut, kind, msg.Interrupted)
 					}
 				} else if msg.Final {
-					appendMemory("assistant", llm.ScrubText(msg.Text))
+					appendMemory("assistant", textOut)
+					enqueueUtterance(seq, 0, nowMS, nowMS, textOut, kind, msg.Interrupted)
 				}
-				if cg := callGuardPtr.Load(); cg != nil && msg.Text != "" {
-					gres := cg.EvaluatePartial(callID, msg.Text)
+				if cg := callGuardPtr.Load(); cg != nil && textOut != "" {
+					gres := cg.EvaluatePartial(callID, textOut)
 					if gres.FlushTransfer && gres.TopHit != nil {
+						guardHits.Add(1)
+						setResolution("guard_intercepted")
+						if !msg.Final && ch == 1 {
+							enqueueUtterance(seq, 1, nowMS, nowMS, textOut, "speech", false)
+						}
 						handle.ForceDisconnect()
 						if s.cfg.Bridge != nil {
 							s.cfg.Bridge.emitVoiceState(tenantID, callID, "takeover")
 							s.cfg.Bridge.HandleRedlineBrake(sessCtx, tenantID, speech.GuardAlert{
 								CallID:     callID,
 								Hit:        *gres.TopHit,
-								Transcript: msg.Text,
+								Transcript: textOut,
 								FiredAt:    time.Now(),
 							})
 						}
@@ -951,7 +1237,7 @@ func (s *mediaWSServer) handleSession(
 				writeJSON(map[string]any{
 					"type":    "utterance.ack",
 					"call_id": callID,
-					"seq":     utterSeq,
+					"seq":     seq,
 				})
 			}
 		}
@@ -961,17 +1247,73 @@ finalize:
 	sessCancel()
 	paceCancel()
 	handle.ForceDisconnect()
+
+	// Drain async utterance persistence queue under WithoutCancel (10s ceiling).
+	closePersist()
+	drainCtx, drainCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	select {
+	case <-persistDone:
+	case <-drainCtx.Done():
+		log.Warn("persistCh drain timed out before hangup finalize")
+	}
+
 	flushedSec := 0
+	var wavPath, sealHash string
+	var sealManifest json.RawMessage
 	if wavWriter != nil {
 		flushedSec = wavWriter.FlushedSeconds()
-		if _, _, fErr := wavWriter.Finalize(); fErr != nil {
+		finalPath, sealPath, fErr := wavWriter.Finalize()
+		if fErr != nil {
 			log.Warn("finalize stream stereo wav failed", slog.Any("err", fErr))
+		} else {
+			wavPath = finalPath
+			if sealPath != "" {
+				if rawSeal, rErr := os.ReadFile(sealPath); rErr == nil {
+					sealManifest = json.RawMessage(rawSeal)
+					var env struct {
+						FinalMAC  string `json:"final_mac"`
+						ChainHash string `json:"chain_hash"`
+					}
+					if json.Unmarshal(rawSeal, &env) == nil {
+						sealHash = firstNonEmpty(env.FinalMAC, env.ChainHash)
+					}
+				}
+			}
 		}
 	}
+
+	durSec := flushedSec
+	if wallSec := int(time.Since(callStart).Seconds()); wallSec > durSec {
+		durSec = wallSec
+	}
+	resolutionMu.Lock()
+	finalRes := callResolution
+	resolutionMu.Unlock()
+	committedMu.Lock()
+	uttersSnap := append([]store.Utterance(nil), committedUtters...)
+	committedMu.Unlock()
+
+	if s.cfg.PGStore != nil {
+		s.finalizeCallAndExtract(drainCtx, log, tenantID, dbCallID, resolvedEntryID, meta, callSpeech, uttersSnap, callFinalizeMeta{
+			DurationSec:  durSec,
+			WAVPath:      wavPath,
+			SealHash:     sealHash,
+			SealManifest: sealManifest,
+			Resolution:   finalRes,
+			GuardHits:    int(guardHits.Load()),
+			AITurns:      int(aiTurns.Load()),
+			CustTurns:    int(custTurns.Load()),
+		})
+	}
+	drainCancel()
+
 	log.Info("media ws session closed",
+		slog.String("db_call_id", dbCallID),
 		slog.Int("flushed_seconds", flushedSec),
 		slog.Int("barge_ins", bargeCount),
 		slog.Int("echo_suppressed", echoBlocked),
+		slog.Int64("ai_turns", aiTurns.Load()),
+		slog.Int64("cust_turns", custTurns.Load()),
 	)
 }
 
@@ -1078,16 +1420,19 @@ func enqueuePacerFrame(
 	}
 }
 
-func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider string) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
+func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider string, sp callSpeechProfile) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
 	responder := s.cfg.CascadeResponder
 	if responder == nil {
-		responder = s.defaultCascadeResponder(tenantID)
+		responder = s.defaultCascadeResponder(tenantID, sp)
 	}
+	strictCascade := s.cfg.StrictCascade || sp.StrictCascade
 	localCfg := speech.LiveConfig{
 		CallID:        callID,
 		TenantID:      tenantID,
 		DriverKind:    speech.DriverLocalCascade,
-		StrictCascade: s.cfg.StrictCascade,
+		VoiceID:       sp.VoiceID,
+		SystemPrompt:  []byte(composeCallSystemPrompt(sp)),
+		StrictCascade: strictCascade,
 		Tools:         speech.DefaultVoiceTools(),
 		Responder:     responder,
 	}
@@ -1095,7 +1440,7 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 		localCfg.ASR = s.cfg.Bridge.asr
 		localCfg.TTS = s.cfg.Bridge.tts
 	}
-	if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) || s.cfg.StrictCascade {
+	if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) || strictCascade {
 		return []speech.LiveConfig{localCfg}, api.SlotLease{}, nil
 	}
 
@@ -1157,13 +1502,285 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 	return []speech.LiveConfig{localCfg}, lease, nil
 }
 
-func (s *mediaWSServer) defaultCascadeResponder(tenantID string) func(ctx context.Context, transcript string) (string, error) {
+func composeCallSystemPrompt(sp callSpeechProfile) string {
+	var parts []string
+	if p := strings.TrimSpace(sp.SystemPrompt); p != "" {
+		parts = append(parts, p)
+	}
+	if obj := strings.TrimSpace(sp.Objective); obj != "" {
+		parts = append(parts, "业务目标："+obj)
+	}
+	return strings.Join(parts, "\n")
+}
+
+func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID, routeID string) callSpeechProfile {
+	out := callSpeechProfile{AutoExtract: true}
+	if s.cfg.PGStore == nil || strings.TrimSpace(tenantID) == "" {
+		return out
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+
+	var speechID string
+	if rid := strings.TrimSpace(routeID); rid != "" {
+		if rt, err := s.cfg.PGStore.GetRoute(rCtx, tenantID, rid); err == nil {
+			out.RouteID = rt.ID
+			out.SchemaID = rt.SchemaID
+			out.AutoExtract = rt.AutoExtract
+			out.GroupID = rt.GroupID
+			if strings.TrimSpace(rt.Greeting) != "" {
+				out.Greeting = rt.Greeting
+			}
+			if strings.TrimSpace(rt.SystemPrompt) != "" {
+				out.SystemPrompt = rt.SystemPrompt
+			}
+			if strings.TrimSpace(rt.SoothingText) != "" {
+				out.SoothingText = rt.SoothingText
+			}
+			if strings.TrimSpace(rt.KBID) != "" {
+				for _, k := range strings.Split(rt.KBID, ",") {
+					if tk := strings.TrimSpace(k); tk != "" {
+						out.KBIDs = append(out.KBIDs, tk)
+					}
+				}
+			}
+			speechID = rt.SpeechID
+		}
+	}
+
+	if cfg, err := s.cfg.PGStore.GetSpeechCfg(rCtx, tenantID, speechID); err == nil {
+		if out.VoiceID == "" {
+			out.VoiceID = cfg.VoiceID
+		}
+		if out.SystemPrompt == "" {
+			out.SystemPrompt = cfg.SystemPrompt
+		}
+		if out.Greeting == "" {
+			out.Greeting = cfg.Greeting
+		}
+		if out.SoothingText == "" {
+			out.SoothingText = cfg.SoothingText
+		}
+		if out.Objective == "" {
+			out.Objective = cfg.Objective
+		}
+		if cfg.StrictCascade {
+			out.StrictCascade = true
+		}
+	}
+	return out
+}
+
+type callFinalizeMeta struct {
+	DurationSec  int
+	WAVPath      string
+	SealHash     string
+	SealManifest json.RawMessage
+	Resolution   string
+	GuardHits    int
+	AITurns      int
+	CustTurns    int
+}
+
+func (s *mediaWSServer) finalizeCallAndExtract(
+	ctx context.Context,
+	log *slog.Logger,
+	tenantID, dbCallID, entryID string,
+	meta mediaSessionMeta,
+	sp callSpeechProfile,
+	utters []store.Utterance,
+	fm callFinalizeMeta,
+) {
+	summary := buildCallSummary(utters, fm.Resolution)
+	endedAt := time.Now().UTC()
+
+	// Transaction 1: Finalize calls row (isolated from brief/record extraction).
+	if _, err := s.cfg.PGStore.FinalizeCall(ctx, tenantID, dbCallID, store.CallFinalizeInput{
+		Status:       "completed",
+		EndedAt:      &endedAt,
+		DurationSec:  fm.DurationSec,
+		WAVPath:      fm.WAVPath,
+		SealHash:     fm.SealHash,
+		SealManifest: fm.SealManifest,
+		Resolution:   fm.Resolution,
+		GuardHits:    fm.GuardHits,
+		AITurns:      fm.AITurns,
+		CustTurns:    fm.CustTurns,
+		Summary:      summary,
+	}); err != nil {
+		log.Warn("finalize call row failed", slog.String("db_call_id", dbCallID), slog.Any("err", err))
+	}
+
+	// Collect committed right-channel (channel=1) utterances for 3-layer check_record_evidence() gate.
+	rightUtters := make([]store.Utterance, 0, len(utters))
+	validRightSeq := make(map[int]string, len(utters))
+	for _, u := range utters {
+		if u.Channel == 1 && strings.TrimSpace(u.Text) != "" {
+			rightUtters = append(rightUtters, u)
+			validRightSeq[u.Seq] = u.Text
+		}
+	}
+
+	// Transaction 2: Auto-extract structured right-channel evidence record (3-layer safety gate).
+	var savedRecordID string
+	if len(rightUtters) > 0 && strings.TrimSpace(sp.SchemaID) != "" && sp.AutoExtract {
+		recData, evItems := buildRightChannelRecord(rightUtters, validRightSeq)
+		if len(evItems) > 0 {
+			recID := fmt.Sprintf("rec_%s_%d", sanitizeCode(dbCallID), recordIDSeq.Add(1))
+			if saved, rErr := s.cfg.PGStore.UpsertRecord(ctx, tenantID, store.Record{
+				ID:       recID,
+				CallID:   dbCallID,
+				SchemaID: sp.SchemaID,
+				EntryID:  entryID,
+				Data:     recData,
+				Evidence: evItems,
+				Status:   "new",
+				Intent:   inferCallIntent(rightUtters),
+			}); rErr != nil {
+				log.Warn("auto-extract right-channel record skipped", slog.String("db_call_id", dbCallID), slog.Any("err", rErr))
+			} else {
+				savedRecordID = saved.ID
+			}
+		}
+	}
+
+	// Transaction 3: Create follow-up brief (isolated from FinalizeCall & UpsertRecord).
+	if len(rightUtters) > 0 || fm.GuardHits > 0 || fm.Resolution != "ai_auto" {
+		level := "normal"
+		if fm.GuardHits > 0 || fm.Resolution == "guard_intercepted" {
+			level = "urgent"
+		}
+		title := "AI 通话跟进简报"
+		if meta.Caller != "" {
+			title = fmt.Sprintf("通话跟进 (%s)", meta.Caller)
+		}
+		tags := []string{fm.Resolution}
+		if fm.GuardHits > 0 {
+			tags = append(tags, "guard_hit")
+		}
+		if _, bErr := s.cfg.PGStore.CreateBrief(ctx, tenantID, store.Brief{
+			CallID:   dbCallID,
+			EntryID:  entryID,
+			RecordID: savedRecordID,
+			Kind:     "postcall",
+			Title:    title,
+			Summary:  summary,
+			Level:    level,
+			Status:   "open",
+			Tags:     tags,
+			GroupID:  firstNonEmpty(sp.GroupID, s.cfg.DefaultGroupID),
+		}); bErr != nil {
+			log.Warn("create post-hangup brief failed", slog.String("db_call_id", dbCallID), slog.Any("err", bErr))
+		}
+	}
+}
+
+func buildCallSummary(utters []store.Utterance, resolution string) string {
+	if len(utters) == 0 {
+		return "无有效对话记录（" + resolution + "）"
+	}
+	var custParts []string
+	var aiCount int
+	for _, u := range utters {
+		if u.Channel == 1 {
+			custParts = append(custParts, strings.TrimSpace(u.Text))
+		} else {
+			aiCount++
+		}
+	}
+	if len(custParts) == 0 {
+		return fmt.Sprintf("AI 播报 %d 轮，客户未发言（%s）", aiCount, resolution)
+	}
+	joined := strings.Join(custParts, "；")
+	runes := []rune(joined)
+	if len(runes) > 180 {
+		joined = string(runes[:180]) + "…"
+	}
+	return fmt.Sprintf("客户发言 %d 轮 / AI 回复 %d 轮（%s）：%s", len(custParts), aiCount, resolution, joined)
+}
+
+func buildRightChannelRecord(rightUtters []store.Utterance, validRightSeq map[int]string) (json.RawMessage, []store.EvidenceItem) {
+	if len(rightUtters) == 0 {
+		return nil, nil
+	}
+	first := rightUtters[0]
+	last := rightUtters[len(rightUtters)-1]
+	if _, ok := validRightSeq[first.Seq]; !ok {
+		return nil, nil
+	}
+	var allQuotes []string
+	evidence := make([]store.EvidenceItem, 0, 2)
+	seenSeq := make(map[int]struct{}, 2)
+	for _, u := range rightUtters {
+		allQuotes = append(allQuotes, u.Text)
+	}
+	addEvidence := func(field string, u store.Utterance) {
+		if _, ok := validRightSeq[u.Seq]; !ok {
+			return
+		}
+		if _, dup := seenSeq[u.Seq]; dup {
+			return
+		}
+		seenSeq[u.Seq] = struct{}{}
+		quote := strings.TrimSpace(u.Text)
+		if rq := []rune(quote); len(rq) > 120 {
+			quote = string(rq[:120])
+		}
+		evidence = append(evidence, store.EvidenceItem{
+			Field:        field,
+			UtteranceSeq: u.Seq,
+			Quote:        quote,
+		})
+	}
+	addEvidence("customer_request", first)
+	if last.Seq != first.Seq {
+		addEvidence("customer_confirmation", last)
+	}
+	dataMap := map[string]any{
+		"customer_request":      first.Text,
+		"customer_confirmation": last.Text,
+		"utterance_count":       len(rightUtters),
+		"transcript_excerpt":    strings.Join(allQuotes, " "),
+	}
+	raw, err := json.Marshal(dataMap)
+	if err != nil {
+		return nil, nil
+	}
+	return raw, evidence
+}
+
+func inferCallIntent(rightUtters []store.Utterance) string {
+	var all strings.Builder
+	for _, u := range rightUtters {
+		all.WriteString(u.Text)
+		all.WriteByte(' ')
+	}
+	txt := strings.ToLower(all.String())
+	for _, kw := range []string{"不需要", "不用了", "别打", "拒接", "挂了"} {
+		if strings.Contains(txt, kw) {
+			return "rejected"
+		}
+	}
+	for _, kw := range []string{"确认", "预约", "安排", "同意", "报价", "开通", "办理"} {
+		if strings.Contains(txt, kw) {
+			return "high"
+		}
+	}
+	return "medium"
+}
+
+func (s *mediaWSServer) defaultCascadeResponder(tenantID string, sp callSpeechProfile) func(ctx context.Context, transcript string) (string, error) {
 	return func(ctx context.Context, transcript string) (string, error) {
 		var kbContext string
-		if s.cfg.KBClient != nil {
-			res, _ := s.cfg.KBClient.SearchFailOpen(ctx, kb.SearchRequest{Query: transcript})
-			if len(res.Hits) > 0 {
-				kbContext = res.Hits[0].Content
+		if s.cfg.PGStore != nil || s.cfg.KBClient != nil {
+			retriever := kb.NewHybridRetriever(s.cfg.PGStore, s.cfg.KBClient)
+			if res, kErr := retriever.Search(ctx, kb.HybridSearchRequest{
+				TenantID:         tenantID,
+				Query:            transcript,
+				Limit:            3,
+				KnowledgeBaseIDs: sp.KBIDs,
+			}); kErr == nil && len(res.Hits) > 0 {
+				kbContext = kb.FormatSnippets(res.Hits, 900)
 			}
 		}
 		if s.cfg.LLM == nil {
@@ -1172,10 +1789,18 @@ func (s *mediaWSServer) defaultCascadeResponder(tenantID string) func(ctx contex
 			}
 			return "", nil
 		}
-		msgs := []llm.Message{{Role: "user", Content: transcript}}
-		if kbContext != "" {
-			msgs = append([]llm.Message{{Role: "system", Content: kbContext}}, msgs...)
+		var sysParts []string
+		if sysPrompt := composeCallSystemPrompt(sp); sysPrompt != "" {
+			sysParts = append(sysParts, sysPrompt)
 		}
+		if kbContext != "" {
+			sysParts = append(sysParts, "参考知识库：\n"+kbContext)
+		}
+		msgs := make([]llm.Message, 0, 2)
+		if len(sysParts) > 0 {
+			msgs = append(msgs, llm.Message{Role: "system", Content: strings.Join(sysParts, "\n\n")})
+		}
+		msgs = append(msgs, llm.Message{Role: "user", Content: transcript})
 		var sb strings.Builder
 		_, err := s.cfg.LLM.Stream(tenant.WithID(ctx, tenantID), llm.TurnReq{Messages: msgs}, func(delta string) error {
 			sb.WriteString(delta)

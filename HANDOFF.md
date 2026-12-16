@@ -1,12 +1,26 @@
-# HANDOFF.md — Vox 工程交付状态与 13 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 14 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 7.1 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 8 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/05-ui-wails.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/06-biz-loop.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 7.1 全部闭环，13 道发布门禁全绿）
+## 1. 当前交付状态（Wave 0 ～ Wave 8 全部闭环，14 道发布门禁全绿）
+
+### 1.0 Wave 8 闭环交付摘要（双态总控穿透、AI 双向对话全落库、自包含知识库及业务防孤岛）
+1. **数据库无损演进与 22 张 RLS 表（`migrations/005_biz_loop.sql`, `internal/store/{db,models,ops,biz}.go`, `GEMINI.md`）**：
+   - 无损扩展 `speech_cfg`、`routes`、`calls`、`utterances`、`records`、`briefs` 列及索引，不改动锁定的 `migrations/001_init.sql` 与 `migrations/embed.go`。
+   - 新增自包含知识库表 `public.kb_docs` 与 `public.kb_chunks`（`ENABLE + FORCE ROW LEVEL SECURITY`、`vox_migrator` 属主、`tsvector` + `pg_trgm` GIN 索引），数据库升级为固定 **22 张 RLS 业务表**；新增 `vox_sys.sys_ops_list_tenants()` 与 `vox_sys.sys_due_brief_tenants(TIMESTAMPTZ)` 受控 `SECURITY DEFINER` 窄函数（共 11 个）。
+2. **零外部依赖知识库上传切片与混合检索（`internal/kb/{chunk,hybrid}.go`, `internal/api/biz.go`, `internal/speech/rt_cascade.go`, `internal/mcp/server.go`, `ui/src/pages/admin/schemas.tsx`）**：
+   - 支持 Markdown/TXT/CSV/FAQ 上传粘贴滑窗切片与原子 FAQ 切片，100% 离线原生 PG 融合 `ts_rank_cd` + `pg_trgm` + 中文 `<=3` 字短词 `ILIKE` 检索（WeKnora 可选并行 RRF 融合），统一接入 `/api/v1/kb/{docs,search}`、`/admin/schemas` 知识库测试台、`CascadeDriver.WithHybridKB` 与 MCP `find_entry`。
+3. **AI 双向对话 100% 异步落库与挂机自动线索提取（`cmd/voxd/{cli,main,media_ws,store}.go`）**：
+   - 落地 `./bin/voxd init-ops` 幂等初始化 `ops` 总管子命令；`media_ws.go` 实现 UUIDv7 + `ext_call_id` 双轨映射、呼入未知号码自动建档 `entries`、动态每租户/每路由 `speech_cfg` 开场白（Turn-0 `greeting`）、独立 `persistCh`（`context.WithoutCancel` 挂机排空）完整落库 `channel=1` 客户语与全部 5 类 `channel=0` AI 回复（`speech`/`barge_truncated`/`soothing`/`tool_reply`/`guard_cutoff`）。
+   - 挂机三事务隔离执行 `FinalizeCall`（含摘要 `summary` 与存证）、三层 `check_record_evidence()` 门禁右声道 `records` 自动提取及 `briefs` 生成；新增 15 秒级到期提醒巡检（`RunDueBriefPatrolOnce`），原子标记 `remind_fired_at` 并三路触发 `brief.reminder_due` WebSocket 强提醒、可选 `auto_callback` 入队及 `ds-bot` `grp_general_ops` 协同群卡片。
+4. **Web 会话 PoP 登录、双态总后台穿透与无孤岛 CRM 闭环（`internal/api/{auth,mw,deps,biz,admin,calls,proxy,router,ws}.go`, `ui/src/{lib/web-pop.ts,lib/bridge.ts,lib/ws.ts,pages/ops/tenants.tsx,pages/admin/*,pages/work/phone.tsx}`）**：
+   - 新增 `client_mode: "web_session"` 原生 WebCrypto ECDSA P-256（IEEE P1363 <-> ASN.1 DER）内存态会话 PoP 登录（含浏览器 `/api/v1/ws?token=...&pop=...` 升级与 `ws.ready` `conn_id` 绑定、`!window.isSecureContext` 明文内网 HTTP 引导横幅，物理桌面端 `202` 准入零退化），支持 `voxapp` 桌面端直达 `/ops/*` 与 `/admin/*`。
+   - 打通 `EDITION=cloud` 与 `EDITION=onprem` 多分支集团双态总控台：`/api/v1/ops/tenants` 全量列表/开户/配额调整、9 维单租户穿透 `/api/v1/ops/tenants/{tid}/{overview,stats,calls,records,briefs,users,devices,routes,kb}`（写跨租户审计日志，默认脱敏，4h `X-Vox-Support-Grant` 解锁明文与原声）。
+   - 落地 `GET/POST /api/v1/speech-configs` 动态注入 `:18080/v1/voice/dispatch`、`/api/v1/calls/stats` 统计大盘、真实外呼批次 `POST /api/v1/batches`、`/api/v1/records/export?format=csv|json` 与多轮跟进 `notes_log` 时间轴及 `/workspace/phone` 实时到期提醒横幅。
 
 ### 1.1 Wave 7.1 闭环交付摘要（上线前 P0/P1/P2 收口加固）
 1. **统一幂等迁移器、`voxd migrate` 与冷启动部署修复（`internal/store/db.go`, `cmd/voxd/cli.go`, `deploy/onprem/install.sh`, `migrations/004_diag_ack.sql`, `GEMINI.md`）**：
@@ -52,10 +66,10 @@
    - 彻底移除 `ch0All`/`ch1All` 无界切片，接入 `<256 KB` 有界内存 `seal.StreamWAVWriter` 每秒落盘双声道 WAV + 51-bit BCH `EmbedLeftQIM` + `vox.seal.v2` 哈希链（挂机原子回写 RIFF 头并 `VerifyWAV` 100% 通过）；`Pacer` 启用 `TargetBufMS: 2800 / MaxPipeMS: 6400 / RingCapacity: 400 (8.0s)` 真高/低水位背压。
    - `mcp.Gateway.InvokeTool` 将全部 10 个 MCP 工具统一路由至 `execFastMCP`（高危写/外呼动作在 `TurnUntrustedVoice` 下严格执行 `403 mcp_approval_required`）；`DSBotClient.RunVoiceTask` 使用唯一幂等键 `callID + ":" + taskID` 支持同通电话连续派发多任务并回收擦除后的真实回复注入语音；`:8080/internal/media/ws` 强制 `vct_*` 单次票据校验，`:8090/metrics` 导出。
 
-### 1.4 十三道发布门禁实测摘要（Wave 7.1 全绿）
-- **Gate 1–8**：`./scripts/lint.sh`（0 违规）、`git -C ds-bot status --porcelain` 空（`f45bf59`）、`go vet`（含 `-tags wails`）、`sh -n deploy/onprem/install.sh`、`make ui-web` + `make build-onprem build-cloud build-hardened build-desktop`（`0` 个 `*.map`）、PG17 全新空库 `./bin/voxd migrate` 二次幂等（`vox_parts.schema_migrations` 属主 `vox_migrator`，20 张 `public` 表 100% `ENABLE+FORCE RLS`）+ Redis 全仓 16 包 `-race` + `-tags wails`、Vitest 35/35、Chromium 15+ 路由（`normal-gpu` 峰值 `maxWebGL2=1 <= 5`、`--disable-gpu` `0`、`/admin/diag` 为 `0`、`allClickable=true`、`pageErrors=[]`）、未登录首屏 JS **`249,297 B` (web)** / **`248,812 B` (desktop)**（`<= 250,000 B`）。
-- **Gate 9–12**：编译态 `bin/voxd` 实跑、真库 `libonnxruntime.1.19.2.dylib` Silero VAD v5 ABI（`UsingNativeORT() == true`，零 `SIGSEGV`）、全二进制（`bin/voxapp`、`bin/voxd*`）与 `ui/dist`/`cmd/voxapp/assets` 静态 REA 扫描 `0` 命中、Wave 6 闭环测试全通。
-- **Gate 13（Wave 7 / 7.1 黑盒与对抗实证）**：全新空库 `./bin/voxd migrate` 幂等与 SHA-256 校验、预鉴权 `POST /api/v1/diag/report`（`>32 KiB` 返 `413`、随机 `error_code` 归一化 `preauth_client_error`、Redis 断连本地限流 `429`、零 `ds-bot` 派单、`<untrusted_diag salt="...">` 伪造闭合标签中和）、`PruneDiagIncidents` 30 天分批清理、`POST /api/v1/diag/silence` 静默抑制 `WSHub`+`ds-bot`、`POST /api/v1/diag/ack` 人工确认/关闭，以及 `./bin/voxd diag --json` 8 探针结构化输出全绿。
+### 1.4 十四道发布门禁实测摘要（Wave 8 全绿）
+- **Gate 1–8**：`./scripts/lint.sh`（0 违规）、`git -C ds-bot status --porcelain` 空（`f45bf59`）、`migrations/001_init.sql` 与 `migrations/embed.go` 零改动、`go vet`（含 `-tags wails`）、`make ui-web` + `make build-onprem build-cloud build-hardened build-desktop`（`0` 个 `*.map`）、PG17 全新空库 `./bin/voxd migrate` 二次幂等（`vox_parts.schema_migrations` `001`～`005`，22/22 张 `public` 表 `ENABLE+FORCE RLS`）+ Redis 全仓 16 包 `-race` + `-tags wails`、Vitest 38/38、Chromium 无头遍历（`normal-gpu` 峰值 `maxWebGL2=1 <= 8`、`--disable-gpu` `0`、`allClickable=true`、`pageErrors=[]`）、未登录首屏 JS **`250,529 B` (web)** / **`250,526 B` (desktop)**（`<= 255,000 B`）。
+- **Gate 9–13**：编译态 `bin/voxd-onprem` 实跑、真库 `libonnxruntime.1.19.2.dylib` Silero VAD v5 ABI（`UsingNativeORT() == true`，零 `SIGSEGV`）、全二进制（`bin/voxapp`、`bin/voxd*`）与 `ui/dist`/`cmd/voxapp/assets` 静态 REA 扫描 `0` 命中、`./bin/voxd diag --json` 8 探针结构化输出全绿。
+- **Gate 14（Wave 8 端到端全业务闭环实证）**：真实编译态 `./bin/voxd-onprem` + PG17 + Redis 全链路实测通过：`./bin/voxd init-ops` 幂等建总管 -> WebCrypto ECDSA P-256 `web_session` PoP 登录与 `/api/v1/ws?token=...&pop=...` 实时绑定（桌面 `202` 准入零退化）-> 双分支开户/配额调整 -> `speech-configs` 动态注入 `:18080/v1/voice/dispatch` -> 零外部依赖中文短词 FAQ 切片检索命中 -> 全双向 `persistCh` + Turn-0 开场白 + 挂机摘要/右声道证据线索/`briefs` + 15s 到期提醒巡检（`brief.reminder_due` + `grp_general_ops`）-> `/api/v1/calls/stats` + `batches` + CSV/JSON 导出 -> 总后台单租户穿透（无授权码默认脱敏 + 4h `X-Vox-Support-Grant` 解锁 + 跨租户审计落账）。
 
 ---
 

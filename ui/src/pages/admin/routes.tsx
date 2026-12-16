@@ -20,6 +20,9 @@ export function RoutesPage() {
   const [sipSecret, setSipSecret] = useState('')
   const [cps, setCps] = useState(10)
   const [cooldown, setCooldown] = useState(true)
+  const [routePrompt, setRoutePrompt] = useState('')
+  const [routeSoothing, setRouteSoothing] = useState('')
+  const [autoExtract, setAutoExtract] = useState(true)
   const [licPayload, setLicPayload] = useState('')
   const [probeMsg, setProbeMsg] = useState('待执行 OPTIONS 与 SRTP 媒体环回检测')
   const [loadError, setLoadError] = useState('')
@@ -107,6 +110,9 @@ export function RoutesPage() {
           voice_id: 'vc_std',
           schema_id: 'sch_01',
           group_id: 'room-ops',
+          system_prompt: routePrompt.trim(),
+          soothing_text: routeSoothing.trim(),
+          auto_extract: autoExtract,
           enabled: true,
         },
         true,
@@ -240,16 +246,6 @@ export function RoutesPage() {
             />
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">语音网关地址</FieldLabel>
-              <input
-                aria-label="语音网关地址"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                className="h-12 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
-              />
-            </Field>
-
-            <Field className="flex flex-col gap-1.5">
               <FieldLabel className="text-slate-300">主叫或呼入 DID 号段</FieldLabel>
               <input
                 aria-label="主叫或呼入 DID 号段"
@@ -259,26 +255,64 @@ export function RoutesPage() {
               />
             </Field>
 
-            <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">SIP 鉴权账号</FieldLabel>
+            {session?.edition === 'onprem' && (
+              <>
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">内网语音网关地址</FieldLabel>
+                  <input
+                    aria-label="内网语音网关地址"
+                    value={host}
+                    onChange={(e) => setHost(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">SIP 鉴权账号</FieldLabel>
+                  <input
+                    aria-label="SIP 鉴权账号"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                <Field className="col-span-2 flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">SIP 注册密钥</FieldLabel>
+                  <input
+                    aria-label="SIP 注册密钥"
+                    type="password"
+                    value={sipSecret}
+                    onChange={(e) => setSipSecret(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+              </>
+            )}
+
+            <Field className="col-span-2 flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">路由专属系统人设覆盖（选填）</FieldLabel>
               <input
-                aria-label="SIP 鉴权账号"
-                value={authName}
-                onChange={(e) => setAuthName(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+                aria-label="路由专属系统人设覆盖"
+                value={routePrompt}
+                onChange={(e) => setRoutePrompt(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
               />
             </Field>
 
-            <Field className="col-span-2 flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">SIP 注册密钥</FieldLabel>
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">路由专属安抚话术（选填）</FieldLabel>
               <input
-                aria-label="SIP 注册密钥"
-                type="password"
-                value={sipSecret}
-                onChange={(e) => setSipSecret(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                aria-label="路由专属安抚话术"
+                value={routeSoothing}
+                onChange={(e) => setRouteSoothing(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
               />
             </Field>
+
+            <div className="flex items-end pb-1">
+              <SwitchField label="挂机自动提取右声道线索" checked={autoExtract} onCheckedChange={setAutoExtract} />
+            </div>
 
             <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/10 bg-slate-950/60 p-3">
               <SliderField label="CPS 并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />

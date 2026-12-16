@@ -581,6 +581,23 @@ func (h *WSHub) EmitTaskStatus(tenantID, callID, taskID, status string) {
 	})
 }
 
+// EmitBriefReminder pushes brief.reminder_due locally and fans out across replicas via Pub/Sub.
+func (h *WSHub) EmitBriefReminder(tenantID string, brief map[string]any) {
+	payload := map[string]any{
+		"type":      "brief.reminder_due",
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	for k, v := range brief {
+		payload[k] = v
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
 func (p *Portal) handleWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")

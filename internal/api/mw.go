@@ -158,21 +158,39 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 	if p.store != nil {
 		var err error
 		if claims.DID != "" {
-			dev, err = p.store.VerifyDevice(ctx, claims.TID, claims.DID)
-			if err != nil {
-				if errors.Is(err, store.ErrNotFound) {
+			if strings.HasPrefix(claims.DID, "web_") {
+				if p.kv == nil {
 					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 				}
-				return dev, nil, "", "", http.StatusInternalServerError, ErrCodeInternalError, false
-			}
-			if dev.Status == "revoked" {
-				return dev, nil, "", "", http.StatusForbidden, ErrCodeDeviceRevoked, false
-			}
-			if dev.Status != "active" {
-				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
-			}
-			if dev.SessVer != claims.DVer {
-				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+				pubB64, ok, kErr := p.kv.Get(ctx, "vox:websess:"+claims.TID+":"+claims.DID)
+				if kErr != nil || !ok || strings.TrimSpace(pubB64) == "" {
+					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+				}
+				dev = store.Device{
+					ID:       claims.DID,
+					TenantID: claims.TID,
+					Kind:     "web_session",
+					Status:   "active",
+					SessVer:  claims.DVer,
+					PubKey:   decodeB64Any(pubB64),
+				}
+			} else {
+				dev, err = p.store.VerifyDevice(ctx, claims.TID, claims.DID)
+				if err != nil {
+					if errors.Is(err, store.ErrNotFound) {
+						return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+					}
+					return dev, nil, "", "", http.StatusInternalServerError, ErrCodeInternalError, false
+				}
+				if dev.Status == "revoked" {
+					return dev, nil, "", "", http.StatusForbidden, ErrCodeDeviceRevoked, false
+				}
+				if dev.Status != "active" {
+					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+				}
+				if dev.SessVer != claims.DVer {
+					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
+				}
 			}
 		}
 
@@ -331,6 +349,9 @@ func (p *Portal) revokeSessionImmediate(ctx context.Context, tenantID, userID, d
 		}
 		if deviceID != "" {
 			_ = p.kv.Del(ctx, "vox:dver:"+tenantID+":"+deviceID)
+			if strings.HasPrefix(deviceID, "web_") {
+				_ = p.kv.Del(ctx, "vox:websess:"+tenantID+":"+deviceID)
+			}
 		}
 	}
 	p.hub.EvictDevice(ctx, tenantID, userID, deviceID, reason)

@@ -31,9 +31,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     return <main className="min-h-screen bg-[#080C14]">{children}</main>
   }
 
-  const allTabs = isDesktopTarget()
-    ? DESKTOP_TABS
-    : session.role === 'super_admin'
+  const allTabs =
+    session.role === 'super_admin'
       ? OPS_TABS
       : [...DESKTOP_TABS, ...OPS_TABS]
 

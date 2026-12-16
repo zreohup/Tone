@@ -341,6 +341,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		TenantID      string `json:"tenant_id"`
 		CallID        string `json:"call_id"`
 		UserID        string `json:"user_id"`
+		RouteID       string `json:"route_id"`
 		ProviderHint  string `json:"provider_hint"`
 		StrictCascade bool   `json:"strict_cascade"`
 	}
@@ -379,6 +380,31 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	strictCascade := req.StrictCascade
+	var dynPrompt, dynGreeting, dynSoothing, dynVoiceID string
+	if p.store != nil {
+		if sc, scErr := p.store.GetSpeechCfg(r.Context(), tenantID, ""); scErr == nil {
+			dynPrompt = strings.TrimSpace(sc.SystemPrompt)
+			dynGreeting = strings.TrimSpace(sc.Greeting)
+			dynSoothing = strings.TrimSpace(sc.SoothingText)
+			dynVoiceID = strings.TrimSpace(sc.VoiceID)
+			if sc.StrictCascade {
+				strictCascade = true
+			}
+		}
+		if rid := strings.TrimSpace(req.RouteID); rid != "" {
+			if rt, rtErr := p.store.GetRoute(r.Context(), tenantID, rid); rtErr == nil {
+				if strings.TrimSpace(rt.SystemPrompt) != "" {
+					dynPrompt = strings.TrimSpace(rt.SystemPrompt)
+				}
+				if strings.TrimSpace(rt.Greeting) != "" {
+					dynGreeting = strings.TrimSpace(rt.Greeting)
+				}
+				if strings.TrimSpace(rt.SoothingText) != "" {
+					dynSoothing = strings.TrimSpace(rt.SoothingText)
+				}
+			}
+		}
+	}
 	if !strictCascade && len(preferred) > 0 && p.voiceVault != nil {
 		if hintCfg, found := p.voiceVault.GetProvider(preferred[0]); found {
 			strictCascade = hintCfg.StrictCascade
@@ -410,8 +436,10 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 			"endpoint_url":     "",
 			"model":            provCfg.Model,
 			"ephemeral_auth":   ct.Ticket,
-			"system_prompt":    string(provCfg.SystemPrompt),
-			"voice_id":         provCfg.VoiceID,
+			"system_prompt":    nonEmptyOr(dynPrompt, string(provCfg.SystemPrompt)),
+			"greeting":         dynGreeting,
+			"soothing_text":    dynSoothing,
+			"voice_id":         nonEmptyOr(dynVoiceID, provCfg.VoiceID),
 			"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
 			"reply_language":   provCfg.ReplyLanguage,
 			"idle_timeout_sec": provCfg.IdleTimeoutSec,
@@ -486,8 +514,10 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		"endpoint_url":     endpointURL,
 		"model":            provCfg.Model,
 		"ephemeral_auth":   ct.Ticket,
-		"system_prompt":    string(provCfg.SystemPrompt),
-		"voice_id":         provCfg.VoiceID,
+		"system_prompt":    nonEmptyOr(dynPrompt, string(provCfg.SystemPrompt)),
+		"greeting":         dynGreeting,
+		"soothing_text":    dynSoothing,
+		"voice_id":         nonEmptyOr(dynVoiceID, provCfg.VoiceID),
 		"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
 		"reply_language":   provCfg.ReplyLanguage,
 		"idle_timeout_sec": provCfg.IdleTimeoutSec,

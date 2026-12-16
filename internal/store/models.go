@@ -67,21 +67,27 @@ type Trunk struct {
 }
 
 type SpeechCfg struct {
-	TenantID  string    `json:"tenant_id"`
-	ID        string    `json:"id"`
-	Code      string    `json:"code"`
-	Name      string    `json:"name"`
-	IsDefault bool      `json:"is_default"`
-	ASRKind   string    `json:"asr_kind"`
-	ASRURL    string    `json:"asr_url"`
-	TTSKind   string    `json:"tts_kind"`
-	TTSURL    string    `json:"tts_url"`
-	Speed     float64   `json:"speed"`
-	SilenceMS int       `json:"silence_ms"`
-	BargeMS   int       `json:"barge_ms"`
-	Hotwords  []string  `json:"hotwords"`
-	CreatedAt time.Time `json:"created_at"`
-	UpdatedAt time.Time `json:"updated_at"`
+	TenantID      string    `json:"tenant_id"`
+	ID            string    `json:"id"`
+	Code          string    `json:"code"`
+	Name          string    `json:"name"`
+	IsDefault     bool      `json:"is_default"`
+	ASRKind       string    `json:"asr_kind"`
+	ASRURL        string    `json:"asr_url"`
+	TTSKind       string    `json:"tts_kind"`
+	TTSURL        string    `json:"tts_url"`
+	Speed         float64   `json:"speed"`
+	SilenceMS     int       `json:"silence_ms"`
+	BargeMS       int       `json:"barge_ms"`
+	Hotwords      []string  `json:"hotwords"`
+	VoiceID       string    `json:"voice_id,omitempty"`
+	SystemPrompt  string    `json:"system_prompt,omitempty"`
+	Greeting      string    `json:"greeting,omitempty"`
+	SoothingText  string    `json:"soothing_text,omitempty"`
+	Objective     string    `json:"objective,omitempty"`
+	StrictCascade bool      `json:"strict_cascade,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 type Voice struct {
@@ -143,6 +149,9 @@ type Route struct {
 	KBID          string     `json:"kb_id"`
 	GroupID       string     `json:"group_id"`
 	Greeting      string     `json:"greeting"`
+	SystemPrompt  string     `json:"system_prompt,omitempty"`
+	SoothingText  string     `json:"soothing_text,omitempty"`
+	AutoExtract   bool       `json:"auto_extract"`
 	Enabled       bool       `json:"enabled"`
 	DIDVerified   bool       `json:"did_verified,omitempty"`
 	DailyLimit    int        `json:"daily_limit,omitempty"`
@@ -220,6 +229,8 @@ type PutScheduleResult struct {
 type Call struct {
 	TenantID       string          `json:"tenant_id"`
 	ID             string          `json:"id"`
+	ExtCallID      string          `json:"ext_call_id,omitempty"`
+	BatchID        string          `json:"batch_id,omitempty"`
 	RouteID        string          `json:"route_id"`
 	TrunkID        string          `json:"trunk_id"`
 	EntryID        string          `json:"entry_id"`
@@ -227,6 +238,11 @@ type Call struct {
 	Caller         string          `json:"caller"`
 	Callee         string          `json:"callee"`
 	Status         string          `json:"status"`
+	Resolution     string          `json:"resolution,omitempty"`
+	GuardHits      int             `json:"guard_hits,omitempty"`
+	AITurns        int             `json:"ai_turns,omitempty"`
+	CustTurns      int             `json:"cust_turns,omitempty"`
+	Summary        string          `json:"summary,omitempty"`
 	StartedAt      *time.Time      `json:"started_at,omitempty"`
 	AnsweredAt     *time.Time      `json:"answered_at,omitempty"`
 	EndedAt        *time.Time      `json:"ended_at,omitempty"`
@@ -247,11 +263,16 @@ type Call struct {
 }
 
 type CallFilter struct {
-	Status    string
-	Direction string
-	EntryID   string
-	Limit     int
-	Offset    int
+	Status     string
+	Direction  string
+	EntryID    string
+	BatchID    string
+	Resolution string
+	Query      string
+	From       *time.Time
+	To         *time.Time
+	Limit      int
+	Offset     int
 }
 
 type Utterance struct {
@@ -259,6 +280,7 @@ type Utterance struct {
 	CallID      string    `json:"call_id"`
 	Seq         int       `json:"seq"`
 	Channel     int16     `json:"channel"`
+	Kind        string    `json:"kind,omitempty"`
 	StartMS     int       `json:"start_ms"`
 	EndMS       int       `json:"end_ms"`
 	Text        string    `json:"text"`
@@ -283,24 +305,47 @@ type Record struct {
 	EntryID   string          `json:"entry_id,omitempty"`
 	Data      json.RawMessage `json:"data"`
 	Evidence  []EvidenceItem  `json:"evidence"`
+	Status    string          `json:"status,omitempty"`
+	Intent    string          `json:"intent,omitempty"`
 	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at,omitempty"`
+}
+
+type FollowupNote struct {
+	At         time.Time  `json:"at"`
+	ActorID    string     `json:"actor_id"`
+	ActorName  string     `json:"actor_name,omitempty"`
+	Note       string     `json:"note"`
+	OutcomeTag string     `json:"outcome_tag,omitempty"`
+	Status     string     `json:"status,omitempty"`
+	Intent     string     `json:"intent,omitempty"`
+	RemindAt   *time.Time `json:"remind_at,omitempty"`
 }
 
 type Brief struct {
-	TenantID     string     `json:"tenant_id"`
-	ID           string     `json:"id"`
-	CallID       string     `json:"call_id"`
-	EntryID      string     `json:"entry_id,omitempty"`
-	Kind         string     `json:"kind,omitempty"`
-	Title        string     `json:"title"`
-	Summary      string     `json:"summary"`
-	Level        string     `json:"level"`
-	Tags         []string   `json:"tags"`
-	GroupID      string     `json:"group_id"`
-	ClaimedBy    string     `json:"claimed_by,omitempty"`
-	ClaimedUntil *time.Time `json:"claimed_until,omitempty"`
-	ResolvedAt   *time.Time `json:"resolved_at,omitempty"`
-	CreatedAt    time.Time  `json:"created_at"`
+	TenantID      string         `json:"tenant_id"`
+	ID            string         `json:"id"`
+	CallID        string         `json:"call_id"`
+	EntryID       string         `json:"entry_id,omitempty"`
+	RecordID      string         `json:"record_id,omitempty"`
+	Kind          string         `json:"kind,omitempty"`
+	Title         string         `json:"title"`
+	Summary       string         `json:"summary"`
+	Level         string         `json:"level"`
+	Tags          []string       `json:"tags"`
+	GroupID       string         `json:"group_id"`
+	Status        string         `json:"status,omitempty"`
+	OutcomeTag    string         `json:"outcome_tag,omitempty"`
+	LatestNote    string         `json:"latest_note,omitempty"`
+	NotesLog      []FollowupNote `json:"notes_log,omitempty"`
+	RemindAt      *time.Time     `json:"remind_at,omitempty"`
+	RemindFiredAt *time.Time     `json:"remind_fired_at,omitempty"`
+	AutoCallback  bool           `json:"auto_callback,omitempty"`
+	ClaimedBy     string         `json:"claimed_by,omitempty"`
+	ClaimedUntil  *time.Time     `json:"claimed_until,omitempty"`
+	ResolvedAt    *time.Time     `json:"resolved_at,omitempty"`
+	CreatedAt     time.Time      `json:"created_at"`
+	UpdatedAt     time.Time      `json:"updated_at,omitempty"`
 }
 
 type OutboxItem struct {
@@ -538,4 +583,191 @@ type DiagOutboxStats struct {
 	Leased  int64 `json:"leased"`
 	Failed  int64 `json:"failed"`
 	Sent    int64 `json:"sent"`
+}
+
+type OpsTenantSummary struct {
+	TenantID          string          `json:"tenant_id"`
+	Code              string          `json:"code,omitempty"`
+	Name              string          `json:"name"`
+	Edition           string          `json:"edition"`
+	Tier              string          `json:"tier"`
+	Status            string          `json:"status"`
+	GroupID           string          `json:"group_id"`
+	Meta              json.RawMessage `json:"meta"`
+	BalanceMicros     int64           `json:"balance_micros"`
+	FrozenMicros      int64           `json:"frozen_micros"`
+	CreditMicros      int64           `json:"credit_micros"`
+	MonthlyUsedMicros int64           `json:"monthly_used_micros"`
+	MonthlyCapMicros  int64           `json:"monthly_cap_micros"`
+	KBSpaceID         int64           `json:"kb_space_id"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	UserCount         int64           `json:"user_count"`
+	ActiveDeviceCount int64           `json:"active_device_count"`
+	RouteCount        int64           `json:"route_count"`
+	KBDocCount        int64           `json:"kb_doc_count"`
+	KBChunkCount      int64           `json:"kb_chunk_count"`
+	InboundCallCount  int64           `json:"inbound_call_count"`
+	OutboundCallCount int64           `json:"outbound_call_count"`
+	TodayCallCount    int64           `json:"today_call_count"`
+	AnsweredCallCount int64           `json:"answered_call_count"`
+	RecordCount       int64           `json:"record_count"`
+	OpenBriefCount    int64           `json:"open_brief_count"`
+	SchedBriefCount   int64           `json:"sched_brief_count"`
+}
+
+type TenantOpsPatch struct {
+	Name             *string
+	Tier             *string
+	Status           *string
+	MonthlyCapMicros *int64
+	CreditMicros     *int64
+	MetaPatch        map[string]any
+}
+
+type KBDoc struct {
+	TenantID  string          `json:"tenant_id"`
+	ID        string          `json:"id"`
+	Title     string          `json:"title"`
+	Kind      string          `json:"kind"`
+	RawText   string          `json:"raw_text"`
+	ChunkCfg  json.RawMessage `json:"chunk_cfg"`
+	ChunkCnt  int             `json:"chunk_cnt"`
+	IdxState  string          `json:"idx_state"`
+	CreatedAt time.Time       `json:"created_at"`
+	UpdatedAt time.Time       `json:"updated_at"`
+}
+
+type KBChunk struct {
+	TenantID  string    `json:"tenant_id"`
+	ID        string    `json:"id"`
+	DocID     string    `json:"doc_id"`
+	Seq       int       `json:"seq"`
+	Heading   string    `json:"heading"`
+	FAQQ      string    `json:"faq_q"`
+	Content   string    `json:"content"`
+	FTSTokens string    `json:"-"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+type KBChunkHit struct {
+	KBChunk
+	DocTitle string  `json:"doc_title"`
+	DocKind  string  `json:"doc_kind"`
+	Score    float64 `json:"score"`
+	Source   string  `json:"source"`
+}
+
+type CallFinalizeInput struct {
+	Status       string
+	EndedAt      *time.Time
+	DurationSec  int
+	WAVPath      string
+	SealHash     string
+	SealBits     int64
+	SealManifest json.RawMessage
+	HangupCause  string
+	Resolution   string
+	GuardHits    int
+	AITurns      int
+	CustTurns    int
+	Summary      string
+}
+
+type CallTrendPoint struct {
+	Bucket   string `json:"bucket"`
+	Total    int64  `json:"total"`
+	Inbound  int64  `json:"inbound"`
+	Outbound int64  `json:"outbound"`
+	Answered int64  `json:"answered"`
+	AIAuto   int64  `json:"ai_auto"`
+	Records  int64  `json:"records"`
+}
+
+type CallStats struct {
+	TotalCalls       int64            `json:"total_calls"`
+	InboundCalls     int64            `json:"inbound_calls"`
+	OutboundCalls    int64            `json:"outbound_calls"`
+	AnsweredCalls    int64            `json:"answered_calls"`
+	AnswerRate       float64          `json:"answer_rate"`
+	AvgDurationSec   float64          `json:"avg_duration_sec"`
+	AIAutoCount      int64            `json:"ai_auto_count"`
+	AIAutoRate       float64          `json:"ai_auto_rate"`
+	TakeoverCount    int64            `json:"takeover_count"`
+	TakeoverRate     float64          `json:"takeover_rate"`
+	GuardIntercepted int64            `json:"guard_intercepted"`
+	GuardRate        float64          `json:"guard_rate"`
+	RecordCount      int64            `json:"record_count"`
+	OpenBriefCount   int64            `json:"open_brief_count"`
+	SchedBriefCount  int64            `json:"sched_brief_count"`
+	DailyTrend       []CallTrendPoint `json:"daily_trend"`
+	HourlyTrend      []CallTrendPoint `json:"hourly_trend"`
+}
+
+type RecordFilter struct {
+	CallID   string
+	SchemaID string
+	EntryID  string
+	Status   string
+	Intent   string
+	Query    string
+	Limit    int
+	Offset   int
+}
+
+type BriefFilter struct {
+	Level   string
+	Status  string
+	EntryID string
+	CallID  string
+	DueOnly bool
+	Limit   int
+	Offset  int
+}
+
+type BriefFollowupInput struct {
+	ActorID      string
+	ActorName    string
+	Status       string
+	OutcomeTag   string
+	Intent       string
+	RecordStatus string
+	Note         string
+	RemindAt     *time.Time
+	AutoCallback *bool
+	Resolve      bool
+}
+
+type BatchTarget struct {
+	EntryID string `json:"entry_id,omitempty"`
+	BriefID string `json:"brief_id,omitempty"`
+	Name    string `json:"name,omitempty"`
+	Phone   string `json:"phone"`
+}
+
+type BatchCreate struct {
+	ID        string        `json:"id,omitempty"`
+	Name      string        `json:"name"`
+	Source    string        `json:"source"`
+	RouteID   string        `json:"route_id,omitempty"`
+	TrunkID   string        `json:"trunk_id,omitempty"`
+	Caller    string        `json:"caller,omitempty"`
+	CreatedBy string        `json:"created_by,omitempty"`
+	Targets   []BatchTarget `json:"targets"`
+}
+
+type Batch struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Source        string    `json:"source"`
+	RouteID       string    `json:"route_id,omitempty"`
+	TrunkID       string    `json:"trunk_id,omitempty"`
+	CreatedBy     string    `json:"created_by,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+	TotalCount    int64     `json:"total_count"`
+	QueuedCount   int64     `json:"queued_count"`
+	DialingCount  int64     `json:"dialing_count"`
+	AnsweredCount int64     `json:"answered_count"`
+	FailedCount   int64     `json:"failed_count"`
+	RecordCount   int64     `json:"record_count"`
 }

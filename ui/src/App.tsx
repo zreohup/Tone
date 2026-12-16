@@ -88,11 +88,11 @@ function VoxRouter() {
       case '/admin/diag':
         return <DiagPage />
       case '/ops/tenants':
-        return !isDesktopTarget() ? <TenantsPage /> : <UsersPage />
+        return <TenantsPage />
       case '/ops/trunks':
-        return !isDesktopTarget() ? <TrunksPage /> : <UsersPage />
+        return <TrunksPage />
       case '/ops/licenses':
-        return !isDesktopTarget() ? <LicensesPage /> : <UsersPage />
+        return <LicensesPage />
       default:
         return <UsersPage />
     }

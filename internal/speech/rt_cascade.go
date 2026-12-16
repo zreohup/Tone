@@ -8,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"vox/internal/audio"
+	"vox/internal/kb"
 	"vox/internal/llm"
 )
 
@@ -18,18 +19,30 @@ const (
 
 // CascadeDriver runs the 100% air-gapped local ASR + LLM + CosyVoice3 cascade behind LiveDriver.
 // Primary driver for EDITION=onprem and StrictCascade; Tier-4 fallback for EDITION=cloud.
-type CascadeDriver struct{}
+type CascadeDriver struct {
+	kbRetriever *kb.HybridRetriever
+}
 
 func NewCascadeDriver() *CascadeDriver { return &CascadeDriver{} }
+
+// WithHybridKB attaches a self-contained PG hybrid KB retriever (with optional WeKnora RRF)
+// to inject relevant knowledge snippets before each Responder turn.
+func (d *CascadeDriver) WithHybridKB(r *kb.HybridRetriever) *CascadeDriver {
+	if d != nil {
+		d.kbRetriever = r
+	}
+	return d
+}
 
 func (d *CascadeDriver) Kind() string { return DriverLocalCascade }
 
 func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, error) {
 	s := &cascadeSession{
-		cfg:    cfg,
-		down24: audio.NewDownResampler24to8(),
-		events: make(chan LiveEvent, 128),
-		quit:   make(chan struct{}),
+		cfg:         cfg,
+		kbRetriever: d.kbRetriever,
+		down24:      audio.NewDownResampler24to8(),
+		events:      make(chan LiveEvent, 128),
+		quit:        make(chan struct{}),
 	}
 	s.emit(LiveEvent{Kind: LiveEventState, State: "live"})
 	return s, nil
@@ -37,6 +50,7 @@ func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, er
 
 type cascadeSession struct {
 	cfg           LiveConfig
+	kbRetriever   *kb.HybridRetriever
 	down24        *audio.DownResampler24to8
 	downMu        sync.Mutex
 	events        chan LiveEvent
@@ -167,6 +181,25 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 	})
 
 	if s.cfg.Responder == nil {
+		if s.kbRetriever != nil && strings.TrimSpace(s.cfg.TenantID) != "" {
+			if kbRes, kErr := s.kbRetriever.Search(context.Background(), kb.HybridSearchRequest{
+				TenantID: s.cfg.TenantID,
+				Query:    finalCustomer,
+				Limit:    2,
+			}); kErr == nil && len(kbRes.Hits) > 0 {
+				if snippet := llm.ScrubText(strings.TrimSpace(kbRes.Hits[0].Content)); snippet != "" {
+					turnCtx, turnCancel := context.WithCancel(context.Background())
+					s.mu.Lock()
+					if s.turnCancel != nil {
+						s.turnCancel()
+					}
+					s.turnCancel = turnCancel
+					s.mu.Unlock()
+					defer turnCancel()
+					s.synthesizeAndEmit(turnCtx, snippet)
+				}
+			}
+		}
 		return
 	}
 	turnCtx, turnCancel := context.WithCancel(context.Background())
@@ -178,7 +211,20 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 	s.mu.Unlock()
 	defer turnCancel()
 
-	reply, err := s.cfg.Responder(turnCtx, finalCustomer)
+	promptInput := finalCustomer
+	if s.kbRetriever != nil && strings.TrimSpace(s.cfg.TenantID) != "" {
+		if kbRes, kErr := s.kbRetriever.Search(turnCtx, kb.HybridSearchRequest{
+			TenantID: s.cfg.TenantID,
+			Query:    finalCustomer,
+			Limit:    3,
+		}); kErr == nil && len(kbRes.Hits) > 0 {
+			if ctxText := kb.FormatSnippets(kbRes.Hits, 900); ctxText != "" {
+				promptInput = "[知识库参考]\n" + ctxText + "\n\n[客户原话]\n" + finalCustomer
+			}
+		}
+	}
+
+	reply, err := s.cfg.Responder(turnCtx, promptInput)
 	if err != nil || turnCtx.Err() != nil {
 		return
 	}

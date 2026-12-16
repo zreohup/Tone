@@ -60,8 +60,10 @@ func (p *Portal) checkCallPrivacyAccess(r *http.Request, ac *authCtx, callID str
 	if code == "" || p.kv == nil {
 		return false
 	}
-	_, ok, err := p.kv.Get(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+code)
-	return err == nil && ok
+	if _, ok, err := p.kv.Get(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+code); err == nil && ok {
+		return true
+	}
+	return p.checkTenantSupportGrant(r.Context(), ac.Claims.TID, code)
 }
 
 func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
@@ -119,7 +121,7 @@ func (p *Portal) handleCallDetail(w http.ResponseWriter, r *http.Request, ac *au
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
 		return
 	}
-	call, err := p.store.GetCall(r.Context(), ac.Claims.TID, callID)
+	call, err := p.store.GetCallByAnyID(r.Context(), ac.Claims.TID, callID)
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "call not found")
@@ -128,12 +130,12 @@ func (p *Portal) handleCallDetail(w http.ResponseWriter, r *http.Request, ac *au
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	utterances, err := p.store.ListUtterances(r.Context(), ac.Claims.TID, callID)
+	utterances, err := p.store.ListCallUtterances(r.Context(), ac.Claims.TID, call.ID)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	records, err := p.store.ListRecords(r.Context(), ac.Claims.TID, callID)
+	records, err := p.store.ListRecords(r.Context(), ac.Claims.TID, call.ID)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return

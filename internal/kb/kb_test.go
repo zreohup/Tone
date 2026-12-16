@@ -7,9 +7,12 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vox/internal/store"
 )
 
 func TestClientSearchSuccess(t *testing.T) {
@@ -238,5 +241,104 @@ func TestClientFailOpen60msAndLRUAndKBSpaceID(t *testing.T) {
 	}
 	if cli.CacheLen() != 2 {
 		t.Fatalf("CacheLen = %d, want 2", cli.CacheLen())
+	}
+}
+
+type fakeChunkSearcher struct {
+	hits []store.KBChunkHit
+	err  error
+}
+
+func (s fakeChunkSearcher) SearchKBChunks(_ context.Context, _, _ string, _ int) ([]store.KBChunkHit, error) {
+	return s.hits, s.err
+}
+
+func TestChunkDocumentAllFormats(t *testing.T) {
+	faqRaw := "# 售后政策\n问：退费流程怎么走？\n答：7天内提交申请，24小时原路退回。\n\nQ: 报价方案？\nA: 标准版9800元/年。\n"
+	faqChunks := ChunkDocument("faq", "FAQ手册", faqRaw, ChunkOptions{})
+	if len(faqChunks) != 2 {
+		t.Fatalf("expected 2 atomic FAQ chunks, got %d: %+v", len(faqChunks), faqChunks)
+	}
+	if faqChunks[0].FAQQ != "退费流程怎么走？" || !strings.Contains(faqChunks[0].Content, "24小时") {
+		t.Fatalf("unexpected FAQ chunk 0: %+v", faqChunks[0])
+	}
+
+	csvRaw := "question,answer\n排期多久,3个工作日完成私有化部署\n支持断网吗,100%支持内网气隙离线运行\n"
+	csvChunks := ChunkDocument("csv", "交付问答", csvRaw, ChunkOptions{})
+	if len(csvChunks) != 2 || csvChunks[1].FAQQ != "支持断网吗" {
+		t.Fatalf("unexpected CSV Q/A chunks: %+v", csvChunks)
+	}
+
+	longPara := strings.Repeat("这是一段用于测试滑窗切分和重叠保留的中文业务说明句子。", 20)
+	mdRaw := "# 产品介绍\n\n## 核心特性\n" + longPara
+	mdChunks := ChunkDocument("markdown", "产品白皮书", mdRaw, ChunkOptions{MaxRunes: 120, OverlapRunes: 30})
+	if len(mdChunks) < 3 {
+		t.Fatalf("expected >=3 sliding-window markdown chunks, got %d", len(mdChunks))
+	}
+	if !strings.Contains(mdChunks[0].Heading, "核心特性") {
+		t.Fatalf("expected markdown heading preserved, got %q", mdChunks[0].Heading)
+	}
+}
+
+func TestHybridRetrieverOfflineAndRRF(t *testing.T) {
+	pgHits := []store.KBChunkHit{
+		{
+			KBChunk:  store.KBChunk{ID: "kbc_1", DocID: "kbd_1", Seq: 1, Heading: "售后", Content: "7天无理由退费"},
+			DocTitle: "售后政策",
+			Score:    1.9,
+			Source:   "pg_hybrid",
+		},
+		{
+			KBChunk:  store.KBChunk{ID: "kbc_2", DocID: "kbd_1", Seq: 2, Heading: "交付", Content: "标准排期3个工作日"},
+			DocTitle: "交付说明",
+			Score:    0.8,
+			Source:   "pg_hybrid",
+		},
+	}
+
+	// 1. 100% offline mode (weknora == nil)
+	offline := NewHybridRetriever(fakeChunkSearcher{hits: pgHits}, nil)
+	res, err := offline.Search(context.Background(), HybridSearchRequest{
+		TenantID: "org_alpha",
+		Query:    "退费",
+		Limit:    5,
+	})
+	if err != nil {
+		t.Fatalf("offline HybridRetriever.Search: %v", err)
+	}
+	if res.WeKnoraUsed || res.PGCount != 2 || len(res.Hits) != 2 || res.Hits[0].ID != "kbc_1" {
+		t.Fatalf("unexpected offline result: %+v", res)
+	}
+	formatted := FormatSnippets(res.Hits, 300)
+	if !strings.Contains(formatted, "7天无理由退费") {
+		t.Fatalf("FormatSnippets missing expected content: %q", formatted)
+	}
+
+	// 2. Hybrid RRF mode with WeKnora server
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"success":true,"data":[{"id":"wk_1","knowledge_id":"k1","knowledge_title":"售后政策","content":"7天无理由退费","score":0.95},{"id":"wk_2","knowledge_id":"k2","knowledge_title":"补充说明","content":"企业发票开具流程","score":0.80}]}`))
+	}))
+	defer srv.Close()
+
+	wkCli, err := NewClient(Config{BaseURL: srv.URL, APIKey: "sk-test", FailOpenTimeout: 200 * time.Millisecond})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	hybrid := NewHybridRetriever(fakeChunkSearcher{hits: pgHits}, wkCli)
+	hRes, err := hybrid.Search(context.Background(), HybridSearchRequest{
+		TenantID:         "org_alpha",
+		Query:            "退费",
+		Limit:            5,
+		KnowledgeBaseIDs: []string{"kb_1"},
+	})
+	if err != nil {
+		t.Fatalf("hybrid RRF search: %v", err)
+	}
+	if !hRes.WeKnoraUsed || hRes.Degraded || len(hRes.Hits) != 3 {
+		t.Fatalf("unexpected RRF result: %+v", hRes)
+	}
+	if hRes.Hits[0].Source != "rrf" || !strings.Contains(hRes.Hits[0].Content, "7天无理由退费") {
+		t.Fatalf("expected overlapping hit ranked #1 with source=rrf, got %+v", hRes.Hits[0])
 	}
 }

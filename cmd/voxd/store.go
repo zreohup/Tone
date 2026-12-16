@@ -118,41 +118,66 @@ func (a *pgStore) PutGuard(ctx context.Context, tenantID string, in mcp.PutGuard
 }
 
 func (a *pgStore) FindEntry(ctx context.Context, tenantID string, in mcp.FindEntryInput) (mcp.FindEntryOutput, error) {
-	if a.kbCli != nil && len(in.KnowledgeBaseIDs) > 0 {
-		hits, err := a.kbCli.Search(ctx, kb.SearchRequest{
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 8
+	}
+	seen := make(map[string]struct{}, limit*2)
+	items := make([]mcp.EntryItem, 0, limit)
+
+	// 1. Self-contained PG hybrid KB (with optional WeKnora RRF fusion when configured).
+	if a.pg != nil || a.kbCli != nil {
+		retriever := kb.NewHybridRetriever(a.pg, a.kbCli)
+		if res, kErr := retriever.Search(ctx, kb.HybridSearchRequest{
+			TenantID:         tenantID,
 			Query:            in.Query,
+			Limit:            limit,
 			KnowledgeBaseIDs: in.KnowledgeBaseIDs,
-		})
-		if err != nil {
-			return mcp.FindEntryOutput{}, err
+		}); kErr == nil {
+			for _, h := range res.Hits {
+				if _, dup := seen[h.ID]; dup {
+					continue
+				}
+				seen[h.ID] = struct{}{}
+				title := h.DocTitle
+				if h.Heading != "" {
+					title = strings.TrimSpace(title + " " + h.Heading)
+				}
+				items = append(items, mcp.EntryItem{
+					ID:      h.ID,
+					Title:   title,
+					Content: h.Content,
+					Score:   h.Score,
+				})
+			}
 		}
-		items := make([]mcp.EntryItem, 0, len(hits))
-		for _, h := range hits {
-			items = append(items, mcp.EntryItem{
-				ID:      h.ID,
-				Title:   h.KnowledgeTitle,
-				Content: h.Content,
-				Score:   h.Score,
-			})
-		}
-		return mcp.FindEntryOutput{Items: items}, nil
 	}
 
-	entries, err := a.pg.FindEntries(ctx, tenantID, store.EntryQuery{
-		Query: in.Query,
-		Limit: in.Limit,
-	})
-	if err != nil {
-		return mcp.FindEntryOutput{}, err
-	}
-	items := make([]mcp.EntryItem, 0, len(entries))
-	for _, e := range entries {
-		items = append(items, mcp.EntryItem{
-			ID:      e.ID,
-			Title:   e.Name,
-			Content: e.Phone + " " + e.Tags,
-			Score:   1.0,
+	// 2. Customer directory entries under tenant RLS.
+	if a.pg != nil {
+		entries, err := a.pg.FindEntries(ctx, tenantID, store.EntryQuery{
+			Query: in.Query,
+			Limit: limit,
 		})
+		if err != nil && len(items) == 0 {
+			return mcp.FindEntryOutput{}, err
+		}
+		for _, e := range entries {
+			if _, dup := seen[e.ID]; dup {
+				continue
+			}
+			seen[e.ID] = struct{}{}
+			items = append(items, mcp.EntryItem{
+				ID:      e.ID,
+				Title:   e.Name,
+				Content: strings.TrimSpace(e.Phone + " " + e.Tags),
+				Score:   1.0,
+			})
+		}
+	}
+
+	if len(items) > limit {
+		items = items[:limit]
 	}
 	return mcp.FindEntryOutput{Items: items}, nil
 }

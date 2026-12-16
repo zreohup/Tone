@@ -25,7 +25,10 @@ export function SchemasPage() {
   const [newEvidence, setNewEvidence] = useState(true)
   const [kbQuery, setKbQuery] = useState('')
   const [kbThreshold, setKbThreshold] = useState(75)
-  const [kbHits, setKbHits] = useState<Array<{ text: string; score: number; latencyMs: number }>>([])
+  const [kbDocTitle, setKbDocTitle] = useState('')
+  const [kbDocKind, setKbDocKind] = useState<'markdown' | 'txt' | 'csv' | 'faq'>('markdown')
+  const [kbDocText, setKbDocText] = useState('')
+  const [kbHits, setKbHits] = useState<Array<{ title?: string; heading?: string; text: string; score: number; source?: string }>>([])
   const [loadError, setLoadError] = useState('')
 
   useEffect(() => {
@@ -53,7 +56,16 @@ export function SchemasPage() {
           setResources(resList.value.items ?? [])
         }
         if (docRes.status === 'fulfilled') {
-          setDocs(docRes.value.items ?? docRes.value.docs ?? [])
+          const rawDocs = (docRes.value.docs ?? docRes.value.items ?? []) as unknown as Array<Record<string, unknown>>
+          setDocs(
+            rawDocs.map((d) => ({
+              id: String(d.id ?? ''),
+              title: String(d.title ?? ''),
+              status: (d.idx_state === 'failed' ? 'failed' : 'indexed') as KbDocItem['status'],
+              chunks: Number(d.chunk_cnt ?? d.chunks ?? 0),
+              updatedAt: String(d.updated_at ?? d.updatedAt ?? ''),
+            })),
+          )
         }
       } catch (err) {
         if (!cancelled) {
@@ -335,19 +347,113 @@ export function SchemasPage() {
 
       {section === 'kb' && (
         <div className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-          <div className="col-span-5 space-y-2">
-            <div className="font-semibold text-white">空间规则文档列表</div>
+          <div className="col-span-5 space-y-3">
+            <div className="font-semibold text-white">上传或粘贴知识文档（离线自动切片）</div>
+            <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+              <div className="grid grid-cols-3 gap-2">
+                <Field className="col-span-2 flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">文档标题</FieldLabel>
+                  <input
+                    aria-label="文档标题"
+                    value={kbDocTitle}
+                    onChange={(e) => setKbDocTitle(e.target.value)}
+                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+                <Field className="flex flex-col gap-1">
+                  <FieldLabel className="text-slate-300">格式</FieldLabel>
+                  <select
+                    aria-label="知识文档格式"
+                    value={kbDocKind}
+                    onChange={(e) => setKbDocKind(e.target.value as 'markdown' | 'txt' | 'csv' | 'faq')}
+                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2 text-white"
+                  >
+                    <option value="markdown">Markdown</option>
+                    <option value="faq">FAQ 问答</option>
+                    <option value="txt">纯文本</option>
+                    <option value="csv">CSV 表格</option>
+                  </select>
+                </Field>
+              </div>
+              <Field className="flex flex-col gap-1">
+                <FieldLabel className="text-slate-300">文档正文内容</FieldLabel>
+                <textarea
+                  aria-label="文档正文内容"
+                  rows={4}
+                  value={kbDocText}
+                  onChange={(e) => setKbDocText(e.target.value)}
+                  className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+                />
+              </Field>
+              <button
+                type="button"
+                onClick={async () => {
+                  if (!kbDocTitle.trim() || !kbDocText.trim()) {
+                    notify('请填写文档标题与正文', '支持 Markdown、FAQ 问答、TXT 或 CSV', 'error')
+                    return
+                  }
+                  try {
+                    const res = await apiFetch<{ doc?: { id?: string; title?: string; chunk_cnt?: number }; chunk_cnt?: number }>(
+                      'POST',
+                      '/api/v1/kb/docs',
+                      { title: kbDocTitle.trim(), kind: kbDocKind, raw_text: kbDocText },
+                      true,
+                    )
+                    const cnt = res.chunk_cnt ?? res.doc?.chunk_cnt ?? 0
+                    setDocs((prev) => [
+                      {
+                        id: res.doc?.id || `kbd_${Date.now()}`,
+                        title: res.doc?.title || kbDocTitle.trim(),
+                        status: 'indexed',
+                        chunks: cnt,
+                        updatedAt: new Date().toISOString(),
+                      },
+                      ...prev,
+                    ])
+                    setKbDocTitle('')
+                    setKbDocText('')
+                    notify('知识库文档已切片入库', `生成 ${cnt} 个离线混合检索切片`, 'success')
+                  } catch (err) {
+                    notify('文档入库失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+                  }
+                }}
+                className="w-full rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500"
+              >
+                上传并自动切片训练
+              </button>
+            </div>
+
+            <div className="font-semibold text-white">已入库文档（{docs.length}）</div>
             {docs.length === 0 ? (
               <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
                 暂无已索引知识库文档
               </div>
             ) : (
-              docs.map((d) => (
-                <div key={d.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                  <div className="text-white">{d.title}</div>
-                  <div className="mt-1 text-slate-400">切片 {d.chunks} · 状态 {d.status}</div>
-                </div>
-              ))
+              <div className="max-h-48 space-y-2 overflow-y-auto">
+                {docs.map((d) => (
+                  <div key={d.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
+                    <div>
+                      <div className="text-white">{d.title}</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">切片 {d.chunks} · 状态 {d.status}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        try {
+                          await apiFetch('DELETE', `/api/v1/kb/docs/${encodeURIComponent(d.id)}`, undefined, true)
+                          setDocs((prev) => prev.filter((x) => x.id !== d.id))
+                          notify('知识文档已删除', d.title, 'success')
+                        } catch (err) {
+                          notify('删除失败', err instanceof Error ? err.message : '请求失败', 'error')
+                        }
+                      }}
+                      className="rounded border border-rose-500/30 px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-500/15"
+                    >
+                      删除
+                    </button>
+                  </div>
+                ))}
+              </div>
             )}
           </div>
 
@@ -365,14 +471,19 @@ export function SchemasPage() {
             <div className="space-y-1.5">
               {kbHits.length === 0 ? (
                 <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
-                  输入测试问题后点击下方「检索」查看召回片段
+                  输入测试问题后点击下方「检索」验证离线中文短词与全文混合召回
                 </div>
               ) : (
                 kbHits.map((h, i) => (
                   <div key={i} className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-100">
+                    {(h.title || h.heading) && (
+                      <div className="mb-1 text-[11px] font-semibold text-sky-200">
+                        {h.title}{h.heading ? ` · ${h.heading}` : ''}
+                      </div>
+                    )}
                     <div>{h.text}</div>
                     <div className="mt-1 font-mono text-[11px] text-emerald-300">
-                      得分 {h.score} · 耗时 {h.latencyMs}ms
+                      得分 {h.score.toFixed(2)}{h.source ? ` · 来源 ${h.source}` : ''}
                     </div>
                   </div>
                 ))
@@ -389,17 +500,19 @@ export function SchemasPage() {
               if (!kbQuery.trim()) return
               try {
                 const res = await apiFetch<{
-                  hits?: Array<{ content?: string; score?: number; latency_ms?: number }>
+                  hits?: Array<{ title?: string; heading?: string; content?: string; score?: number; source?: string }>
                 }>('POST', '/api/v1/kb/search', { query: kbQuery }, true)
                 const hits = (res.hits ?? []).map((h) => ({
+                  title: h.title,
+                  heading: h.heading,
                   text: h.content ?? '命中知识切片',
                   score: h.score ?? 0.9,
-                  latencyMs: h.latency_ms ?? 15,
+                  source: h.source ?? 'pg_hybrid',
                 }))
                 setKbHits(
                   hits.length > 0
                     ? hits
-                    : [{ text: `「${kbQuery}」未命中扩展切片`, score: 0, latencyMs: 12 }],
+                    : [{ text: `「${kbQuery}」未命中知识切片`, score: 0 }],
                 )
               } catch (err) {
                 notify('知识库检索失败', err instanceof Error ? err.message : '请求失败', 'error')

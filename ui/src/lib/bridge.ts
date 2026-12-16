@@ -13,6 +13,10 @@ export interface WailsSignInInput {
   totp_code?: string
   shift_pin_optional?: string
   endpoint?: string
+  client_mode?: 'desktop' | 'web_session'
+  device_pub_der_b64?: string
+  fp_sha256_hex?: string
+  challenge_sig_b64?: string
 }
 
 export interface WailsUnlockInput {
@@ -259,7 +263,20 @@ export async function signInSession(input: {
     method: 'POST',
     credentials: 'same-origin',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(payload),
+    body: JSON.stringify(
+      await (async () => {
+        if (typeof crypto !== 'undefined' && crypto.subtle) {
+          const pop = await import('./web-pop')
+          const proof = await pop.signWebLoginChallenge(payload.tenant_code, payload.login)
+          return {
+            ...payload,
+            client_mode: 'web_session' as const,
+            ...proof,
+          }
+        }
+        return { ...payload, client_mode: 'web_session' as const }
+      })(),
+    ),
   })
   const raw = await res.text()
   if (!res.ok || res.status === 202) {
@@ -267,7 +284,22 @@ export async function signInSession(input: {
     throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
   const parsed = raw ? (JSON.parse(raw) as Record<string, unknown>) : {}
+  const token = typeof parsed.access_token === 'string' ? parsed.access_token : ''
+  if (token) {
+    const pop = await import('./web-pop')
+    pop.setWebSessionAuth(token, typeof parsed.conn_id === 'string' ? parsed.conn_id : 'BOOTSTRAP')
+  }
   return normalizeSession(parsed)
+}
+
+export async function clearWebAuthSession(): Promise<void> {
+  if (getWailsBridge()) return
+  try {
+    const pop = await import('./web-pop')
+    pop.clearWebSession()
+  } catch {
+    // ignore
+  }
 }
 
 export async function apiFetch<T>(
@@ -276,14 +308,18 @@ export async function apiFetch<T>(
   body?: unknown,
   needPoP = true,
   stepUpToken?: string,
+  extraHeaders?: Record<string, string>,
 ): Promise<T> {
   const bridge = getWailsBridge()
   const bodyJSON = body === undefined ? '' : JSON.stringify(body)
 
   if (bridge) {
+    const mergedHeaders: Record<string, string> = { ...(extraHeaders ?? {}) }
+    if (stepUpToken) mergedHeaders['X-Vox-StepUp'] = stepUpToken
+    const hasExtra = Object.keys(mergedHeaders).length > 0
     const resp =
-      stepUpToken && bridge.CallAPIWithHeaders
-        ? await bridge.CallAPIWithHeaders(method, path, bodyJSON, needPoP, { 'X-Vox-StepUp': stepUpToken })
+      hasExtra && bridge.CallAPIWithHeaders
+        ? await bridge.CallAPIWithHeaders(method, path, bodyJSON, needPoP, mergedHeaders)
         : await bridge.CallAPI(method, path, bodyJSON, needPoP)
     if (resp.status >= 400) {
       const parsedErr = parseApiErrorPayload(resp.body, resp.status)
@@ -307,9 +343,19 @@ export async function apiFetch<T>(
     return (resp.body ? JSON.parse(resp.body) : {}) as T
   }
 
-  const headers: Record<string, string> = {}
+  const headers: Record<string, string> = { ...(extraHeaders ?? {}) }
   if (body !== undefined) headers['content-type'] = 'application/json'
   if (stepUpToken) headers['X-Vox-StepUp'] = stepUpToken
+  try {
+    const pop = await import('./web-pop')
+    const tok = pop.getWebAccessToken()
+    if (tok) headers.Authorization = `Bearer ${tok}`
+    if (needPoP && pop.isWebCryptoAvailable()) {
+      headers['X-Vox-PoP'] = await pop.signWebPoPHeader(method, path, bodyJSON)
+    }
+  } catch {
+    // fallback without web PoP if crypto.subtle unavailable
+  }
 
   const res = await fetch(path, {
     method,
