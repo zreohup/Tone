@@ -71,12 +71,20 @@ function voiceSourceBadge(kind: VoiceSourceKind): { label: string; cls: string }
 
 function voiceEngineText(engineKind: string): string {
   switch (engineKind) {
+    case 'local_voxcpm':
+      return 'VoxCPM2 本地高保真语音'
+    case 'local_ming':
+      return '蚂蚁百灵本地轻量语音'
     case 'local_qwen3':
       return '本地千问语音'
     case 'local_moss':
       return '本地开源语音'
     case 'local_cosy':
       return '本地级联合成'
+    case 'openai_tts':
+      return '标准兼容语音服务'
+    case 'minimax_cloud':
+      return 'MiniMax 云端语音'
     case 'bailian_cloud':
       return '百炼云端语音'
     case 'doubao_cloud':
@@ -84,7 +92,7 @@ function voiceEngineText(engineKind: string): string {
     case 'moss_cloud':
       return '云端实时语音'
     default:
-      return engineKind || '本地合成'
+      return '本地合成'
   }
 }
 

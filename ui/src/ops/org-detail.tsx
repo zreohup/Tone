@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { engineKindLabel, sourceBadgeClass, sourceKindLabel } from '../components/voice_picker'
 import { formatUserError } from '../err/biz-err'
-import { apiFetch } from '../lib/bridge'
+import { apiFetch, fetchBlobWithPoP } from '../lib/bridge'
 import { formatRoleLabel } from '../lib/roles'
 
 export interface OrgDetailProps {
@@ -12,14 +13,60 @@ export interface OrgDetailProps {
   allowGlobalFallback?: boolean
 }
 
-type StructuredTab = 'overview' | 'calls' | 'members' | 'assets'
+type StructuredTab = 'overview' | 'calls' | 'members' | 'assets' | 'voices'
 
 const TABS: Array<{ key: StructuredTab; label: string }> = [
   { key: 'overview', label: '概览指标' },
   { key: 'calls', label: '通话与线索' },
   { key: 'members', label: '成员与终端' },
   { key: 'assets', label: '路由与知识库' },
+  { key: 'voices', label: '音色与模型' },
 ]
+
+const POOL_PROTOCOL_LABELS: Record<string, string> = {
+  openai_compat: '标准兼容接口',
+  anthropic_compat: '对话扩展接口',
+  strata_local: '本地推理引擎',
+  doubao_rt: '实时语音通道一',
+  bailian_rt: '实时语音通道二',
+  moss_live: '实时语音通道三',
+  minimax_tts: 'MiniMax 云端语音',
+  local_asr: '本地语音识别',
+  local_tts: '本地级联合成',
+  local_qwen3: '本地千问语音',
+  local_moss: '本地开源语音',
+  local_ming: '蚂蚁百灵本地轻量语音',
+  local_voxcpm: 'VoxCPM2 本地高保真语音',
+  openai_tts: '标准兼容语音服务',
+}
+
+const POOL_CATEGORY_LABELS: Record<string, string> = {
+  chat: '对话模型',
+  realtime: '实时语音',
+  asr: '语音识别',
+  tts: '语音合成',
+}
+
+function formatPoolSource(row: Record<string, unknown>): string {
+  const src = String(row.managed_by ?? row.source ?? '').toLowerCase()
+  if (src === 'ops' || src === 'ops_managed' || src === 'platform') return '平台托管'
+  if (src === 'global' || src === 'fallback') return '全局托底'
+  return '机构自配'
+}
+
+function formatRefNames(val: unknown): string[] {
+  if (!Array.isArray(val)) return []
+  return val
+    .map((item) => {
+      if (typeof item === 'string') return item.trim()
+      if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>
+        return String(rec.name ?? rec.did ?? rec.id ?? '').trim()
+      }
+      return ''
+    })
+    .filter(Boolean)
+}
 
 function asRows(data: unknown, ...keys: string[]): Array<Record<string, unknown>> {
   if (!data || typeof data !== 'object') return []
@@ -91,14 +138,36 @@ export function OrgDetailPanel({
   const [devices, setDevices] = useState<Array<Record<string, unknown>>>([])
   const [routes, setRoutes] = useState<Array<Record<string, unknown>>>([])
   const [kbDocs, setKbDocs] = useState<Array<Record<string, unknown>>>([])
+  const [modelPool, setModelPool] = useState<Array<Record<string, unknown>>>([])
+  const [orgVoices, setOrgVoices] = useState<Array<Record<string, unknown>>>([])
+  const [voicesSummary, setVoicesSummary] = useState<Record<string, unknown>>({})
+  const [previewingVoiceId, setPreviewingVoiceId] = useState('')
+  const [previewErr, setPreviewErr] = useState('')
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
+  const previewUrlRef = useRef('')
   const mountedRef = useRef(true)
+
+  const stopVoicePreview = useCallback(() => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null
+      previewAudioRef.current.onerror = null
+      previewAudioRef.current.pause()
+      previewAudioRef.current = null
+    }
+    if (previewUrlRef.current) {
+      URL.revokeObjectURL(previewUrlRef.current)
+      previewUrlRef.current = ''
+    }
+    setPreviewingVoiceId('')
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      stopVoicePreview()
     }
-  }, [])
+  }, [stopVoicePreview])
 
   const fetchTab = useCallback(
     async (tid: string, activeTab: StructuredTab, grant: string) => {
@@ -116,6 +185,9 @@ export function OrgDetailPanel({
           if (!mountedRef.current) return
           setOverview(ov ?? {})
           setStats(st ?? {})
+          if (ov?.voices_summary && typeof ov.voices_summary === 'object') {
+            setVoicesSummary(ov.voices_summary as Record<string, unknown>)
+          }
           setGrantActive(Boolean(ov?.grant_active || st?.grant_active))
         } else if (activeTab === 'calls') {
           const [cRes, rRes, bRes] = await Promise.all([
@@ -137,7 +209,7 @@ export function OrgDetailPanel({
           setUsers(asRows(uRes, 'users', 'items'))
           setDevices(asRows(dRes, 'devices', 'items'))
           setGrantActive(Boolean(uRes?.grant_active || dRes?.grant_active))
-        } else {
+        } else if (activeTab === 'assets') {
           const [rtRes, kbRes] = await Promise.all([
             apiFetch<Record<string, unknown>>('GET', `${base}/routes`, undefined, true, undefined, headers),
             apiFetch<Record<string, unknown>>('GET', `${base}/kb`, undefined, true, undefined, headers),
@@ -146,6 +218,22 @@ export function OrgDetailPanel({
           setRoutes(asRows(rtRes, 'routes', 'items'))
           setKbDocs(asRows(kbRes, 'docs', 'kb_docs', 'items'))
           setGrantActive(Boolean(rtRes?.grant_active || kbRes?.grant_active))
+        } else {
+          const vRes = await apiFetch<Record<string, unknown>>(
+            'GET',
+            `${base}/voices`,
+            undefined,
+            true,
+            undefined,
+            headers,
+          )
+          if (!mountedRef.current) return
+          setModelPool(asRows(vRes, 'model_pool', 'models', 'creds'))
+          setOrgVoices(asRows(vRes, 'voices', 'items'))
+          if (vRes?.voices_summary && typeof vRes.voices_summary === 'object') {
+            setVoicesSummary(vRes.voices_summary as Record<string, unknown>)
+          }
+          setGrantActive(Boolean(vRes?.grant_active))
         }
       } catch (err) {
         if (mountedRef.current) {
@@ -162,7 +250,55 @@ export function OrgDetailPanel({
     void fetchTab(tenantId, tab, supportGrant)
   }, [tenantId, tab, fetchTab])
 
+  const handleOpsVoicePreview = async (voiceRow: Record<string, unknown>) => {
+    const vid = asStr(voiceRow.id, '')
+    if (!vid) return
+    if (previewingVoiceId === vid) {
+      stopVoicePreview()
+      return
+    }
+    const grant = supportGrant.trim()
+    if (!grantActive || !grant) {
+      setPreviewErr('请先输入 4 小时排障授权码并刷新解锁，再试听带水印排障音频')
+      return
+    }
+    stopVoicePreview()
+    setPreviewErr('')
+    setPreviewingVoiceId(`loading:${vid}`)
+    try {
+      const text = asStr(voiceRow.preview_text, '您好，这是平台总后台合规授权下的带水印排障试听音频。')
+      const path = `/api/v1/ops/tenants/${encodeURIComponent(tenantId)}/voices/${encodeURIComponent(vid)}/preview?support_grant=${encodeURIComponent(grant)}`
+      const { blob } = await fetchBlobWithPoP('POST', path, {
+        text,
+        support_grant: grant,
+      })
+      if (!mountedRef.current) return
+      const url = URL.createObjectURL(blob)
+      previewUrlRef.current = url
+      const audio = new Audio(url)
+      previewAudioRef.current = audio
+      setPreviewingVoiceId(vid)
+      audio.onended = () => {
+        if (mountedRef.current) stopVoicePreview()
+      }
+      audio.onerror = () => {
+        if (mountedRef.current) {
+          stopVoicePreview()
+          setPreviewErr('浏览器未能播放带水印排障音频，请检查扬声器设置')
+        }
+      }
+      await audio.play()
+    } catch (err) {
+      if (mountedRef.current) {
+        stopVoicePreview()
+        setPreviewErr(formatUserError(err, '带水印排障试听失败，请核对 4 小时排障授权码或语音引擎状态'))
+      }
+    }
+  }
+
   const summarySource = (overview.summary as Record<string, unknown> | undefined) ?? overview
+  const ovVoiceSummary =
+    (overview.voices_summary as Record<string, unknown> | undefined) ?? voicesSummary
 
   return (
     <section
@@ -238,6 +374,10 @@ export function OrgDetailPanel({
               ['在线终端数', asNum(summarySource.active_device_count)],
               ['激活路由数', asNum(summarySource.route_count)],
               ['知识库文档数', asNum(summarySource.kb_doc_count)],
+              ['生效音色总数', asNum(ovVoiceSummary.total ?? ovVoiceSummary.total_voices ?? ovVoiceSummary.voice_count)],
+              ['官方预置音色', asNum(ovVoiceSummary.preset ?? ovVoiceSummary.preset_count)],
+              ['一句话设计音色', asNum(ovVoiceSummary.designed ?? ovVoiceSummary.designed_count)],
+              ['真人授权克隆', asNum(ovVoiceSummary.cloned ?? ovVoiceSummary.cloned_count)],
             ].map(([label, val]) => (
               <div key={String(label)} className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
                 <div className="text-slate-400">{label}</div>
@@ -437,7 +577,7 @@ export function OrgDetailPanel({
             </div>
           </div>
         </div>
-      ) : (
+      ) : tab === 'assets' ? (
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
             <div className="font-semibold text-white">语音路由配置（{routes.length} 条）</div>
@@ -499,6 +639,205 @@ export function OrgDetailPanel({
                         <td className="px-3 text-emerald-300">{formatStatusLabel(doc.status)}</td>
                       </tr>
                     ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {!grantActive && (
+            <div
+              role="status"
+              className="rounded-xl border border-amber-400/35 bg-amber-500/10 px-3.5 py-2.5 text-amber-100"
+            >
+              当前处于默认脱敏只读视图：租户自配内网地址与私密音色描述已自动脱敏。如需在线试听带水印排障音频，请先输入 4 小时排障授权码并点击刷新。
+            </div>
+          )}
+
+          {previewErr && (
+            <div role="alert" className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-200">
+              {previewErr}
+            </div>
+          )}
+
+          <div className="space-y-2">
+            <div className="font-semibold text-white">当前生效语音与模型池（{modelPool.length} 项）</div>
+            <div className="overflow-x-auto rounded-xl border border-white/10">
+              <table className="w-full text-left">
+                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                  <tr className="h-8">
+                    <th className="px-3">通道名称</th>
+                    <th className="px-3">归属来源</th>
+                    <th className="px-3">类型与协议</th>
+                    <th className="px-3">生效端点</th>
+                    <th className="px-3">健康状态</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {modelPool.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-4 text-center text-slate-400">
+                        当前沿用平台全局托底模型池
+                      </td>
+                    </tr>
+                  ) : (
+                    modelPool.map((m, idx) => {
+                      const proto = String(m.protocol ?? '')
+                      const cat = String(m.category ?? '')
+                      const sourceText = formatPoolSource(m)
+                      const rtt = typeof m.probe_rtt_ms === 'number' && m.probe_rtt_ms > 0 ? ` · ${m.probe_rtt_ms} 毫秒` : ''
+                      return (
+                        <tr key={asStr(m.id, String(idx))} className="h-9 hover:bg-white/[0.02]">
+                          <td className="px-3 font-medium text-white">
+                            {asStr(m.name)}
+                            {m.is_default ? (
+                              <span className="ml-1.5 rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] text-emerald-300">
+                                默认
+                              </span>
+                            ) : null}
+                          </td>
+                          <td className="px-3">
+                            <span
+                              className={`rounded-full border px-2 py-0.5 text-[10px] ${
+                                sourceText === '平台托管'
+                                  ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                                  : sourceText === '全局托底'
+                                    ? 'border-white/15 bg-white/[0.06] text-slate-300'
+                                    : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+                              }`}
+                            >
+                              {sourceText}
+                            </span>
+                          </td>
+                          <td className="px-3 text-slate-300">
+                            {(POOL_CATEGORY_LABELS[cat] ?? '语音服务') + ' · ' + (POOL_PROTOCOL_LABELS[proto] ?? '语音服务')}
+                          </td>
+                          <td className="px-3 font-mono text-slate-300">
+                            {asStr(m.base_url ?? m.endpoint, '已脱敏隐藏')}
+                          </td>
+                          <td className="px-3 text-emerald-300">
+                            {formatStatusLabel(m.probe_status)}
+                            {rtt}
+                          </td>
+                        </tr>
+                      )
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="font-semibold text-white">三模态音色资产台账（{orgVoices.length} 个）</div>
+            <div className="overflow-x-auto rounded-xl border border-white/10">
+              <table className="w-full text-left">
+                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                  <tr className="h-8">
+                    <th className="px-3">音色名称</th>
+                    <th className="px-3">来源与引擎</th>
+                    <th className="px-3">路由与话术引用</th>
+                    <th className="px-3">断网兜底与状态</th>
+                    <th className="px-3 text-right">合规排障试听</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-white/5">
+                  {orgVoices.length === 0 ? (
+                    <tr>
+                      <td colSpan={5} className="px-3 py-4 text-center text-slate-400">
+                        该组织暂无已纳管音色
+                      </td>
+                    </tr>
+                  ) : (
+                    orgVoices.map((v, idx) => {
+                      const vid = asStr(v.id, String(idx))
+                      const sk = String(v.source_kind ?? 'cloned')
+                      const ek = String(v.engine_kind ?? 'local_cosy')
+                      const routeRefs = formatRefNames(v.route_names ?? v.route_refs ?? v.routes)
+                      const speechRefs = formatRefNames(v.speech_names ?? v.speech_refs ?? v.speech_cfgs)
+                      const hasAnchor = Boolean(v.has_local_anchor)
+                      const isLoadingPreview = previewingVoiceId === `loading:${vid}`
+                      const isPlayingPreview = previewingVoiceId === vid
+                      return (
+                        <tr key={vid} className="hover:bg-white/[0.02]">
+                          <td className="px-3 py-2.5">
+                            <div className="font-medium text-white">{asStr(v.name)}</div>
+                            {v.voice_prompt ? (
+                              <div className="mt-0.5 max-w-xs truncate text-[11px] text-slate-400">
+                                {asStr(v.voice_prompt)}
+                              </div>
+                            ) : null}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className={`rounded-full border px-2 py-0.5 text-[10px] ${sourceBadgeClass(sk)}`}>
+                                {sourceKindLabel(sk)}
+                              </span>
+                              <span className="text-slate-300">{engineKindLabel(ek)}</span>
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-[11px] text-slate-300">
+                            {routeRefs.length === 0 && speechRefs.length === 0 ? (
+                              <span className="text-slate-500">未被路由引用</span>
+                            ) : (
+                              <div className="flex flex-wrap gap-1">
+                                {routeRefs.map((r) => (
+                                  <span key={`rt-${r}`} className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-200">
+                                    路由：{r}
+                                  </span>
+                                ))}
+                                {speechRefs.map((s) => (
+                                  <span key={`sc-${s}`} className="rounded bg-violet-500/15 px-1.5 py-0.5 text-violet-200">
+                                    话术：{s}
+                                  </span>
+                                ))}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-emerald-300">
+                                {v.enabled === false ? '已停用' : formatStatusLabel(v.status ?? 'enabled')}
+                              </span>
+                              {hasAnchor && (
+                                <span className="rounded-full border border-teal-400/35 bg-teal-500/15 px-2 py-0.5 text-[10px] text-teal-200">
+                                  已备本地断网兜底
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            {grantActive ? (
+                              <button
+                                type="button"
+                                disabled={isLoadingPreview}
+                                onClick={() => void handleOpsVoicePreview(v)}
+                                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
+                                  isPlayingPreview
+                                    ? 'border-amber-400/40 bg-amber-500/20 text-amber-100'
+                                    : 'border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                                }`}
+                              >
+                                {isLoadingPreview ? '合成中...' : isPlayingPreview ? '停止试听' : '带水印试听'}
+                              </button>
+                            ) : (
+                              <div className="inline-flex flex-col items-end gap-0.5">
+                                <button
+                                  type="button"
+                                  disabled
+                                  className="cursor-not-allowed rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-500"
+                                >
+                                  带水印试听
+                                </button>
+                                <span className="text-[10px] text-amber-300/80">请先输入 4 小时排障授权码</span>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      )
+                    })
                   )}
                 </tbody>
               </table>

@@ -103,6 +103,9 @@ services:
       VOX_QWEN3_TTS_URL: ${VOX_QWEN3_TTS_URL:-}
       VOX_MOSS_LOCAL_TTS_URL: ${VOX_MOSS_LOCAL_TTS_URL:-}
       VOX_COSY_TTS_URL: ${VOX_COSY_TTS_URL:-}
+      VOX_MING_TTS_URL: ${VOX_MING_TTS_URL:-}
+      VOX_VOXCPM_TTS_URL: ${VOX_VOXCPM_TTS_URL:-}
+      VOX_OPENAI_TTS_URL: ${VOX_OPENAI_TTS_URL:-}
       VOX_AUDIO_DIR: /var/lib/vox/recordings
     ports:
       - "127.0.0.1:8081:8081"
@@ -183,6 +186,50 @@ services:
       - "8004"
     volumes:
       - ${VOX_STATE_DIR:-/var/lib/vox}/models/moss-voice:/models:ro
+    networks:
+      - airgap_core
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  ming-tts:
+    image: ${VOX_MING_TTS_IMAGE:-vox/ming-tts:latest}
+    profiles:
+      - gpu-voice-design
+    restart: unless-stopped
+    environment:
+      MODEL_ID: inclusionAI/Ming-3.0-tts
+      PORT: "8005"
+    expose:
+      - "8005"
+    volumes:
+      - ${VOX_STATE_DIR:-/var/lib/vox}/models/ming-tts:/models:ro
+    networks:
+      - airgap_core
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  voxcpm2:
+    image: ${VOX_VOXCPM_IMAGE:-vox/voxcpm2:latest}
+    profiles:
+      - gpu-voice-design
+    restart: unless-stopped
+    environment:
+      MODEL_ID: OpenBMB/VoxCPM2
+      PORT: "8006"
+    expose:
+      - "8006"
+    volumes:
+      - ${VOX_STATE_DIR:-/var/lib/vox}/models/voxcpm2:/models:ro
     networks:
       - airgap_core
     deploy:

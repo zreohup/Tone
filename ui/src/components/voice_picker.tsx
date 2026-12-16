@@ -25,6 +25,7 @@ export interface VoiceItemExt extends Partial<VoiceItem> {
   fallbackId?: string
   ref_wav_path?: string
   refWavPath?: string
+  has_local_anchor?: boolean
   preview_text?: string
   previewText?: string
 }
@@ -97,18 +98,26 @@ export function sourceBadgeClass(kind: string): string {
 
 export function engineKindLabel(engine: string): string {
   switch (engine.toLowerCase()) {
+    case 'local_voxcpm':
+      return 'VoxCPM2 本地高保真语音'
+    case 'local_ming':
+      return '蚂蚁百灵本地轻量语音'
     case 'local_qwen3':
-      return '本地千问'
+      return '本地千问语音'
     case 'local_moss':
       return '本地开源语音'
     case 'local_cosy':
-      return '本地合成'
+      return '本地级联合成'
+    case 'openai_tts':
+      return '标准兼容语音服务'
+    case 'minimax_cloud':
+      return 'MiniMax 云端语音'
     case 'moss_cloud':
-      return '云端拟真语音'
-    case 'doubao_cloud':
       return '云端实时语音'
+    case 'doubao_cloud':
+      return '豆包云端语音'
     case 'bailian_cloud':
-      return '云端标准语音'
+      return '百炼云端语音'
     default:
       return '本地合成'
   }
@@ -116,7 +125,7 @@ export function engineKindLabel(engine: string): string {
 
 export function isCloudEngine(engine: string): boolean {
   const e = engine.toLowerCase()
-  return e === 'moss_cloud' || e === 'doubao_cloud' || e === 'bailian_cloud'
+  return e === 'moss_cloud' || e === 'doubao_cloud' || e === 'bailian_cloud' || e === 'minimax_cloud'
 }
 
 export function genderLabel(gender?: string): string {
@@ -393,7 +402,9 @@ export function VoicePicker({
   const selectedEngine = selectedVoice ? normalizeEngineKind(selectedVoice) : ''
   const selectedIsCloud = selectedVoice ? isCloudEngine(selectedEngine) : false
   const selectedFallbackId = selectedVoice ? (selectedVoice.fallback_id ?? selectedVoice.fallbackId ?? '') : ''
-  const selectedRefWav = selectedVoice ? (selectedVoice.ref_wav_path ?? selectedVoice.refWavPath ?? '') : ''
+  const selectedRefWav = selectedVoice
+    ? Boolean(selectedVoice.has_local_anchor || selectedVoice.ref_wav_path || selectedVoice.refWavPath)
+    : false
   const fallbackVoiceName = useMemo(() => {
     if (!selectedFallbackId) return ''
     return enabledVoices.find((v) => v.id === selectedFallbackId)?.name ?? ''
@@ -479,7 +490,7 @@ export function VoicePicker({
               {selectedFallbackId
                 ? `降级护航：${fallbackVoiceName || '已绑定本地备份音色'}`
                 : selectedRefWav
-                  ? '降级护航：已备本地热备锚点'
+                  ? '已备本地断网兜底'
                   : '降级护航：云端异常自动切本地同性别音色'}
             </span>
           )}

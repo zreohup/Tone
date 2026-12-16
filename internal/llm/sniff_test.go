@@ -96,16 +96,28 @@ func TestDefaultSniffPorts_IncludesLocalSpeechEngines(t *testing.T) {
 	for _, p := range ports {
 		byPort[p.Port] = p
 	}
-	for _, expected := range []int{8000, 11434, 8001, 8002, 8003, 8004} {
+	for _, expected := range []int{8000, 11434, 8001, 8002, 8003, 8004, 8005, 8006, 17493} {
 		if _, ok := byPort[expected]; !ok {
 			t.Fatalf("expected default sniff port %d to be configured, got %+v", expected, ports)
 		}
 	}
-	if byPort[8002].Category != CategoryTTS || byPort[8003].Category != CategoryTTS || byPort[8004].Category != CategoryTTS {
-		t.Fatalf("expected 8002/8003/8004 to be TTS category: %+v", byPort)
+	for _, p := range []int{8002, 8003, 8004, 8005, 8006, 17493} {
+		if byPort[p].Category != CategoryTTS {
+			t.Fatalf("expected port %d to be TTS category, got %+v", p, byPort[p])
+		}
 	}
-	if byPort[8003].Protocol != "local_qwen3" || byPort[8004].Protocol != "local_moss" {
-		t.Fatalf("unexpected protocols for 8003/8004: 8003=%s 8004=%s", byPort[8003].Protocol, byPort[8004].Protocol)
+	wantProto := map[int]string{
+		8002:  "local_tts",
+		8003:  "local_qwen3",
+		8004:  "local_moss",
+		8005:  "local_ming",
+		8006:  "local_voxcpm",
+		17493: "openai_tts",
+	}
+	for port, proto := range wantProto {
+		if byPort[port].Protocol != proto {
+			t.Fatalf("port %d: expected protocol %q, got %q", port, proto, byPort[port].Protocol)
+		}
 	}
 }
 
@@ -192,5 +204,73 @@ func TestSniffLocal_SpeechEnginesCapabilitiesAndVoices(t *testing.T) {
 	}
 	if !slices.Contains(moss.Capabilities, "preset") || !slices.Contains(moss.Capabilities, "voice_design") {
 		t.Fatalf("expected OpenMOSS preset+voice_design capabilities, got %+v", moss.Capabilities)
+	}
+}
+
+func TestSniffLocal_SixSpeechPortsMingVoxCPMVoicebox(t *testing.T) {
+	mingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":[{"id":"lingguang"},{"id":"ming_chuan"}]}`))
+		case "/v1/voice-design":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mingSrv.Close()
+
+	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":["voxcpm_warm_female","voxcpm_steady_male"]}`))
+		case "/v1/voice-design":
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer voxSrv.Close()
+
+	voiceboxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":["alloy","nova"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer voiceboxSrv.Close()
+
+	eps, err := SniffLocal(context.Background(), nil, SniffReq{
+		Hosts:   []string{"127.0.0.1"},
+		Timeout: 2 * time.Second,
+		Ports: []SniffPortSpec{
+			{Port: portFromServer(t, mingSrv), Category: CategoryTTS, Protocol: "local_ming", Name: "Ming-3.0"},
+			{Port: portFromServer(t, voxSrv), Category: CategoryTTS, Protocol: "local_voxcpm", Name: "VoxCPM2"},
+			{Port: portFromServer(t, voiceboxSrv), Category: CategoryTTS, Protocol: "openai_tts", Name: "Voicebox"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SniffLocal failed: %v", err)
+	}
+	if len(eps) != 3 {
+		t.Fatalf("expected 3 new speech endpoints, got %d: %+v", len(eps), eps)
+	}
+	byProto := make(map[string]SniffEndpoint, len(eps))
+	for _, ep := range eps {
+		byProto[ep.Protocol] = ep
+	}
+	if !slices.Equal(byProto["local_ming"].Voices, []string{"lingguang", "ming_chuan"}) || !slices.Contains(byProto["local_ming"].Capabilities, "voice_design") {
+		t.Fatalf("unexpected Ming-3.0 sniff result: %+v", byProto["local_ming"])
+	}
+	if !slices.Equal(byProto["local_voxcpm"].Voices, []string{"voxcpm_warm_female", "voxcpm_steady_male"}) || !slices.Contains(byProto["local_voxcpm"].Capabilities, "voice_design") {
+		t.Fatalf("unexpected VoxCPM2 sniff result: %+v", byProto["local_voxcpm"])
+	}
+	if !slices.Equal(byProto["openai_tts"].Voices, []string{"alloy", "nova"}) || !slices.Contains(byProto["openai_tts"].Capabilities, "preset") {
+		t.Fatalf("unexpected Voicebox sniff result: %+v", byProto["openai_tts"])
 	}
 }

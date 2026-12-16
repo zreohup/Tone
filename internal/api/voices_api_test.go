@@ -651,3 +651,320 @@ func TestVoicesOnPremCloudBlockZeroHTTP(t *testing.T) {
 		})
 	}
 }
+
+func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	st := openBizTestStore(t)
+	ctx := context.Background()
+	kv := NewMemKV(time.Now)
+	audioDir := t.TempDir()
+
+	// Local test servers for VoxCPM2 (48kHz), Ming-3.0 (44.1kHz), OpenAI TTS (24kHz), and cloud blocker check.
+	var cloudProbeHits atomic.Int32
+	wav48k := synthesizeOfflineVoiceWAV("t_hub", "voxcpm48", "您好", 48000)
+	wav44k := synthesizeOfflineVoiceWAV("t_hub", "ming44", "您好", 44100)
+	wav24k := synthesizeOfflineVoiceWAV("t_hub", "oai24", "您好", 24000)
+
+	voxcpmSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":[{"id":"voxcpm_warm_female","name":"棚级暖声女声"}]}`))
+		case "/v1/audio/speech", "/v1/voice-design":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wav48k)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer voxcpmSrv.Close()
+
+	mingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":[{"id":"lingguang","name":"灵光标准女声"}]}`))
+		case "/v1/audio/speech", "/v1/voice-design":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wav44k)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mingSrv.Close()
+
+	oaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/voices":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"voices":[{"id":"alloy","name":"Alloy"}]}`))
+		case "/v1/audio/speech":
+			w.Header().Set("Content-Type", "audio/wav")
+			_, _ = w.Write(wav24k)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer oaiSrv.Close()
+
+	cloudSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cloudProbeHits.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer cloudSrv.Close()
+
+	t.Setenv("VOX_VOXCPM_TTS_URL", voxcpmSrv.URL)
+	t.Setenv("VOX_MING_TTS_URL", mingSrv.URL)
+	t.Setenv("VOX_OPENAI_TTS_URL", oaiSrv.URL)
+
+	p, err := NewPortal(Config{
+		Edition:      EditionOnPrem,
+		Store:        st,
+		KV:           kv,
+		AudioBaseDir: audioDir,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	tid := "t_hub_" + newConnID()[3:9]
+	if _, err := st.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Code:     tid,
+		Name:     "Voice Hub Test Org",
+		Edition:  EditionOnPrem,
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	tok, priv, cid := mintVoiceStudioSession(t, p, st, kv, tid, "hubadmin_"+tid)
+
+	// 1. Vault: save new protocols + reject unknown protocol + probe real endpoints.
+	for _, tc := range []struct {
+		proto string
+		url   string
+	}{
+		{"local_voxcpm", voxcpmSrv.URL},
+		{"local_ming", mingSrv.URL},
+		{"openai_tts", oaiSrv.URL},
+	} {
+		rrSave := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", tok, priv, cid, map[string]any{
+			"category":    "tts",
+			"protocol":    tc.proto,
+			"name":        "Node " + tc.proto,
+			"base_url":    tc.url,
+			"auth_scheme": "none",
+		}, nil)
+		if rrSave.Code != http.StatusCreated {
+			t.Fatalf("save cred %s status=%d body=%s", tc.proto, rrSave.Code, rrSave.Body.String())
+		}
+		var saved store.ProviderCred
+		_ = json.Unmarshal(rrSave.Body.Bytes(), &saved)
+
+		rrProbe := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/providers/test", tok, priv, cid, map[string]any{
+			"cred_id": saved.ID,
+		}, nil)
+		if rrProbe.Code != http.StatusOK {
+			t.Fatalf("probe %s status=%d body=%s", tc.proto, rrProbe.Code, rrProbe.Body.String())
+		}
+		var pr struct {
+			OK        bool   `json:"ok"`
+			Status    string `json:"status"`
+			LatencyMS int64  `json:"latency_ms"`
+		}
+		_ = json.Unmarshal(rrProbe.Body.Bytes(), &pr)
+		if !pr.OK || pr.Status != "ok" {
+			t.Fatalf("probe %s expected ok, got %+v body=%s", tc.proto, pr, rrProbe.Body.String())
+		}
+	}
+
+	rrBadProto := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", tok, priv, cid, map[string]any{
+		"category":    "tts",
+		"protocol":    "bogus_proto",
+		"name":        "Bad",
+		"base_url":    voxcpmSrv.URL,
+		"auth_scheme": "none",
+	}, nil)
+	if rrBadProto.Code != http.StatusBadRequest {
+		t.Fatalf("invalid protocol status=%d, want 400", rrBadProto.Code)
+	}
+
+	// minimax_tts saved in vault, but probing in onprem MUST return 403 with zero HTTP hits.
+	rrMiniMaxSave := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", tok, priv, cid, map[string]any{
+		"category":    "tts",
+		"protocol":    "minimax_tts",
+		"name":        "MiniMax Cloud",
+		"base_url":    cloudSrv.URL,
+		"auth_scheme": "bearer",
+		"secret":      "mm-test-secret-9999",
+	}, nil)
+	if rrMiniMaxSave.Code != http.StatusCreated {
+		t.Fatalf("save minimax_tts status=%d body=%s", rrMiniMaxSave.Code, rrMiniMaxSave.Body.String())
+	}
+	var mmSaved store.ProviderCred
+	_ = json.Unmarshal(rrMiniMaxSave.Body.Bytes(), &mmSaved)
+
+	rrMiniMaxProbe := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/providers/test", tok, priv, cid, map[string]any{
+		"cred_id": mmSaved.ID,
+	}, nil)
+	if rrMiniMaxProbe.Code != http.StatusForbidden {
+		t.Fatalf("onprem minimax_tts probe status=%d, want 403 body=%s", rrMiniMaxProbe.Code, rrMiniMaxProbe.Body.String())
+	}
+	if cloudProbeHits.Load() != 0 {
+		t.Fatalf("expected 0 cloud probe hits in onprem, got %d", cloudProbeHits.Load())
+	}
+
+	// 2. Catalog includes local_voxcpm, local_ming, openai_tts.
+	rrCat := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/voices/catalog?engine=all", tok, priv, cid, nil, nil)
+	if rrCat.Code != http.StatusOK {
+		t.Fatalf("catalog status=%d body=%s", rrCat.Code, rrCat.Body.String())
+	}
+	catBody := rrCat.Body.String()
+	for _, wantEng := range []string{"local_voxcpm", "local_ming", "openai_tts"} {
+		if !strings.Contains(catBody, wantEng) {
+			t.Fatalf("catalog missing engine %s", wantEng)
+		}
+	}
+
+	// 3. ErrMingModeConflict -> 400 on /design and /catalog/preview.
+	rrMingDesignConflict := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/design", tok, priv, cid, map[string]any{
+		"engine_kind":  "local_ming",
+		"voice_prompt": "清亮稳重的客服女声，语速适中自然",
+		"preview_text": "您好，欢迎致电智能语音服务中心。",
+		"meta":         map[string]any{"ming_mode": "freeform"},
+	}, nil)
+	if rrMingDesignConflict.Code != http.StatusBadRequest {
+		t.Fatalf("ming freeform design conflict status=%d, want 400 body=%s", rrMingDesignConflict.Code, rrMingDesignConflict.Body.String())
+	}
+	rrMingPrevConflict := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/catalog/preview", tok, priv, cid, map[string]any{
+		"engine_kind": "local_ming",
+		"speaker_ref": "lingguang",
+		"text":        "您好测试",
+		"meta":        map[string]any{"ming_mode": "freeform"},
+	}, nil)
+	if rrMingPrevConflict.Code != http.StatusBadRequest {
+		t.Fatalf("ming freeform preset preview conflict status=%d, want 400 body=%s", rrMingPrevConflict.Code, rrMingPrevConflict.Body.String())
+	}
+	// Valid local_ming freeform design (empty voice_prompt + preview_text) MUST succeed + commit + preview!
+	rrMingFreeformOK := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/design", tok, priv, cid, map[string]any{
+		"engine_kind":  "local_ming",
+		"voice_prompt": "",
+		"preview_text": "您好[轻笑]，欢迎致电智能语音服务中心。",
+		"meta":         map[string]any{"ming_mode": "freeform"},
+	}, nil)
+	if rrMingFreeformOK.Code != http.StatusOK {
+		t.Fatalf("ming freeform valid design status=%d, want 200 body=%s", rrMingFreeformOK.Code, rrMingFreeformOK.Body.String())
+	}
+	var mingFreeformResp struct {
+		DesignToken string `json:"design_token"`
+	}
+	_ = json.Unmarshal(rrMingFreeformOK.Body.Bytes(), &mingFreeformResp)
+	rrMingFreeformCommit := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/design/commit", tok, priv, cid, map[string]any{
+		"design_token":    mingFreeformResp.DesignToken,
+		"candidate_index": 0,
+		"name":            "百灵导演自由音色",
+	}, nil)
+	if rrMingFreeformCommit.Code != http.StatusOK {
+		t.Fatalf("ming freeform commit status=%d, want 200 body=%s", rrMingFreeformCommit.Code, rrMingFreeformCommit.Body.String())
+	}
+	var mingCommitted store.Voice
+	_ = json.Unmarshal(rrMingFreeformCommit.Body.Bytes(), &mingCommitted)
+	if mingCommitted.VoicePrompt != mingFreeformPromptSentinel {
+		t.Fatalf("ming freeform committed voice_prompt = %q, want %q", mingCommitted.VoicePrompt, mingFreeformPromptSentinel)
+	}
+	rrMingFreeformPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+mingCommitted.ID+"/preview", tok, priv, cid, map[string]any{
+		"text": "您好[轻笑]，导演模式试听正常。",
+	}, nil)
+	if rrMingFreeformPrev.Code != http.StatusOK {
+		t.Fatalf("ming freeform preview status=%d, want 200 body=%s", rrMingFreeformPrev.Code, rrMingFreeformPrev.Body.String())
+	}
+
+	// 4. Design + Commit with Resample24K + CleanNoise (48kHz VoxCPM -> 24kHz cleaned anchor + cache warm).
+	rrDesign := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/design", tok, priv, cid, map[string]any{
+		"engine_kind":  "local_voxcpm",
+		"voice_prompt": "温和沉稳的客服女声，咬字清晰自然",
+		"preview_text": "您好，很高兴为您提供咨询服务。",
+		"candidates":   1,
+	}, nil)
+	if rrDesign.Code != http.StatusOK {
+		t.Fatalf("voxcpm design status=%d body=%s", rrDesign.Code, rrDesign.Body.String())
+	}
+	var designResp struct {
+		DesignToken string `json:"design_token"`
+	}
+	_ = json.Unmarshal(rrDesign.Body.Bytes(), &designResp)
+
+	rrCommit := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/design/commit", tok, priv, cid, map[string]any{
+		"design_token":    designResp.DesignToken,
+		"candidate_index": 0,
+		"name":            "棚级净噪测试音色",
+	}, nil)
+	if rrCommit.Code != http.StatusOK {
+		t.Fatalf("voxcpm commit status=%d body=%s", rrCommit.Code, rrCommit.Body.String())
+	}
+	var committed store.Voice
+	_ = json.Unmarshal(rrCommit.Body.Bytes(), &committed)
+	if committed.RefWAVPath == "" {
+		t.Fatalf("committed voice missing RefWAVPath")
+	}
+	diskWAV, rErr := os.ReadFile(committed.RefWAVPath)
+	if rErr != nil {
+		t.Fatalf("read committed ref wav: %v", rErr)
+	}
+	_, sr, dErr := speech.DecodeMonoWAV(diskWAV)
+	if dErr != nil || sr != 24000 {
+		t.Fatalf("committed ref wav expected 24kHz mono WAV, got sr=%d err=%v", sr, dErr)
+	}
+	if _, ok, cErr := p.voiceRefCache.GetOrLoad(tid, committed.ID, "", committed.SealHash, ""); cErr != nil || !ok {
+		t.Fatalf("expected voiceRefCache warmed for %s: ok=%v err=%v", committed.ID, ok, cErr)
+	}
+
+	// 5. POST /api/v1/voices with pcm_b64 normalizes + cleans + warms cache.
+	rrEnroll := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices", tok, priv, cid, map[string]any{
+		"name":        "直传净噪音色",
+		"engine_kind": "local_ming",
+		"speaker_ref": "spk_clean_1",
+		"pcm_b64":     base64.StdEncoding.EncodeToString(wav44k),
+		"sample_rate": 44100,
+	}, nil)
+	if rrEnroll.Code != http.StatusOK {
+		t.Fatalf("POST /voices with pcm_b64 status=%d body=%s", rrEnroll.Code, rrEnroll.Body.String())
+	}
+	var enrolled store.Voice
+	_ = json.Unmarshal(rrEnroll.Body.Bytes(), &enrolled)
+	if enrolled.RefWAVPath == "" {
+		t.Fatalf("enrolled voice missing RefWAVPath")
+	}
+	if _, ok, cErr := p.voiceRefCache.GetOrLoad(tid, enrolled.ID, "", enrolled.SealHash, ""); cErr != nil || !ok {
+		t.Fatalf("expected voiceRefCache warmed for enrolled voice %s: ok=%v err=%v", enrolled.ID, ok, cErr)
+	}
+
+	// 6. Revoke conflict protection via FindVoiceRefs (active route + speech_cfg -> 409 naming both).
+	if _, err := st.UpsertSpeechCfg(ctx, tid, store.SpeechCfg{
+		ID:      "sc_ref_chk",
+		Code:    "ref_chk",
+		Name:    "默认接待话术",
+		VoiceID: committed.ID,
+	}); err != nil {
+		t.Fatalf("UpsertSpeechCfg: %v", err)
+	}
+	if _, err := st.BindRoute(ctx, tid, store.Route{
+		ID:        "rt_ref_chk",
+		Code:      "4008001234",
+		Name:      "VIP专线路由",
+		DID:       "4008001234",
+		Direction: "inbound",
+		VoiceID:   committed.ID,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+	rrRevoke409 := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+committed.ID+"/revoke", tok, priv, cid, nil, nil)
+	if rrRevoke409.Code != http.StatusConflict {
+		t.Fatalf("revoke bound voice status=%d, want 409 body=%s", rrRevoke409.Code, rrRevoke409.Body.String())
+	}
+	if !strings.Contains(rrRevoke409.Body.String(), "VIP专线路由") || !strings.Contains(rrRevoke409.Body.String(), "默认接待话术") {
+		t.Fatalf("409 conflict body should name both route and speech config, got: %s", rrRevoke409.Body.String())
+	}
+}

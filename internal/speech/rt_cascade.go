@@ -2,6 +2,7 @@ package speech
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -24,6 +25,9 @@ type CascadeDriver struct {
 	kbRetriever   *kb.HybridRetriever
 	Qwen3         *Qwen3TTSClient
 	MOSSLocal     *MOSSLocalClient
+	VoxCPM        *VoxCPMClient
+	Ming          *MingClient
+	OpenAITTS     *OpenAISpeechClient
 	VoiceResolver *VoiceResolver
 	ResolvedVoice *ResolvedCallVoice
 }
@@ -51,6 +55,30 @@ func (d *CascadeDriver) WithQwen3TTS(c *Qwen3TTSClient) *CascadeDriver {
 func (d *CascadeDriver) WithMOSSLocalTTS(c *MOSSLocalClient) *CascadeDriver {
 	if d != nil {
 		d.MOSSLocal = c
+	}
+	return d
+}
+
+// WithVoxCPM attaches an optional local OpenBMB/VoxCPM2 client for local_voxcpm synthesis.
+func (d *CascadeDriver) WithVoxCPM(c *VoxCPMClient) *CascadeDriver {
+	if d != nil {
+		d.VoxCPM = c
+	}
+	return d
+}
+
+// WithMing attaches an optional local Ming-3.0-tts client for local_ming synthesis.
+func (d *CascadeDriver) WithMing(c *MingClient) *CascadeDriver {
+	if d != nil {
+		d.Ming = c
+	}
+	return d
+}
+
+// WithOpenAITTS attaches an optional standard OpenAI-compatible TTS client for openai_tts synthesis.
+func (d *CascadeDriver) WithOpenAITTS(c *OpenAISpeechClient) *CascadeDriver {
+	if d != nil {
+		d.OpenAITTS = c
 	}
 	return d
 }
@@ -91,6 +119,9 @@ func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, 
 		kbRetriever:   d.kbRetriever,
 		qwen3:         d.Qwen3,
 		mossLocal:     d.MOSSLocal,
+		voxcpm:        d.VoxCPM,
+		ming:          d.Ming,
+		openaiTTS:     d.OpenAITTS,
 		resolvedVoice: resolved,
 		down24:        audio.NewDownResampler24to8(),
 		events:        make(chan LiveEvent, 128),
@@ -105,6 +136,9 @@ type cascadeSession struct {
 	kbRetriever   *kb.HybridRetriever
 	qwen3         *Qwen3TTSClient
 	mossLocal     *MOSSLocalClient
+	voxcpm        *VoxCPMClient
+	ming          *MingClient
+	openaiTTS     *OpenAISpeechClient
 	resolvedVoice *ResolvedCallVoice
 	down24        *audio.DownResampler24to8
 	downMu        sync.Mutex
@@ -300,7 +334,7 @@ func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
 		TurnID:  turnID,
 		Final:   true,
 	})
-	if s.cfg.TTS == nil && s.qwen3 == nil && s.mossLocal == nil {
+	if s.cfg.TTS == nil && s.voxcpm == nil && s.ming == nil && s.openaiTTS == nil && s.qwen3 == nil && s.mossLocal == nil {
 		return
 	}
 	downBuf := audio.AcquireFrame160()
@@ -348,6 +382,21 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 				Mode:      "sft",
 			}, onChunk24k)
 			return err
+		case s.voxcpm != nil:
+			_, err := s.voxcpm.SynthesizeStream(ctx, VoxCPMRequest{
+				Text:       text,
+				SpeakerRef: s.cfg.VoiceID,
+				Steps:      VoxCPMStepsCall,
+				Stream:     true,
+			}, onChunk24k)
+			return err
+		case s.ming != nil:
+			_, err := s.ming.SynthesizeStream(ctx, MingRequest{
+				Text:       text,
+				SpeakerRef: s.cfg.VoiceID,
+				Stream:     true,
+			}, onChunk24k)
+			return err
 		case s.qwen3 != nil:
 			_, err := s.qwen3.SynthesizeStream(ctx, Qwen3TTSRequest{
 				Mode:       "preset",
@@ -361,15 +410,60 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 				SpeakerRef: s.cfg.VoiceID,
 			}, onChunk24k)
 			return err
+		case s.openaiTTS != nil:
+			_, err := s.openaiTTS.SynthesizeStream(ctx, OpenAISpeechRequest{
+				Text:   text,
+				Voice:  s.cfg.VoiceID,
+				Stream: true,
+			}, onChunk24k)
+			return err
 		default:
 			return nil
 		}
 	}
 
 	var lastErr error
+	tried := make(map[string]bool, 6)
 
-	// 1. Dispatch local_qwen3 when matched and client is configured.
+	// 1. Dispatch local_voxcpm when matched and client is configured.
+	if (rv.EngineKind == EngineLocalVoxCPM || rv.Mode == "voxcpm_preset" || rv.Mode == "voxcpm_design" || rv.Mode == "voxcpm_clone") && s.voxcpm != nil {
+		tried[EngineLocalVoxCPM] = true
+		req := buildVoxCPMRequest(text, rv)
+		_, err := s.voxcpm.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 2. Dispatch local_ming when matched and client is configured.
+	if (rv.EngineKind == EngineLocalMing || rv.Mode == "ming_preset" || rv.Mode == "ming_design" || rv.Mode == "ming_clone" || rv.Mode == "ming_freeform") && s.ming != nil {
+		tried[EngineLocalMing] = true
+		req := buildMingRequest(text, rv)
+		if vErr := ValidateMingRequest(req); vErr != nil {
+			return vErr
+		}
+		_, err := s.ming.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil || errors.Is(err, ErrMingModeConflict) {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 3. Dispatch openai_tts when matched and client is configured.
+	if (rv.EngineKind == EngineOpenAITTS || rv.Mode == "openai_preset" || rv.Mode == "openai_clone") && s.openaiTTS != nil {
+		tried[EngineOpenAITTS] = true
+		req := buildOpenAISpeechRequest(text, rv)
+		_, err := s.openaiTTS.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 4. Dispatch local_qwen3 when matched and client is configured.
 	if (rv.EngineKind == EngineLocalQwen3 || rv.Mode == "qwen3_preset" || rv.Mode == "qwen3_clone") && s.qwen3 != nil {
+		tried[EngineLocalQwen3] = true
 		req := buildQwen3Request(text, rv)
 		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
 		if err == nil || ctx.Err() != nil {
@@ -378,8 +472,9 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		lastErr = err
 	}
 
-	// 2. Dispatch local_moss when matched and client is configured.
+	// 5. Dispatch local_moss when matched and client is configured.
 	if (rv.EngineKind == EngineLocalMOSS || rv.Mode == "moss_preset" || rv.Mode == "moss_clone") && s.mossLocal != nil {
+		tried[EngineLocalMOSS] = true
 		req := buildMOSSLocalRequest(text, rv)
 		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
 		if err == nil || ctx.Err() != nil {
@@ -388,8 +483,9 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		lastErr = err
 	}
 
-	// 3. Dispatch local_cosy (primary for local_cosy / zero_shot / instruct, or fallback when qwen3/moss client unavailable).
-	if s.cfg.TTS != nil {
+	// 6. Dispatch local_cosy (primary for local_cosy / zero_shot / instruct, or fallback when primary client unavailable).
+	if s.cfg.TTS != nil && !tried[EngineLocalCosy] {
+		tried[EngineLocalCosy] = true
 		req := buildCosyRequest(text, rv)
 		_, err := s.cfg.TTS.SynthesizeStream(ctx, req, onChunk24k)
 		if err == nil || ctx.Err() != nil {
@@ -398,8 +494,26 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		lastErr = err
 	}
 
-	// 4. Last-resort local fallback if CosyVoice client is nil.
-	if s.qwen3 != nil && rv.EngineKind != EngineLocalQwen3 {
+	// 7. Last-resort local fallback across any remaining configured engines.
+	if s.voxcpm != nil && !tried[EngineLocalVoxCPM] {
+		req := buildVoxCPMRequest(text, rv)
+		_, err := s.voxcpm.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+	if s.ming != nil && !tried[EngineLocalMing] {
+		req := buildMingRequest(text, rv)
+		if vErr := ValidateMingRequest(req); vErr == nil {
+			_, err := s.ming.SynthesizeStream(ctx, req, onChunk24k)
+			if err == nil || ctx.Err() != nil {
+				return err
+			}
+			lastErr = err
+		}
+	}
+	if s.qwen3 != nil && !tried[EngineLocalQwen3] {
 		req := buildQwen3Request(text, rv)
 		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
 		if err == nil || ctx.Err() != nil {
@@ -407,7 +521,7 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		}
 		lastErr = err
 	}
-	if s.mossLocal != nil && rv.EngineKind != EngineLocalMOSS {
+	if s.mossLocal != nil && !tried[EngineLocalMOSS] {
 		req := buildMOSSLocalRequest(text, rv)
 		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
 		if err == nil || ctx.Err() != nil {
@@ -415,7 +529,107 @@ func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24
 		}
 		lastErr = err
 	}
+	if s.openaiTTS != nil && !tried[EngineOpenAITTS] {
+		req := buildOpenAISpeechRequest(text, rv)
+		_, err := s.openaiTTS.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
 	return lastErr
+}
+
+func isCloneDispatchMode(mode string) bool {
+	switch mode {
+	case "zero_shot", "qwen3_clone", "moss_clone", "voxcpm_clone", "ming_clone", "openai_clone":
+		return true
+	default:
+		return false
+	}
+}
+
+func buildVoxCPMRequest(text string, rv *ResolvedCallVoice) VoxCPMRequest {
+	req := VoxCPMRequest{
+		Text:        text,
+		VoicePrompt: rv.VoicePrompt,
+		Steps:       VoxCPMStepsCall,
+		Stream:      true,
+	}
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
+		req.RefAudioWAV = rv.PromptWAV
+		req.RefText = rv.RefTranscript
+		return req
+	}
+	if rv.EngineKind == EngineLocalVoxCPM && rv.SpeakerRef != "" {
+		req.SpeakerRef = rv.SpeakerRef
+	} else if rv.VoicePrompt == "" {
+		req.SpeakerRef = defaultVoxCPMSpeaker(normalizeVoiceGender(rv.Gender))
+	}
+	return req
+}
+
+func buildMingRequest(text string, rv *ResolvedCallVoice) MingRequest {
+	req := MingRequest{
+		Text:   text,
+		Stream: true,
+	}
+	if rv.EngineKind == EngineLocalMing {
+		req.Model = rv.TargetModel
+		req.MingMode = metaString(rv.Meta, "ming_mode")
+		req.Emotion = metaString(rv.Meta, "emotion")
+		req.Dialect = metaString(rv.Meta, "dialect")
+	}
+	if rv.Mode == "ming_freeform" && req.MingMode == "" {
+		req.MingMode = "freeform"
+	}
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
+		req.RefAudioWAV = rv.PromptWAV
+		req.RefText = rv.RefTranscript
+		return req
+	}
+	if strings.EqualFold(req.MingMode, "freeform") {
+		if rv.EngineKind == EngineLocalMing {
+			req.VoicePrompt = rv.VoicePrompt
+			req.SpeakerRef = rv.SpeakerRef
+		}
+		return req
+	}
+	req.VoicePrompt = rv.VoicePrompt
+	if rv.EngineKind == EngineLocalMing && rv.SpeakerRef != "" {
+		req.SpeakerRef = rv.SpeakerRef
+	} else if req.VoicePrompt == "" {
+		req.SpeakerRef = defaultMingSpeaker(normalizeVoiceGender(rv.Gender))
+	}
+	return req
+}
+
+func buildOpenAISpeechRequest(text string, rv *ResolvedCallVoice) OpenAISpeechRequest {
+	instructions := metaString(rv.Meta, "instructions")
+	if instructions == "" {
+		instructions = rv.VoicePrompt
+	}
+	req := OpenAISpeechRequest{
+		Text:         text,
+		Instructions: instructions,
+		Speed:        metaFloat(rv.Meta, "speed"),
+		EmoAlpha:     metaFloat(rv.Meta, "emo_alpha"),
+		CFMSteps:     metaInt(rv.Meta, "cfm_steps"),
+		Stream:       true,
+	}
+	if rv.EngineKind == EngineOpenAITTS {
+		req.Model = rv.TargetModel
+	}
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
+		req.RefAudioWAV = rv.PromptWAV
+		req.RefText = rv.RefTranscript
+	}
+	if rv.EngineKind == EngineOpenAITTS && rv.SpeakerRef != "" {
+		req.Voice = rv.SpeakerRef
+	} else {
+		req.Voice = defaultOpenAITTSSpeaker(normalizeVoiceGender(rv.Gender))
+	}
+	return req
 }
 
 func buildQwen3Request(text string, rv *ResolvedCallVoice) Qwen3TTSRequest {
@@ -426,7 +640,7 @@ func buildQwen3Request(text string, rv *ResolvedCallVoice) Qwen3TTSRequest {
 	if rv.EngineKind == EngineLocalQwen3 {
 		req.Model = rv.TargetModel
 	}
-	if len(rv.PromptWAV) > 0 && (rv.Mode == "qwen3_clone" || rv.Mode == "zero_shot") {
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
 		req.Mode = "clone"
 		req.RefAudioWAV = rv.PromptWAV
 		req.RefText = rv.RefTranscript
@@ -448,7 +662,7 @@ func buildMOSSLocalRequest(text string, rv *ResolvedCallVoice) MOSSLocalTTSReque
 	if rv.EngineKind == EngineLocalMOSS {
 		req.Model = rv.TargetModel
 	}
-	if len(rv.PromptWAV) > 0 && (rv.Mode == "moss_clone" || rv.Mode == "zero_shot") {
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
 		req.ReferenceAudio = rv.PromptWAV
 		req.ReferenceText = rv.RefTranscript
 		return req
@@ -462,7 +676,7 @@ func buildMOSSLocalRequest(text string, rv *ResolvedCallVoice) MOSSLocalTTSReque
 }
 
 func buildCosyRequest(text string, rv *ResolvedCallVoice) TTSRequest {
-	if len(rv.PromptWAV) > 0 && (rv.Mode == "zero_shot" || rv.Mode == "qwen3_clone" || rv.Mode == "moss_clone") {
+	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
 		return TTSRequest{
 			Text:       text,
 			Mode:       "zero_shot",

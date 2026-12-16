@@ -19,7 +19,7 @@ type PresetVoiceSpec struct {
 }
 
 // DefaultPresetVoices returns the default offline preset voice descriptors
-// (Serena, Vivian, Uncle_Fu) backed by local_qwen3 CustomVoice.
+// across local_qwen3 (Serena, Vivian, Uncle_Fu), local_voxcpm (VoxCPM2), and local_ming (Ming-3.0).
 func DefaultPresetVoices() []PresetVoiceSpec {
 	return []PresetVoiceSpec{
 		{
@@ -60,6 +60,32 @@ func DefaultPresetVoices() []PresetVoiceSpec {
 			Lang:        "zh-CN",
 			Tags:        []string{"calm", "steady", "mature"},
 			Meta:        json.RawMessage(`{"offline":true,"builtin":true}`),
+		},
+		{
+			ID:          "preset_voxcpm_studio",
+			Name:        "VoxCPM2 棚级女声",
+			SpeakerRef:  "voxcpm2_studio_f",
+			SourceKind:  "preset",
+			EngineKind:  "local_voxcpm",
+			TargetModel: "OpenBMB/VoxCPM2",
+			PreviewText: "您好，这里是智能语音接待中心，请问有什么可以帮您？",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"studio", "warm", "clear"},
+			Meta:        json.RawMessage(`{"offline":true,"builtin":true,"sample_rate":48000}`),
+		},
+		{
+			ID:          "preset_ming_lingguang",
+			Name:        "百灵·灵光",
+			SpeakerRef:  "lingguang",
+			SourceKind:  "preset",
+			EngineKind:  "local_ming",
+			TargetModel: "inclusionAI/Ming-3.0-tts",
+			PreviewText: "您好，欢迎致电，请问今天需要办理哪项业务？",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"natural", "expressive", "bilingual"},
+			Meta:        json.RawMessage(`{"offline":true,"builtin":true,"sample_rate":44100}`),
 		},
 	}
 }

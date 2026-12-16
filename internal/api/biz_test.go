@@ -418,4 +418,126 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	if rrDrillUnlocked.Code != http.StatusOK || !strings.Contains(rrDrillUnlocked.Body.String(), `"masked":false`) || !strings.Contains(rrDrillUnlocked.Body.String(), "13812345678") {
 		t.Fatalf("ops drilldown with 4h grant should unlock plaintext: %d %s", rrDrillUnlocked.Code, rrDrillUnlocked.Body.String())
 	}
+
+	// Ops tenant voices drilldown: seed private LAN cred, voice with local anchor + sensitive fields + refs.
+	rrSaveCred := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", baAuth.AccessToken, baPriv, baCID, map[string]any{
+		"category":    "tts",
+		"protocol":    "local_voxcpm",
+		"name":        "内网VoxCPM节点",
+		"base_url":    "http://192.168.10.88:8006",
+		"auth_scheme": "bearer",
+		"secret":      "super-secret-lan-token-999",
+	}, nil)
+	if rrSaveCred.Code != http.StatusCreated {
+		t.Fatalf("seed branch tts cred status=%d body=%s", rrSaveCred.Code, rrSaveCred.Body.String())
+	}
+	secretHostPath := filepath.Join(t.TempDir(), "voices", branchTID, "vc_ops_drill.wav")
+	fullDocHash := "abcdef1234567890abcdef1234567890abcdef1234567890abcdef1234567890"
+	vSeeded, err := st.UpsertVoice(ctx, branchTID, store.Voice{
+		ID:          "vc_ops_drill",
+		Name:        "总后台穿透音色",
+		SpeakerRef:  "voxcpm_warm_female",
+		SourceKind:  "designed",
+		EngineKind:  "local_voxcpm",
+		VoicePrompt: "这是一个高度私密的定制声学描述词用于测试脱敏",
+		PreviewText: "您好欢迎致电某某内部保密专线测试文本",
+		Phrase:      "VOX-SECRET-PHRASE",
+		AuthDocHash: fullDocHash,
+		RefWAVPath:  secretHostPath,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("seed ops drilldown voice: %v", err)
+	}
+	if _, err := st.BindRoute(ctx, branchTID, store.Route{
+		ID:        "rt_ops_v1",
+		Code:      "4009998888",
+		Name:      "总后台测试专线",
+		DID:       "4009998888",
+		Direction: "inbound",
+		VoiceID:   vSeeded.ID,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("seed ops route: %v", err)
+	}
+
+	// Overview must include voices_summary.
+	rrOv := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants/"+branchTID+"/overview", saAuth.AccessToken, saPriv, "ws_sa_1", nil, nil)
+	if rrOv.Code != http.StatusOK || !strings.Contains(rrOv.Body.String(), `"voices_summary"`) {
+		t.Fatalf("ops overview missing voices_summary: %d %s", rrOv.Code, rrOv.Body.String())
+	}
+
+	// GET /ops/tenants/{tid}/voices WITHOUT grant -> redacted, zero ref_wav_path, zero secrets, masked LAN IP.
+	rrVoicesMasked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants/"+branchTID+"/voices", saAuth.AccessToken, saPriv, "ws_sa_1", nil, nil)
+	if rrVoicesMasked.Code != http.StatusOK {
+		t.Fatalf("ops voices masked status=%d body=%s", rrVoicesMasked.Code, rrVoicesMasked.Body.String())
+	}
+	maskedBody := rrVoicesMasked.Body.String()
+	for _, forbidden := range []string{"ref_wav_path", secretHostPath, "192.168.10.88", "super-secret-lan-token-999", "VOX-SECRET-PHRASE", fullDocHash} {
+		if strings.Contains(maskedBody, forbidden) {
+			t.Fatalf("ops voices masked leaked %q in body: %s", forbidden, maskedBody)
+		}
+	}
+	for _, required := range []string{`"masked":true`, `"has_local_anchor":true`, `"总后台测试专线"`, `"abcdef12"`, `***.***.***:8006`} {
+		if !strings.Contains(maskedBody, required) {
+			t.Fatalf("ops voices masked missing %q in body: %s", required, maskedBody)
+		}
+	}
+
+	// POST /ops/tenants/{tid}/voices/{vid}/preview WITHOUT grant -> strictly 403!
+	rrPrev403 := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+branchTID+"/voices/"+vSeeded.ID+"/preview", saAuth.AccessToken, saPriv, "ws_sa_1", map[string]any{
+		"text": "无授权码试听测试",
+	}, nil)
+	if rrPrev403.Code != http.StatusForbidden {
+		t.Fatalf("ops voice preview without grant status=%d, want 403 body=%s", rrPrev403.Code, rrPrev403.Body.String())
+	}
+
+	// GET /ops/tenants/{tid}/voices WITH valid 4h grant -> unlocked fields, still zero ref_wav_path & zero secrets.
+	rrVoicesUnlocked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants/"+branchTID+"/voices", saAuth.AccessToken, saPriv, "ws_sa_1", nil, map[string]string{
+		"X-Vox-Support-Grant": grantResp.Code,
+	})
+	if rrVoicesUnlocked.Code != http.StatusOK {
+		t.Fatalf("ops voices unlocked status=%d body=%s", rrVoicesUnlocked.Code, rrVoicesUnlocked.Body.String())
+	}
+	unlockedBody := rrVoicesUnlocked.Body.String()
+	if strings.Contains(unlockedBody, "ref_wav_path") || strings.Contains(unlockedBody, secretHostPath) || strings.Contains(unlockedBody, "super-secret-lan-token-999") {
+		t.Fatalf("ops voices unlocked leaked path or secret: %s", unlockedBody)
+	}
+	for _, want := range []string{`"masked":false`, "192.168.10.88:8006", "VOX-SECRET-PHRASE", fullDocHash} {
+		if !strings.Contains(unlockedBody, want) {
+			t.Fatalf("ops voices unlocked missing %q in body: %s", want, unlockedBody)
+		}
+	}
+
+	// POST /ops/tenants/{tid}/voices/{vid}/preview WITH valid 4h grant -> 200 audio/wav + BCH-51 watermark + audit.
+	rrPrevOK := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+branchTID+"/voices/"+vSeeded.ID+"/preview", saAuth.AccessToken, saPriv, "ws_sa_1", map[string]any{
+		"text": "持码排障试听测试",
+	}, map[string]string{
+		"X-Vox-Support-Grant": grantResp.Code,
+	})
+	if rrPrevOK.Code != http.StatusOK {
+		t.Fatalf("ops voice preview with grant status=%d body=%s", rrPrevOK.Code, rrPrevOK.Body.String())
+	}
+	if !strings.Contains(rrPrevOK.Header().Get("Content-Type"), "audio/wav") || rrPrevOK.Header().Get("X-Vox-Watermark") != "bch51" {
+		t.Fatalf("ops voice preview headers mismatch: ct=%q wm=%q", rrPrevOK.Header().Get("Content-Type"), rrPrevOK.Header().Get("X-Vox-Watermark"))
+	}
+	assertBCH51Watermark(t, p, rrPrevOK.Body.Bytes(), branchTID, "ops:"+vSeeded.ID)
+
+	// Verify both ops.drilldown.voices and ops.drilldown.voice_preview audits were written.
+	audits, aErr := st.ListAudits(ctx, branchTID, store.AuditFilter{Limit: 50})
+	if aErr != nil {
+		t.Fatalf("ListAudits: %v", aErr)
+	}
+	var sawVoicesAudit, sawPreviewAudit bool
+	for _, a := range audits {
+		if a.Action == "ops.drilldown.voices" {
+			sawVoicesAudit = true
+		}
+		if a.Action == "ops.drilldown.voice_preview" && a.TargetID == vSeeded.ID {
+			sawPreviewAudit = true
+		}
+	}
+	if !sawVoicesAudit || !sawPreviewAudit {
+		t.Fatalf("expected ops.drilldown.voices=%v and ops.drilldown.voice_preview=%v audits", sawVoicesAudit, sawPreviewAudit)
+	}
 }

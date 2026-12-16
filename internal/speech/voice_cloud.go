@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,12 +21,14 @@ const (
 	cloudEngineBailian = "bailian_cloud"
 	cloudEngineDoubao  = "doubao_cloud"
 	cloudEngineMOSS    = "moss_cloud"
+	EngineMiniMaxCloud = "minimax_cloud"
 
 	defaultBailianCustomURL  = "https://dashscope.aliyuncs.com/api/v1/services/audio/tts/customization"
 	defaultBailianPreviewURL = "https://dashscope.aliyuncs.com/api/v1/services/aigc/multimodal-generation/generation"
 	defaultDoubaoDesignURL   = "https://openspeech.bytedance.com/api/v3/tts/voice_design"
 	defaultDoubaoPreviewURL  = "https://openspeech.bytedance.com/api/v3/tts/unidirectional"
 	defaultMOSSHTTPBase      = "https://api.mosi.cn"
+	defaultMiniMaxBaseURL    = "https://api.minimax.chat"
 
 	defaultBailianTargetModel = "cosyvoice-v3.5-plus"
 	defaultBailianPreviewMod  = "cosyvoice-v2"
@@ -33,6 +36,8 @@ const (
 	defaultDoubaoTargetModel  = "seed-tts-2.0"
 	defaultMOSSDesignModel    = "moss-voice-design-2.0"
 	defaultMOSSPreviewModel   = "moss-tts-realtime"
+	defaultMiniMaxModel       = "speech-2.8-hd"
+	defaultMiniMaxSampleRate  = 32000
 
 	defaultCloudVoiceTimeout = 30 * time.Second
 	defaultCloudSampleRate   = 24000
@@ -328,6 +333,67 @@ func MOSSCloudBuiltinVoices() []VoiceCatalogItem {
 	}
 }
 
+// MiniMaxBuiltinVoices returns curated MiniMax Speech preset voices.
+func MiniMaxBuiltinVoices() []VoiceCatalogItem {
+	return []VoiceCatalogItem{
+		{
+			CatalogKey:  EngineMiniMaxCloud + ":male-qn-qingse",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "male-qn-qingse",
+			Name:        "青涩青年 · 清朗男声",
+			Gender:      "male",
+			Lang:        "zh-CN",
+			Tags:        []string{"青年", "清朗", "通知"},
+			SampleText:  "您好，来电为您确认本次预约安排，如有变动请随时告知。",
+			TargetModel: defaultMiniMaxModel,
+		},
+		{
+			CatalogKey:  EngineMiniMaxCloud + ":female-shaonv",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "female-shaonv",
+			Name:        "元气少女 · 甜美女声",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"甜美", "亲和", "回访"},
+			SampleText:  "您好，感谢您的关注与支持，请问今天有什么可以帮您？",
+			TargetModel: defaultMiniMaxModel,
+		},
+		{
+			CatalogKey:  EngineMiniMaxCloud + ":female-yujie",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "female-yujie",
+			Name:        "知性御姐 · 温润女声",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"知性", "温润", "客服"},
+			SampleText:  "您好，这里是客户服务专席，请详细说明您需要办理的事项。",
+			TargetModel: defaultMiniMaxModel,
+		},
+		{
+			CatalogKey:  EngineMiniMaxCloud + ":presenter_male",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "presenter_male",
+			Name:        "标准播报 · 沉稳男声",
+			Gender:      "male",
+			Lang:        "zh-CN",
+			Tags:        []string{"播报", "沉稳", "专业"},
+			SampleText:  "您好，现为您播报最新服务通知与办理须知，请留意关键信息。",
+			TargetModel: defaultMiniMaxModel,
+		},
+		{
+			CatalogKey:  EngineMiniMaxCloud + ":presenter_female",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "presenter_female",
+			Name:        "标准播报 · 端庄女声",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"播报", "端庄", "政务"},
+			SampleText:  "您好，您的业务申请已受理，我们将按流程尽快为您办结。",
+			TargetModel: defaultMiniMaxModel,
+		},
+	}
+}
+
 // ListCloudCatalog returns merged builtin and remote/custom voices for a cloud provider.
 // It immediately returns ErrCloudBlockedOnPrem with zero HTTP calls on onprem editions.
 func (c *CloudVoiceClient) ListCloudCatalog(ctx context.Context, engineKind string, cred *CloudVoiceCred) ([]VoiceCatalogItem, error) {
@@ -345,6 +411,8 @@ func (c *CloudVoiceClient) ListCloudCatalog(ctx context.Context, engineKind stri
 		return c.listDoubaoCatalog(cred), nil
 	case cloudEngineMOSS:
 		return c.listMOSSCatalog(ctx, cred)
+	case EngineMiniMaxCloud:
+		return c.listMiniMaxCatalog(ctx, cred)
 	default:
 		return nil, fmt.Errorf("speech: unsupported cloud voice engine %q", engineKind)
 	}
@@ -649,6 +717,84 @@ func (c *CloudVoiceClient) listMOSSCatalog(ctx context.Context, cred *CloudVoice
 	return items, nil
 }
 
+func (c *CloudVoiceClient) listMiniMaxCatalog(ctx context.Context, cred *CloudVoiceCred) ([]VoiceCatalogItem, error) {
+	items := MiniMaxBuiltinVoices()
+	if cred == nil || strings.TrimSpace(cred.APIKey) == "" {
+		return items, nil
+	}
+
+	endpoint := resolveMiniMaxURL(cred.BaseURL, "/v1/get_voice", miniMaxGroupID(cred))
+	body, status, err := c.doJSONRequest(ctx, http.MethodPost, endpoint, map[string]string{
+		"Authorization": "Bearer " + strings.TrimSpace(cred.APIKey),
+	}, map[string]any{
+		"voice_type": "all",
+	})
+	if err != nil || status < 200 || status >= 300 {
+		return items, nil
+	}
+
+	for i := range items {
+		items[i].EngineReady = true
+	}
+
+	type miniMaxVoiceEntry struct {
+		VoiceID     string   `json:"voice_id"`
+		VoiceName   string   `json:"voice_name"`
+		Name        string   `json:"name"`
+		Description []string `json:"description"`
+	}
+	var resp struct {
+		SystemVoice     []miniMaxVoiceEntry `json:"system_voice"`
+		VoiceCloning    []miniMaxVoiceEntry `json:"voice_cloning"`
+		VoiceGeneration []miniMaxVoiceEntry `json:"voice_generation"`
+		Voices          []miniMaxVoiceEntry `json:"voices"`
+		Data            []miniMaxVoiceEntry `json:"data"`
+	}
+	if jErr := json.Unmarshal(body, &resp); jErr != nil {
+		return items, nil
+	}
+
+	seen := make(map[string]struct{}, len(items))
+	for _, it := range items {
+		seen[it.SpeakerRef] = struct{}{}
+	}
+	targetModel := firstNonEmptyCloud(cred.TargetModel, defaultMiniMaxModel)
+	appendEntries := func(entries []miniMaxVoiceEntry, defaultTag string) {
+		for _, v := range entries {
+			ref := strings.TrimSpace(v.VoiceID)
+			if ref == "" {
+				continue
+			}
+			if _, dup := seen[ref]; dup {
+				continue
+			}
+			seen[ref] = struct{}{}
+			tags := []string{defaultTag}
+			if len(v.Description) > 0 {
+				tags = v.Description
+			}
+			items = append(items, VoiceCatalogItem{
+				CatalogKey:  EngineMiniMaxCloud + ":" + ref,
+				EngineKind:  EngineMiniMaxCloud,
+				SpeakerRef:  ref,
+				Name:        firstNonEmptyCloud(v.VoiceName, v.Name, ref),
+				Gender:      "neutral",
+				Lang:        "zh-CN",
+				Tags:        tags,
+				SampleText:  defaultCloudPreviewText,
+				TargetModel: targetModel,
+				EngineReady: true,
+			})
+		}
+	}
+	appendEntries(resp.VoiceGeneration, "云端捏声")
+	appendEntries(resp.VoiceCloning, "云端定制")
+	appendEntries(resp.SystemVoice, "云端预置")
+	appendEntries(resp.Voices, "云端音色")
+	appendEntries(resp.Data, "云端音色")
+	return items, nil
+}
+
 // DesignCloudVoice invokes the target cloud provider's natural-language voice design API.
 // It immediately returns ErrCloudBlockedOnPrem with zero HTTP calls on onprem editions.
 func (c *CloudVoiceClient) DesignCloudVoice(ctx context.Context, engineKind string, cred CloudVoiceCred, req CloudDesignRequest) ([]DesignCandidate, error) {
@@ -680,6 +826,8 @@ func (c *CloudVoiceClient) DesignCloudVoice(ctx context.Context, engineKind stri
 		return c.designDoubaoVoice(ctx, cred, req, prompt, previewText)
 	case cloudEngineMOSS:
 		return c.designMOSSCloudVoice(ctx, cred, req, prompt, previewText, n)
+	case EngineMiniMaxCloud:
+		return c.designMiniMaxVoice(ctx, cred, req, prompt, previewText)
 	default:
 		return nil, fmt.Errorf("speech: unsupported cloud voice engine %q", engineKind)
 	}
@@ -888,6 +1036,74 @@ func (c *CloudVoiceClient) designMOSSCloudVoice(ctx context.Context, cred CloudV
 	return out, nil
 }
 
+func (c *CloudVoiceClient) designMiniMaxVoice(ctx context.Context, cred CloudVoiceCred, req CloudDesignRequest, prompt, previewText string) ([]DesignCandidate, error) {
+	if strings.TrimSpace(cred.APIKey) == "" {
+		return nil, errors.New("speech: minimax api key required")
+	}
+	endpoint := resolveMiniMaxURL(cred.BaseURL, "/v1/voice_design", miniMaxGroupID(&cred))
+	targetModel := firstNonEmptyCloud(req.TargetModel, cred.TargetModel, defaultMiniMaxModel)
+
+	payload := map[string]any{
+		"prompt":       prompt,
+		"preview_text": previewText,
+	}
+
+	body, status, err := c.doJSONRequest(ctx, http.MethodPost, endpoint, map[string]string{
+		"Authorization": "Bearer " + strings.TrimSpace(cred.APIKey),
+	}, payload)
+	if err != nil {
+		return nil, fmt.Errorf("speech: minimax voice design request: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("speech: minimax voice design status %d: %s", status, truncateCloudBody(body))
+	}
+
+	var resp struct {
+		VoiceID    string `json:"voice_id"`
+		TrialAudio string `json:"trial_audio"`
+		Data       struct {
+			VoiceID    string `json:"voice_id"`
+			TrialAudio string `json:"trial_audio"`
+		} `json:"data"`
+		BaseResp struct {
+			StatusCode int    `json:"status_code"`
+			StatusMsg  string `json:"status_msg"`
+		} `json:"base_resp"`
+	}
+	if jErr := json.Unmarshal(body, &resp); jErr != nil {
+		return nil, fmt.Errorf("speech: minimax voice design decode: %w", jErr)
+	}
+	if resp.BaseResp.StatusCode != 0 {
+		return nil, fmt.Errorf("speech: minimax voice design error %d: %s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+	}
+
+	voiceID := firstNonEmptyCloud(resp.VoiceID, resp.Data.VoiceID)
+	if voiceID == "" {
+		return nil, errors.New("speech: minimax voice design returned empty voice_id")
+	}
+	trialStr := firstNonEmptyCloud(resp.TrialAudio, resp.Data.TrialAudio)
+	rawAudio, decErr := decodeHexOrBase64Audio(trialStr)
+	if decErr != nil {
+		return nil, fmt.Errorf("speech: minimax trial_audio decode: %w", decErr)
+	}
+
+	pcm24k, wav24k, snrDB, rErr := Resample24K(rawAudio, defaultMiniMaxSampleRate)
+	if rErr != nil {
+		return nil, fmt.Errorf("speech: minimax voice design resample: %w", rErr)
+	}
+	durMS := (len(pcm24k) / 2) * 1000 / defaultCloudSampleRate
+	cand := DesignCandidate{
+		Index:       0,
+		WAV24k:      wav24k,
+		SampleRate:  defaultCloudSampleRate,
+		DurationMS:  durMS,
+		SNRdB:       snrDB,
+		SpeakerRef:  voiceID,
+		TargetModel: targetModel,
+	}
+	return []DesignCandidate{cand}, nil
+}
+
 // RegisterMOSSCloudVoice persists a designed WAV candidate to MOSS Cloud as a permanent voice_id.
 // It immediately returns ErrCloudBlockedOnPrem with zero HTTP calls on onprem editions.
 func (c *CloudVoiceClient) RegisterMOSSCloudVoice(ctx context.Context, cred CloudVoiceCred, name string, wavBytes []byte) (string, error) {
@@ -969,6 +1185,8 @@ func (c *CloudVoiceClient) PreviewCloudVoice(ctx context.Context, engineKind str
 		return c.previewDoubaoVoice(ctx, cred, ref, targetModel, sampleText)
 	case cloudEngineMOSS:
 		return c.previewMOSSCloudVoice(ctx, cred, ref, targetModel, sampleText)
+	case EngineMiniMaxCloud:
+		return c.previewMiniMaxVoice(ctx, cred, ref, targetModel, sampleText)
 	default:
 		return nil, fmt.Errorf("speech: unsupported cloud voice engine %q", engineKind)
 	}
@@ -1065,6 +1283,99 @@ func (c *CloudVoiceClient) previewMOSSCloudVoice(ctx context.Context, cred Cloud
 		return nil, fmt.Errorf("speech: moss cloud preview status %d: %s", status, truncateCloudBody(body))
 	}
 	return extractPreviewWAV(body, defaultCloudSampleRate)
+}
+
+func (c *CloudVoiceClient) previewMiniMaxVoice(ctx context.Context, cred CloudVoiceCred, speakerRef, targetModel, text string) ([]byte, error) {
+	if strings.TrimSpace(cred.APIKey) == "" {
+		return nil, errors.New("speech: minimax api key required")
+	}
+	endpoint := resolveMiniMaxURL(cred.BaseURL, "/v1/t2a_v2", miniMaxGroupID(&cred))
+	model := firstNonEmptyCloud(targetModel, cred.TargetModel, defaultMiniMaxModel)
+	payload := map[string]any{
+		"model":  model,
+		"text":   text,
+		"stream": false,
+		"voice_setting": map[string]any{
+			"voice_id": speakerRef,
+			"speed":    1.0,
+			"vol":      1.0,
+			"pitch":    0,
+		},
+		"audio_setting": map[string]any{
+			"sample_rate": defaultMiniMaxSampleRate,
+			"format":      "wav",
+			"channel":     1,
+		},
+	}
+
+	body, status, err := c.doJSONRequest(ctx, http.MethodPost, endpoint, map[string]string{
+		"Authorization": "Bearer " + strings.TrimSpace(cred.APIKey),
+	}, payload)
+	if err != nil {
+		return nil, fmt.Errorf("speech: minimax preview request: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("speech: minimax preview status %d: %s", status, truncateCloudBody(body))
+	}
+
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, errors.New("speech: empty minimax preview response")
+	}
+	if len(body) >= 4 && string(body[:4]) == "RIFF" {
+		_, wav24k, _, rErr := Resample24K(body, defaultMiniMaxSampleRate)
+		if rErr != nil {
+			return nil, fmt.Errorf("speech: minimax preview resample: %w", rErr)
+		}
+		return wav24k, nil
+	}
+
+	if trimmed[0] == '{' {
+		var resp struct {
+			Audio      string `json:"audio"`
+			TrialAudio string `json:"trial_audio"`
+			Data       struct {
+				Audio      string `json:"audio"`
+				SampleRate int    `json:"sample_rate"`
+			} `json:"data"`
+			ExtraInfo struct {
+				AudioSampleRate int `json:"audio_sample_rate"`
+			} `json:"extra_info"`
+			BaseResp struct {
+				StatusCode int    `json:"status_code"`
+				StatusMsg  string `json:"status_msg"`
+			} `json:"base_resp"`
+		}
+		if jErr := json.Unmarshal(trimmed, &resp); jErr != nil {
+			return nil, fmt.Errorf("speech: minimax preview decode: %w", jErr)
+		}
+		if resp.BaseResp.StatusCode != 0 {
+			return nil, fmt.Errorf("speech: minimax preview error %d: %s", resp.BaseResp.StatusCode, resp.BaseResp.StatusMsg)
+		}
+		encoded := firstNonEmptyCloud(resp.Data.Audio, resp.Audio, resp.TrialAudio)
+		rawAudio, decErr := decodeHexOrBase64Audio(encoded)
+		if decErr != nil {
+			return nil, fmt.Errorf("speech: minimax preview audio decode: %w", decErr)
+		}
+		hintSR := resp.ExtraInfo.AudioSampleRate
+		if hintSR <= 0 {
+			hintSR = resp.Data.SampleRate
+		}
+		if hintSR <= 0 {
+			hintSR = defaultMiniMaxSampleRate
+		}
+		_, wav24k, _, rErr := Resample24K(rawAudio, hintSR)
+		if rErr != nil {
+			return nil, fmt.Errorf("speech: minimax preview resample: %w", rErr)
+		}
+		return wav24k, nil
+	}
+
+	_, wav24k, _, rErr := Resample24K(body, defaultMiniMaxSampleRate)
+	if rErr != nil {
+		return nil, fmt.Errorf("speech: minimax preview resample: %w", rErr)
+	}
+	return wav24k, nil
 }
 
 func (c *CloudVoiceClient) doJSONRequest(ctx context.Context, method, endpoint string, headers map[string]string, payload any) ([]byte, int, error) {
@@ -1172,6 +1483,65 @@ func deriveMOSSHTTPBase(baseURL string) string {
 		}
 	}
 	return strings.TrimRight(u, "/")
+}
+
+func miniMaxGroupID(cred *CloudVoiceCred) string {
+	if cred == nil {
+		return ""
+	}
+	if cred.Extra != nil {
+		if gid := strings.TrimSpace(cred.Extra["group_id"]); gid != "" {
+			return gid
+		}
+	}
+	return strings.TrimSpace(cred.AppID)
+}
+
+func resolveMiniMaxURL(baseURL, path, groupID string) string {
+	u := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if u == "" {
+		u = defaultMiniMaxBaseURL
+	}
+	if !strings.HasSuffix(u, path) {
+		u += path
+	}
+	if gid := strings.TrimSpace(groupID); gid != "" {
+		sep := "?"
+		if strings.Contains(u, "?") {
+			sep = "&"
+		}
+		u += sep + "GroupId=" + url.QueryEscape(gid)
+	}
+	return u
+}
+
+func isHexAudioString(s string) bool {
+	if len(s) < 2 || len(s)%2 != 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if !((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f') || (ch >= 'A' && ch <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func decodeHexOrBase64Audio(encoded string) ([]byte, error) {
+	clean := strings.TrimSpace(encoded)
+	if clean == "" {
+		return nil, errors.New("empty audio payload")
+	}
+	if strings.HasPrefix(clean, "data:") {
+		return decodeBase64Audio(clean)
+	}
+	if isHexAudioString(clean) {
+		if raw, err := hex.DecodeString(clean); err == nil && len(raw) > 0 {
+			return raw, nil
+		}
+	}
+	return decodeBase64Audio(clean)
 }
 
 func sanitizeBailianPrefix(prefix string) string {

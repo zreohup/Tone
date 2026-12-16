@@ -58,12 +58,16 @@ func defaultSniffPorts() []SniffPortSpec {
 		{Port: 8002, Category: CategoryTTS, Protocol: "local_tts", Name: "CosyVoice3"},
 		{Port: 8003, Category: CategoryTTS, Protocol: "local_qwen3", Name: "Qwen3-TTS"},
 		{Port: 8004, Category: CategoryTTS, Protocol: "local_moss", Name: "OpenMOSS"},
+		{Port: 8005, Category: CategoryTTS, Protocol: "local_ming", Name: "Ming-3.0"},
+		{Port: 8006, Category: CategoryTTS, Protocol: "local_voxcpm", Name: "VoxCPM2"},
+		{Port: 17493, Category: CategoryTTS, Protocol: "openai_tts", Name: "Voicebox"},
 	}
 }
 
 // SniffLocal probes local and admin-specified LAN hosts for Strata (:8000),
 // local inference (:11434), local ASR (:8001), CosyVoice3 (:8002),
-// Qwen3-TTS (:8003), and OpenMOSS (:8004) services.
+// Qwen3-TTS (:8003), OpenMOSS (:8004), Ming-3.0 (:8005), VoxCPM2 (:8006),
+// and Voicebox (:17493) services.
 func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]SniffEndpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()

@@ -22,6 +22,7 @@
 | `specs/07-pro-vault.md` | Wave 9 主动式极简交付、政企多租户双层信封加密金库、总子后台防冲突锁、22 项孤岛清零与三维去 AI 化契约 | **Wave 9 全体 1+12 智能体** | `migrations/006_tenant_vault.sql`, `deploy/onprem/*`, `cmd/{voxd,voxapp}/*`, `internal/{seal,sip,llm,speech,store,auth,api}/*`, `ui/src/**` |
 | `specs/08-closeout.md` | Wave 10 守护进程总装合流、Caddy 全面替代、根密钥重启持久化、跨栈字段契约对齐与第 16 道门禁契约 | **Wave 10 全体 1+12 智能体** | `migrations/007_vault_close.sql`, `deploy/**`, `cmd/{voxd,voxapp}/*`, `internal/{seal,sip,llm,speech,store,auth,api}/*`, `ui/**` |
 | `specs/09-voices.md` | Wave 11 云端三商与开源四引擎（含蚂蚁百灵 `Ming-3.0-tts`）三模态音色工坊、总后台音色与模型台账穿透、51-bit 水印瞬态池、跨引擎自愈与 Gate 17 契约 | **Wave 11 全体 1+12 智能体** | `migrations/008_voice_studio.sql`, `internal/{store,seed,speech,llm,api}/*`, `cmd/voxd/media_ws.go`, `ui/src/**`, `deploy/onprem/*`, `scripts/gate17_voices.sh` |
+| `specs/10-voice-hub.md` | 2026 五开源（`VoxCPM2` + `Ming-3.0`）四云（`MiniMax`）一标准语音槽、净底噪归一化、总后台穿透、`voice-studio` 受控技能与七环全产品周期闭环 | **全体 1+12 智能体** | `migrations/009_voice_hub.sql`, `internal/{store,seed,speech,llm,api,mcp}/*`, `cmd/voxd/main.go`, `packs/default/skills/voice-studio/*`, `ui/src/**`, `deploy/onprem/*`, `scripts/gate18_voice_hub.sh` |
 
 ---
 

@@ -85,8 +85,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 8 {
-		t.Fatalf("expected 8 migrations, got %d", migCnt)
+	if migCnt != 9 {
+		t.Fatalf("expected 9 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `
@@ -409,11 +409,16 @@ func TestTrunkReverseRegAndGetCallAlignment(t *testing.T) {
 }
 
 func TestResolveSIPRegistrationAndGovernance(t *testing.T) {
-	st, adminPool := setupRLSStore(t)
+	st, _ := setupRLSStore(t)
 	ctx := context.Background()
-	tid := "org_sip_" + NewUUIDv7()[:8]
+	tid := "org_sip_" + NewUUIDv7()[24:]
 	t.Cleanup(func() {
-		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+		_ = st.WithTx(context.Background(), tid, func(tx pgx.Tx) error {
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.trunks WHERE tenant_id = $1`, tid)
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.provider_creds WHERE tenant_id = $1`, tid)
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+			return nil
+		})
 	})
 
 	if _, err := st.UpsertTenant(ctx, Tenant{
@@ -429,7 +434,7 @@ func TestResolveSIPRegistrationAndGovernance(t *testing.T) {
 		t.Fatalf("EnsureDEKWrap: %v", err)
 	}
 
-	tenantAuthUser := "gw_t_" + NewUUIDv7()[:8]
+	tenantAuthUser := "gw_t_" + NewUUIDv7()[24:]
 	tenantSecret := bytes.Repeat([]byte{0xA1}, 40)
 	if _, err := st.UpsertTrunkAs(ctx, tid, Trunk{
 		ID:         "trk_rev_t",
@@ -444,7 +449,7 @@ func TestResolveSIPRegistrationAndGovernance(t *testing.T) {
 		t.Fatalf("upsert tenant reverse_reg trunk: %v", err)
 	}
 
-	opsAuthUser := "gw_o_" + NewUUIDv7()[:8]
+	opsAuthUser := "gw_o_" + NewUUIDv7()[24:]
 	opsSecret := bytes.Repeat([]byte{0xB2}, 40)
 	if _, err := st.UpsertTrunkAs(ctx, tid, Trunk{
 		ID:         "trk_rev_ops",
@@ -489,12 +494,19 @@ func TestResolveSIPRegistrationAndGovernance(t *testing.T) {
 }
 
 func TestListTenantsWithDEKWrapAndCASRewrap(t *testing.T) {
-	st, adminPool := setupRLSStore(t)
+	st, _ := setupRLSStore(t)
 	ctx := context.Background()
-	tidA := "org_rw_" + NewUUIDv7()[:8]
-	tidEmpty := "org_em_" + NewUUIDv7()[:8]
+	tidA := "org_rw_" + NewUUIDv7()[24:]
+	tidEmpty := "org_em_" + NewUUIDv7()[24:]
 	t.Cleanup(func() {
-		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = ANY($1)`, []string{tidA, tidEmpty})
+		for _, id := range []string{tidA, tidEmpty} {
+			_ = st.WithTx(context.Background(), id, func(tx pgx.Tx) error {
+				_, _ = tx.Exec(context.Background(), `DELETE FROM public.trunks WHERE tenant_id = $1`, id)
+				_, _ = tx.Exec(context.Background(), `DELETE FROM public.provider_creds WHERE tenant_id = $1`, id)
+				_, _ = tx.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, id)
+				return nil
+			})
+		}
 	})
 
 	for _, tid := range []string{"ops", tidA, tidEmpty} {
@@ -594,11 +606,15 @@ func TestNormalizeSchemaSpecAndPutSchema(t *testing.T) {
 	if strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")) == "" {
 		return
 	}
-	st, adminPool := setupRLSStore(t)
+	st, _ := setupRLSStore(t)
 	ctx := context.Background()
-	tid := "org_sch_" + NewUUIDv7()[:8]
+	tid := "org_sch_" + NewUUIDv7()[24:]
 	t.Cleanup(func() {
-		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+		_ = st.WithTx(context.Background(), tid, func(tx pgx.Tx) error {
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.schemas WHERE tenant_id = $1`, tid)
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+			return nil
+		})
 	})
 	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: tid, Name: "Schema Org", Edition: "onprem", Status: "active"}); err != nil {
 		t.Fatalf("upsert %s: %v", tid, err)

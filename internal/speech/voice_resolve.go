@@ -2,7 +2,9 @@ package speech
 
 import (
 	"context"
+	"encoding/json"
 	"log/slog"
+	"strconv"
 	"strings"
 
 	"vox/internal/store"
@@ -33,8 +35,9 @@ type ResolvedCallVoice struct {
 	VoicePrompt         string `json:"voice_prompt,omitempty"`
 	RefWAVPath          string `json:"ref_wav_path,omitempty"`
 	RefTranscript       string `json:"ref_transcript,omitempty"`
-	Gender              string `json:"gender,omitempty"`
-	PromptWAV           []byte `json:"-"`
+	Gender              string         `json:"gender,omitempty"`
+	Meta                map[string]any `json:"meta,omitempty"`
+	PromptWAV           []byte         `json:"-"`
 	Mode                string `json:"mode"`
 	CrossEngineFallback bool   `json:"cross_engine_fallback,omitempty"`
 	FallbackReason      string `json:"fallback_reason,omitempty"`
@@ -149,6 +152,7 @@ func (r *VoiceResolver) resolveDirect(voice store.Voice, voiceEngine, target str
 		RefWAVPath:    strings.TrimSpace(voice.RefWAVPath),
 		RefTranscript: transcript,
 		Gender:        normalizeVoiceGender(voice.Gender),
+		Meta:          parseVoiceMeta(voice.Meta),
 	}
 
 	if isCloudVoiceEngine(voiceEngine) {
@@ -165,6 +169,48 @@ func (r *VoiceResolver) resolveDirect(voice store.Voice, voiceEngine, target str
 	}
 
 	switch voiceEngine {
+	case EngineLocalVoxCPM:
+		if len(promptWAV) > 0 {
+			res.Mode = "voxcpm_clone"
+		} else if res.VoicePrompt != "" {
+			res.Mode = "voxcpm_design"
+		} else {
+			res.Mode = "voxcpm_preset"
+			if res.SpeakerRef == "" {
+				res.SpeakerRef = defaultVoxCPMSpeaker(res.Gender)
+			}
+		}
+		if res.TargetModel == "" {
+			res.TargetModel = voxCPMDefaultModel
+		}
+	case EngineLocalMing:
+		if len(promptWAV) > 0 {
+			res.Mode = "ming_clone"
+		} else if strings.EqualFold(metaString(res.Meta, "ming_mode"), "freeform") {
+			res.Mode = "ming_freeform"
+		} else if res.VoicePrompt != "" {
+			res.Mode = "ming_design"
+		} else {
+			res.Mode = "ming_preset"
+			if res.SpeakerRef == "" {
+				res.SpeakerRef = defaultMingSpeaker(res.Gender)
+			}
+		}
+		if res.TargetModel == "" {
+			res.TargetModel = mingDefaultModel
+		}
+	case EngineOpenAITTS:
+		if len(promptWAV) > 0 {
+			res.Mode = "openai_clone"
+		} else {
+			res.Mode = "openai_preset"
+			if res.SpeakerRef == "" {
+				res.SpeakerRef = defaultOpenAITTSSpeaker(res.Gender)
+			}
+		}
+		if res.TargetModel == "" {
+			res.TargetModel = defaultOpenAITTSModel
+		}
 	case EngineLocalQwen3:
 		if len(promptWAV) > 0 {
 			res.Mode = "qwen3_clone"
@@ -231,7 +277,7 @@ func (r *VoiceResolver) healCloudToLocal(ctx context.Context, tenantID string, v
 				RefTranscript:       transcript,
 				Gender:              gender,
 				PromptWAV:           wav,
-				Mode:                "zero_shot",
+				Mode:                localCloneMode(localEngine),
 				CrossEngineFallback: true,
 				FallbackReason:      "local_ref_anchor",
 			}
@@ -280,24 +326,19 @@ func (r *VoiceResolver) healLocalToLocal(voice store.Voice, voiceEngine, target 
 	if refPath := strings.TrimSpace(voice.RefWAVPath); refPath != "" {
 		if wav, ok := r.loadCachedWAV(voice, transcript); ok {
 			localEngine := concreteLocalEngine(target, EngineLocalCosy)
-			mode := "zero_shot"
-			if localEngine == EngineLocalQwen3 {
-				mode = "qwen3_clone"
-			} else if localEngine == EngineLocalMOSS {
-				mode = "moss_clone"
-			}
 			res := ResolvedCallVoice{
 				VoiceID:             voice.ID,
 				SourceKind:          strings.TrimSpace(voice.SourceKind),
 				EngineKind:          localEngine,
 				TargetEngine:        target,
 				SpeakerRef:          "",
+				TargetModel:         "",
 				VoicePrompt:         strings.TrimSpace(voice.VoicePrompt),
 				RefWAVPath:          refPath,
 				RefTranscript:       transcript,
 				Gender:              gender,
 				PromptWAV:           wav,
-				Mode:                mode,
+				Mode:                localCloneMode(localEngine),
 				CrossEngineFallback: true,
 				FallbackReason:      "local_ref_anchor",
 			}
@@ -373,6 +414,42 @@ func builtinLocalVoice(target, gender string, fallback bool, reason string) Reso
 			CrossEngineFallback: fallback,
 			FallbackReason:      reason,
 		}
+	case EngineLocalVoxCPM:
+		return ResolvedCallVoice{
+			SourceKind:          "preset",
+			EngineKind:          EngineLocalVoxCPM,
+			TargetEngine:        EngineLocalVoxCPM,
+			SpeakerRef:          defaultVoxCPMSpeaker(g),
+			TargetModel:         voxCPMDefaultModel,
+			Gender:              g,
+			Mode:                "voxcpm_preset",
+			CrossEngineFallback: fallback,
+			FallbackReason:      reason,
+		}
+	case EngineLocalMing:
+		return ResolvedCallVoice{
+			SourceKind:          "preset",
+			EngineKind:          EngineLocalMing,
+			TargetEngine:        EngineLocalMing,
+			SpeakerRef:          defaultMingSpeaker(g),
+			TargetModel:         mingDefaultModel,
+			Gender:              g,
+			Mode:                "ming_preset",
+			CrossEngineFallback: fallback,
+			FallbackReason:      reason,
+		}
+	case EngineOpenAITTS:
+		return ResolvedCallVoice{
+			SourceKind:          "preset",
+			EngineKind:          EngineOpenAITTS,
+			TargetEngine:        EngineOpenAITTS,
+			SpeakerRef:          defaultOpenAITTSSpeaker(g),
+			TargetModel:         defaultOpenAITTSModel,
+			Gender:              g,
+			Mode:                "openai_preset",
+			CrossEngineFallback: fallback,
+			FallbackReason:      reason,
+		}
 	default:
 		effectiveTarget := target
 		if effectiveTarget == "" {
@@ -396,12 +473,18 @@ func normalizeTargetEngine(raw string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case "":
 		return ""
-	case EngineLocalCosy, "cosy":
+	case EngineLocalCosy, "cosy", "local_tts":
 		return EngineLocalCosy
 	case EngineLocalQwen3, "qwen3":
 		return EngineLocalQwen3
 	case EngineLocalMOSS:
 		return EngineLocalMOSS
+	case EngineLocalMing, "ming":
+		return EngineLocalMing
+	case EngineLocalVoxCPM, "voxcpm":
+		return EngineLocalVoxCPM
+	case EngineOpenAITTS, "openai":
+		return EngineOpenAITTS
 	case "cascade", DriverLocalCascade:
 		return DriverLocalCascade
 	case EngineBailianCloud, DriverBailianRT:
@@ -410,6 +493,8 @@ func normalizeTargetEngine(raw string) string {
 		return EngineDoubaoCloud
 	case EngineMOSSCloud, DriverMOSSLive:
 		return EngineMOSSCloud
+	case EngineMiniMaxCloud, "minimax_tts", "minimax":
+		return EngineMiniMaxCloud
 	default:
 		return strings.ToLower(strings.TrimSpace(raw))
 	}
@@ -425,7 +510,7 @@ func normalizeVoiceEngine(raw string) string {
 
 func isCloudVoiceEngine(engine string) bool {
 	switch engine {
-	case EngineBailianCloud, EngineDoubaoCloud, EngineMOSSCloud:
+	case EngineBailianCloud, EngineDoubaoCloud, EngineMOSSCloud, EngineMiniMaxCloud:
 		return true
 	default:
 		return false
@@ -434,10 +519,27 @@ func isCloudVoiceEngine(engine string) bool {
 
 func isLocalVoiceEngine(engine string) bool {
 	switch engine {
-	case EngineLocalCosy, EngineLocalQwen3, EngineLocalMOSS:
+	case EngineLocalCosy, EngineLocalQwen3, EngineLocalMOSS, EngineLocalMing, EngineLocalVoxCPM, EngineOpenAITTS:
 		return true
 	default:
 		return false
+	}
+}
+
+func localCloneMode(localEngine string) string {
+	switch localEngine {
+	case EngineLocalQwen3:
+		return "qwen3_clone"
+	case EngineLocalMOSS:
+		return "moss_clone"
+	case EngineLocalVoxCPM:
+		return "voxcpm_clone"
+	case EngineLocalMing:
+		return "ming_clone"
+	case EngineOpenAITTS:
+		return "openai_clone"
+	default:
+		return "zero_shot"
 	}
 }
 
@@ -486,6 +588,101 @@ func defaultCosySpeaker(gender string) string {
 		return "中文男"
 	}
 	return "中文女"
+}
+
+func defaultVoxCPMSpeaker(gender string) string {
+	if gender == "male" {
+		return "voxcpm_steady_male"
+	}
+	return "voxcpm_warm_female"
+}
+
+func defaultMingSpeaker(_ string) string {
+	return "lingguang"
+}
+
+func defaultOpenAITTSSpeaker(gender string) string {
+	switch gender {
+	case "male":
+		return "onyx"
+	case "neutral":
+		return "alloy"
+	default:
+		return "nova"
+	}
+}
+
+func parseVoiceMeta(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil || len(m) == 0 {
+		return nil
+	}
+	return m
+}
+
+func metaString(meta map[string]any, key string) string {
+	if len(meta) == 0 {
+		return ""
+	}
+	v, ok := meta[key]
+	if !ok || v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func metaFloat(meta map[string]any, key string) float64 {
+	if len(meta) == 0 {
+		return 0
+	}
+	v, ok := meta[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case float64:
+		return n
+	case float32:
+		return float64(n)
+	case int:
+		return float64(n)
+	case int64:
+		return float64(n)
+	case string:
+		if parsed, err := strconv.ParseFloat(strings.TrimSpace(n), 64); err == nil {
+			return parsed
+		}
+	}
+	return 0
+}
+
+func metaInt(meta map[string]any, key string) int {
+	if len(meta) == 0 {
+		return 0
+	}
+	v, ok := meta[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch n := v.(type) {
+	case int:
+		return n
+	case int64:
+		return int(n)
+	case float64:
+		return int(n)
+	case string:
+		if parsed, err := strconv.Atoi(strings.TrimSpace(n)); err == nil {
+			return parsed
+		}
+	}
+	return 0
 }
 
 func voiceTranscript(v store.Voice) string {

@@ -67,13 +67,17 @@ interface VoiceStudioProps {
 
 type StudioTab = 'catalog' | 'design' | 'clone'
 
-const LOCAL_ENGINES = new Set(['local_qwen3', 'local_moss', 'local_cosy'])
-const CLOUD_ENGINES = new Set(['moss_cloud', 'doubao_cloud', 'bailian_cloud'])
+const LOCAL_ENGINES = new Set(['local_voxcpm', 'local_ming', 'local_qwen3', 'local_moss', 'local_cosy', 'openai_tts'])
+const CLOUD_ENGINES = new Set(['minimax_cloud', 'bailian_cloud', 'doubao_cloud', 'moss_cloud'])
 
 const ENGINE_META: Record<string, { label: string; group: 'local' | 'cloud'; designCapable: boolean }> = {
+  local_voxcpm: { label: 'VoxCPM2 本地高保真语音', group: 'local', designCapable: true },
+  local_ming: { label: '蚂蚁百灵本地轻量语音', group: 'local', designCapable: true },
   local_qwen3: { label: '本地千问语音', group: 'local', designCapable: true },
   local_moss: { label: '本地开源语音', group: 'local', designCapable: true },
   local_cosy: { label: '本地级联合成', group: 'local', designCapable: true },
+  openai_tts: { label: '标准兼容语音服务', group: 'local', designCapable: true },
+  minimax_cloud: { label: 'MiniMax 云端语音', group: 'cloud', designCapable: true },
   bailian_cloud: { label: '百炼云端语音', group: 'cloud', designCapable: true },
   doubao_cloud: { label: '豆包云端语音', group: 'cloud', designCapable: true },
   moss_cloud: { label: '云端实时语音', group: 'cloud', designCapable: true },
@@ -131,7 +135,7 @@ export function sourceKindLabel(kind?: string): string {
 
 export function engineKindLabel(kind?: string): string {
   if (!kind) return '本地合成'
-  return ENGINE_META[kind]?.label ?? kind
+  return ENGINE_META[kind]?.label ?? '语音合成引擎'
 }
 
 function genderLabel(gender?: string): string {
@@ -228,6 +232,9 @@ export default function VoiceStudio({
   const [voicePrompt, setVoicePrompt] = useState(ENTERPRISE_PROMPT_CAPSULES[0].prompt)
   const [previewText, setPreviewText] = useState(ENTERPRISE_PROMPT_CAPSULES[0].preview)
   const [designVoiceName, setDesignVoiceName] = useState('专属定制坐席音色')
+  const [emoAlpha, setEmoAlpha] = useState('0.28')
+  const [cfmSteps, setCfmSteps] = useState('25')
+  const [mingMode, setMingMode] = useState<'attribute' | 'freeform'>('attribute')
   const [designing, setDesigning] = useState(false)
   const [designToken, setDesignToken] = useState('')
   const [candidates, setCandidates] = useState<Array<DesignCandidateItem & { blobUrl: string }>>([])
@@ -471,16 +478,27 @@ export default function VoiceStudio({
     stopAudio()
     setDesigning(true)
     try {
+      const metaPayload: Record<string, unknown> = {}
+      if (designEngine === 'openai_tts') {
+        const alpha = Number(emoAlpha)
+        const steps = Number(cfmSteps)
+        if (Number.isFinite(alpha) && alpha > 0) metaPayload.emo_alpha = alpha
+        if (Number.isFinite(steps) && steps > 0) metaPayload.cfm_steps = Math.round(steps)
+      }
+      if (designEngine === 'local_ming' && mingMode === 'freeform') {
+        metaPayload.ming_mode = 'freeform'
+      }
       const res = await apiFetch<DesignResponse>(
         'POST',
         '/api/v1/voices/design',
         {
           engine_kind: designEngine,
-          voice_prompt: voicePrompt.trim(),
+          voice_prompt: designEngine === 'local_ming' && mingMode === 'freeform' ? '' : voicePrompt.trim(),
           preview_text: previewText.trim() || '您好，欢迎致电智能语音服务中心，请问有什么可以帮您？',
-          gender: designGender,
+          gender: designEngine === 'local_ming' && mingMode === 'freeform' ? undefined : designGender,
           lang: designLang,
           candidates: 3,
+          meta: Object.keys(metaPayload).length > 0 ? metaPayload : undefined,
         },
         true,
       )
@@ -1007,7 +1025,7 @@ export default function VoiceStudio({
         <div className="space-y-4">
           <div className="space-y-2">
             <div className="text-xs font-medium text-slate-300">选择语音设计引擎</div>
-            <div className="grid grid-cols-2 gap-2 md:grid-cols-3 lg:grid-cols-6">
+            <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
               {Object.entries(ENGINE_META).map(([kind, meta]) => {
                 const ready = Boolean(engineReadiness[kind])
                 const selected = designEngine === kind
@@ -1053,6 +1071,79 @@ export default function VoiceStudio({
                     前往配置 AI 与语音引擎
                   </button>
                 )}
+              </div>
+            )}
+
+            {designEngine === 'openai_tts' && (
+              <div className="space-y-2.5 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3 text-amber-100">
+                <div className="text-[11px] leading-relaxed">
+                  商用许可提示：标准兼容语音服务可对接 IndexTTS-2.5、ZONOS3-Mini 与 voicebox 节点。选用 IndexTTS-2.5 兼容节点前请确认商用营收阈值与授权条款。
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-200">情绪细腻度（建议 0.25 至 0.30）</FieldLabel>
+                    <input
+                      aria-label="情绪细腻度"
+                      type="number"
+                      min="0.10"
+                      max="0.60"
+                      step="0.02"
+                      value={emoAlpha}
+                      onChange={(e) => setEmoAlpha(e.target.value)}
+                      className="h-9 rounded-lg border border-white/15 bg-slate-950/70 px-3 font-mono text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                  <Field className="flex flex-col gap-1">
+                    <FieldLabel className="text-slate-200">音质精细度（数值越高细节越丰富）</FieldLabel>
+                    <input
+                      aria-label="音质精细度"
+                      type="number"
+                      min="10"
+                      max="40"
+                      step="1"
+                      value={cfmSteps}
+                      onChange={(e) => setCfmSteps(e.target.value)}
+                      className="h-9 rounded-lg border border-white/15 bg-slate-950/70 px-3 font-mono text-white outline-none focus:border-sky-400"
+                    />
+                  </Field>
+                </div>
+              </div>
+            )}
+
+            {designEngine === 'local_ming' && (
+              <div className="space-y-2 rounded-xl border border-sky-400/30 bg-sky-500/10 p-3 text-sky-100">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-medium text-white">蚂蚁百灵表达模式（二者互斥）</span>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMingMode('attribute')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                        mingMode === 'attribute'
+                          ? 'bg-sky-600 text-white'
+                          : 'border border-white/15 bg-white/[0.05] text-slate-300'
+                      }`}
+                    >
+                      音色属性定制
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMingMode('freeform')}
+                      className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
+                        mingMode === 'freeform'
+                          ? 'bg-sky-600 text-white'
+                          : 'border border-white/15 bg-white/[0.05] text-slate-300'
+                      }`}
+                    >
+                      导演自由表达
+                    </button>
+                  </div>
+                </div>
+                <p className="text-[11px] leading-relaxed text-sky-200/90">
+                  {mingMode === 'freeform'
+                    ? '当前已启用「导演自由表达」：可在试听台词中自然融入呼吸、轻笑、停顿等副语言演绎，系统将自动屏蔽音色属性与性别标签以避免模式冲突。'
+                    : '当前已启用「音色属性定制」：按音色特征描述生成专属音色，不可与「导演自由表达」副语言模式混传。'}
+                </p>
               </div>
             )}
           </div>

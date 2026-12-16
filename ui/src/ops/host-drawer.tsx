@@ -60,6 +60,62 @@ const CAT_LABEL: Record<string, string> = {
   tts: '语音合成',
 }
 
+const PROTOCOL_LABEL: Record<string, string> = {
+  openai_compat: '标准兼容接口',
+  anthropic_compat: '对话扩展接口',
+  strata_local: '本地推理引擎',
+  doubao_rt: '实时语音通道一',
+  bailian_rt: '实时语音通道二',
+  moss_live: '实时语音通道三',
+  minimax_tts: 'MiniMax 云端语音',
+  local_asr: '本地语音识别',
+  local_tts: '本地语音合成',
+  local_qwen3: '本地千问语音',
+  local_moss: '本地开源语音',
+  local_ming: '蚂蚁百灵本地轻量语音',
+  local_voxcpm: 'VoxCPM2 本地高保真语音',
+  openai_tts: '标准兼容语音服务',
+}
+
+const TRUNK_MODE_LABEL: Record<string, string> = {
+  static: '静态中继地址',
+  byoc_tls: '加密专线接入',
+  platform_pool: '平台共享号池',
+  reverse_reg: '动态网关反向注册',
+}
+
+function probeHealthText(status?: string, rttMs?: number): string {
+  const s = (status || '').toLowerCase()
+  const base =
+    s === 'ok' || s === 'online'
+      ? '连通正常'
+      : s === 'registered'
+        ? '已在线注册'
+        : s === 'degraded' || s === 'warn'
+          ? '延迟偏高'
+          : s === 'failed' || s === 'error' || s === 'offline'
+            ? '连接异常'
+            : '未拨测'
+  if (typeof rttMs === 'number' && Number.isFinite(rttMs) && rttMs > 0) {
+    return `${base} · ${Math.round(rttMs)} 毫秒`
+  }
+  return base
+}
+
+function probeHealthClass(status?: string): string {
+  const s = (status || '').toLowerCase()
+  if (s === 'ok' || s === 'online' || s === 'registered') {
+    return 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
+  }
+  if (s === 'degraded' || s === 'warn') {
+    return 'border-amber-400/35 bg-amber-500/15 text-amber-200'
+  }
+  if (s === 'failed' || s === 'error' || s === 'offline') {
+    return 'border-rose-400/35 bg-rose-500/15 text-rose-200'
+  }
+  return 'border-white/15 bg-white/[0.05] text-slate-300'
+}
+
 export function HostDrawer({
   tenantId,
   tenantName,
@@ -96,6 +152,8 @@ export function HostDrawer({
   const [credModel, setCredModel] = useState('')
   const [credScheme, setCredScheme] = useState<'bearer' | 'none' | 'header'>('bearer')
   const [credSecret, setCredSecret] = useState('')
+  const [testingDraft, setTestingDraft] = useState(false)
+  const [draftProbe, setDraftProbe] = useState<{ status: string; ms: number; detail: string } | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -256,6 +314,49 @@ export function HostDrawer({
     }
   }
 
+  const handleTestDraftCred = async () => {
+    setErrMsg('')
+    if (!credBaseUrl.trim()) {
+      setErrMsg('请先填写服务访问地址再测试连通性')
+      return
+    }
+    setTestingDraft(true)
+    try {
+      const res = await apiFetch<{
+        ok?: boolean
+        status?: string
+        rtt_ms?: number
+        first_token_ms?: number
+        detail?: string
+      }>(
+        'POST',
+        '/api/v1/providers/test',
+        {
+          category: credCategory,
+          protocol: credProtocol,
+          base_url: credBaseUrl.trim(),
+          model_name: credModel.trim(),
+          auth_scheme: credScheme,
+          secret: credScheme === 'none' ? undefined : credSecret.trim() || undefined,
+        },
+        true,
+      )
+      const ms = res.first_token_ms ?? res.rtt_ms ?? 0
+      const ok = res.ok !== false
+      const status = res.status || (ok ? (ms > 400 ? 'degraded' : 'ok') : 'failed')
+      setDraftProbe({
+        status,
+        ms,
+        detail: res.detail || (ok ? `首包响应 ${ms} 毫秒` : '连通探测未通过'),
+      })
+      notify(ok ? '托管通道测速通过' : '托管通道测速异常', res.detail || `首包耗时 ${ms} 毫秒`, ok ? 'success' : 'error')
+    } catch (err) {
+      setErrMsg(formatUserError(err, '托管通道连通性探测失败，请核对地址与密钥'))
+    } finally {
+      setTestingDraft(false)
+    }
+  }
+
   const handleDeleteCred = async (id: string) => {
     setErrMsg('')
     try {
@@ -390,9 +491,8 @@ export function HostDrawer({
                           {t.name} · {t.host ? `${t.host}:${t.port}` : t.reg_source_addr || '等待反向注册'}
                         </div>
                         <div className="text-[11px] text-slate-400">
-                          模式 {t.mode} · 密钥 {t.has_secret ? t.secret_hint || '已加密存储' : '未配置'} · 拨测{' '}
-                          {t.probe_status || '未拨测'}
-                          {typeof t.probe_rtt_ms === 'number' ? ` (${t.probe_rtt_ms} 毫秒)` : ''}
+                          模式 {TRUNK_MODE_LABEL[t.mode] ?? '标准接入'} · 密钥 {t.has_secret ? t.secret_hint || '已加密存储' : '未配置'} · 拨测{' '}
+                          {probeHealthText(t.probe_status, t.probe_rtt_ms)}
                         </div>
                       </div>
                       <button
@@ -511,9 +611,18 @@ export function HostDrawer({
                       key={c.id}
                       className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3"
                     >
-                      <div className="space-y-0.5">
-                        <div className="font-medium text-white">
-                          {c.name} · {CAT_LABEL[c.category] ?? c.category}
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
+                          <span>{c.name}</span>
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-sky-200">
+                            {CAT_LABEL[c.category] ?? '语音服务'}
+                          </span>
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300">
+                            {PROTOCOL_LABEL[c.protocol] ?? '语音服务'}
+                          </span>
+                          <span className={`rounded-full border px-2 py-0.5 text-[10px] ${probeHealthClass(c.probe_status)}`}>
+                            {probeHealthText(c.probe_status, c.probe_rtt_ms)}
+                          </span>
                         </div>
                         <div className="font-mono text-[11px] text-slate-400">
                           {c.base_url} · {c.model_name || '默认模型'} · 密钥{' '}
@@ -554,16 +663,17 @@ export function HostDrawer({
                     <select
                       aria-label="托管接口协议"
                       value={credProtocol}
-                      onChange={(e) => setCredProtocol(e.target.value)}
+                      onChange={(e) => {
+                        setCredProtocol(e.target.value)
+                        setDraftProbe(null)
+                      }}
                       className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none"
                     >
-                      <option value="openai_compat">标准兼容接口</option>
-                      <option value="anthropic_compat">对话扩展接口</option>
-                      <option value="strata_local">本地推理引擎</option>
-                      <option value="doubao_rt">实时语音通道一</option>
-                      <option value="bailian_rt">实时语音通道二</option>
-                      <option value="local_asr">本地语音识别</option>
-                      <option value="local_tts">本地语音合成</option>
+                      {Object.entries(PROTOCOL_LABEL).map(([val, label]) => (
+                        <option key={val} value={val}>
+                          {label}
+                        </option>
+                      ))}
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
@@ -585,6 +695,15 @@ export function HostDrawer({
                     />
                   </Field>
                 </div>
+
+                {credProtocol === 'openai_tts' && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100"
+                  >
+                    商用许可提示：标准兼容语音服务支持接入 IndexTTS-2.5、ZONOS3-Mini、voicebox 等节点。部署 IndexTTS-2.5 兼容节点前请确认商用营收阈值与授权合规。
+                  </div>
+                )}
 
                 <Field className="flex flex-col gap-1">
                   <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
@@ -624,7 +743,25 @@ export function HostDrawer({
                   )}
                 </div>
 
-                <div className="flex justify-end">
+                {draftProbe && (
+                  <div
+                    role="status"
+                    className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-[11px] ${probeHealthClass(draftProbe.status)}`}
+                  >
+                    <span>{probeHealthText(draftProbe.status, draftProbe.ms)}</span>
+                    <span className="truncate pl-2 opacity-90">{draftProbe.detail}</span>
+                  </div>
+                )}
+
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={testingDraft || busy}
+                    onClick={() => void handleTestDraftCred()}
+                    className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 font-medium text-slate-200 hover:bg-white/[0.12] disabled:opacity-50"
+                  >
+                    {testingDraft ? '测速中...' : '测试连通性'}
+                  </button>
                   <button
                     type="button"
                     disabled={busy}

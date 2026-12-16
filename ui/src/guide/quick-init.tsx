@@ -73,7 +73,50 @@ interface VoiceDesignCandidate {
   snr_db?: number
 }
 
-const RECOMMENDED_SPEAKER_REFS = ['serena', 'vivian', 'uncle_fu'] as const
+const RECOMMENDED_SPEAKER_REFS = ['serena', 'vivian', 'uncle_fu', 'lingguang', 'voxcpm_zh_female'] as const
+
+const PROTOCOL_TO_ENGINE: Record<string, string> = {
+  local_voxcpm: 'local_voxcpm',
+  local_ming: 'local_ming',
+  local_qwen3: 'local_qwen3',
+  local_moss: 'local_moss',
+  local_tts: 'local_cosy',
+  openai_tts: 'openai_tts',
+  minimax_tts: 'minimax_cloud',
+  bailian_rt: 'bailian_cloud',
+  doubao_rt: 'doubao_cloud',
+  moss_live: 'moss_cloud',
+}
+
+const WIZARD_PROTOCOLS: Array<{ value: string; label: string }> = [
+  { value: 'openai_compat', label: '标准兼容接口' },
+  { value: 'anthropic_compat', label: '对话扩展接口' },
+  { value: 'strata_local', label: '本地推理引擎' },
+  { value: 'doubao_rt', label: '实时语音通道一' },
+  { value: 'bailian_rt', label: '实时语音通道二' },
+  { value: 'moss_live', label: '实时语音通道三' },
+  { value: 'minimax_tts', label: 'MiniMax 云端语音' },
+  { value: 'local_asr', label: '本地语音识别' },
+  { value: 'local_tts', label: '本地级联合成' },
+  { value: 'local_qwen3', label: '本地千问语音' },
+  { value: 'local_moss', label: '本地开源语音' },
+  { value: 'local_ming', label: '蚂蚁百灵本地轻量语音' },
+  { value: 'local_voxcpm', label: 'VoxCPM2 本地高保真语音' },
+  { value: 'openai_tts', label: '标准兼容语音服务' },
+]
+
+const WIZARD_DESIGN_ENGINES: Array<{ value: string; label: string }> = [
+  { value: 'local_voxcpm', label: 'VoxCPM2 本地高保真语音' },
+  { value: 'local_ming', label: '蚂蚁百灵本地轻量语音' },
+  { value: 'local_qwen3', label: '本地千问语音' },
+  { value: 'local_moss', label: '本地开源语音' },
+  { value: 'local_cosy', label: '本地级联合成' },
+  { value: 'openai_tts', label: '标准兼容语音服务' },
+  { value: 'minimax_cloud', label: 'MiniMax 云端语音' },
+  { value: 'bailian_cloud', label: '百炼云端语音' },
+  { value: 'doubao_cloud', label: '豆包云端语音' },
+  { value: 'moss_cloud', label: '云端实时语音' },
+]
 
 const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
   {
@@ -225,6 +268,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   const [previewAudioKey, setPreviewAudioKey] = useState('')
   const [designOpen, setDesignOpen] = useState(false)
   const [designEngine, setDesignEngine] = useState('local_qwen3')
+  const [designEmoAlpha, setDesignEmoAlpha] = useState('0.28')
+  const [designCfmSteps, setDesignCfmSteps] = useState('25')
+  const [designMingMode, setDesignMingMode] = useState<'attribute' | 'freeform'>('attribute')
+  const [boundSpeechEngine, setBoundSpeechEngine] = useState('')
+  const [catalogVersion, setCatalogVersion] = useState(0)
   const [designPrompt, setDesignPrompt] = useState('知性亲和的政务导办女声，普通话标准，语速适中，沉稳清晰')
   const [designPreviewText, setDesignPreviewText] = useState('您好，这里是机构智能语音坐席，请问有什么可以帮您？')
   const [designName, setDesignName] = useState('机构定制坐席音色')
@@ -557,6 +605,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         true,
       )
       setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
+      const mappedEngine = PROTOCOL_TO_ENGINE[ep.protocol]
+      if (mappedEngine) {
+        setBoundSpeechEngine(mappedEngine)
+        setDesignEngine(mappedEngine)
+        setCatalogVersion((v) => v + 1)
+      }
       notify('算力通道已绑定', `${ep.name} 已设为默认通道`, 'success')
     } catch (err) {
       setStepErr(formatUserError(err, '绑定算力通道失败'))
@@ -626,6 +680,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       )
       setCredSecret('')
       setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
+      const mappedEngine = PROTOCOL_TO_ENGINE[credProtocol]
+      if (mappedEngine) {
+        setBoundSpeechEngine(mappedEngine)
+        setDesignEngine(mappedEngine)
+        setCatalogVersion((v) => v + 1)
+      }
       notify('模型通道已加密保存', '已设为当前默认通道', 'success')
       setStep(3)
     } catch (err) {
@@ -636,7 +696,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   }
 
   useEffect(() => {
-    if (step !== 3 || catalogVoices.length > 0) return
+    if (step !== 3) return
     let cancelled = false
     const loadCatalog = async () => {
       setCatalogLoading(true)
@@ -659,14 +719,28 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     return () => {
       cancelled = true
     }
-  }, [step, catalogVoices.length])
+  }, [step, catalogVersion])
 
   const recommendedPresets = useMemo(() => {
     const src = catalogVoices.length > 0 ? catalogVoices : FALLBACK_CATALOG_PRESETS
     const picked: CatalogVoiceItem[] = []
+    if (boundSpeechEngine) {
+      for (const item of src) {
+        if (picked.length >= 2) break
+        if (item.engine_kind === boundSpeechEngine && !picked.some((p) => p.catalog_key === item.catalog_key)) {
+          picked.push(item)
+        }
+      }
+    }
     for (const ref of RECOMMENDED_SPEAKER_REFS) {
       const hit = src.find((item) => item.speaker_ref.toLowerCase() === ref)
-      if (hit) picked.push(hit)
+      if (hit && !picked.some((p) => p.catalog_key === hit.catalog_key)) picked.push(hit)
+    }
+    for (const item of src) {
+      if (picked.length >= 6) break
+      if (item.engine_ready && !picked.some((p) => p.catalog_key === item.catalog_key)) {
+        picked.push(item)
+      }
     }
     for (const item of src) {
       if (picked.length >= 3) break
@@ -674,8 +748,8 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         picked.push(item)
       }
     }
-    return picked.slice(0, 3)
-  }, [catalogVoices])
+    return picked.slice(0, 6)
+  }, [catalogVoices, boundSpeechEngine])
 
   const playPreviewBlob = useCallback(
     async (key: string, blob: Blob) => {
@@ -772,6 +846,16 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     setDesignCandidates([])
     setDesignToken('')
     try {
+      const metaPayload: Record<string, unknown> = {}
+      if (designEngine === 'openai_tts') {
+        const alpha = Number(designEmoAlpha)
+        const steps = Number(designCfmSteps)
+        if (Number.isFinite(alpha) && alpha > 0) metaPayload.emo_alpha = alpha
+        if (Number.isFinite(steps) && steps > 0) metaPayload.cfm_steps = Math.round(steps)
+      }
+      if (designEngine === 'local_ming' && designMingMode === 'freeform') {
+        metaPayload.ming_mode = 'freeform'
+      }
       const res = await apiFetch<{
         design_token?: string
         candidates?: VoiceDesignCandidate[]
@@ -780,10 +864,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         '/api/v1/voices/design',
         {
           engine_kind: designEngine,
-          voice_prompt: designPrompt.trim(),
+          voice_prompt: designEngine === 'local_ming' && designMingMode === 'freeform' ? '' : designPrompt.trim(),
           preview_text: designPreviewText.trim() || '您好，这里是机构智能语音坐席，请问有什么可以帮您？',
           lang: 'zh-CN',
           candidates: 3,
+          meta: Object.keys(metaPayload).length > 0 ? metaPayload : undefined,
         },
         true,
       )
@@ -1345,13 +1430,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       onChange={(e) => setCredProtocol(e.target.value)}
                       className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
                     >
-                      <option value="openai_compat">标准兼容接口</option>
-                      <option value="anthropic_compat">对话扩展接口</option>
-                      <option value="strata_local">本地推理引擎</option>
-                      <option value="doubao_rt">实时语音通道一</option>
-                      <option value="bailian_rt">实时语音通道二</option>
-                      <option value="local_asr">本地语音识别</option>
-                      <option value="local_tts">本地语音合成</option>
+                      {WIZARD_PROTOCOLS.map((p) => (
+                        <option key={p.value} value={p.value}>
+                          {p.label}
+                        </option>
+                      ))}
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
@@ -1373,6 +1456,15 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     />
                   </Field>
                 </div>
+
+                {credProtocol === 'openai_tts' && (
+                  <div
+                    role="note"
+                    className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100"
+                  >
+                    商用许可提示：标准兼容语音服务可对接 IndexTTS-2.5、ZONOS3-Mini、voicebox 等节点，部署 IndexTTS-2.5 兼容节点前请核验商用营收阈值。
+                  </div>
+                )}
 
                 <Field className="flex flex-col gap-1">
                   <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
@@ -1539,10 +1631,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                           onChange={(e) => setDesignEngine(e.target.value)}
                           className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-violet-400"
                         >
-                          <option value="local_qwen3">本地千问音色设计</option>
-                          <option value="local_moss">本地开源音色生成</option>
-                          <option value="moss_cloud">云端拟真语音设计</option>
-                          <option value="bailian_cloud">云端标准语音设计</option>
+                          {WIZARD_DESIGN_ENGINES.map((eng) => (
+                            <option key={eng.value} value={eng.value}>
+                              {eng.label}
+                            </option>
+                          ))}
                         </select>
                       </Field>
                       <Field className="flex flex-col gap-1">
@@ -1555,6 +1648,67 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         />
                       </Field>
                     </div>
+                    {designEngine === 'openai_tts' && (
+                      <div className="grid grid-cols-2 gap-3 rounded-lg border border-amber-400/30 bg-amber-500/10 p-2.5">
+                        <Field className="flex flex-col gap-1">
+                          <FieldLabel className="text-amber-100">情绪细腻度</FieldLabel>
+                          <input
+                            aria-label="情绪细腻度"
+                            type="number"
+                            min="0.10"
+                            max="0.60"
+                            step="0.02"
+                            value={designEmoAlpha}
+                            onChange={(e) => setDesignEmoAlpha(e.target.value)}
+                            className="h-8 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 font-mono text-white outline-none"
+                          />
+                        </Field>
+                        <Field className="flex flex-col gap-1">
+                          <FieldLabel className="text-amber-100">音质精细度</FieldLabel>
+                          <input
+                            aria-label="音质精细度"
+                            type="number"
+                            min="10"
+                            max="40"
+                            step="1"
+                            value={designCfmSteps}
+                            onChange={(e) => setDesignCfmSteps(e.target.value)}
+                            className="h-8 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 font-mono text-white outline-none"
+                          />
+                        </Field>
+                      </div>
+                    )}
+
+                    {designEngine === 'local_ming' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+                        <span>
+                          {designMingMode === 'freeform'
+                            ? '导演自由表达模式已开启（与音色属性互斥）'
+                            : '音色属性定制模式（不可与导演自由表达混用）'}
+                        </span>
+                        <div className="flex gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setDesignMingMode('attribute')}
+                            className={`rounded px-2 py-0.5 ${
+                              designMingMode === 'attribute' ? 'bg-sky-600 text-white' : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            音色属性
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDesignMingMode('freeform')}
+                            className={`rounded px-2 py-0.5 ${
+                              designMingMode === 'freeform' ? 'bg-sky-600 text-white' : 'bg-white/10 text-slate-300'
+                            }`}
+                          >
+                            导演自由表达
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <Field className="flex flex-col gap-1">
                       <FieldLabel className="text-slate-300">音色风格描述（性别、年龄、口音、语速与情绪）</FieldLabel>
                       <input

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"vox/internal/mcp"
+	"vox/internal/speech"
 	"vox/internal/store"
 )
 
@@ -391,6 +392,10 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 		// Never trust client-supplied RefWAVPath; server-side SaveVoiceRefWAV owns local audio paths.
 		in.RefWAVPath = ""
 		in.EngineKind = strings.ToLower(strings.TrimSpace(in.EngineKind))
+		if in.EngineKind != "" && !isValidVoiceEngine(in.EngineKind) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported engine_kind")
+			return
+		}
 		if p.isOnPremNetMode() && isCloudVoiceEngine(in.EngineKind) {
 			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice engine is blocked in onprem mode")
 			return
@@ -426,6 +431,10 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "voice_prompt rejected by policy")
 			return
 		}
+		if mErr := validateMingVoiceMeta(in.EngineKind, in.SpeakerRef, in.VoicePrompt, in.Meta); mErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, mErr.Error())
+			return
+		}
 		in.Phrase = strings.TrimSpace(in.Phrase)
 		if in.Phrase == "" && p.kv != nil {
 			if ch, ok, gErr := p.kv.Get(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID); gErr == nil && ok && strings.TrimSpace(ch) != "" {
@@ -433,17 +442,45 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 			}
 		}
 		pcmBytes := decodeB64Any(req.PCMB64)
-		if len(pcmBytes) > 0 && len(in.Embedding) == 0 {
-			sum := sha256.Sum256(pcmBytes)
-			in.Embedding = sum[:]
+		var savedRefPath string
+		if len(pcmBytes) > 0 {
+			if len(in.Embedding) == 0 {
+				sum := sha256.Sum256(pcmBytes)
+				in.Embedding = sum[:]
+			}
+			hintRate := req.SampleRate
+			if hintRate <= 0 {
+				hintRate = 16000
+			}
+			cleanWAV, cleanSNR, normErr := prepareVoiceRefWAV(pcmBytes, hintRate, in.Meta)
+			if normErr != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid voice audio: "+normErr.Error())
+				return
+			}
+			refPath, savedHash, sErr := speech.SaveVoiceRefWAV(p.voiceAudioDir(), ac.Claims.TID, in.ID, cleanWAV)
+			if sErr != nil {
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, sErr.Error())
+				return
+			}
+			savedRefPath = refPath
+			in.RefWAVPath = refPath
+			in.SealHash = savedHash
+			if cleanSNR > 0 {
+				in.SNRdB = cleanSNR
+			}
+			if p.voiceRefCache != nil {
+				p.voiceRefCache.Put(speech.VoiceRefEntry{
+					TenantID:   ac.Claims.TID,
+					VoiceID:    in.ID,
+					SealHash:   savedHash,
+					Transcript: nonEmptyOr(in.RefTranscript, in.Phrase),
+					WAVBytes:   append([]byte(nil), cleanWAV...),
+				})
+			}
 		}
 		in.SealHash = strings.TrimSpace(in.SealHash)
 		if in.SealHash == "" {
-			if len(pcmBytes) > 0 {
-				in.SealHash = sha256Hex(pcmBytes)
-			} else {
-				in.SealHash = sha256Hex([]byte(in.ID + "|" + in.SpeakerRef + "|" + in.Phrase))
-			}
+			in.SealHash = sha256Hex([]byte(in.ID + "|" + in.SpeakerRef + "|" + in.Phrase))
 		}
 		if in.SNRdB <= 0 {
 			in.SNRdB = 24.0
@@ -455,6 +492,14 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 		}
 		out, err := p.store.UpsertVoice(r.Context(), ac.Claims.TID, in)
 		if err != nil {
+			if savedRefPath != "" {
+				if p.voiceRefCache != nil {
+					p.voiceRefCache.Invalidate(ac.Claims.TID, in.ID)
+				}
+				if rmErr := os.Remove(savedRefPath); rmErr != nil && !os.IsNotExist(rmErr) {
+					slog.Warn("rollback voice ref wav failed", slog.String("voice_id", in.ID), slog.Any("err", rmErr))
+				}
+			}
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
@@ -561,22 +606,21 @@ func (p *Portal) handleVoiceRevoke(w http.ResponseWriter, r *http.Request, ac *a
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "voice not found")
 		return
 	}
-	speechVoice := make(map[string]string)
-	if cfgs, cErr := p.store.ListSpeechCfgs(r.Context(), ac.Claims.TID); cErr == nil {
-		for _, sc := range cfgs {
-			speechVoice[sc.ID] = sc.VoiceID
-		}
+	routeNames, speechNames, refErr := p.store.FindVoiceRefs(r.Context(), ac.Claims.TID, voiceID)
+	if refErr != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, refErr.Error())
+		return
 	}
-	if routes, rErr := p.store.ListRoutes(r.Context(), ac.Claims.TID); rErr == nil {
-		for _, rt := range routes {
-			if !rt.Enabled {
-				continue
-			}
-			if rt.VoiceID == voiceID || (rt.SpeechID != "" && speechVoice[rt.SpeechID] == voiceID) {
-				writeError(w, r, http.StatusConflict, ErrCodeVoiceBoundToRoute, "voice is bound to active route "+rt.Name)
-				return
-			}
+	if len(routeNames) > 0 || len(speechNames) > 0 {
+		var refs []string
+		if len(routeNames) > 0 {
+			refs = append(refs, "active routes: "+strings.Join(routeNames, ", "))
 		}
+		if len(speechNames) > 0 {
+			refs = append(refs, "speech configs: "+strings.Join(speechNames, ", "))
+		}
+		writeError(w, r, http.StatusConflict, ErrCodeVoiceBoundToRoute, "voice is referenced by "+strings.Join(refs, "; "))
+		return
 	}
 	target.Enabled = false
 	updated, uErr := p.store.UpsertVoice(r.Context(), ac.Claims.TID, *target)
@@ -1841,6 +1885,13 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			if tail == "trunks" || strings.HasPrefix(tail, "trunks/") {
 				p.handleOpsTenantTrunks(w, r, ac, targetTID, strings.TrimPrefix(tail, "trunks"))
 				return
+			}
+			if strings.HasPrefix(tail, "voices/") && strings.HasSuffix(tail, "/preview") && r.Method == http.MethodPost {
+				vid := strings.TrimSuffix(strings.TrimPrefix(tail, "voices/"), "/preview")
+				if vid != "" && !strings.Contains(vid, "/") {
+					p.handleOpsTenantVoicePreview(w, r, ac, targetTID, vid)
+					return
+				}
 			}
 			if r.Method == http.MethodGet {
 				p.handleOpsTenantDrilldown(w, r, ac, targetTID, tail)

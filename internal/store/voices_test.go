@@ -21,13 +21,13 @@ func TestVoiceStudioMigrationAndIntegrityConstraint(t *testing.T) {
 	}
 	defer adminPool.Close()
 
-	// Verify 8 migrations and index existence.
+	// Verify 9 migrations and index existence.
 	var migCnt int
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 8 {
-		t.Fatalf("expected 8 migrations, got %d", migCnt)
+	if migCnt != 9 {
+		t.Fatalf("expected 9 migrations, got %d", migCnt)
 	}
 
 	var idxExists bool
@@ -336,5 +336,214 @@ func TestAdoptPresetVoiceIdempotencyAndFallbackRanking(t *testing.T) {
 	}
 	if len(list) != 5 {
 		t.Fatalf("expected 5 voices in org_alpha, got %d", len(list))
+	}
+}
+
+func TestVoiceHub10Engines14ProtocolsAndFallbackRefs(t *testing.T) {
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_alpha",
+		Name:     "Alpha Voice Hub",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("upsert tenant: %v", err)
+	}
+
+	// 1. Verify all 10 voices.engine_kind values are accepted.
+	engines := []string{
+		"local_cosy",
+		"local_qwen3",
+		"local_moss",
+		"local_ming",
+		"local_voxcpm",
+		"openai_tts",
+		"moss_cloud",
+		"doubao_cloud",
+		"bailian_cloud",
+		"minimax_cloud",
+	}
+	for i, eng := range engines {
+		v, err := st.UpsertVoice(ctx, "org_alpha", Voice{
+			ID:         "vc_eng_" + eng,
+			Name:       "Voice " + eng,
+			SpeakerRef: "spk_" + eng,
+			SourceKind: "preset",
+			EngineKind: eng,
+			Gender:     "female",
+			Lang:       "zh-CN",
+			Tags:       []string{"hub_common"},
+			Enabled:    true,
+			Meta:       json.RawMessage(`{"idx":` + string(rune('0'+i)) + `}`),
+		})
+		if err != nil {
+			t.Fatalf("upsert voice engine %s: %v", eng, err)
+		}
+		if v.EngineKind != eng {
+			t.Fatalf("engine mismatch: got %q want %q", v.EngineKind, eng)
+		}
+	}
+
+	// Invalid engine_kind must be rejected by voices_engine_kind_chk.
+	if _, err := st.UpsertVoice(ctx, "org_alpha", Voice{
+		ID:         "vc_eng_invalid",
+		Name:       "Bad Engine",
+		SpeakerRef: "spk_bad",
+		SourceKind: "preset",
+		EngineKind: "unknown_engine",
+		Enabled:    true,
+	}); err == nil || !strings.Contains(err.Error(), "voices_engine_kind_chk") {
+		t.Fatalf("expected voices_engine_kind_chk error, got: %v", err)
+	}
+
+	// 2. Verify all 14 provider_creds.protocol values are accepted.
+	protocols := []struct {
+		cat  string
+		prot string
+	}{
+		{"chat", "openai_compat"},
+		{"chat", "anthropic_compat"},
+		{"chat", "strata_local"},
+		{"realtime", "doubao_rt"},
+		{"realtime", "bailian_rt"},
+		{"realtime", "moss_live"},
+		{"tts", "minimax_tts"},
+		{"asr", "local_asr"},
+		{"tts", "local_tts"},
+		{"tts", "local_qwen3"},
+		{"tts", "local_moss"},
+		{"tts", "local_ming"},
+		{"tts", "local_voxcpm"},
+		{"tts", "openai_tts"},
+	}
+	for _, p := range protocols {
+		cred, err := st.UpsertProviderCred(ctx, "org_alpha", ProviderCred{
+			ID:         "prc_" + p.prot,
+			Category:   p.cat,
+			Protocol:   p.prot,
+			Name:       "Cred " + p.prot,
+			BaseURL:    "http://127.0.0.1:8006",
+			AuthScheme: "none",
+			ManagedBy:  "tenant",
+			Priority:   1,
+			Enabled:    true,
+		}, "tenant_admin")
+		if err != nil {
+			t.Fatalf("upsert provider_cred protocol %s: %v", p.prot, err)
+		}
+		if cred.Protocol != p.prot {
+			t.Fatalf("protocol mismatch: got %q want %q", cred.Protocol, p.prot)
+		}
+	}
+
+	// Invalid protocol must be rejected by provider_creds_protocol_chk.
+	if _, err := st.UpsertProviderCred(ctx, "org_alpha", ProviderCred{
+		ID:         "prc_bad_proto",
+		Category:   "tts",
+		Protocol:   "bad_proto",
+		Name:       "Bad Cred",
+		BaseURL:    "http://127.0.0.1:8006",
+		AuthScheme: "none",
+		ManagedBy:  "tenant",
+		Priority:   1,
+		Enabled:    true,
+	}, "tenant_admin"); err == nil || !strings.Contains(err.Error(), "provider_creds_protocol_chk") {
+		t.Fatalf("expected provider_creds_protocol_chk error, got: %v", err)
+	}
+
+	// 3. Verify 5-engine + openai_tts local fallback ranking on tied tags:
+	//    local_voxcpm > local_ming > local_qwen3 > local_moss > local_cosy > openai_tts.
+	rankOrder := []string{
+		"local_voxcpm",
+		"local_ming",
+		"local_qwen3",
+		"local_moss",
+		"local_cosy",
+		"openai_tts",
+	}
+	for _, wantEng := range rankOrder {
+		got, ok, err := st.FindLocalFallbackVoice(ctx, "org_alpha", "female", []string{"hub_common"})
+		if err != nil {
+			t.Fatalf("find fallback expecting %s: %v", wantEng, err)
+		}
+		if !ok || got.EngineKind != wantEng {
+			t.Fatalf("expected fallback engine %s, got ok=%v eng=%s id=%s", wantEng, ok, got.EngineKind, got.ID)
+		}
+		// Disable the winning voice to verify the next local engine in rank order takes over.
+		got.Enabled = false
+		if _, err := st.UpsertVoice(ctx, "org_alpha", got); err != nil {
+			t.Fatalf("disable %s: %v", got.ID, err)
+		}
+	}
+	// After all 6 local-capable voices are disabled, only cloud voices remain so fallback must return false.
+	if _, ok, err := st.FindLocalFallbackVoice(ctx, "org_alpha", "female", []string{"hub_common"}); err != nil || ok {
+		t.Fatalf("expected no local fallback after disabling all local engines, got ok=%v err=%v", ok, err)
+	}
+
+	// 4. Verify ListVoicesWithRouteRefs and FindVoiceRefs (active routes + speech_cfg; disabled route excluded).
+	if _, err := st.BindRoute(ctx, "org_alpha", Route{
+		ID:        "rt_active_1",
+		Code:      "hotline_main",
+		Name:      "总机热线",
+		Direction: "inbound",
+		DID:       "4001001001",
+		VoiceID:   "vc_eng_local_voxcpm",
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("bind active route: %v", err)
+	}
+	if _, err := st.BindRoute(ctx, "org_alpha", Route{
+		ID:        "rt_disabled_1",
+		Code:      "hotline_off",
+		Name:      "停用热线",
+		Direction: "inbound",
+		DID:       "4001001002",
+		VoiceID:   "vc_eng_local_voxcpm",
+		Enabled:   false,
+	}); err != nil {
+		t.Fatalf("bind disabled route: %v", err)
+	}
+	if _, err := st.UpsertSpeechCfg(ctx, "org_alpha", SpeechCfg{
+		ID:        "sp_default",
+		Code:      "default",
+		Name:      "默认语音方案",
+		IsDefault: true,
+		ASRKind:   "local_asr",
+		ASRURL:    "http://127.0.0.1:8001",
+		TTSKind:   "local_voxcpm",
+		TTSURL:    "http://127.0.0.1:8006",
+		VoiceID:   "vc_eng_local_voxcpm",
+	}); err != nil {
+		t.Fatalf("upsert speech_cfg: %v", err)
+	}
+
+	rNames, sNames, err := st.FindVoiceRefs(ctx, "org_alpha", "vc_eng_local_voxcpm")
+	if err != nil {
+		t.Fatalf("find voice refs: %v", err)
+	}
+	if len(rNames) != 1 || rNames[0] != "总机热线" {
+		t.Fatalf("unexpected route refs: %v", rNames)
+	}
+	if len(sNames) != 1 || sNames[0] != "默认语音方案" {
+		t.Fatalf("unexpected speech refs: %v", sNames)
+	}
+
+	withRefs, err := st.ListVoicesWithRouteRefs(ctx, "org_alpha")
+	if err != nil {
+		t.Fatalf("list voices with refs: %v", err)
+	}
+	var foundRef bool
+	for _, item := range withRefs {
+		if item.ID == "vc_eng_local_voxcpm" {
+			foundRef = true
+			if len(item.RouteNames) != 1 || item.RouteNames[0] != "总机热线" || len(item.SpeechNames) != 1 || item.SpeechNames[0] != "默认语音方案" {
+				t.Fatalf("unexpected VoiceWithRefs: %+v", item)
+			}
+		}
+	}
+	if !foundRef {
+		t.Fatalf("expected vc_eng_local_voxcpm in ListVoicesWithRouteRefs")
 	}
 }

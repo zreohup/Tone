@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -26,6 +27,14 @@ const (
 	AuthSchemeBearer   = "bearer"
 	AuthSchemeHeader   = "header"
 	AuthSchemeAKSKJSON = "aksk_json"
+
+	ProtocolLocalTTS    = "local_tts"
+	ProtocolLocalQwen3  = "local_qwen3"
+	ProtocolLocalMOSS   = "local_moss"
+	ProtocolLocalMing   = "local_ming"
+	ProtocolLocalVoxCPM = "local_voxcpm"
+	ProtocolOpenAITTS   = "openai_tts"
+	ProtocolMiniMaxTTS  = "minimax_tts"
 
 	defaultSpeechCacheTTL = 5 * time.Minute
 )
@@ -195,6 +204,13 @@ func (r *TenantSpeechRouter) ResolveChain(ctx context.Context, tenantID, categor
 	return gated, allowFallback, nil
 }
 
+func (r *TenantSpeechRouter) isOnPrem() bool {
+	if r != nil && r.edition == "onprem" {
+		return true
+	}
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+}
+
 // OpenLive dials the tenant's highest-priority available realtime session, falling back
 // to local_cascade (with tenant-resolved ASR & TTS) when required or on onprem.
 func (r *TenantSpeechRouter) OpenLive(
@@ -206,7 +222,7 @@ func (r *TenantSpeechRouter) OpenLive(
 	if r == nil || r.live == nil {
 		return nil, "", ErrSessionClosed
 	}
-	if r.edition == "onprem" || base.StrictCascade {
+	if r.isOnPrem() || base.StrictCascade {
 		return r.openCascade(ctx, tenantID, base, warm)
 	}
 
@@ -320,22 +336,201 @@ func (r *TenantSpeechRouter) ResolveASR(ctx context.Context, tenantID, explicitC
 	return nil, ErrNoSpeechCreds
 }
 
+// ResolvedTTSClients holds protocol-typed TTS clients resolved for a tenant under governance.
+type ResolvedTTSClients struct {
+	PrimaryProtocol string
+	Cosy            *CosyVoiceClient
+	Qwen3           *Qwen3TTSClient
+	MOSS            *MOSSLocalClient
+	Ming            *MingClient
+	VoxCPM          *VoxCPMClient
+	OpenAITTS       *OpenAISpeechClient
+	MiniMax         *SpeechCred
+}
+
+// IsSupportedTTSProtocol reports whether protocol is a recognized TTS protocol in TenantSpeechRouter.
+func IsSupportedTTSProtocol(protocol string) bool {
+	switch normalizeTTSProtocol(protocol) {
+	case ProtocolLocalTTS, ProtocolLocalQwen3, ProtocolLocalMOSS,
+		ProtocolLocalMing, ProtocolLocalVoxCPM, ProtocolOpenAITTS, ProtocolMiniMaxTTS:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeTTSProtocol(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", ProtocolLocalTTS, EngineLocalCosy:
+		return ProtocolLocalTTS
+	case ProtocolLocalQwen3:
+		return ProtocolLocalQwen3
+	case ProtocolLocalMOSS:
+		return ProtocolLocalMOSS
+	case ProtocolLocalMing:
+		return ProtocolLocalMing
+	case ProtocolLocalVoxCPM:
+		return ProtocolLocalVoxCPM
+	case ProtocolOpenAITTS:
+		return ProtocolOpenAITTS
+	case ProtocolMiniMaxTTS, EngineMiniMaxCloud:
+		return ProtocolMiniMaxTTS
+	default:
+		return strings.ToLower(strings.TrimSpace(raw))
+	}
+}
+
+// ResolveTTSClients resolves all configured TTS engine protocols (local_tts, local_qwen3, local_moss,
+// local_ming, local_voxcpm, openai_tts, minimax_tts) for a tenant through the 4-tier governance waterfall.
+func (r *TenantSpeechRouter) ResolveTTSClients(ctx context.Context, tenantID, explicitCredID string) (ResolvedTTSClients, error) {
+	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryTTS, explicitCredID)
+	if err != nil {
+		return ResolvedTTSClients{}, err
+	}
+	var out ResolvedTTSClients
+	for _, e := range entries {
+		proto := normalizeTTSProtocol(e.Protocol)
+		if !IsSupportedTTSProtocol(proto) {
+			continue
+		}
+		if proto == ProtocolMiniMaxTTS && r.isOnPrem() {
+			continue
+		}
+		if out.PrimaryProtocol == "" {
+			out.PrimaryProtocol = proto
+		}
+		switch proto {
+		case ProtocolLocalTTS:
+			if out.Cosy == nil {
+				c := NewCosyVoiceClient(e.BaseURL)
+				if r.httpClient != nil {
+					c.HTTPClient = r.httpClient
+				}
+				out.Cosy = c
+			}
+		case ProtocolLocalQwen3:
+			if out.Qwen3 == nil {
+				tok, bErr := r.borrowCredToken(ctx, e)
+				if bErr != nil {
+					return ResolvedTTSClients{}, bErr
+				}
+				out.Qwen3 = NewQwen3TTSClient(e.BaseURL, tok, r.httpClient)
+			}
+		case ProtocolLocalMOSS:
+			if out.MOSS == nil {
+				tok, bErr := r.borrowCredToken(ctx, e)
+				if bErr != nil {
+					return ResolvedTTSClients{}, bErr
+				}
+				out.MOSS = NewMOSSLocalClient(e.BaseURL, tok, r.httpClient)
+			}
+		case ProtocolLocalMing:
+			if out.Ming == nil {
+				tok, bErr := r.borrowCredToken(ctx, e)
+				if bErr != nil {
+					return ResolvedTTSClients{}, bErr
+				}
+				c := NewMingClient(e.BaseURL, tok, r.httpClient)
+				if m := strings.TrimSpace(e.ModelName); m != "" {
+					c.DefaultModel = m
+				}
+				out.Ming = c
+			}
+		case ProtocolLocalVoxCPM:
+			if out.VoxCPM == nil {
+				tok, bErr := r.borrowCredToken(ctx, e)
+				if bErr != nil {
+					return ResolvedTTSClients{}, bErr
+				}
+				out.VoxCPM = NewVoxCPMClient(e.BaseURL, tok, r.httpClient)
+			}
+		case ProtocolOpenAITTS:
+			if out.OpenAITTS == nil {
+				tok, bErr := r.borrowCredToken(ctx, e)
+				if bErr != nil {
+					return ResolvedTTSClients{}, bErr
+				}
+				c := NewOpenAISpeechClient(e.BaseURL, tok, r.httpClient)
+				if m := strings.TrimSpace(e.ModelName); m != "" {
+					c.DefaultModel = m
+				}
+				out.OpenAITTS = c
+			}
+		case ProtocolMiniMaxTTS:
+			if out.MiniMax == nil {
+				cp := e
+				out.MiniMax = &cp
+			}
+		}
+	}
+	if out.Cosy == nil && allowFallback && r.fallbackTTS != nil {
+		out.Cosy = r.fallbackTTS
+		if out.PrimaryProtocol == "" {
+			out.PrimaryProtocol = ProtocolLocalTTS
+		}
+	}
+	if out.PrimaryProtocol == "" {
+		return ResolvedTTSClients{}, ErrNoSpeechCreds
+	}
+	return out, nil
+}
+
+func (r *TenantSpeechRouter) borrowCredToken(ctx context.Context, e SpeechCred) (string, error) {
+	if strings.EqualFold(e.AuthScheme, AuthSchemeNone) || len(e.SecretEnc) == 0 {
+		return "", nil
+	}
+	if r.opener == nil {
+		return "", ErrOpenerMissing
+	}
+	var token string
+	kindTag := "cred:" + e.Category
+	if err := r.opener.BorrowSecret(ctx, e.TenantID, kindTag, e.ManagedBy, e.ID, e.DEKWrap, e.SecretEnc, func(plain []byte) error {
+		token = strings.TrimSpace(string(plain))
+		return nil
+	}); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
 // ResolveTTS returns a per-call CosyVoiceClient resolved through the 4-tier governance waterfall.
+// It prefers local_tts/local_cosy entries, honors fallbackTTS when only non-Cosy protocols
+// (local_voxcpm, local_ming, openai_tts, minimax_tts, local_qwen3, local_moss) are configured,
+// and falls back to the first supported TTS entry when no fallbackTTS is present.
 func (r *TenantSpeechRouter) ResolveTTS(ctx context.Context, tenantID, explicitCredID string) (*CosyVoiceClient, error) {
 	entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryTTS, explicitCredID)
 	if err != nil {
 		return nil, err
 	}
-	if len(entries) > 0 {
-		e := entries[0]
-		client := NewCosyVoiceClient(e.BaseURL)
+	var firstSupported *SpeechCred
+	for i := range entries {
+		proto := normalizeTTSProtocol(entries[i].Protocol)
+		if !IsSupportedTTSProtocol(proto) {
+			continue
+		}
+		if proto == ProtocolMiniMaxTTS && r.isOnPrem() {
+			continue
+		}
+		if proto == ProtocolLocalTTS {
+			client := NewCosyVoiceClient(entries[i].BaseURL)
+			if r.httpClient != nil {
+				client.HTTPClient = r.httpClient
+			}
+			return client, nil
+		}
+		if firstSupported == nil {
+			firstSupported = &entries[i]
+		}
+	}
+	if allowFallback && r.fallbackTTS != nil {
+		return r.fallbackTTS, nil
+	}
+	if firstSupported != nil {
+		client := NewCosyVoiceClient(firstSupported.BaseURL)
 		if r.httpClient != nil {
 			client.HTTPClient = r.httpClient
 		}
 		return client, nil
-	}
-	if allowFallback && r.fallbackTTS != nil {
-		return r.fallbackTTS, nil
 	}
 	return nil, ErrNoSpeechCreds
 }

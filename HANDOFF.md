@@ -1,14 +1,24 @@
-# HANDOFF.md — Vox 工程交付状态与 17 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 18 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 11 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 12 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/09-voices.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/10-voice-hub.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 11 全部闭环，17 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 12 全部闭环，18 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 11 闭环交付摘要（云端与开源双栈三模态音色工坊、51-bit 水印瞬态池、通话期跨引擎自愈与 Gate 17）
+### 1.0 Wave 12 闭环交付摘要（2026 音色引擎底座扩展、频域净底噪、总后台音色模型穿透与受控 `voice-studio` 技能）
+1. **双表无损扩约与 5+4+1 全引擎底座（`migrations/009_voice_hub.sql`, `internal/store/{voices,voices_test,vault_test,store_test}.go`, `internal/seed/voices.go`, `internal/speech/{pcm_clean,tts_voxcpm,tts_ming,tts_openai,voice_cloud,voice_resolve,rt_cascade,router}.go`）**：
+   - 新增 `migrations/009_voice_hub.sql`（共 9 个迁移，保持 23 张强制 RLS 表不变），同步扩展 `public.voices`（10 引擎：`local_cosy`/`local_qwen3`/`local_moss`/`local_ming`/`local_voxcpm`/`openai_tts`/`moss_cloud`/`doubao_cloud`/`bailian_cloud`/`minimax_cloud`）与 `public.provider_creds`（14 协议，补入 `minimax_tts`/`local_qwen3`/`local_moss`/`local_ming`/`local_voxcpm`/`openai_tts`）；新增 `ListVoicesWithRouteRefs` 与 `FindVoiceRefs`。
+   - 落地纯 Go 多采样率抗混叠重采样 `Resample24K`（48kHz 精确 1:2、44.1kHz 精确 80:147，主频漂移 `<0.04 Hz`）与 `CleanNoise`（80Hz 巴特沃斯高通 + 512 点 STFT 维纳软掩码，静音底噪压降 `11.95–14.53 dB`，语音 SNR 提升 `>11 dB`）。
+   - 落地 `VoxCPMClient`（48kHz、句首圆括号捏声、定稿 32 步 / 通话流式 10 步双档与可控克隆）、`MingClient`（44.1kHz、0.5B 与 Ling V3 MoE tiny、`lingguang` 等预置及 `ErrMingModeConflict` 导演自由模式互斥锁）、`minimax_cloud`（`voice_design` + `t2a_v2`，`onprem`/`VOX_NET_MODE=onprem` 0 出网阻断）与 `OpenAISpeechClient`（通吃 IndexTTS-2.5 / ZONOS3-Mini / Kokoro-82M / voicebox `:17493` / Neiroha）；`internal/llm/sniff.go` 扩展至 6 语音端口并发探测（`:8002~:8006` + `:17493`）。
+2. **总后台第 10 维「音色与模型」穿透、受控 MCP 三工具与全生命周期反孤岛（`internal/api/{vault,voices_api,biz,admin}.go`, `internal/mcp/{voices,server}.go`, `cmd/voxd/main.go`, `packs/default/skills/voice-studio/SKILL.md`, `ui/src/{vault/vault-panel,ops/host-drawer,ops/org-detail,pages/admin/voice_studio,pages/admin/speech,components/voice_picker,guide/quick-init}.tsx`, `deploy/onprem/{compose.yaml,.env.example}`, `scripts/gate18_voice_hub.sh`）**：
+   - `biz.go` 新增 `GET /api/v1/ops/tenants/{tid}/voices`（写 `ops.drilldown.voices` 审计，注入 `overview.voices_summary`，零密钥、物理剥离 `ref_wav_path`，无 4 小时排障码掩码内网 IP 与提示词/哈希）与 `POST /api/v1/ops/tenants/{tid}/voices/{vid}/preview`（无码 `403`，持码返回 51-bit BCH 盲水印 WAV 并写 `ops.drilldown.voice_preview` 审计）；`handleVoiceRevoke` 遇活跃路由或默认话术引用返 `409` 并指明具体名称。
+   - `:8090/mcp` 保持 `All10Tools()` 零破坏，接入 `VoiceHub` 暴露 `list_voices`/`create_voice`/`preview_voice`（外部来电 `UntrustedTurnFromContext` 100% 物理阻断写/试听，禁绕过活体口令创建 `cloned`）；`voxd` 启动幂等同步 `packs/default/skills/voice-studio/SKILL.md` 至 `$DSH_HOME/skills/voice-studio/SKILL.md`（`./ds-bot` 洁净锁定 `f45bf59`）。
+   - 前端全线严格执行五维去 AI 化（零底层枚举/列名裸露、零斜杠标题、零 `placeholder`、全走 `formatUserError`），总后台新增第 5 页签「音色与模型」；**Gate 18 与 Gate 17 实测全绿**：`./scripts/gate18_voice_hub.sh` 全部 6 项 + `./scripts/gate17_voices.sh` 全部 6 项 PASS，16/16 包 `-race` + Wails `-race` PASS，未登录首屏入口 **`20,128 B`**（`<= 80 KB`）、总 JS **`243,222 B (web)` / `243,219 B (desktop)`**（`<= 245,000 B`、`0 *.map`），两轮审辩共查杀 5 处真实缺陷（含 `org-detail.tsx` 字段对齐、`router.go`/`voxVoiceHub` `VOX_NET_MODE=onprem` 断网锁、`local_ming` freeform 设计死锁及 `vault_test.go` `NewUUIDv7()[:8]` 65.5s 碰撞），终审 **13/13 APPROVE**。
+
+### 1.1 Wave 11 闭环交付摘要（云端与开源双栈三模态音色工坊、51-bit 水印瞬态池、通话期跨引擎自愈与 Gate 17）
 1. **数据库无损扩列与默认种子（`migrations/008_voice_studio.sql`, `internal/store/{models,ops,auth,voices,voices_test}.go`, `internal/seed/voices.go`）**：
    - 不新增业务表（保持 23 张强制 RLS 表基线），为 `public.voices` 无损扩展 `source_kind`（`preset`/`designed`/`cloned`）、`engine_kind`（6 引擎）、`target_model`、`voice_prompt`、`preview_text`、`ref_wav_path`、`ref_transcript`、`gender`、`lang`、`tags`、`fallback_id`、`meta` 与 `voices_source_integrity_chk`（放行无授权书的 `preset`/`designed`，强验 `cloned` `auth_doc_hash` + `snr_db >= 15.0`）。
    - 落地 `store.GetVoice`、`store.AdoptPresetVoice`（按租户+引擎+音色标识幂等纳管）、`store.FindLocalFallbackVoice`（同性别+标签交集排序）与 `seed.DefaultPresetVoices()`。

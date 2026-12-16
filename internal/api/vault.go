@@ -34,6 +34,212 @@ func (o vaultOpener) BorrowSecret(_ context.Context, tenantID, kind, managedBy, 
 	}, cipher, fn)
 }
 
+func isValidProviderProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "openai_compat", "anthropic_compat", "strata_local",
+		"doubao_rt", "bailian_rt", "moss_live", "minimax_tts",
+		"local_asr", "local_tts", "local_qwen3", "local_moss",
+		"local_ming", "local_voxcpm", "openai_tts":
+		return true
+	default:
+		return false
+	}
+}
+
+func isCloudProviderProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "doubao_rt", "bailian_rt", "moss_live", "minimax_tts":
+		return true
+	default:
+		return false
+	}
+}
+
+func isVoiceHubTTSProtocol(protocol string) bool {
+	switch strings.ToLower(strings.TrimSpace(protocol)) {
+	case "local_voxcpm", "local_ming", "openai_tts", "minimax_tts",
+		"local_qwen3", "local_moss", "local_tts":
+		return true
+	default:
+		return false
+	}
+}
+
+func extraStringMap(m map[string]any) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		if s, ok := v.(string); ok {
+			out[k] = strings.TrimSpace(s)
+		}
+	}
+	return out
+}
+
+func probeHTTPVoicesEndpoint(ctx context.Context, client *http.Client, baseURL, apiKey string) bool {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/v1/voices", nil)
+	if err != nil {
+		return false
+	}
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer func() {
+		if cErr := resp.Body.Close(); cErr != nil {
+			return
+		}
+	}()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func (p *Portal) probeVoiceSpeech(
+	ctx context.Context,
+	client *http.Client,
+	category, protocol, baseURL, modelName, authScheme, authHeader string,
+	extraCfg map[string]any,
+	secret []byte,
+) (bool, int64, string) {
+	proto := strings.ToLower(strings.TrimSpace(protocol))
+	if p.isOnPremNetMode() && isCloudProviderProtocol(proto) {
+		return false, 0, speech.ErrCloudBlockedOnPrem.Error()
+	}
+	target := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	apiKey := ""
+	if !strings.EqualFold(authScheme, "none") && len(secret) > 0 {
+		apiKey = strings.TrimSpace(string(secret))
+	}
+	extraStr := extraStringMap(extraCfg)
+	spk := ""
+	if extraStr != nil {
+		spk = nonEmptyOr(extraStr["speaker_id"], extraStr["speaker_ref"])
+	}
+	start := time.Now()
+	switch proto {
+	case "local_voxcpm":
+		cli := speech.NewVoxCPMClient(target, apiKey, client)
+		if wav, err := cli.SynthesizeWAV(ctx, speech.VoxCPMRequest{
+			Text:       "您好",
+			SpeakerRef: spk,
+			Steps:      speech.VoxCPMStepsCall,
+		}); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else if probeHTTPVoicesEndpoint(ctx, client, target, apiKey) {
+			return true, time.Since(start).Milliseconds(), "voices endpoint ready"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	case "local_ming":
+		cli := speech.NewMingClient(target, apiKey, client)
+		if wav, err := cli.SynthesizeWAV(ctx, speech.MingRequest{
+			Text:       "您好",
+			SpeakerRef: nonEmptyOr(spk, "lingguang"),
+			Model:      modelName,
+		}); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else if probeHTTPVoicesEndpoint(ctx, client, target, apiKey) {
+			return true, time.Since(start).Milliseconds(), "voices endpoint ready"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	case "openai_tts":
+		cli := speech.NewOpenAISpeechClient(target, apiKey, client)
+		if wav, err := cli.SynthesizeWAV(ctx, speech.OpenAISpeechRequest{
+			Text:  "您好",
+			Voice: nonEmptyOr(spk, "alloy"),
+			Model: modelName,
+		}); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else if probeHTTPVoicesEndpoint(ctx, client, target, apiKey) {
+			return true, time.Since(start).Milliseconds(), "voices endpoint ready"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	case "local_qwen3":
+		cli := speech.NewQwen3TTSClient(target, apiKey, client)
+		if wav, err := cli.SynthesizeWAV(ctx, speech.Qwen3TTSRequest{
+			Mode:       "preset",
+			Text:       "您好",
+			SpeakerRef: nonEmptyOr(spk, "Serena"),
+			Model:      modelName,
+		}); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else if probeHTTPVoicesEndpoint(ctx, client, target, apiKey) {
+			return true, time.Since(start).Milliseconds(), "voices endpoint ready"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	case "local_moss":
+		cli := speech.NewMOSSLocalClient(target, apiKey, client)
+		if wav, err := cli.SynthesizeWAV(ctx, speech.MOSSLocalTTSRequest{
+			Text:       "您好",
+			SpeakerRef: nonEmptyOr(spk, "moss_default"),
+			Model:      modelName,
+		}); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else if probeHTTPVoicesEndpoint(ctx, client, target, apiKey) {
+			return true, time.Since(start).Milliseconds(), "voices endpoint ready"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	case "minimax_tts":
+		cli := speech.NewCloudVoiceClient(p.edition, client)
+		cred := speech.CloudVoiceCred{
+			BaseURL:     target,
+			APIKey:      apiKey,
+			TargetModel: modelName,
+			Extra:       extraStr,
+		}
+		if wav, err := cli.PreviewCloudVoice(ctx, speech.EngineMiniMaxCloud, cred, nonEmptyOr(spk, "female-shaonv"), modelName, "您好"); err == nil && len(wav) >= 44 {
+			return true, time.Since(start).Milliseconds(), "ok"
+		} else {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+
+	default:
+		return speech.ProbeSpeech(ctx, client, category, proto, target, modelName, authScheme, authHeader, extraCfg, secret)
+	}
+}
+
+func (p *Portal) probeStoredVoiceSpeech(
+	ctx context.Context,
+	client *http.Client,
+	opener vaultOpener,
+	tid string,
+	env store.ProviderCredEnvelope,
+	extraMap map[string]any,
+) (bool, int64, string) {
+	if strings.EqualFold(env.AuthScheme, "none") || len(env.SecretEnc) == 0 {
+		return p.probeVoiceSpeech(ctx, client, env.Category, env.Protocol, env.BaseURL, env.ModelName, env.AuthScheme, env.AuthHeader, extraMap, nil)
+	}
+	var (
+		ok        bool
+		latencyMS int64
+		detail    string
+	)
+	err := opener.BorrowSecret(ctx, tid, "cred:"+env.Category, env.ManagedBy, env.CredID, env.DEKWrap, env.SecretEnc, func(plain []byte) error {
+		buf := make([]byte, len(plain))
+		copy(buf, plain)
+		defer clear(buf)
+		ok, latencyMS, detail = p.probeVoiceSpeech(ctx, client, env.Category, env.Protocol, env.BaseURL, env.ModelName, env.AuthScheme, env.AuthHeader, extraMap, buf)
+		return nil
+	})
+	if err != nil {
+		return false, 0, err.Error()
+	}
+	return ok, latencyMS, detail
+}
+
 func redactOpsCredForTenant(c store.ProviderCred) store.ProviderCred {
 	if c.ManagedBy != "ops" {
 		return c
@@ -216,7 +422,7 @@ func (p *Portal) upsertCredForTenant(w http.ResponseWriter, r *http.Request, ac 
 		in.Category = strings.TrimSpace(req.Category)
 	}
 	if strings.TrimSpace(req.Protocol) != "" {
-		in.Protocol = strings.TrimSpace(req.Protocol)
+		in.Protocol = strings.ToLower(strings.TrimSpace(req.Protocol))
 	}
 	if strings.TrimSpace(req.Name) != "" {
 		in.Name = strings.TrimSpace(req.Name)
@@ -250,6 +456,10 @@ func (p *Portal) upsertCredForTenant(w http.ResponseWriter, r *http.Request, ac 
 
 	if newBaseURL == "" || in.Category == "" || in.Protocol == "" || in.Name == "" {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "category, protocol, name, and base_url required")
+		return
+	}
+	if !isValidProviderProtocol(in.Protocol) {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported provider protocol: "+in.Protocol)
 		return
 	}
 	if err := p.netPolicy.CheckURL(newBaseURL); err != nil {
@@ -435,6 +645,10 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
+		if p.isOnPremNetMode() && isCloudProviderProtocol(env.Protocol) {
+			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud provider probe is blocked in onprem mode")
+			return
+		}
 		if err := p.netPolicy.CheckURL(env.BaseURL); err != nil {
 			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "endpoint url blocked by network security policy")
 			return
@@ -462,6 +676,8 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 				DEKWrap:    env.DEKWrap,
 			})
 			ok, latencyMS, detail, compat = res.OK, res.FirstTokenMs, res.Detail, res.CompatMode
+		} else if isVoiceHubTTSProtocol(env.Protocol) {
+			ok, latencyMS, detail = p.probeStoredVoiceSpeech(r.Context(), client, opener, tid, env, extraMap)
 		} else {
 			ok, latencyMS, detail = speech.ProbeStoredSpeech(r.Context(), client, opener, speech.SpeechCred{
 				ID:         env.CredID,
@@ -490,8 +706,10 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":             ok,
+			"status":         statusStr,
 			"cred_id":        credID,
 			"first_token_ms": latencyMS,
+			"latency_ms":     latencyMS,
 			"detail":         detail,
 			"compat_mode":    compat,
 		})
@@ -500,6 +718,15 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 
 	if strings.TrimSpace(req.BaseURL) == "" {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "cred_id or base_url required")
+		return
+	}
+	proto := strings.ToLower(strings.TrimSpace(req.Protocol))
+	if proto != "" && !isValidProviderProtocol(proto) {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported provider protocol: "+proto)
+		return
+	}
+	if p.isOnPremNetMode() && isCloudProviderProtocol(proto) {
+		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud provider probe is blocked in onprem mode")
 		return
 	}
 	if err := p.netPolicy.CheckURL(req.BaseURL); err != nil {
@@ -511,7 +738,7 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 	cat := nonEmptyOr(req.Category, "chat")
 	if cat == "chat" {
 		res := llm.ProbeChat(r.Context(), client, llm.ProbeReq{
-			Protocol:   nonEmptyOr(req.Protocol, "openai_compat"),
+			Protocol:   nonEmptyOr(proto, "openai_compat"),
 			BaseURL:    strings.TrimSpace(req.BaseURL),
 			ModelName:  strings.TrimSpace(req.ModelName),
 			AuthScheme: nonEmptyOr(req.AuthScheme, "bearer"),
@@ -522,14 +749,33 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 		writeJSON(w, http.StatusOK, res)
 		return
 	}
-	ok, latencyMS, detail := speech.ProbeSpeech(
-		r.Context(), client, cat, strings.TrimSpace(req.Protocol), strings.TrimSpace(req.BaseURL),
-		strings.TrimSpace(req.ModelName), nonEmptyOr(req.AuthScheme, "bearer"), nonEmptyOr(req.AuthHeader, "Authorization"),
-		req.ExtraCfg, secretBytes,
+	var (
+		ok        bool
+		latencyMS int64
+		detail    string
 	)
+	if isVoiceHubTTSProtocol(proto) {
+		ok, latencyMS, detail = p.probeVoiceSpeech(
+			r.Context(), client, cat, proto, strings.TrimSpace(req.BaseURL),
+			strings.TrimSpace(req.ModelName), nonEmptyOr(req.AuthScheme, "bearer"), nonEmptyOr(req.AuthHeader, "Authorization"),
+			req.ExtraCfg, secretBytes,
+		)
+	} else {
+		ok, latencyMS, detail = speech.ProbeSpeech(
+			r.Context(), client, cat, proto, strings.TrimSpace(req.BaseURL),
+			strings.TrimSpace(req.ModelName), nonEmptyOr(req.AuthScheme, "bearer"), nonEmptyOr(req.AuthHeader, "Authorization"),
+			req.ExtraCfg, secretBytes,
+		)
+	}
+	statusStr := "failed"
+	if ok {
+		statusStr = "ok"
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":             ok,
+		"status":         statusStr,
 		"first_token_ms": latencyMS,
+		"latency_ms":     latencyMS,
 		"detail":         detail,
 	})
 }

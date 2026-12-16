@@ -8,14 +8,353 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"net"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"vox/internal/kb"
+	"vox/internal/speech"
 	"vox/internal/store"
+	"vox/internal/tenant"
 )
+
+func maskTextRunes(raw string, keep int) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= keep {
+		return "***"
+	}
+	return string(runes[:keep]) + "***"
+}
+
+func truncatePrefix(raw string, maxLen int) string {
+	s := strings.TrimSpace(raw)
+	if len(s) <= maxLen {
+		return s
+	}
+	return s[:maxLen]
+}
+
+func maskPrivateLANURL(rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return ""
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Host == "" {
+		return trimmed
+	}
+	host := u.Hostname()
+	port := u.Port()
+	isPrivate := strings.EqualFold(host, "localhost")
+	if !isPrivate {
+		if ip := net.ParseIP(host); ip != nil {
+			isPrivate = ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast()
+		}
+	}
+	if !isPrivate {
+		return trimmed
+	}
+	if port != "" {
+		u.Host = "***.***.***:" + port
+	} else {
+		u.Host = "***.***.***"
+	}
+	return u.String()
+}
+
+type opsVoicesSummary struct {
+	Total          int            `json:"total"`
+	Enabled        int            `json:"enabled"`
+	PresetCount    int            `json:"preset_count"`
+	DesignedCount  int            `json:"designed_count"`
+	ClonedCount    int            `json:"cloned_count"`
+	LocalAnchorCnt int            `json:"local_anchor_count"`
+	ByEngine       map[string]int `json:"by_engine"`
+	ModelMode      string         `json:"model_mode"`
+	ModelCount     int            `json:"model_count"`
+}
+
+type opsModelPoolItem struct {
+	ID          string     `json:"id"`
+	Category    string     `json:"category"`
+	Protocol    string     `json:"protocol"`
+	Name        string     `json:"name"`
+	BaseURL     string     `json:"base_url"`
+	ModelName   string     `json:"model_name"`
+	ManagedBy   string     `json:"managed_by"`
+	Effective   bool       `json:"effective"`
+	Priority    int16      `json:"priority"`
+	IsDefault   bool       `json:"is_default"`
+	Enabled     bool       `json:"enabled"`
+	ProbeStatus string     `json:"probe_status,omitempty"`
+	ProbeRTTMS  *int       `json:"probe_rtt_ms,omitempty"`
+	ProbeDetail string     `json:"probe_detail,omitempty"`
+	ProbeAt     *time.Time `json:"probe_at,omitempty"`
+}
+
+type opsVoiceItem struct {
+	ID             string    `json:"id"`
+	Name           string    `json:"name"`
+	SpeakerRef     string    `json:"speaker_ref"`
+	Phrase         string    `json:"phrase,omitempty"`
+	SealHash       string    `json:"seal_hash,omitempty"`
+	SNRdB          float64   `json:"snr_db"`
+	Enabled        bool      `json:"enabled"`
+	Role           string    `json:"role,omitempty"`
+	AuthDocHash    string    `json:"auth_doc_hash,omitempty"`
+	SourceKind     string    `json:"source_kind"`
+	EngineKind     string    `json:"engine_kind"`
+	TargetModel    string    `json:"target_model,omitempty"`
+	VoicePrompt    string    `json:"voice_prompt,omitempty"`
+	PreviewText    string    `json:"preview_text,omitempty"`
+	RefTranscript  string    `json:"ref_transcript,omitempty"`
+	HasLocalAnchor bool      `json:"has_local_anchor"`
+	Gender         string    `json:"gender,omitempty"`
+	Lang           string    `json:"lang,omitempty"`
+	Tags           []string  `json:"tags"`
+	FallbackID     string    `json:"fallback_id,omitempty"`
+	RouteNames     []string  `json:"route_names"`
+	SpeechNames    []string  `json:"speech_names"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+func (p *Portal) buildOpsVoicesView(ctx context.Context, targetTID string, masked bool) (opsVoicesSummary, []opsModelPoolItem, []opsVoiceItem, error) {
+	modelMode := tenant.DomainTenantSelf
+	if t, tErr := p.store.GetTenant(ctx, targetTID); tErr == nil && strings.TrimSpace(t.ModelMode) != "" {
+		modelMode = t.ModelMode
+	}
+
+	creds, cErr := p.store.ListProviderCreds(ctx, targetTID, "")
+	if cErr != nil {
+		return opsVoicesSummary{}, nil, nil, cErr
+	}
+	pool := make([]opsModelPoolItem, 0, len(creds))
+	effectiveModels := 0
+	for _, c := range creds {
+		effective := c.Enabled
+		if modelMode == tenant.DomainOpsManaged {
+			effective = c.Enabled && c.ManagedBy == "ops"
+		}
+		if effective {
+			effectiveModels++
+		}
+		baseURL := c.BaseURL
+		if masked {
+			baseURL = maskPrivateLANURL(baseURL)
+		}
+		pool = append(pool, opsModelPoolItem{
+			ID:          c.ID,
+			Category:    c.Category,
+			Protocol:    c.Protocol,
+			Name:        c.Name,
+			BaseURL:     baseURL,
+			ModelName:   c.ModelName,
+			ManagedBy:   c.ManagedBy,
+			Effective:   effective,
+			Priority:    c.Priority,
+			IsDefault:   c.IsDefault,
+			Enabled:     c.Enabled,
+			ProbeStatus: c.ProbeStatus,
+			ProbeRTTMS:  c.ProbeRTTMS,
+			ProbeDetail: c.ProbeDetail,
+			ProbeAt:     c.ProbeAt,
+		})
+	}
+
+	rows, vErr := p.store.ListVoicesWithRouteRefs(ctx, targetTID)
+	if vErr != nil {
+		return opsVoicesSummary{}, nil, nil, vErr
+	}
+	summary := opsVoicesSummary{
+		Total:      len(rows),
+		ByEngine:   make(map[string]int),
+		ModelMode:  modelMode,
+		ModelCount: effectiveModels,
+	}
+	voices := make([]opsVoiceItem, 0, len(rows))
+	for _, row := range rows {
+		v := row.Voice
+		if v.Enabled {
+			summary.Enabled++
+		}
+		switch strings.ToLower(strings.TrimSpace(v.SourceKind)) {
+		case "preset":
+			summary.PresetCount++
+		case "designed":
+			summary.DesignedCount++
+		case "cloned":
+			summary.ClonedCount++
+		}
+		hasAnchor := strings.TrimSpace(v.RefWAVPath) != ""
+		if hasAnchor {
+			summary.LocalAnchorCnt++
+		}
+		eng := strings.ToLower(strings.TrimSpace(v.EngineKind))
+		if eng != "" {
+			summary.ByEngine[eng]++
+		}
+
+		item := opsVoiceItem{
+			ID:             v.ID,
+			Name:           v.Name,
+			SpeakerRef:     v.SpeakerRef,
+			Phrase:         v.Phrase,
+			SealHash:       v.SealHash,
+			SNRdB:          v.SNRdB,
+			Enabled:        v.Enabled,
+			Role:           v.Role,
+			AuthDocHash:    v.AuthDocHash,
+			SourceKind:     v.SourceKind,
+			EngineKind:     v.EngineKind,
+			TargetModel:    v.TargetModel,
+			VoicePrompt:    v.VoicePrompt,
+			PreviewText:    v.PreviewText,
+			RefTranscript:  v.RefTranscript,
+			HasLocalAnchor: hasAnchor,
+			Gender:         v.Gender,
+			Lang:           v.Lang,
+			Tags:           v.Tags,
+			FallbackID:     v.FallbackID,
+			RouteNames:     row.RouteNames,
+			SpeechNames:    row.SpeechNames,
+			CreatedAt:      v.CreatedAt,
+		}
+		if item.Tags == nil {
+			item.Tags = []string{}
+		}
+		if item.RouteNames == nil {
+			item.RouteNames = []string{}
+		}
+		if item.SpeechNames == nil {
+			item.SpeechNames = []string{}
+		}
+		if masked {
+			item.VoicePrompt = maskTextRunes(item.VoicePrompt, 8)
+			item.PreviewText = maskTextRunes(item.PreviewText, 8)
+			item.RefTranscript = maskTextRunes(item.RefTranscript, 8)
+			item.Phrase = ""
+			item.AuthDocHash = truncatePrefix(item.AuthDocHash, 8)
+		}
+		voices = append(voices, item)
+	}
+	return summary, pool, voices, nil
+}
+
+func (p *Portal) handleOpsTenantVoicePreview(w http.ResponseWriter, r *http.Request, ac *authCtx, targetTID, voiceID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if p.store == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
+		return
+	}
+	grantCode := strings.TrimSpace(r.Header.Get("X-Vox-Support-Grant"))
+	if grantCode == "" {
+		grantCode = strings.TrimSpace(r.URL.Query().Get("support_grant"))
+	}
+	if !p.checkTenantSupportGrant(r.Context(), targetTID, grantCode) {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "valid 4h X-Vox-Support-Grant required for ops voice preview")
+		return
+	}
+
+	var req struct {
+		Text string `json:"text"`
+	}
+	if len(ac.RawBody) > 0 {
+		if jErr := json.Unmarshal(ac.RawBody, &req); jErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid preview json")
+			return
+		}
+	}
+	sampleText := nonEmptyOr(req.Text, "您好，这是平台总后台持码排障音色试听。")
+	if utf8.RuneCountInString(sampleText) > voicePreviewMaxRunes {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, fmt.Sprintf("preview text exceeds %d characters", voicePreviewMaxRunes))
+		return
+	}
+
+	dbVoice, gErr := p.store.GetVoice(r.Context(), targetTID, voiceID)
+	if gErr != nil {
+		if errors.Is(gErr, store.ErrNotFound) {
+			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "voice not found")
+			return
+		}
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, gErr.Error())
+		return
+	}
+	if p.isOnPremNetMode() && isCloudVoiceEngine(dbVoice.EngineKind) {
+		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice preview is blocked in onprem mode")
+		return
+	}
+
+	targetEng := ""
+	if p.isOnPremNetMode() {
+		targetEng = "cascade"
+	}
+	resolver := speech.NewVoiceResolver(p.store, p.voiceRefCache)
+	resolved := resolver.ResolveCallVoice(r.Context(), speech.VoiceResolveInput{
+		TenantID:     targetTID,
+		RouteVoiceID: voiceID,
+		TargetEngine: targetEng,
+	})
+
+	var rawWAV []byte
+	if p.cfg.TTSPreviewFn != nil {
+		if b, err := p.cfg.TTSPreviewFn(r.Context(), targetTID, voiceID, sampleText); err == nil && len(b) >= 44 {
+			rawWAV = b
+		}
+	}
+	if len(rawWAV) == 0 {
+		eng := strings.TrimSpace(resolved.TargetEngine)
+		if eng == "" || eng == "local_cascade" || eng == "cascade" {
+			eng = strings.TrimSpace(resolved.EngineKind)
+		}
+		if eng == "" {
+			eng = "local_qwen3"
+		}
+		spk := nonEmptyOr(resolved.SpeakerRef, voiceID)
+		synthWAV, sErr := p.synthesizeEnginePreview(r.Context(), targetTID, eng, spk, resolved.TargetModel, resolved.VoicePrompt, sampleText, resolved.PromptWAV, resolved.RefTranscript, dbVoice.Meta)
+		if sErr != nil {
+			rawWAV = synthesizeOfflineVoiceWAV(targetTID, voiceID, sampleText, 24000)
+		} else {
+			rawWAV = synthWAV
+		}
+	}
+
+	wmWAV, wmErr := p.embedVoicePreviewWAV(targetTID, "ops:"+voiceID, rawWAV)
+	if wmErr != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, wmErr.Error())
+		return
+	}
+
+	_ = p.store.AppendAudit(r.Context(), targetTID, store.AuditEntry{
+		ActorID:    ac.Claims.UID,
+		ActorRole:  ac.Claims.Role,
+		DeviceID:   ac.Claims.DID,
+		AuthFactor: ac.AuthFactor,
+		Action:     "ops.drilldown.voice_preview",
+		TargetKind: "voice",
+		TargetID:   voiceID,
+		IPAddr:     clientIPFromRequest(r),
+	})
+
+	w.Header().Set("Content-Type", "audio/wav")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Vox-Watermark", "bch51")
+	w.WriteHeader(http.StatusOK)
+	if _, wErr := w.Write(wmWAV); wErr != nil {
+		return
+	}
+}
 
 func maskPhoneDigits(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -152,12 +491,28 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 			return
 		}
 		stats, _ := p.store.GetCallStats(r.Context(), targetTID, nil, nil)
+		voicesSummary, _, _, _ := p.buildOpsVoicesView(r.Context(), targetTID, masked)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tenant_id":    targetTID,
-			"masked":       masked,
-			"grant_active": grantActive,
-			"tenant":       t,
-			"stats":        stats,
+			"tenant_id":      targetTID,
+			"masked":         masked,
+			"grant_active":   grantActive,
+			"tenant":         t,
+			"stats":          stats,
+			"voices_summary": voicesSummary,
+		})
+	case "voices":
+		summary, pool, voices, err := p.buildOpsVoicesView(r.Context(), targetTID, masked)
+		if err != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"tenant_id":      targetTID,
+			"masked":         masked,
+			"grant_active":   grantActive,
+			"voices_summary": summary,
+			"model_pool":     pool,
+			"voices":         voices,
 		})
 	case "stats":
 		stats, err := p.store.GetCallStats(r.Context(), targetTID, nil, nil)

@@ -13,8 +13,14 @@ type CredProtocol =
   | 'doubao_rt'
   | 'bailian_rt'
   | 'moss_live'
+  | 'minimax_tts'
   | 'local_asr'
   | 'local_tts'
+  | 'local_qwen3'
+  | 'local_moss'
+  | 'local_ming'
+  | 'local_voxcpm'
+  | 'openai_tts'
 type AuthScheme = 'none' | 'bearer' | 'header' | 'aksk_json'
 type TrunkMode = 'static' | 'byoc_tls' | 'platform_pool' | 'reverse_reg'
 type GovMode = 'ops_managed' | 'tenant_self'
@@ -93,8 +99,31 @@ const PROTOCOL_LABELS: Record<CredProtocol, string> = {
   doubao_rt: '实时语音通道 A',
   bailian_rt: '实时语音通道 B',
   moss_live: '实时语音通道 C',
+  minimax_tts: 'MiniMax 云端语音',
   local_asr: '内网语音识别服务',
   local_tts: '内网语音合成服务',
+  local_qwen3: '本地千问语音',
+  local_moss: '本地开源语音',
+  local_ming: '蚂蚁百灵本地轻量语音',
+  local_voxcpm: 'VoxCPM2 本地高保真语音',
+  openai_tts: '标准兼容语音服务',
+}
+
+function protocolLabel(proto?: string): string {
+  if (!proto) return '语音服务'
+  return PROTOCOL_LABELS[proto as CredProtocol] ?? '语音服务'
+}
+
+function latencyHealthLabel(status?: string, rttMs?: number | null): string {
+  const base = probeStatusLabel(status)
+  if (typeof rttMs !== 'number' || !Number.isFinite(rttMs) || rttMs <= 0) {
+    return base
+  }
+  if (status === 'ok' || status === 'online') {
+    const tier = rttMs <= 400 ? '响应流畅' : '延迟偏高'
+    return `${base} · ${tier} · ${Math.round(rttMs)} 毫秒`
+  }
+  return `${base} · ${Math.round(rttMs)} 毫秒`
 }
 
 const AUTH_SCHEME_LABELS: Record<AuthScheme, string> = {
@@ -177,6 +206,7 @@ export function VaultPanel({
   const [scannedProviders, setScannedProviders] = useState<ScannedProvider[]>([])
   const [scanningProviders, setScanningProviders] = useState(false)
   const [testingCredId, setTestingCredId] = useState('')
+  const [draftProbe, setDraftProbe] = useState<{ ok: boolean; status: string; ms: number; detail: string } | null>(null)
 
   // SIP trunks state
   const [trunks, setTrunks] = useState<TrunkVaultRow[]>([])
@@ -256,6 +286,7 @@ export function VaultPanel({
     setCredSecret('')
     setCredPriority(1)
     setCredDefault(true)
+    setDraftProbe(null)
   }
 
   const startEditCred = (row: ProviderCredRow) => {
@@ -342,10 +373,20 @@ export function VaultPanel({
         detail?: string
       }>('POST', '/api/v1/providers/test', payload, true)
       const ms = res.first_token_ms ?? res.rtt_ms ?? 0
+      const ok = res.ok !== false
+      const status = res.status || (ok ? (ms > 400 ? 'degraded' : 'ok') : 'failed')
+      if (!credId) {
+        setDraftProbe({
+          ok,
+          status,
+          ms,
+          detail: res.detail || (ok ? `首包响应 ${ms} 毫秒` : '通道拨测未通过'),
+        })
+      }
       notify(
-        res.ok === false ? '通道拨测异常' : '通道拨测通过',
+        ok ? '通道拨测通过' : '通道拨测异常',
         res.detail || `首包耗时 ${ms} 毫秒`,
-        res.ok === false ? 'error' : 'success',
+        ok ? 'success' : 'error',
       )
       if (credId) await loadAll()
     } catch (err) {
@@ -651,7 +692,10 @@ export function VaultPanel({
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-white">{c.name}</span>
                           <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-sky-200">
-                            {CATEGORY_LABELS[c.category] ?? c.category}
+                            {CATEGORY_LABELS[c.category] ?? '语音服务'}
+                          </span>
+                          <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-slate-300">
+                            {protocolLabel(c.protocol)}
                           </span>
                           {c.is_default && (
                             <span className="rounded bg-emerald-500/20 px-2 py-0.5 text-[11px] text-emerald-300">
@@ -659,8 +703,7 @@ export function VaultPanel({
                             </span>
                           )}
                           <span className={`rounded-full border px-2 py-0.5 text-[11px] ${probeBadgeClass(c.probe_status)}`}>
-                            {probeStatusLabel(c.probe_status)}
-                            {typeof c.probe_rtt_ms === 'number' ? ` · ${c.probe_rtt_ms}ms` : ''}
+                            {latencyHealthLabel(c.probe_status, c.probe_rtt_ms)}
                           </span>
                         </div>
                         {isOps ? (
@@ -763,7 +806,10 @@ export function VaultPanel({
                     aria-label="协议适配"
                     disabled={modelMode === 'ops_managed'}
                     value={credProtocol}
-                    onChange={(e) => setCredProtocol(e.target.value as CredProtocol)}
+                    onChange={(e) => {
+                      setCredProtocol(e.target.value as CredProtocol)
+                      setDraftProbe(null)
+                    }}
                     className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
                   >
                     {(Object.keys(PROTOCOL_LABELS) as CredProtocol[]).map((k) => (
@@ -774,6 +820,15 @@ export function VaultPanel({
                   </select>
                 </Field>
               </div>
+
+              {credProtocol === 'openai_tts' && (
+                <div
+                  role="note"
+                  className="rounded-lg border border-amber-400/35 bg-amber-500/10 px-3 py-2 text-[11px] leading-relaxed text-amber-100"
+                >
+                  商用许可提示：标准兼容语音服务可对接 IndexTTS-2.5、ZONOS3-Mini、voicebox 等兼容节点。若选用 IndexTTS-2.5 节点，请提前核验机构年营收与商用授权阈值，并确保仅接入合规商用模型权重。
+                </div>
+              )}
 
               <Field className="flex flex-col gap-1">
                 <FieldLabel className="text-slate-300">通道名称</FieldLabel>
@@ -860,6 +915,16 @@ export function VaultPanel({
                       : '仅写入加密金库，保存后任何界面均不再展示明文'}
                   </span>
                 </Field>
+              )}
+
+              {draftProbe && (
+                <div
+                  role="status"
+                  className={`flex items-center justify-between rounded-lg border px-3 py-1.5 text-[11px] ${probeBadgeClass(draftProbe.status)}`}
+                >
+                  <span>{latencyHealthLabel(draftProbe.status, draftProbe.ms)}</span>
+                  <span className="truncate pl-2 opacity-90">{draftProbe.detail}</span>
+                </div>
               )}
 
               <div className="flex items-center justify-between pt-1">

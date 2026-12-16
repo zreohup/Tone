@@ -186,8 +186,9 @@ func (s *Store) AdoptPresetVoice(ctx context.Context, tenantID string, in Voice)
 	return out, err
 }
 
-// FindLocalFallbackVoice selects an enabled local voice (local_qwen3, local_moss, or local_cosy)
-// matching the requested gender (when non-empty) ranked by highest tags overlap.
+// FindLocalFallbackVoice selects an enabled local-capable voice (local_voxcpm, local_ming,
+// local_qwen3, local_moss, local_cosy, or openai_tts) matching the requested gender (when non-empty)
+// ranked by highest tags overlap, then engine priority.
 func (s *Store) FindLocalFallbackVoice(ctx context.Context, tenantID, gender string, tags []string) (Voice, bool, error) {
 	tid := strings.TrimSpace(tenantID)
 	g := strings.TrimSpace(gender)
@@ -205,7 +206,7 @@ func (s *Store) FindLocalFallbackVoice(ctx context.Context, tenantID, gender str
 			FROM voices
 			WHERE tenant_id = $1
 			  AND enabled = true
-			  AND engine_kind IN ('local_qwen3', 'local_moss', 'local_cosy')
+			  AND engine_kind IN ('local_voxcpm', 'local_ming', 'local_qwen3', 'local_moss', 'local_cosy', 'openai_tts')
 			  AND ($2 = '' OR gender = $2)
 			ORDER BY
 				(
@@ -214,10 +215,13 @@ func (s *Store) FindLocalFallbackVoice(ctx context.Context, tenantID, gender str
 					WHERE t = ANY($3::text[])
 				) DESC,
 				CASE engine_kind
-					WHEN 'local_qwen3' THEN 0
-					WHEN 'local_moss' THEN 1
-					WHEN 'local_cosy' THEN 2
-					ELSE 3
+					WHEN 'local_voxcpm' THEN 0
+					WHEN 'local_ming' THEN 1
+					WHEN 'local_qwen3' THEN 2
+					WHEN 'local_moss' THEN 3
+					WHEN 'local_cosy' THEN 4
+					WHEN 'openai_tts' THEN 5
+					ELSE 6
 				END ASC,
 				created_at ASC,
 				id ASC
@@ -236,6 +240,179 @@ func (s *Store) FindLocalFallbackVoice(ctx context.Context, tenantID, gender str
 		return nil
 	})
 	return out, found, err
+}
+
+// VoiceWithRefs pairs a voice with active route names and speech configs referencing it.
+type VoiceWithRefs struct {
+	Voice
+	RouteNames  []string `json:"route_names"`
+	SpeechNames []string `json:"speech_names"`
+}
+
+// ListVoicesWithRouteRefs lists tenant voices alongside active route names and speech configs
+// referencing each voice, supporting ops drilldown and 409 disable/revoke conflict checks.
+func (s *Store) ListVoicesWithRouteRefs(ctx context.Context, tenantID string) ([]VoiceWithRefs, error) {
+	tid := strings.TrimSpace(tenantID)
+	var out []VoiceWithRefs
+	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		vRows, qErr := tx.Query(ctx, `
+			SELECT `+voiceSelectCols+`
+			FROM voices
+			WHERE tenant_id = $1
+			ORDER BY created_at DESC, id ASC
+		`, tid)
+		if qErr != nil {
+			return fmt.Errorf("list voices with refs: %w", qErr)
+		}
+		voices := []Voice{}
+		for vRows.Next() {
+			v, sErr := scanVoice(vRows)
+			if sErr != nil {
+				vRows.Close()
+				return sErr
+			}
+			voices = append(voices, v)
+		}
+		if err := vRows.Err(); err != nil {
+			vRows.Close()
+			return err
+		}
+		vRows.Close()
+
+		routeMap := make(map[string][]string)
+		rRows, rErr := tx.Query(ctx, `
+			SELECT COALESCE(voice_id, ''), name
+			FROM routes
+			WHERE tenant_id = $1
+			  AND enabled = true
+			  AND voice_id IS NOT NULL
+			  AND voice_id <> ''
+			ORDER BY name ASC, code ASC
+		`, tid)
+		if rErr != nil {
+			return fmt.Errorf("list route voice refs: %w", rErr)
+		}
+		for rRows.Next() {
+			var vid, rname string
+			if sErr := rRows.Scan(&vid, &rname); sErr != nil {
+				rRows.Close()
+				return sErr
+			}
+			routeMap[vid] = append(routeMap[vid], rname)
+		}
+		if err := rRows.Err(); err != nil {
+			rRows.Close()
+			return err
+		}
+		rRows.Close()
+
+		speechMap := make(map[string][]string)
+		sRows, sErr := tx.Query(ctx, `
+			SELECT voice_id, name
+			FROM speech_cfg
+			WHERE tenant_id = $1
+			  AND voice_id <> ''
+			ORDER BY is_default DESC, name ASC, code ASC
+		`, tid)
+		if sErr != nil {
+			return fmt.Errorf("list speech voice refs: %w", sErr)
+		}
+		for sRows.Next() {
+			var vid, sname string
+			if scanErr := sRows.Scan(&vid, &sname); scanErr != nil {
+				sRows.Close()
+				return scanErr
+			}
+			speechMap[vid] = append(speechMap[vid], sname)
+		}
+		if err := sRows.Err(); err != nil {
+			sRows.Close()
+			return err
+		}
+		sRows.Close()
+
+		out = make([]VoiceWithRefs, 0, len(voices))
+		for _, v := range voices {
+			rNames := routeMap[v.ID]
+			if rNames == nil {
+				rNames = []string{}
+			}
+			sNames := speechMap[v.ID]
+			if sNames == nil {
+				sNames = []string{}
+			}
+			out = append(out, VoiceWithRefs{
+				Voice:       v,
+				RouteNames:  rNames,
+				SpeechNames: sNames,
+			})
+		}
+		return nil
+	})
+	return out, err
+}
+
+// FindVoiceRefs returns active route names and speech config names referencing a voice.
+func (s *Store) FindVoiceRefs(ctx context.Context, tenantID, voiceID string) ([]string, []string, error) {
+	tid := strings.TrimSpace(tenantID)
+	vid := strings.TrimSpace(voiceID)
+	if vid == "" {
+		return nil, nil, fmt.Errorf("%w: voice id is required", ErrInvalidArgument)
+	}
+	routeNames := []string{}
+	speechNames := []string{}
+	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		rRows, rErr := tx.Query(ctx, `
+			SELECT name
+			FROM routes
+			WHERE tenant_id = $1
+			  AND enabled = true
+			  AND voice_id = $2
+			ORDER BY name ASC, code ASC
+		`, tid, vid)
+		if rErr != nil {
+			return fmt.Errorf("find route refs: %w", rErr)
+		}
+		for rRows.Next() {
+			var name string
+			if sErr := rRows.Scan(&name); sErr != nil {
+				rRows.Close()
+				return sErr
+			}
+			routeNames = append(routeNames, name)
+		}
+		if err := rRows.Err(); err != nil {
+			rRows.Close()
+			return err
+		}
+		rRows.Close()
+
+		sRows, sErr := tx.Query(ctx, `
+			SELECT name
+			FROM speech_cfg
+			WHERE tenant_id = $1
+			  AND voice_id = $2
+			ORDER BY is_default DESC, name ASC, code ASC
+		`, tid, vid)
+		if sErr != nil {
+			return fmt.Errorf("find speech refs: %w", sErr)
+		}
+		for sRows.Next() {
+			var name string
+			if scanErr := sRows.Scan(&name); scanErr != nil {
+				sRows.Close()
+				return scanErr
+			}
+			speechNames = append(speechNames, name)
+		}
+		if err := sRows.Err(); err != nil {
+			sRows.Close()
+			return err
+		}
+		sRows.Close()
+		return nil
+	})
+	return routeNames, speechNames, err
 }
 
 // FindFirstEnabledVoice returns the earliest enabled voice for the tenant, if any.

@@ -3,6 +3,7 @@ package speech
 import (
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -86,6 +87,30 @@ func TestCloudBuiltinVoices(t *testing.T) {
 			t.Errorf("expected engine_kind moss_cloud, got %q", v.EngineKind)
 		}
 	}
+
+	minimax := MiniMaxBuiltinVoices()
+	if len(minimax) != 5 {
+		t.Fatalf("expected 5 minimax builtin voices, got %d", len(minimax))
+	}
+	wantMiniMax := map[string]bool{
+		"male-qn-qingse":   true,
+		"female-shaonv":    true,
+		"female-yujie":     true,
+		"presenter_male":   true,
+		"presenter_female": true,
+	}
+	for _, v := range minimax {
+		if !wantMiniMax[v.SpeakerRef] {
+			t.Errorf("unexpected minimax builtin speaker %q", v.SpeakerRef)
+		}
+		delete(wantMiniMax, v.SpeakerRef)
+		if v.EngineKind != EngineMiniMaxCloud {
+			t.Errorf("expected engine_kind %s, got %q", EngineMiniMaxCloud, v.EngineKind)
+		}
+	}
+	if len(wantMiniMax) != 0 {
+		t.Errorf("missing minimax builtin voices: %v", wantMiniMax)
+	}
 }
 
 func TestCloudVoiceBlockedOnPremZeroHTTP(t *testing.T) {
@@ -119,7 +144,7 @@ func TestCloudVoiceBlockedOnPremZeroHTTP(t *testing.T) {
 			client := NewCloudVoiceClient(tc.edition, srv.Client())
 			ctx := context.Background()
 
-			for _, engine := range []string{"bailian_cloud", "doubao_cloud", "moss_cloud"} {
+			for _, engine := range []string{"bailian_cloud", "doubao_cloud", "moss_cloud", EngineMiniMaxCloud} {
 				if _, err := client.ListCloudCatalog(ctx, engine, &cred); !errors.Is(err, ErrCloudBlockedOnPrem) {
 					t.Errorf("ListCloudCatalog(%s) err=%v, want ErrCloudBlockedOnPrem", engine, err)
 				}
@@ -446,5 +471,148 @@ func TestCloudVoiceMOSSFullFlow(t *testing.T) {
 	}
 	if len(wav) < 44 || string(wav[:4]) != "RIFF" {
 		t.Fatalf("expected RIFF wav from moss preview")
+	}
+}
+
+func TestCloudVoiceMiniMaxFullFlow(t *testing.T) {
+	t.Setenv("VOX_NET_MODE", "")
+	sampleWAV32k := makeTestCloudWAV(32000, 200)
+	sampleHex := hex.EncodeToString(sampleWAV32k)
+	sampleB64 := base64.StdEncoding.EncodeToString(sampleWAV32k)
+	var designCalls atomic.Int32
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer sk-minimax-test" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		switch r.URL.Path {
+		case "/v1/get_voice":
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"voice_generation": []map[string]any{
+					{"voice_id": "ttv-voice-custom-01", "voice_name": "专属星光女声"},
+				},
+			})
+		case "/v1/voice_design":
+			var req struct {
+				Prompt      string `json:"prompt"`
+				PreviewText string `json:"preview_text"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Prompt == "" || req.PreviewText == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			n := designCalls.Add(1)
+			trial := sampleHex
+			if n%2 == 0 {
+				trial = sampleB64
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"voice_id":    "ttv-voice-designed-88",
+				"trial_audio": trial,
+				"base_resp":   map[string]any{"status_code": 0, "status_msg": "success"},
+			})
+		case "/v1/t2a_v2":
+			var req struct {
+				Model        string `json:"model"`
+				Text         string `json:"text"`
+				VoiceSetting struct {
+					VoiceID string `json:"voice_id"`
+				} `json:"voice_setting"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if req.Model != "speech-2.8-hd" && req.Model != "speech-02-turbo" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if req.VoiceSetting.VoiceID == "" || req.Text == "" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": map[string]any{
+					"audio": sampleHex,
+				},
+				"extra_info": map[string]any{
+					"audio_sample_rate": 32000,
+				},
+				"base_resp": map[string]any{"status_code": 0, "status_msg": "success"},
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := NewCloudVoiceClient("cloud", srv.Client())
+	cred := CloudVoiceCred{
+		BaseURL: srv.URL,
+		APIKey:  "sk-minimax-test",
+		AppID:   "grp-01",
+	}
+
+	// Unconfigured cred returns builtins with EngineReady=false.
+	unready, err := client.ListCloudCatalog(context.Background(), EngineMiniMaxCloud, nil)
+	if err != nil {
+		t.Fatalf("ListCloudCatalog minimax nil cred failed: %v", err)
+	}
+	if len(unready) != 5 || unready[0].EngineReady {
+		t.Fatalf("expected 5 unready minimax builtins, got len=%d ready=%v", len(unready), unready[0].EngineReady)
+	}
+
+	// Configured cred merges remote custom voices.
+	items, err := client.ListCloudCatalog(context.Background(), EngineMiniMaxCloud, &cred)
+	if err != nil {
+		t.Fatalf("ListCloudCatalog minimax failed: %v", err)
+	}
+	if len(items) != 6 || !items[0].EngineReady || items[5].SpeakerRef != "ttv-voice-custom-01" {
+		t.Fatalf("unexpected merged minimax catalog: len=%d first=%+v last=%+v", len(items), items[0], items[len(items)-1])
+	}
+
+	// Design with hex trial_audio (32kHz -> normalized 24kHz).
+	candsHex, err := client.DesignCloudVoice(context.Background(), EngineMiniMaxCloud, cred, CloudDesignRequest{
+		VoicePrompt: "知性沉稳女声，吐字清晰",
+		PreviewText: "您好，请问有什么可以帮您？",
+	})
+	if err != nil {
+		t.Fatalf("DesignCloudVoice minimax hex failed: %v", err)
+	}
+	if len(candsHex) != 1 || candsHex[0].SpeakerRef != "ttv-voice-designed-88" || candsHex[0].SampleRate != 24000 {
+		t.Fatalf("unexpected minimax hex candidate: %+v", candsHex)
+	}
+	pcmHex, srHex, err := DecodeMonoWAV(candsHex[0].WAV24k)
+	if err != nil || srHex != 24000 || len(pcmHex) == 0 {
+		t.Fatalf("expected 24kHz WAV from minimax hex design: sr=%d samples=%d err=%v", srHex, len(pcmHex), err)
+	}
+
+	// Design with base64 trial_audio (32kHz -> normalized 24kHz).
+	candsB64, err := client.DesignCloudVoice(context.Background(), EngineMiniMaxCloud, cred, CloudDesignRequest{
+		VoicePrompt: "清朗青年男声",
+		PreviewText: "您好，很高兴为您服务。",
+		TargetModel: "speech-02-turbo",
+	})
+	if err != nil {
+		t.Fatalf("DesignCloudVoice minimax base64 failed: %v", err)
+	}
+	if len(candsB64) != 1 || candsB64[0].TargetModel != "speech-02-turbo" || candsB64[0].SampleRate != 24000 {
+		t.Fatalf("unexpected minimax base64 candidate: %+v", candsB64)
+	}
+
+	// Preview with default speech-2.8-hd and explicit speech-02-turbo.
+	for _, model := range []string{"", "speech-02-turbo"} {
+		wav, pErr := client.PreviewCloudVoice(context.Background(), EngineMiniMaxCloud, cred, "female-yujie", model, "您好，测试试听。")
+		if pErr != nil {
+			t.Fatalf("PreviewCloudVoice minimax (model=%q) failed: %v", model, pErr)
+		}
+		pcm, sr, dErr := DecodeMonoWAV(wav)
+		if dErr != nil || sr != 24000 || len(pcm) == 0 {
+			t.Fatalf("expected 24kHz WAV from minimax preview (model=%q): sr=%d samples=%d err=%v", model, sr, len(pcm), dErr)
+		}
 	}
 }

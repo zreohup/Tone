@@ -316,6 +316,7 @@ type SandboxAuthorizer func(r *http.Request, bearerToken string) (tenantID strin
 type Config struct {
 	Edition           string
 	Backend           Backend
+	VoiceHub          VoiceHub
 	HybridKB          *kb.HybridRetriever
 	TenantHeader      string
 	BearerToken       string
@@ -352,6 +353,8 @@ type Gateway struct {
 	aprMu     sync.Mutex
 	approvals map[string]*PendingApproval
 
+	voiceHubMu    sync.RWMutex
+	voiceHub      VoiceHub
 	localServer   *mcp.Server
 	tenantServers sync.Map // map[string]*mcp.Server
 	streamHandler *mcp.StreamableHTTPHandler
@@ -417,19 +420,26 @@ func NewGateway(cfg Config) (*Gateway, error) {
 		extractCtx:        cfg.ExtractContext,
 		sandboxes:         make(map[string]SandboxBinding),
 		approvals:         make(map[string]*PendingApproval),
+		voiceHub:          cfg.VoiceHub,
 	}
 
-	g.localServer = g.buildMCPServer(LocalTenantID)
+	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil)
 	g.streamHandler = mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server {
 			tid := g.readTenant(r.Context(), "")
 			if tid == "" || tid == LocalTenantID {
-				return g.localServer
+				g.voiceHubMu.RLock()
+				srv := g.localServer
+				g.voiceHubMu.RUnlock()
+				return srv
 			}
 			if cached, ok := g.tenantServers.Load(tid); ok {
 				return cached.(*mcp.Server)
 			}
-			created := g.buildMCPServer(tid)
+			g.voiceHubMu.RLock()
+			hasVH := g.voiceHub != nil
+			g.voiceHubMu.RUnlock()
+			created := g.buildMCPServer(tid, hasVH)
 			actual, _ := g.tenantServers.LoadOrStore(tid, created)
 			return actual.(*mcp.Server)
 		},
@@ -448,6 +458,22 @@ func NewGateway(cfg Config) (*Gateway, error) {
 	})
 	g.mux = mux
 	return g, nil
+}
+
+// SetVoiceHub attaches an optional VoiceHub exposing list_voices, create_voice, and preview_voice.
+// Passing nil restores the core 10-tool surface.
+func (g *Gateway) SetVoiceHub(h VoiceHub) {
+	if g == nil {
+		return
+	}
+	g.voiceHubMu.Lock()
+	g.voiceHub = h
+	g.localServer = g.buildMCPServer(LocalTenantID, h != nil)
+	g.tenantServers.Range(func(key, _ any) bool {
+		g.tenantServers.Delete(key)
+		return true
+	})
+	g.voiceHubMu.Unlock()
 }
 
 // RegisterSandbox registers a dynamic vst_ token bound to tenantID and expectedIP.
@@ -770,7 +796,7 @@ func isBatchSMS(in SendSMSInput) bool {
 	return false
 }
 
-func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
+func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "vox-mcp",
 		Version: "3.0.0",
@@ -964,6 +990,10 @@ func (g *Gateway) buildMCPServer(boundTenant string) *mcp.Server {
 		return nil, out, err
 	})
 
+	if withVoiceHub {
+		g.registerVoiceTools(srv, boundTenant)
+	}
+
 	return srv
 }
 
@@ -1116,6 +1146,27 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 			return "", fmt.Errorf("%w: approval_id=%s expires_at=%s", ErrApprovalRequired, apr.ID, apr.ExpiresAt.Format(time.RFC3339))
 		}
 		return marshalOut(g.backend.QueueCalls(ctx, tid, in))
+
+	case "list_voices":
+		var in ListVoicesInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode list_voices: %w", err)
+		}
+		return marshalOut(g.execListVoices(ctx, tid, in))
+
+	case "create_voice":
+		var in CreateVoiceInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode create_voice: %w", err)
+		}
+		return marshalOut(g.execCreateVoice(ctx, tid, in))
+
+	case "preview_voice":
+		var in PreviewVoiceInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode preview_voice: %w", err)
+		}
+		return marshalOut(g.execPreviewVoice(ctx, tid, in))
 
 	default:
 		return "", fmt.Errorf("mcp: unknown tool %q", toolName)

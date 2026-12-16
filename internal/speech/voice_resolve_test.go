@@ -669,4 +669,398 @@ func TestCascadeDriverMultiEngineDispatch(t *testing.T) {
 	if mReq.Model != "" || mReq.SpeakerRef != "moss_steady_m" {
 		t.Fatalf("buildMOSSLocalRequest leaked foreign model/speaker: %+v", mReq)
 	}
+	vReq := buildVoxCPMRequest("测试", cloudRV)
+	if vReq.Steps != VoxCPMStepsCall || vReq.SpeakerRef != "voxcpm_steady_male" {
+		t.Fatalf("buildVoxCPMRequest leaked foreign speaker or wrong steps: %+v", vReq)
+	}
+	mingReq := buildMingRequest("测试", cloudRV)
+	if mingReq.Model != "" || mingReq.SpeakerRef != "lingguang" {
+		t.Fatalf("buildMingRequest leaked foreign model/speaker: %+v", mingReq)
+	}
+	oaiReq := buildOpenAISpeechRequest("测试", cloudRV)
+	if oaiReq.Model != "" || oaiReq.Voice != "onyx" {
+		t.Fatalf("buildOpenAISpeechRequest leaked foreign model/voice: %+v", oaiReq)
+	}
+}
+
+func TestVoiceResolverTenEnginesAndMiniMaxFailover(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	wav := synthTestWAV24k()
+	refPath, sealHash, err := SaveVoiceRefWAV(tmpDir, "t1", "vc_minimax_anchor", wav)
+	if err != nil {
+		t.Fatalf("SaveVoiceRefWAV: %v", err)
+	}
+	cache := NewVoiceRefCache(16, 4<<20)
+	if _, _, err := cache.GetOrLoad("t1", "vc_minimax_anchor", refPath, sealHash, "您好，我是客服专员。"); err != nil {
+		t.Fatalf("warm cache: %v", err)
+	}
+
+	lookup := newMemVoiceLookup(
+		store.Voice{
+			TenantID:    "t1",
+			ID:          "vc_voxcpm",
+			Enabled:     true,
+			SourceKind:  "designed",
+			EngineKind:  EngineLocalVoxCPM,
+			VoicePrompt: "温暖知性女声",
+			Gender:      "female",
+		},
+		store.Voice{
+			TenantID:    "t1",
+			ID:          "vc_ming",
+			Enabled:     true,
+			SourceKind:  "preset",
+			EngineKind:  EngineLocalMing,
+			SpeakerRef:  "lingguang",
+			TargetModel: "inclusionAI/Ming-3.0-tts-MoE-tiny",
+			Gender:      "female",
+			Meta:        json.RawMessage(`{"dialect":"zh-CN"}`),
+		},
+		store.Voice{
+			TenantID:   "t1",
+			ID:         "vc_openai",
+			Enabled:    true,
+			SourceKind: "preset",
+			EngineKind: EngineOpenAITTS,
+			SpeakerRef: "nova",
+			Gender:     "female",
+			Meta:       json.RawMessage(`{"emo_alpha":0.28,"cfm_steps":24,"instructions":"语速平稳自然"}`),
+		},
+		store.Voice{
+			TenantID:      "t1",
+			ID:            "vc_minimax_anchor",
+			Enabled:       true,
+			SourceKind:    "designed",
+			EngineKind:    EngineMiniMaxCloud,
+			SpeakerRef:    "minimax_cloud_secret_voice_01",
+			TargetModel:   "speech-2.8-hd",
+			RefWAVPath:    refPath,
+			SealHash:      sealHash,
+			RefTranscript: "您好，我是客服专员。",
+			Gender:        "female",
+		},
+		store.Voice{
+			TenantID:    "t1",
+			ID:          "vc_minimax_no_ref",
+			Enabled:     true,
+			SourceKind:  "preset",
+			EngineKind:  EngineMiniMaxCloud,
+			SpeakerRef:  "female-shaonv",
+			TargetModel: "speech-02-turbo",
+			Gender:      "male",
+		},
+	)
+	resolver := NewVoiceResolver(lookup, cache)
+
+	// Exact match for local_voxcpm, local_ming, openai_tts, minimax_cloud.
+	vGot := resolver.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t1", RouteVoiceID: "vc_voxcpm", TargetEngine: EngineLocalVoxCPM})
+	if vGot.EngineKind != EngineLocalVoxCPM || vGot.Mode != "voxcpm_design" || vGot.VoicePrompt != "温暖知性女声" {
+		t.Fatalf("local_voxcpm exact mismatch: %+v", vGot)
+	}
+	mGot := resolver.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t1", RouteVoiceID: "vc_ming", TargetEngine: EngineLocalMing})
+	if mGot.EngineKind != EngineLocalMing || mGot.Mode != "ming_preset" || mGot.SpeakerRef != "lingguang" || mGot.TargetModel != "inclusionAI/Ming-3.0-tts-MoE-tiny" {
+		t.Fatalf("local_ming exact mismatch: %+v", mGot)
+	}
+	oGot := resolver.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t1", RouteVoiceID: "vc_openai", TargetEngine: EngineOpenAITTS})
+	if oGot.EngineKind != EngineOpenAITTS || oGot.Mode != "openai_preset" || oGot.SpeakerRef != "nova" || metaFloat(oGot.Meta, "emo_alpha") != 0.28 || metaInt(oGot.Meta, "cfm_steps") != 24 {
+		t.Fatalf("openai_tts exact mismatch: %+v", oGot)
+	}
+	cGot := resolver.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t1", RouteVoiceID: "vc_minimax_anchor", TargetEngine: EngineMiniMaxCloud})
+	if cGot.EngineKind != EngineMiniMaxCloud || cGot.Mode != "cloud" || cGot.SpeakerRef != "minimax_cloud_secret_voice_01" {
+		t.Fatalf("minimax_cloud exact mismatch: %+v", cGot)
+	}
+
+	// <100ms minimax_cloud -> local_voxcpm / local_ming / openai_tts zero-shot anchor failover, never leaking cloud SpeakerRef or TargetModel.
+	for _, target := range []struct {
+		engine string
+		mode   string
+	}{
+		{EngineLocalVoxCPM, "voxcpm_clone"},
+		{EngineLocalMing, "ming_clone"},
+		{EngineOpenAITTS, "openai_clone"},
+	} {
+		start := time.Now()
+		fb := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
+			TenantID:     "t1",
+			RouteVoiceID: "vc_minimax_anchor",
+			TargetEngine: target.engine,
+		})
+		if elapsed := time.Since(start); elapsed >= 100*time.Millisecond {
+			t.Fatalf("minimax -> %s failover exceeded 100ms: %v", target.engine, elapsed)
+		}
+		if !fb.CrossEngineFallback || fb.FallbackReason != "local_ref_anchor" || fb.EngineKind != target.engine || fb.Mode != target.mode {
+			t.Fatalf("minimax -> %s failover mismatch: %+v", target.engine, fb)
+		}
+		if fb.SpeakerRef != "" || fb.TargetModel != "" || len(fb.PromptWAV) != len(wav) {
+			t.Fatalf("minimax -> %s leaked cloud fields or missing PromptWAV: spk=%q model=%q wav=%d", target.engine, fb.SpeakerRef, fb.TargetModel, len(fb.PromptWAV))
+		}
+	}
+
+	// Built-in same-gender preset fallback for local_voxcpm, local_ming, openai_tts when no local male voice exists.
+	emptyMale := newMemVoiceLookup(store.Voice{
+		TenantID:    "t3",
+		ID:          "vc_mm_m",
+		Enabled:     true,
+		SourceKind:  "preset",
+		EngineKind:  EngineMiniMaxCloud,
+		SpeakerRef:  "male-qn-qingse",
+		TargetModel: "speech-2.8-hd",
+		Gender:      "male",
+	})
+	res3 := NewVoiceResolver(emptyMale, NewVoiceRefCache(8, 1<<20))
+	fbVox := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineLocalVoxCPM})
+	if fbVox.EngineKind != EngineLocalVoxCPM || fbVox.SpeakerRef != "voxcpm_steady_male" || fbVox.TargetModel == "speech-2.8-hd" {
+		t.Fatalf("voxcpm builtin male fallback mismatch: %+v", fbVox)
+	}
+	fbMing := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineLocalMing})
+	if fbMing.EngineKind != EngineLocalMing || fbMing.SpeakerRef != "lingguang" || fbMing.TargetModel == "speech-2.8-hd" {
+		t.Fatalf("ming builtin fallback mismatch: %+v", fbMing)
+	}
+	fbOAI := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineOpenAITTS})
+	if fbOAI.EngineKind != EngineOpenAITTS || fbOAI.SpeakerRef != "onyx" || fbOAI.TargetModel == "speech-2.8-hd" {
+		t.Fatalf("openai_tts builtin male fallback mismatch: %+v", fbOAI)
+	}
+}
+
+func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
+	ctx := context.Background()
+	rawPCM := synthRawPCM24kBytes(3)
+	refWAV := synthTestWAV24k()
+
+	var (
+		mu              sync.Mutex
+		voxSteps        float64
+		voxText         string
+		voxHasRef       bool
+		mingModel       string
+		mingHasRef      bool
+		oaiEmoAlpha     float64
+		oaiCFMSteps     float64
+		oaiInstructions string
+		oaiHasRef       bool
+	)
+
+	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		mu.Lock()
+		if v, ok := payload["inference_timesteps"].(float64); ok {
+			voxSteps = v
+		}
+		if v, ok := payload["input"].(string); ok {
+			voxText = v
+		}
+		if v, ok := payload["ref_audio_b64"].(string); ok && v != "" {
+			voxHasRef = true
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawPCM)
+	}))
+	defer voxSrv.Close()
+
+	mingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		mu.Lock()
+		if v, ok := payload["model"].(string); ok {
+			mingModel = v
+		}
+		if v, ok := payload["ref_audio"].(string); ok && v != "" {
+			mingHasRef = true
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawPCM)
+	}))
+	defer mingSrv.Close()
+
+	oaiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		var payload map[string]any
+		_ = json.Unmarshal(body, &payload)
+		mu.Lock()
+		if v, ok := payload["emo_alpha"].(float64); ok {
+			oaiEmoAlpha = v
+		}
+		if v, ok := payload["cfm_steps"].(float64); ok {
+			oaiCFMSteps = v
+		}
+		if v, ok := payload["instructions"].(string); ok {
+			oaiInstructions = v
+		}
+		if v, ok := payload["ref_audio_b64"].(string); ok && v != "" {
+			oaiHasRef = true
+		}
+		mu.Unlock()
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(rawPCM)
+	}))
+	defer oaiSrv.Close()
+
+	// 1. VoxCPM2 10-step call mode + parenthetical style + zero-shot ref.
+	dVox := NewCascadeDriver().
+		WithVoxCPM(NewVoxCPMClient(voxSrv.URL, "", voxSrv.Client())).
+		WithResolvedVoice(&ResolvedCallVoice{
+			EngineKind:    EngineLocalVoxCPM,
+			Mode:          "voxcpm_clone",
+			VoicePrompt:   "温暖自然",
+			PromptWAV:     refWAV,
+			RefTranscript: "参考文本",
+		})
+	sv, err := dVox.Dial(ctx, LiveConfig{CallID: "c_vox"})
+	if err != nil {
+		t.Fatalf("Dial voxcpm: %v", err)
+	}
+	if err := sv.(*cascadeSession).dispatchTTS(ctx, "您好，欢迎致电。", func([]int16) error { return nil }); err != nil {
+		t.Fatalf("dispatchTTS voxcpm: %v", err)
+	}
+	_ = sv.Close()
+
+	// 2. Ming-3.0 MoE + zero-shot ref.
+	dMing := NewCascadeDriver().
+		WithMing(NewMingClient(mingSrv.URL, "", mingSrv.Client())).
+		WithResolvedVoice(&ResolvedCallVoice{
+			EngineKind:    EngineLocalMing,
+			Mode:          "ming_clone",
+			TargetModel:   "inclusionAI/Ming-3.0-tts-MoE-tiny",
+			PromptWAV:     refWAV,
+			RefTranscript: "参考文本",
+		})
+	sm, err := dMing.Dial(ctx, LiveConfig{CallID: "c_ming"})
+	if err != nil {
+		t.Fatalf("Dial ming: %v", err)
+	}
+	if err := sm.(*cascadeSession).dispatchTTS(ctx, "您好，业务已办结。", func([]int16) error { return nil }); err != nil {
+		t.Fatalf("dispatchTTS ming: %v", err)
+	}
+	_ = sm.Close()
+
+	// 3. Ming-3.0 ErrMingModeConflict deterministic rejection.
+	dMingConflict := NewCascadeDriver().
+		WithMing(NewMingClient(mingSrv.URL, "", mingSrv.Client())).
+		WithResolvedVoice(&ResolvedCallVoice{
+			EngineKind: EngineLocalMing,
+			Mode:       "ming_freeform",
+			SpeakerRef: "lingguang",
+			Meta:       map[string]any{"ming_mode": "freeform"},
+		})
+	smc, err := dMingConflict.Dial(ctx, LiveConfig{CallID: "c_ming_conflict"})
+	if err != nil {
+		t.Fatalf("Dial ming conflict: %v", err)
+	}
+	if err := smc.(*cascadeSession).dispatchTTS(ctx, "测试冲突", func([]int16) error { return nil }); !errors.Is(err, ErrMingModeConflict) {
+		t.Fatalf("expected ErrMingModeConflict, got %v", err)
+	}
+	_ = smc.Close()
+
+	// 4. OpenAI TTS slot with emo_alpha, cfm_steps, instructions, zero-shot ref.
+	dOAI := NewCascadeDriver().
+		WithOpenAITTS(NewOpenAISpeechClient(oaiSrv.URL, "", oaiSrv.Client())).
+		WithResolvedVoice(&ResolvedCallVoice{
+			EngineKind:    EngineOpenAITTS,
+			Mode:          "openai_clone",
+			SpeakerRef:    "nova",
+			PromptWAV:     refWAV,
+			RefTranscript: "参考文本",
+			Meta:          map[string]any{"emo_alpha": 0.27, "cfm_steps": 20, "instructions": "柔和播报"},
+		})
+	so, err := dOAI.Dial(ctx, LiveConfig{CallID: "c_oai"})
+	if err != nil {
+		t.Fatalf("Dial openai_tts: %v", err)
+	}
+	if err := so.(*cascadeSession).dispatchTTS(ctx, "您好，请问有什么可以帮您？", func([]int16) error { return nil }); err != nil {
+		t.Fatalf("dispatchTTS openai_tts: %v", err)
+	}
+	_ = so.Close()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if voxSteps != VoxCPMStepsCall || !strings.HasPrefix(voxText, "(温暖自然)") || !voxHasRef {
+		t.Fatalf("voxcpm dispatch mismatch: steps=%v text=%q hasRef=%v", voxSteps, voxText, voxHasRef)
+	}
+	if mingModel != "inclusionAI/Ming-3.0-tts-MoE-tiny" || !mingHasRef {
+		t.Fatalf("ming dispatch mismatch: model=%q hasRef=%v", mingModel, mingHasRef)
+	}
+	if oaiEmoAlpha != 0.27 || oaiCFMSteps != 20 || oaiInstructions != "柔和播报" || !oaiHasRef {
+		t.Fatalf("openai_tts dispatch mismatch: emo=%v cfm=%v instr=%q hasRef=%v", oaiEmoAlpha, oaiCFMSteps, oaiInstructions, oaiHasRef)
+	}
+}
+
+func TestTenantSpeechRouterNewTTSProtocols(t *testing.T) {
+	ctx := context.Background()
+	res := &fakeSpeechResolver{
+		entries: map[string][]SpeechCred{
+			"t1|tts": {
+				{ID: "c_vox", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolLocalVoxCPM, BaseURL: "http://127.0.0.1:8006", AuthScheme: AuthSchemeNone, ManagedBy: ManagedByTenant, Priority: 1, IsDefault: true, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
+				{ID: "c_ming", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolLocalMing, BaseURL: "http://127.0.0.1:8005", ModelName: "inclusionAI/Ming-3.0-tts-MoE-tiny", AuthScheme: AuthSchemeNone, ManagedBy: ManagedByTenant, Priority: 2, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
+				{ID: "c_oai", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolOpenAITTS, BaseURL: "http://127.0.0.1:17493", ModelName: "indextts-2.5", AuthScheme: AuthSchemeBearer, SecretEnc: []byte("enc"), ManagedBy: ManagedByTenant, Priority: 3, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
+				{ID: "c_mm", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolMiniMaxTTS, BaseURL: "https://api.minimax.chat", ModelName: "speech-2.8-hd", AuthScheme: AuthSchemeBearer, SecretEnc: []byte("enc_mm"), ManagedBy: ManagedByTenant, Priority: 4, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
+			},
+		},
+		fallback: map[string]bool{"t1|tts": true},
+	}
+	opener := &fakeSpeechOpener{
+		values: map[string]string{
+			"t1|cred:tts|tenant|c_oai": "oai-secret-key",
+		},
+	}
+	fbCosy := NewCosyVoiceClient("http://127.0.0.1:8002")
+
+	// Cloud edition resolves all 4 new protocols + fallback Cosy.
+	cloudRouter := NewTenantSpeechRouter("cloud", res, opener, nil, nil, fbCosy)
+	clients, err := cloudRouter.ResolveTTSClients(ctx, "t1", "")
+	if err != nil {
+		t.Fatalf("ResolveTTSClients cloud: %v", err)
+	}
+	if clients.PrimaryProtocol != ProtocolLocalVoxCPM || clients.VoxCPM == nil || clients.VoxCPM.BaseURL != "http://127.0.0.1:8006" {
+		t.Fatalf("expected VoxCPM primary client, got %+v", clients)
+	}
+	if clients.Ming == nil || clients.Ming.BaseURL != "http://127.0.0.1:8005" || clients.Ming.DefaultModel != "inclusionAI/Ming-3.0-tts-MoE-tiny" {
+		t.Fatalf("expected Ming client, got %+v", clients.Ming)
+	}
+	if clients.OpenAITTS == nil || clients.OpenAITTS.BaseURL != "http://127.0.0.1:17493" || clients.OpenAITTS.APIKey != "oai-secret-key" {
+		t.Fatalf("expected OpenAITTS client with borrowed key, got %+v", clients.OpenAITTS)
+	}
+	if clients.MiniMax == nil || clients.MiniMax.Protocol != ProtocolMiniMaxTTS {
+		t.Fatalf("expected MiniMax cred in cloud edition, got %+v", clients.MiniMax)
+	}
+	if clients.Cosy != fbCosy {
+		t.Fatalf("expected fallback CosyVoiceClient when no local_tts cred configured")
+	}
+
+	// ResolveTTS honors fallbackTTS instead of mis-wrapping non-Cosy protocol URL.
+	cosyCli, err := cloudRouter.ResolveTTS(ctx, "t1", "")
+	if err != nil || cosyCli != fbCosy {
+		t.Fatalf("ResolveTTS expected fallbackTTS, got %v err=%v", cosyCli, err)
+	}
+
+	// Onprem edition blocks minimax_tts while preserving local_voxcpm, local_ming, openai_tts.
+	onpremRouter := NewTenantSpeechRouter("onprem", res, opener, nil, nil, fbCosy)
+	onpremClients, err := onpremRouter.ResolveTTSClients(ctx, "t1", "")
+	if err != nil {
+		t.Fatalf("ResolveTTSClients onprem: %v", err)
+	}
+	if onpremClients.MiniMax != nil {
+		t.Fatalf("onprem must not resolve minimax_tts cloud cred")
+	}
+	if onpremClients.VoxCPM == nil || onpremClients.Ming == nil || onpremClients.OpenAITTS == nil {
+		t.Fatalf("onprem missing local TTS clients: %+v", onpremClients)
+	}
+
+	// VOX_NET_MODE=onprem on a cloud edition router also blocks minimax_tts and cloud realtime.
+	t.Setenv("VOX_NET_MODE", "onprem")
+	netModeClients, err := cloudRouter.ResolveTTSClients(ctx, "t1", "")
+	if err != nil {
+		t.Fatalf("ResolveTTSClients cloud+VOX_NET_MODE=onprem: %v", err)
+	}
+	if netModeClients.MiniMax != nil {
+		t.Fatalf("VOX_NET_MODE=onprem must block minimax_tts even on cloud edition")
+	}
+	if !cloudRouter.isOnPrem() {
+		t.Fatalf("expected cloudRouter.isOnPrem() == true when VOX_NET_MODE=onprem")
+	}
 }
