@@ -97,7 +97,7 @@ export function RoutesPage() {
       if (!mountedRef.current) return
 
       if (trRes.status === 'fulfilled') {
-        const list = trRes.value.items ?? trRes.value.trunks ?? []
+        const list = trRes.value.trunks ?? trRes.value.items ?? []
         setTrunks(list)
         if (trRes.value.sip_mode) setSipMode(trRes.value.sip_mode)
         if (list.length > 0) {
@@ -110,7 +110,7 @@ export function RoutesPage() {
       }
 
       if (rtRes.status === 'fulfilled') {
-        const list = rtRes.value.items ?? rtRes.value.routes ?? []
+        const list = rtRes.value.routes ?? rtRes.value.items ?? []
         setRoutes(list)
         if (list.length > 0) {
           setDid((prev) => prev || list[0].didOrPrefix || '')
@@ -124,18 +124,18 @@ export function RoutesPage() {
       }
 
       if (vcRes.status === 'fulfilled') {
-        const list = (vcRes.value.items ?? vcRes.value.voices ?? []).filter((v) => v.status !== 'revoked')
+        const list = (vcRes.value.voices ?? vcRes.value.items ?? []).filter((v) => v.status !== 'revoked')
         setVoices(list)
         if (list.length > 0) setSelectedVoiceId((prev) => prev || list[0].id)
       }
 
       if (scRes.status === 'fulfilled') {
-        const list = scRes.value.items ?? scRes.value.schemas ?? []
+        const list = scRes.value.schemas ?? scRes.value.items ?? []
         setSchemas(list)
       }
 
       if (rsRes.status === 'fulfilled') {
-        const list = rsRes.value.items ?? rsRes.value.resources ?? []
+        const list = rsRes.value.resources ?? rsRes.value.items ?? []
         setResources(list)
       }
     } catch (err) {

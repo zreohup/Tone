@@ -58,10 +58,13 @@ services:
       VOX_PROXY_ADDR: 0.0.0.0:18080
       VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
       VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
+      VOX_SEAL_KEY: ${VOX_SEAL_KEY:-}
+      VOX_SEAL_KEY_PREV: ${VOX_SEAL_KEY_PREV:-}
       VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
       PLATFORM_GATEWAY_URL: ${PLATFORM_GATEWAY_URL}
       VOX_KAMAILIO_RPC: http://kamailio:5062/RPC
     volumes:
+      - vox_state:/var/lib/vox
       - runner_sock:/run/vox-runner
     networks:
       - core_net
@@ -102,26 +105,34 @@ services:
     networks:
       - public_edge
 
-  nginx:
+  caddy:
     build:
       context: ../..
       dockerfile: deploy/voxd.Dockerfile
       target: web
-    image: vox/nginx-web:latest
+    image: vox/caddy-web:latest
     restart: unless-stopped
     depends_on:
       - voxd
+    environment:
+      VOX_PUBLIC_DOMAIN: ${VOX_PUBLIC_DOMAIN:-localhost}
     ports:
+      - "80:80"
       - "443:443"
+      - "443:443/udp"
     volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - /etc/vox/edge-tls:/etc/nginx/tls:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
     networks:
       - public_edge
 
 volumes:
   pg_data:
+  vox_state:
   runner_sock:
+  caddy_data:
+  caddy_config:
 
 networks:
   core_net:

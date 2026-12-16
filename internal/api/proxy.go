@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"vox/internal/kb"
+	"vox/internal/seal"
+	"vox/internal/store"
 )
 
 func (p *Portal) buildProxyHandler() http.Handler {
@@ -327,6 +329,26 @@ func (p *Portal) authenticateVoiceDispatch(r *http.Request, bodyTenantID string)
 	return "", false
 }
 
+func (p *Portal) resolveTenantRealtimeCred(ctx context.Context, tenantID, credID string) (*store.ProviderCredEnvelope, bool, error) {
+	if p.store == nil || strings.TrimSpace(tenantID) == "" {
+		return nil, true, nil
+	}
+	chain, err := p.store.ResolveProviderCreds(ctx, tenantID, "realtime", credID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return nil, false, err
+		}
+		return nil, false, err
+	}
+	for i := range chain.Creds {
+		if strings.TrimSpace(chain.Creds[i].BaseURL) != "" {
+			chosen := chain.Creds[i]
+			return &chosen, chain.AllowGlobalFallback, nil
+		}
+	}
+	return nil, chain.AllowGlobalFallback, nil
+}
+
 func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
@@ -452,6 +474,13 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	tenantCred, allowFallback, credErr := p.resolveTenantRealtimeCred(r.Context(), tenantID, "")
+	if credErr != nil && !errors.Is(credErr, store.ErrNotFound) {
+		p.voicePool.RecordRequest(false)
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, credErr.Error())
+		return
+	}
+
 	lease, lErr := p.voicePool.AcquireSlot(r.Context(), tenantID, callID, DefaultVoiceSlotTTL, preferred...)
 	if lErr != nil {
 		p.voicePool.RecordRequest(false)
@@ -461,7 +490,21 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 
 	var provCfg VoiceProviderConfig
 	hasUpstream := false
-	if p.voiceVault != nil && lease.Provider != "local_cascade" {
+	driverKind := lease.Provider
+	relayTarget := ""
+	if tenantCred != nil {
+		if urlErr := p.netPolicy.CheckURL(tenantCred.BaseURL); urlErr != nil {
+			p.voicePool.RecordRequest(false)
+			_ = p.voicePool.ReleaseSlot(r.Context(), lease)
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "realtime endpoint url blocked by network security policy")
+			return
+		}
+		hasUpstream = true
+		driverKind = nonEmptyOr(tenantCred.Protocol, "openai_realtime")
+		provCfg.Kind = driverKind
+		provCfg.Model = tenantCred.ModelName
+		relayTarget = "cred:" + tenantCred.CredID + "|" + driverKind
+	} else if allowFallback && p.voiceVault != nil && lease.Provider != "local_cascade" {
 		if cfg, found := p.voiceVault.GetProvider(lease.Provider); found && strings.TrimSpace(cfg.UpstreamURL) != "" {
 			provCfg = cfg
 			hasUpstream = true
@@ -469,14 +512,15 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 			provCfg = cfg
 			hasUpstream = true
 		}
+		if hasUpstream && provCfg.Kind != "" {
+			driverKind = provCfg.Kind
+		}
+		relayTarget = driverKind
 	}
 	defer provCfg.Clear()
 
-	driverKind := lease.Provider
 	if !hasUpstream {
 		driverKind = "local_cascade"
-	} else if provCfg.Kind != "" {
-		driverKind = provCfg.Kind
 	}
 
 	ct, tErr := p.voicePool.IssueCallTicket(r.Context(), tenantID, callID, req.UserID, DefaultVoiceTicketTTL)
@@ -491,7 +535,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	endpointURL := ""
 	if hasUpstream {
 		if p.kv != nil {
-			_ = p.kv.Set(r.Context(), "vox:vrelay:"+ct.JTI, driverKind, DefaultVoiceTicketTTL)
+			_ = p.kv.Set(r.Context(), "vox:vrelay:"+ct.JTI, nonEmptyOr(relayTarget, driverKind), DefaultVoiceTicketTTL)
 		}
 		relayBase := strings.TrimRight(strings.TrimSpace(p.cfg.VoiceRelayBaseURL), "/")
 		if relayBase == "" {
@@ -539,7 +583,7 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "missing Sec-WebSocket-Key")
 		return
 	}
-	if p.voicePool == nil || p.voiceVault == nil {
+	if p.voicePool == nil || (p.voiceVault == nil && p.store == nil) {
 		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "voice relay unavailable")
 		return
 	}
@@ -561,26 +605,104 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 	}
 
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
+	credID := ""
 	if p.kv != nil && ct.JTI != "" {
 		if mapped, ok, kErr := p.kv.Get(r.Context(), "vox:vrelay:"+ct.JTI); kErr == nil && ok && mapped != "" {
-			provider = mapped
+			if strings.HasPrefix(mapped, "cred:") {
+				rest := strings.TrimPrefix(mapped, "cred:")
+				parts := strings.SplitN(rest, "|", 2)
+				credID = strings.TrimSpace(parts[0])
+				if len(parts) == 2 && strings.TrimSpace(parts[1]) != "" {
+					provider = strings.TrimSpace(parts[1])
+				}
+			} else {
+				provider = mapped
+			}
 		}
 		_ = p.kv.Del(r.Context(), "vox:vrelay:"+ct.JTI)
 	}
 
-	provCfg, found := p.voiceVault.GetProvider(provider)
-	if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
-		provCfg, found = p.voiceVault.FirstProvider()
-	}
-	defer provCfg.Clear()
-	if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+	safeDialer := p.netPolicy.SafeDialer(5 * time.Second)
+	var upConn net.Conn
+	var upBR *bufio.Reader
+	var dialErr error
+
+	tenantCred, allowFallback, credErr := p.resolveTenantRealtimeCred(r.Context(), tenantID, credID)
+	if credErr != nil && !errors.Is(credErr, store.ErrNotFound) {
 		p.voicePool.RecordRequest(false)
-		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "upstream voice provider not configured")
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, credErr.Error())
 		return
 	}
 
-	upConn, upBR, dialErr := dialRelayWS(r.Context(), provCfg.UpstreamURL, provCfg.APIKey, provCfg.Headers)
-	provCfg.Clear()
+	if tenantCred != nil {
+		if urlErr := p.netPolicy.CheckURL(tenantCred.BaseURL); urlErr != nil {
+			p.voicePool.RecordRequest(false)
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "realtime endpoint url blocked by network security policy")
+			return
+		}
+		extraHeaders := map[string]string{}
+		if len(tenantCred.ExtraCfg) > 0 {
+			var cfgMap map[string]any
+			if jErr := json.Unmarshal(tenantCred.ExtraCfg, &cfgMap); jErr == nil {
+				if hdrs, ok := cfgMap["headers"].(map[string]any); ok {
+					for k, v := range hdrs {
+						if s, sOK := v.(string); sOK && strings.TrimSpace(k) != "" {
+							extraHeaders[k] = s
+						}
+					}
+				}
+			}
+		}
+		if len(tenantCred.SecretEnc) > 0 {
+			if p.vault == nil {
+				p.voicePool.RecordRequest(false)
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "seal vault unavailable")
+				return
+			}
+			aad := seal.CredAAD{
+				TenantID:  tenantCred.TenantID,
+				Kind:      "provider_cred",
+				ManagedBy: tenantCred.ManagedBy,
+				RecordID:  tenantCred.CredID,
+			}
+			dialErr = p.vault.BorrowSecret(tenantCred.DEKWrap, aad, tenantCred.SecretEnc, func(plain []byte) error {
+				var dErr error
+				upConn, upBR, dErr = dialRelayWS(
+					r.Context(), safeDialer, tenantCred.BaseURL, plain,
+					tenantCred.AuthScheme, tenantCred.AuthHeader, extraHeaders,
+				)
+				return dErr
+			})
+		} else {
+			upConn, upBR, dialErr = dialRelayWS(
+				r.Context(), safeDialer, tenantCred.BaseURL, nil,
+				tenantCred.AuthScheme, tenantCred.AuthHeader, extraHeaders,
+			)
+		}
+	} else {
+		if !allowFallback {
+			p.voicePool.RecordRequest(false)
+			writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "realtime voice provider not configured and global fallback disabled")
+			return
+		}
+		if p.voiceVault == nil {
+			p.voicePool.RecordRequest(false)
+			writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "upstream voice provider not configured")
+			return
+		}
+		provCfg, found := p.voiceVault.GetProvider(provider)
+		if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+			provCfg, found = p.voiceVault.FirstProvider()
+		}
+		defer provCfg.Clear()
+		if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+			p.voicePool.RecordRequest(false)
+			writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "upstream voice provider not configured")
+			return
+		}
+		upConn, upBR, dialErr = dialRelayWS(r.Context(), safeDialer, provCfg.UpstreamURL, provCfg.APIKey, "bearer", "Authorization", provCfg.Headers)
+		provCfg.Clear()
+	}
 	if dialErr != nil {
 		p.voicePool.RecordRequest(false)
 		writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, dialErr.Error())
@@ -657,7 +779,7 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 	<-done
 }
 
-func dialRelayWS(ctx context.Context, rawURL string, apiKey []byte, extraHeaders map[string]string) (net.Conn, *bufio.Reader, error) {
+func dialRelayWS(ctx context.Context, dialer *net.Dialer, rawURL string, apiKey []byte, authScheme, authHeader string, extraHeaders map[string]string) (net.Conn, *bufio.Reader, error) {
 	u, err := url.Parse(strings.TrimSpace(rawURL))
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid upstream ws url: %w", err)
@@ -670,7 +792,9 @@ func dialRelayWS(ctx context.Context, rawURL string, apiKey []byte, extraHeaders
 			host += ":80"
 		}
 	}
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
+	if dialer == nil {
+		dialer = &net.Dialer{Timeout: 5 * time.Second}
+	}
 	rawConn, err := dialer.DialContext(ctx, "tcp", host)
 	if err != nil {
 		return nil, nil, err
@@ -707,7 +831,15 @@ func dialRelayWS(ctx context.Context, rawURL string, apiKey []byte, extraHeaders
 	sb.WriteString("Sec-WebSocket-Key: " + wsKey + "\r\n")
 	sb.WriteString("Sec-WebSocket-Version: 13\r\n")
 	if len(apiKey) > 0 {
-		sb.WriteString("Authorization: Bearer " + string(apiKey) + "\r\n")
+		scheme := strings.ToLower(strings.TrimSpace(authScheme))
+		hdr := nonEmptyOr(authHeader, "Authorization")
+		switch scheme {
+		case "none":
+		case "header", "x-api-key", "api_key":
+			sb.WriteString(hdr + ": " + string(apiKey) + "\r\n")
+		default:
+			sb.WriteString(hdr + ": Bearer " + string(apiKey) + "\r\n")
+		}
 	}
 	for k, v := range extraHeaders {
 		if strings.TrimSpace(k) != "" {

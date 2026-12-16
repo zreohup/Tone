@@ -42,7 +42,15 @@ func HostFingerprintSHA256(profile string, anchors HostAnchors) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// HostHardwareFingerprint collects the current host's anchors for profile ("baremetal" or "virtualized")
+// and returns its deterministic 64-character lowercase hex SHA-256 fingerprint.
+func HostHardwareFingerprint(profile string) string {
+	prof := normalizeAnchorProfile(profile)
+	return HostFingerprintSHA256(prof, CollectHostAnchors(prof))
+}
+
 // IssueEvalLicense mints a 30-day hardware-bound onprem evaluation .lic envelope signed with priv.
+// If anchors is empty, it automatically collects the current host's hardware anchors for profile.
 func IssueEvalLicense(priv ed25519.PrivateKey, tenantID, orgName, profile string, anchors HostAnchors, now time.Time) ([]byte, LicClaims, error) {
 	if len(priv) != ed25519.PrivateKeySize {
 		return nil, LicClaims{}, fmt.Errorf("invalid ed25519 private key")
@@ -53,6 +61,9 @@ func IssueEvalLicense(priv ed25519.PrivateKey, tenantID, orgName, profile string
 		now = now.UTC()
 	}
 	prof := normalizeAnchorProfile(profile)
+	if anchors == (HostAnchors{}) {
+		anchors = CollectHostAnchors(prof)
+	}
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
 		tid = "local"

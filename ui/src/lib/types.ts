@@ -55,6 +55,8 @@ export type VoxErrorCode =
   | 'clock_skew_exceeded'
   | 'license_expired'
   | 'license_invalid'
+  | 'trunk_not_ready'
+  | 'loopback_unavailable'
 
 export interface LanNodeInfo {
   endpoint: string
@@ -449,4 +451,14 @@ export interface DiagRunResponse {
   diag_group_id?: string
   critical_count?: number
   warn_count?: number
+}
+
+export interface LoopbackTicketResponse {
+  ticket: string
+  expires_in: number
+}
+
+export interface CallDialResponse {
+  call_id: string
+  status: string
 }

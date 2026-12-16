@@ -387,7 +387,10 @@ func (p *Portal) handleProvidersSubroute(w http.ResponseWriter, r *http.Request,
 		if eps == nil {
 			eps = []llm.SniffEndpoint{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"endpoints": eps})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"endpoints": eps,
+			"items":     eps,
+		})
 
 	case "test":
 		p.handleProviderTest(w, r, ac)
@@ -401,6 +404,7 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 	var req struct {
 		TenantID   string         `json:"tenant_id"`
 		CredID     string         `json:"cred_id"`
+		ID         string         `json:"id"`
 		Category   string         `json:"category"`
 		Protocol   string         `json:"protocol"`
 		BaseURL    string         `json:"base_url"`
@@ -421,7 +425,7 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 	client := p.netPolicy.SafeHTTPClient(5 * time.Second)
 	opener := vaultOpener{v: p.vault}
 
-	if credID := strings.TrimSpace(req.CredID); credID != "" && p.store != nil {
+	if credID := nonEmptyOr(req.CredID, req.ID); credID != "" && p.store != nil {
 		env, err := p.store.GetProviderCredSecret(r.Context(), tid, credID)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
@@ -580,10 +584,31 @@ func (p *Portal) handleTrunksSubroute(w http.ResponseWriter, r *http.Request, ac
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
-		if hits == nil {
-			hits = []sip.ScanHit{}
+		type scanHitItem struct {
+			IP         string `json:"ip"`
+			Port       int    `json:"port"`
+			Transport  string `json:"transport"`
+			SIPCode    int    `json:"sip_code"`
+			RTTMS      int    `json:"rtt_ms"`
+			UserAgent  string `json:"user_agent,omitempty"`
+			VendorHint string `json:"vendor_hint"`
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"gateways": hits})
+		out := make([]scanHitItem, 0, len(hits))
+		for _, h := range hits {
+			out = append(out, scanHitItem{
+				IP:         h.IP,
+				Port:       h.Port,
+				Transport:  h.Transport,
+				SIPCode:    h.SIPCode,
+				RTTMS:      h.RTTMS,
+				UserAgent:  h.UserAgent,
+				VendorHint: h.VendorHint,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"gateways": out,
+			"hits":     out,
+		})
 		return
 	}
 
@@ -907,12 +932,18 @@ func (p *Portal) upsertTrunkForTenant(w http.ResponseWriter, r *http.Request, ac
 	if oneTimeSecret != "" {
 		writeJSON(w, http.StatusCreated, map[string]any{
 			"trunk":       saved,
+			"id":          saved.ID,
 			"auth_user":   saved.AuthUser,
 			"auth_secret": oneTimeSecret,
 		})
 		return
 	}
-	writeJSON(w, http.StatusOK, saved)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"trunk":       saved,
+		"id":          saved.ID,
+		"auth_user":   saved.AuthUser,
+		"auth_secret": "",
+	})
 }
 
 func (p *Portal) deleteTrunkForTenant(w http.ResponseWriter, r *http.Request, ac *authCtx, tid, trunkID, callerRole string) {

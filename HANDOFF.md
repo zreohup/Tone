@@ -1,14 +1,41 @@
-# HANDOFF.md — Vox 工程交付状态与 15 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 16 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 9 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 10 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/07-pro-vault.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/08-closeout.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 9 全部闭环，15 道发布门禁全绿，12/12 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 10 全部闭环，16 道发布门禁全绿，12/12 记名全票通过）
 
-### 1.0 Wave 9 闭环交付摘要（主动式极简交付、两级加密金库、全生命周期反孤岛与三维去 AI 化）
+### 1.0 Wave 10 闭环交付摘要（运行时总装合流、Caddy 全面替代、跨栈契约对齐与第 16 道门禁）
+1. **全面拥抱 Caddy v2、彻底清退 Nginx 与单二进制 SPA 静态托管（`deploy/voxd.Dockerfile`, `deploy/onprem/{Caddyfile,compose.yaml,install.sh,trust-ca.sh}`, `deploy/cloud/{Caddyfile,compose.yaml}`, `internal/api/router.go`, `ui/vite.config.ts`）**：
+   - 物理移除 `deploy/onprem/nginx.conf` 与 `deploy/cloud/nginx.conf`（`deploy/` 下 `nginx` 检索 `0` 命中），切换至 `caddy:2-alpine` + `Caddyfile`（内网 `:8443` `auto_https off` + `admin off` + TLS 1.2/1.3 + `flush_interval -1` 原生 WebSocket 透传 + `*.map` 404；云端 `{$VOX_PUBLIC_DOMAIN:localhost}` 自动 ACME + 封堵 `:8090`/`:17830`/`:18080` 与 `/mcp*`/`/v1/events*`/`/v1/groups*`/`/v1/bots*`/`*.map`）。
+   - `deploy/onprem/compose.yaml` 与 `deploy/cloud/compose.yaml` 补齐 `VOX_SEAL_KEY`/`VOX_SEAL_KEY_PREV`、`VOX_CA_CERT_PATH`、`VOX_TLS_CERT_SHA256`、`VOX_SIP_REG_ADDR` 与持久化 `/var/lib/vox` 状态卷；`install.sh` 落盘 `0600` `vox.env`、签发 825 天叶证书并在 `<30` 天临期自动双指纹过渡（`[NEW_LEAF_PIN, PREV_LEAF_PIN, CA_PIN]`），新增 `deploy/onprem/trust-ca.sh` 客户端根证书一键信任脚本。
+   - `internal/api/router.go` 支持单二进制直跑 SPA 静态托管（`VOX_WEB_DIR` -> `/usr/share/vox/web` -> `./ui/dist`，`*.map` 返回 `404`）；`ui/vite.config.ts` 增加 `/api`（含 `ws: true`）本地开发代理。
+2. **根密钥持久化确定性派生、`rewrap-keys` 轮换与增量迁移 `007_vault_close.sql`（`migrations/007_vault_close.sql`, `internal/seal/envelope.go`, `internal/auth/eval_lic.go`, `internal/store/*`, `cmd/voxd/{main,cli,store}.go`）**：
+   - 保持 `migrations/001`～`006` 与 `embed.go`、`internal/llm/dsh.go`、`./ds-bot`（`f45bf59`）只读零改动；新增 `migrations/007_vault_close.sql`（共 7 个迁移，维持 23 张强制 RLS 业务表），补齐 `vox_sys.sys_resolve_cred_chain`（#14，`LEFT JOIN` 封堵 0 凭据 `allow_global_fallback=false` 回退盲区）与 `vox_sys.sys_resolve_sip_reg`（#15，补齐 `managed_by`/`dek_wrap` 信封元数据）。
+   - 新增 `seal.EnsureOrLoadVault`（`0700` 目录 + `0600` 原子生成，拒绝静默退化内存随机密钥）与 `Vault.DeriveSubkey`（HKDF-SHA256 确定性派生 TOTP AES-256、JWT Ed25519、License Ed25519 与 WAV 存证子密钥，跨重启会话/双因素/许可永不失忆），落地 `./bin/voxd rewrap-keys [--dsn ...] [--json]` 全租户 CAS 重封装运维子命令。
+   - `cmd/voxd/main.go` 完成四大运行时核心模块总装：`llm.NewTenantRouter`、`speech.NewTenantSpeechRouter`（接 `WithHybridKB` 与 `TTSPreviewFn`）、`sip.NewTrunkTable`（动态无盘外呼选路）+ `sip.NewRegistrar`（UDP/TCP `REGISTER` + 25s 保活）及 PG `LISTEN vox_cred_epoch`/`vox_trunk_changed` 断线重连热失效协程；`:18080` `ForwardChat` 注入租户上下文、`/v1/voice/{dispatch,ws}` 接入租户金库与 `SafeDialer`。
+3. **4 步向导 8kHz 真实回环试拨、外线试拨、桌面无损二进制桥接与全站前后端契约对齐（`cmd/voxd/media_ws.go`, `cmd/voxapp/bind.go`, `internal/api/*`, `ui/src/**`）**：
+   - 新增单次即焚票据 `POST /api/v1/calls/loopback/ticket` + `/api/v1/calls/loopback/ws?loopback_ticket=...&sample_rate=8000`（8kHz 单声道 PCM16 上行对齐、`Int16Array` -> `AudioBufferSourceNode` 无缝下行播放、实时双轨 `utterance`、`barge_in`/`vad.barge_in` 即时打断、`hangup` 同步 `FinalizeCall` + 右声道提取 + `VerifyWAV` `summary` 回包）与外线试拨 `POST /api/v1/calls/dial`。
+   - `cmd/voxapp/bind.go` 新增 `CallAPIBinary`（标准 Base64 无损传输），`ui/src/lib/net-ops.ts` 优先解码二进制流根除桌面端 WAV 试听与 ZIP 存证包损坏。
+   - 全栈对齐开通就绪（`has_cred`/`has_provider`）、`quick-route` 单事务 5 步创建、网关扫描（`gateways`/`hits` + `vendor_hint`）、算力嗅探与测速（`endpoints`/`items`, `{cred_id}`）、真评估 `.lic` 与总后台签发/导入闭环、数组/对象双形态 `Schema.Spec` 归一化与 UTF-8 BOM CSV 导出、客户档案 `tags` 数组/字符串与 `{csv_text}` 导入、无密码建员工 `temp_password`、声纹活体挑战与排班资源默认字段。
+   - 动态拆分 `alert-modal.tsx` 对 `offhook` 的静态引用，未登录首屏 JS 压降至 **`243,222 B (web)` / `243,219 B (desktop)`**（`<= 245,000 B`，距 `255,000 B` 红线留足 `> 11.7 kB` 裕度）。
+4. **16 道发布门禁实测证据（Gate 1 ～ Gate 16 全绿）**：
+   - **Gate 1（架构门禁）**：`./scripts/lint.sh` -> `[LINT OK] All 5 architectural gates passed.`
+   - **Gate 2（只读基线）**：`git -C ds-bot status --porcelain` 空（`f45bf59`）；`migrations/001`～`006`、`migrations/embed.go`、`internal/llm/dsh.go` 相对 `3cfd31f` 零改动。
+   - **Gate 3（Caddy 清退 Nginx）**：`grep -rn -i nginx deploy/` `0` 命中，`deploy/{onprem,cloud}/nginx.conf` 已物理移除。
+   - **Gate 4（空库幂等迁移与 23 表强 RLS）**：PG17 全新空库执行 `./bin/voxd-onprem migrate` 两次均返回 `migrations applied cleanly`，`vox_parts.schema_migrations = 7`，`public` 表 `23/23` 开启 `ENABLE + FORCE ROW LEVEL SECURITY`，`vox_sys` 窄函数完整落库。
+   - **Gate 5（五目标产物构建）**：`ui-web`、`build-onprem`（`15M`）、`build-cloud`（`15M`）、`build-hardened`（`garble`，`16M`/`16M`）、`build-desktop`（`voxapp` `7.4M`）全绿，`ui/dist` 与 `cmd/voxapp/assets` 均 `0` 个 `*.map`。
+   - **Gate 6（免登录首屏 JS 体积）**：`243,222 B (web)` / `243,219 B (desktop)`（均 `<= 245,000 B`）。
+   - **Gate 7（全仓静态检查与竞争检测单测）**：`go vet ./cmd/... ./internal/...`、`go vet -tags wails ./cmd/voxapp/...` 0 告警；实时 PG17 下 `go test -race -count=1 ./cmd/... ./internal/...` 全仓 **16/16 包 PASS**；`go test -tags wails -race -count=1 ./cmd/voxapp/...` PASS；`tsc --noEmit` 0 错误；Vitest **9 文件 / 56 用例全绿**。
+   - **Gate 8（无头浏览器全路由实测）**：Headless Chrome 遍历 13 条核心路由，`maxWebGL2 = 2 <= 5`，`pageErrors = []`。
+   - **Gate 9（原生 ONNX Runtime ABI）**：`VOX_ORT_LIB=/tmp/ort-test/lib/libonnxruntime.1.19.2.dylib` 实跑 `TestRealLibONNXRuntimeMultiTensorSileroVADABI` PASS（`0.07s`）。
+   - **Gate 10（静态 REA 零泄漏扫描）**：`ui/dist`、`cmd/voxapp/assets` 及全部 5 个编译二进制对遥测/品牌/禁用模型关键词扫描 `0` 命中。
+   - **Gate 11–16（安全治理、跨进程重启持久性、密钥轮换与零替身跨栈契约往返）**：`TestGate16CrossProcessRestartAndRotation`（3 次独立 `voxd` 实例重启 + TOTP 登录 + `providers/test` 解密探测 + 真实 UDP `SIP REGISTER` Digest `200 OK` 与对称 NAT 绑定 + 总后台 `.lic` 签发导入 + `rewrap-keys` 轮换后无旧密钥续解）、`TestGate16EmptyCredsNoFallback`（0 凭据 `allow_global_fallback=false` 严格拦截）与 `TestGate16ContractsAndLoopback`（SPA 回退、`*.map` 404、4 步向导、8kHz 回环 PCM + `barge_in` + `hangup` `VerifyWAV`、无密码建员工、活体声纹、标签/CSV 导入导出与双形态 `Schema.Spec`）全量 `-race` 实测 PASS（`ok vox/cmd/voxd 4.472s`）；12 席两轮记名终审 **12/12 APPROVE**。
+
+### 1.1 Wave 9 闭环交付摘要（主动式极简交付、两级加密金库、全生命周期反孤岛与三维去 AI 化）
 1. **第 23 张强制 RLS 表、两级信封密码学与连接期 SSRF 防护墙（`migrations/006_tenant_vault.sql`, `internal/store/*`, `internal/seal/{envelope,netguard}.go`, `internal/auth/eval_lic.go`, `GEMINI.md`）**：
    - 新增 `public.provider_creds`（第 23 张 `ENABLE + FORCE ROW LEVEL SECURITY` 表，`auth_scheme='none'` / `>=29B` 联合校验）、`tenants` 治理锁（`sip_mode`/`model_mode`/`allow_global_fallback`/`cred_epoch`）、`trg_protect_ops_tenant` 触发器、`trunks` 拨测与 `reverse_reg` NAT 扩展列，及 `vox_sys.sys_resolve_provider_cred` 与 `vox_sys.sys_touch_sip_registration`（共 13 个 `vox_sys` 受控窄函数），同步更新 `EnsureAppRole`（23 表）与 `GEMINI.md`。
    - `internal/seal/envelope.go` 实现 `VOX_SEAL_KEY`/`VOX_SEAL_KEY_PREV` HKDF-SHA256 -> `tenants.dek_wrap`（62B 并发安全 CAS）-> AES-256-GCM 双层 AAD（`tenant_id|kind|managed_by|id`）两级信封加解密与 `BorrowSecret` 即时 `defer clear`；Write-Only 零回显（`json:"-"` + `slog.LogValuer`，持 `X-Vox-Support-Grant` 亦零明密文回传），改址未重传密钥立返 `422 secret_required_on_host_change`。

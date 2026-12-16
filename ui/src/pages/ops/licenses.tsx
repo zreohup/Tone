@@ -15,6 +15,17 @@ interface TenantOption {
   code: string
 }
 
+export function parseIssuedLicenseResponse(res: {
+  lic_base64?: unknown
+  license?: unknown
+  pushed?: unknown
+  activated?: unknown
+}): { licBase64: string; pushed: boolean } {
+  const licBase64 = typeof res.lic_base64 === 'string' ? res.lic_base64 : ''
+  const pushed = Boolean(res.pushed ?? res.activated)
+  return { licBase64, pushed }
+}
+
 export function LicensesPage() {
   const { openModal, notify } = useAppStore()
   const [tenants, setTenants] = useState<TenantOption[]>([])
@@ -87,29 +98,34 @@ export function LicensesPage() {
   }
 
   const executeIssue = async () => {
+    const expMs = Date.parse(expiresAt)
+    const validDays = Number.isFinite(expMs) ? Math.max(1, Math.ceil((expMs - Date.now()) / 86_400_000)) : 365
+    const fp = reqHash.trim()
     const payload = {
       tenant_id: targetTenantId || 'local',
       serial_no: `lic_${Date.now()}`,
       profile: tier,
-      req_hash: reqHash.trim(),
+      fingerprint_sha256: fp,
+      req_hash: fp,
       max_devices: maxDevices,
       vdi_slots: vdiSlots,
       max_seats: maxSeats,
       max_lines: Math.max(maxSeats * 2, 30),
       expires_at: expiresAt,
+      valid_days: validDays,
       packs: packDefault ? ['default'] : [],
       push_activate: pushActivate,
     }
-    const res = await apiFetch<{ lic_base64?: string; license?: string; activated?: boolean }>(
-      'POST',
-      '/api/v1/ops/licenses/issue',
-      payload,
-      true,
-    )
-    const content = res.lic_base64 || res.license || ''
-    setIssuedLic(content)
+    const res = await apiFetch<{
+      lic_base64?: string
+      license?: Record<string, unknown>
+      pushed?: boolean
+      activated?: boolean
+    }>('POST', '/api/v1/ops/licenses/issue', payload, true)
+    const { licBase64, pushed } = parseIssuedLicenseResponse(res)
+    setIssuedLic(licBase64)
     setIssuedSummary(
-      res.activated
+      pushed
         ? '已完成离线许可签发并自动推送激活至目标机构分支'
         : '已完成离线许可签发，可复制或下载许可文件交付客户导入',
     )

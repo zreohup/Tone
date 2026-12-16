@@ -11,9 +11,13 @@ import (
 	"time"
 
 	"vox/internal/kb"
+	"vox/internal/llm"
 	"vox/internal/mcp"
 	"vox/internal/outbox"
+	"vox/internal/seal"
 	"vox/internal/seed"
+	"vox/internal/sip"
+	"vox/internal/speech"
 	"vox/internal/store"
 	"vox/internal/tenant"
 )
@@ -561,4 +565,143 @@ func sanitizeCode(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+// storeCredBridge adapts *store.Store.ResolveProviderCreds to llm.CredResolver and speech.SpeechCredResolver.
+type storeCredBridge struct {
+	pg *store.Store
+}
+
+func (b *storeCredBridge) ResolveProviderCreds(ctx context.Context, tenantID, category, explicitCredID string) ([]llm.CredEntry, bool, error) {
+	if b == nil || b.pg == nil {
+		return nil, true, nil
+	}
+	chain, err := b.pg.ResolveProviderCreds(ctx, tenantID, category, explicitCredID)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]llm.CredEntry, 0, len(chain.Creds))
+	for _, c := range chain.Creds {
+		out = append(out, llm.CredEntry{
+			ID:                  c.CredID,
+			TenantID:            c.TenantID,
+			Category:            c.Category,
+			Protocol:            c.Protocol,
+			Name:                c.Name,
+			BaseURL:             c.BaseURL,
+			ModelName:           c.ModelName,
+			AuthScheme:          c.AuthScheme,
+			AuthHeader:          c.AuthHeader,
+			ExtraCfg:            decodeExtraCfgMap(c.ExtraCfg),
+			SecretEnc:           c.SecretEnc,
+			ManagedBy:           c.ManagedBy,
+			Priority:            int(c.Priority),
+			IsDefault:           c.IsDefault,
+			DEKWrap:             nonEmptyBytes(c.DEKWrap, chain.DEKWrap),
+			ModelMode:           firstNonEmpty(c.ModelMode, chain.ModelMode),
+			AllowGlobalFallback: chain.AllowGlobalFallback,
+			CredEpoch:           chain.CredEpoch,
+		})
+	}
+	return out, chain.AllowGlobalFallback, nil
+}
+
+func (b *storeCredBridge) ResolveSpeechCreds(ctx context.Context, tenantID, category, explicitCredID string) ([]speech.SpeechCred, bool, error) {
+	if b == nil || b.pg == nil {
+		return nil, true, nil
+	}
+	chain, err := b.pg.ResolveProviderCreds(ctx, tenantID, category, explicitCredID)
+	if err != nil {
+		return nil, false, err
+	}
+	out := make([]speech.SpeechCred, 0, len(chain.Creds))
+	for _, c := range chain.Creds {
+		out = append(out, speech.SpeechCred{
+			ID:                  c.CredID,
+			TenantID:            c.TenantID,
+			Category:            c.Category,
+			Protocol:            c.Protocol,
+			Name:                c.Name,
+			BaseURL:             c.BaseURL,
+			ModelName:           c.ModelName,
+			AuthScheme:          c.AuthScheme,
+			AuthHeader:          c.AuthHeader,
+			ExtraCfg:            decodeExtraCfgMap(c.ExtraCfg),
+			SecretEnc:           c.SecretEnc,
+			ManagedBy:           c.ManagedBy,
+			Priority:            int(c.Priority),
+			IsDefault:           c.IsDefault,
+			DEKWrap:             nonEmptyBytes(c.DEKWrap, chain.DEKWrap),
+			ModelMode:           firstNonEmpty(c.ModelMode, chain.ModelMode),
+			AllowGlobalFallback: chain.AllowGlobalFallback,
+			CredEpoch:           chain.CredEpoch,
+		})
+	}
+	return out, chain.AllowGlobalFallback, nil
+}
+
+// vaultSecretOpener adapts *seal.Vault.BorrowSecret to llm.SecretOpener and speech.SpeechSecretOpener.
+type vaultSecretOpener struct {
+	vault *seal.Vault
+}
+
+func (o *vaultSecretOpener) BorrowSecret(_ context.Context, tenantID, kind, managedBy, recordID string, dekWrap, cipher []byte, fn func(plain []byte) error) error {
+	if o == nil || o.vault == nil {
+		return seal.ErrVaultKeyMissing
+	}
+	return o.vault.BorrowSecret(dekWrap, seal.CredAAD{
+		TenantID:  tenantID,
+		Kind:      kind,
+		ManagedBy: managedBy,
+		RecordID:  recordID,
+	}, cipher, fn)
+}
+
+func decodeExtraCfgMap(raw json.RawMessage) map[string]any {
+	if len(raw) == 0 {
+		return nil
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		return nil
+	}
+	return m
+}
+
+func nonEmptyBytes(a, b []byte) []byte {
+	if len(a) > 0 {
+		return a
+	}
+	return b
+}
+
+func loadTenantTrunkSnapshots(ctx context.Context, pg *store.Store, tenantID string) ([]sip.TrunkSnapshot, error) {
+	if pg == nil {
+		return nil, nil
+	}
+	trunks, err := pg.ListTrunks(ctx, tenantID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]sip.TrunkSnapshot, 0, len(trunks))
+	for _, tr := range trunks {
+		snap := sip.TrunkSnapshot{
+			TenantID:      tr.TenantID,
+			TrunkID:       tr.ID,
+			Mode:          tr.Mode,
+			Host:          tr.Host,
+			Port:          tr.Port,
+			Transport:     tr.Transport,
+			AuthUser:      tr.AuthUser,
+			Callers:       tr.Callers,
+			RegSourceAddr: tr.RegSourceAddr,
+			ConfigRev:     tr.ConfigRev,
+			Enabled:       tr.Enabled,
+		}
+		if tr.RegExpiresAt != nil {
+			snap.RegExpiresAt = *tr.RegExpiresAt
+		}
+		out = append(out, snap)
+	}
+	return out, nil
 }

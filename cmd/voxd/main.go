@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
@@ -13,8 +14,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -100,6 +103,13 @@ type Config struct {
 	SIPSecret               []byte
 	SecondarySIPSecrets     [][]byte
 	SealSecret              []byte
+	StateDir                string
+	SealKeyFile             string
+	TOTPKey                 []byte
+	JWTSigningPriv          ed25519.PrivateKey
+	LicenseSignPriv         ed25519.PrivateKey
+	WebDistDir              string
+	SIPRegAddr              string
 	CACertPath              string
 	TLSCertSHA256           string
 }
@@ -173,9 +183,40 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 	if dockerSock == "" {
 		dockerSock = defaultDockerSock
 	}
+	stateDir := strings.TrimSpace(lookup("VOX_STATE_DIR"))
+	sealKeyFile := strings.TrimSpace(lookup("VOX_SEAL_KEY_FILE"))
+	if sealKeyFile == "" && stateDir != "" {
+		sealKeyFile = filepath.Join(stateDir, "secrets", "seal_secret")
+	}
+
 	bootPath := firstNonEmptyEnv(lookup, "VOX_BOOTSTRAP_TOKEN_PATH", "VOX_BOOTSTRAP_TOKEN_FILE")
 	if bootPath == "" {
-		bootPath = api.DefaultBootstrapTokenPath
+		if stateDir != "" {
+			bootPath = filepath.Join(stateDir, "bootstrap.token")
+		} else {
+			bootPath = api.DefaultBootstrapTokenPath
+		}
+	}
+	audioDir := strings.TrimSpace(lookup("VOX_AUDIO_DIR"))
+	if audioDir == "" && stateDir != "" {
+		audioDir = filepath.Join(stateDir, "recordings")
+	}
+	sipRegAddr := strings.TrimSpace(lookup("VOX_SIP_REG_ADDR"))
+	if sipRegAddr == "" {
+		sipRegAddr = "0.0.0.0:5062"
+	}
+
+	totpKey, err := parseOptional32ByteKey(lookup("VOX_TOTP_KEY"), "VOX_TOTP_KEY")
+	if err != nil {
+		return Config{}, err
+	}
+	jwtSignPriv, err := parseOptionalEd25519PrivKey(lookup("VOX_JWT_SEED_HEX"), "VOX_JWT_SEED_HEX")
+	if err != nil {
+		return Config{}, err
+	}
+	licSignPriv, err := parseOptionalEd25519PrivKey(lookup("VOX_LICENSE_PRIVKEY_HEX"), "VOX_LICENSE_PRIVKEY_HEX")
+	if err != nil {
+		return Config{}, err
 	}
 	sipDomain := strings.TrimSpace(lookup("VOX_SIP_DOMAIN"))
 	if sipDomain == "" {
@@ -255,7 +296,7 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		RunnerSock:              runnerSock,
 		DockerSock:              dockerSock,
 		BootstrapPath:           bootPath,
-		AudioDir:                strings.TrimSpace(lookup("VOX_AUDIO_DIR")),
+		AudioDir:                audioDir,
 		DiskMinFreePct:          diskMinPct,
 		BrandName:               strings.TrimSpace(lookup("VOX_BRAND_NAME")),
 		KamailioRPCURL:          strings.TrimSpace(lookup("VOX_KAMAILIO_RPC")),
@@ -268,6 +309,13 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		SIPSecret:               sipSecret,
 		SecondarySIPSecrets:     secSIPSecrets,
 		SealSecret:              []byte(strings.TrimSpace(lookup("VOX_SEAL_SECRET"))),
+		StateDir:                stateDir,
+		SealKeyFile:             sealKeyFile,
+		TOTPKey:                 totpKey,
+		JWTSigningPriv:          jwtSignPriv,
+		LicenseSignPriv:         licSignPriv,
+		WebDistDir:              strings.TrimSpace(lookup("VOX_WEB_DIR")),
+		SIPRegAddr:              sipRegAddr,
 		CACertPath:              strings.TrimSpace(lookup("VOX_CA_CERT_PATH")),
 		TLSCertSHA256:           strings.TrimSpace(lookup("VOX_TLS_CERT_SHA256")),
 	}
@@ -291,6 +339,7 @@ type RuntimeStore interface {
 type Dependencies struct {
 	Store         RuntimeStore
 	LLM           llm.Source
+	Vault         *seal.Vault
 	InjectTenant  func(ctx context.Context, tenantID string) context.Context
 	ExtractTenant func(ctx context.Context) (string, bool)
 	SkipAutoSeed  bool
@@ -302,36 +351,46 @@ type Dependencies struct {
 
 // Runtime holds all assembled voxd services across the 4 daemon planes.
 type Runtime struct {
-	Config       Config
-	Logger       *slog.Logger
-	LogRing      *DiagLogRing
-	DiagDeps     diagProbeDeps
-	Store        RuntimeStore
-	PGStore      *store.Store
-	LLM          llm.Source
-	KBClient     *kb.Client
-	BotClient    *outbox.DSBotClient
-	RunnerClient *outbox.RunnerClient
-	Relay        *outbox.Relay
-	MCPGateway   *mcp.Gateway
-	Portal       *api.Portal
-	Billing      *tenant.Meter
-	Assets       *auth.UnsealedAssets
-	ClockAnchor  auth.MonotonicAnchor
+	Config        Config
+	Logger        *slog.Logger
+	LogRing       *DiagLogRing
+	DiagDeps      diagProbeDeps
+	Store         RuntimeStore
+	PGStore       *store.Store
+	Vault         *seal.Vault
+	NetPolicy     seal.NetPolicy
+	LLM           llm.Source
+	LLMRouter     *llm.TenantRouter
+	fallbackLLM   llm.Source
+	KBClient      *kb.Client
+	BotClient     *outbox.DSBotClient
+	RunnerClient  *outbox.RunnerClient
+	Relay         *outbox.Relay
+	MCPGateway    *mcp.Gateway
+	Portal        *api.Portal
+	Billing       *tenant.Meter
+	Assets        *auth.UnsealedAssets
+	ClockAnchor   auth.MonotonicAnchor
 	InferPool     *seal.InferencePool
 	Media         *voxMediaBridge
 	MediaWS       *mediaWSServer
 	LiveRouter    *speech.LiveRouter
+	SpeechRouter  *speech.TenantSpeechRouter
 	VoicePool     *api.VoicePool
 	Metrics       *voxMetrics
 	ESLSupervisor *sip.Supervisor
+	TrunkTable    *sip.TrunkTable
+	Registrar     *sip.Registrar
+	sipRegMu      sync.Mutex
+	sipRegUDP     net.PacketConn
+	sipRegTCP     net.Listener
 	TrunkRESP     *trunk.RESPClient
 	TrunkGate     *trunk.RedisGate
 	NullMon       *trunk.NullMonitor
 	HTTPServer    *http.Server // :8090 MCP, /metrics, /internal/media/ws & /healthz
-	PortalServer *http.Server // :8080 main REST/WSS + /api/bot
-	OpsServer    *http.Server // :8081 onprem emergency ops
-	ProxyServer  *http.Server // :18080 sandbox LLM/KB proxy
+	PortalServer  *http.Server // :8080 main REST/WSS + /api/bot
+	OpsServer     *http.Server // :8081 onprem emergency ops
+	ProxyServer   *http.Server // :18080 sandbox LLM/KB proxy
 }
 
 // Assemble wires store, llm, kb, outbox, seed, billing, seal, auth, sip, speech, audio, trunk, api, and mcp.
@@ -381,12 +440,95 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		}
 	}
 
+	// Initialize persistent envelope encryption vault & deterministic subkeys.
+	// Never silently fall back to an ephemeral key in daemon mode or when backed by PG/key file.
+	vault := deps.Vault
+	ownsVault := false
+	needVault := pgSt != nil ||
+		strings.TrimSpace(cfg.SealKeyFile) != "" ||
+		strings.TrimSpace(cfg.StateDir) != "" ||
+		strings.TrimSpace(os.Getenv("VOX_SEAL_KEY")) != "" ||
+		strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_FILE")) != ""
+	if vault == nil && needVault {
+		loadedVault, vErr := seal.EnsureOrLoadVault(cfg.SealKeyFile)
+		if vErr != nil {
+			st.Close()
+			return nil, fmt.Errorf("voxd: init seal vault: %w", vErr)
+		}
+		vault = loadedVault
+		ownsVault = true
+	}
+
+	totpEncKey := cfg.TOTPKey
+	jwtSignPriv := cfg.JWTSigningPriv
+	licSignPriv := cfg.LicenseSignPriv
+	wavSealSecret := cfg.SealSecret
+	if vault != nil {
+		if len(totpEncKey) == 0 {
+			derived, dErr := vault.DeriveSubkey(seal.PurposeTOTPAES256, 32)
+			if dErr != nil {
+				if ownsVault {
+					vault.Close()
+				}
+				st.Close()
+				return nil, fmt.Errorf("voxd: derive totp subkey: %w", dErr)
+			}
+			totpEncKey = derived
+		}
+		if len(jwtSignPriv) == 0 {
+			seedBytes, dErr := vault.DeriveSubkey(seal.PurposeJWTEd25519, ed25519.SeedSize)
+			if dErr != nil {
+				if ownsVault {
+					vault.Close()
+				}
+				st.Close()
+				return nil, fmt.Errorf("voxd: derive jwt subkey: %w", dErr)
+			}
+			jwtSignPriv = ed25519.NewKeyFromSeed(seedBytes)
+			clear(seedBytes)
+		}
+		if len(licSignPriv) == 0 {
+			seedBytes, dErr := vault.DeriveSubkey(seal.PurposeLicEd25519, ed25519.SeedSize)
+			if dErr != nil {
+				if ownsVault {
+					vault.Close()
+				}
+				st.Close()
+				return nil, fmt.Errorf("voxd: derive license subkey: %w", dErr)
+			}
+			licSignPriv = ed25519.NewKeyFromSeed(seedBytes)
+			clear(seedBytes)
+		}
+		if len(wavSealSecret) == 0 {
+			derived, dErr := vault.DeriveSubkey("vox:subkey:wav-seal-hmac:v1", 32)
+			if dErr != nil {
+				if ownsVault {
+					vault.Close()
+				}
+				st.Close()
+				return nil, fmt.Errorf("voxd: derive wav seal subkey: %w", dErr)
+			}
+			wavSealSecret = derived
+		}
+	}
+
+	netPolicy := seal.DefaultNetPolicy(cfg.Edition)
+	safeHTTP := netPolicy.SafeHTTPClient(15 * time.Second)
+
 	// On onprem startup, unseal .lic via auth.UnsealBootstrapAny (primary + rotated secondary pubkeys).
 	var allLicPubs []ed25519.PublicKey
 	if len(cfg.LicensePubKey) == ed25519.PublicKeySize {
 		allLicPubs = append(allLicPubs, cfg.LicensePubKey)
 	}
 	allLicPubs = append(allLicPubs, cfg.SecondaryLicensePubKeys...)
+	secLicPubs := append([]ed25519.PublicKey(nil), cfg.SecondaryLicensePubKeys...)
+	if len(licSignPriv) == ed25519.PrivateKeySize {
+		derivedPub := licSignPriv.Public().(ed25519.PublicKey)
+		if !hasEd25519PubKey(allLicPubs, derivedPub) {
+			allLicPubs = append(allLicPubs, derivedPub)
+			secLicPubs = append(secLicPubs, derivedPub)
+		}
+	}
 
 	var unsealed *auth.UnsealedAssets
 	if cfg.Edition == string(tenant.ModeOnPrem) && cfg.LicensePath != "" && len(allLicPubs) > 0 {
@@ -779,7 +921,81 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Logger:         logger,
 	})
 
-	// Register outbound call_queue batch consumer (disk guard -> TrunkGate.ReserveOutbound -> ESL.Originate).
+	credBridge := &storeCredBridge{pg: pgSt}
+	secretBridge := &vaultSecretOpener{vault: vault}
+	var llmRouter *llm.TenantRouter
+	var activeLLM llm.Source = llmSrc
+	if pgSt != nil || llmSrc != nil {
+		llmRouter = llm.NewTenantRouter(llm.TenantRouterConfig{
+			Edition:    cfg.Edition,
+			Resolver:   credBridge,
+			Opener:     secretBridge,
+			Fallback:   llmSrc,
+			HTTPClient: safeHTTP,
+		})
+		activeLLM = llmRouter
+	}
+
+	trunkTable := sip.NewTrunkTable(func(tCtx context.Context, tid string) ([]sip.TrunkSnapshot, error) {
+		return loadTenantTrunkSnapshots(tCtx, pgSt, tid)
+	})
+
+	registrar := sip.NewRegistrar(sip.RegistrarConfig{
+		Realm: cfg.SIPDomain,
+		ResolveTrunk: func(rCtx context.Context, authUser string) (*sip.TrunkAuthRecord, error) {
+			if pgSt == nil {
+				return nil, sip.ErrTrunkNotFound
+			}
+			cred, rErr := pgSt.ResolveSIPRegistration(rCtx, authUser)
+			if rErr != nil {
+				return nil, rErr
+			}
+			return &sip.TrunkAuthRecord{
+				TenantID:  cred.TenantID,
+				TrunkID:   cred.TrunkID,
+				ManagedBy: cred.ManagedBy,
+				AuthUser:  cred.AuthUser,
+				SecretEnc: cred.SecretEnc,
+				DEKWrap:   cred.DEKWrap,
+				Enabled:   cred.Enabled,
+			}, nil
+		},
+		VerifySecret: func(_ context.Context, rec *sip.TrunkAuthRecord, verify func(plain []byte) bool) error {
+			if vault == nil {
+				return seal.ErrVaultKeyMissing
+			}
+			return vault.BorrowSecret(rec.DEKWrap, seal.CredAAD{
+				TenantID:  rec.TenantID,
+				Kind:      "trunk",
+				ManagedBy: rec.ManagedBy,
+				RecordID:  rec.TrunkID,
+			}, rec.SecretEnc, func(plain []byte) error {
+				verify(plain)
+				return nil
+			})
+		},
+		TouchRegistration: func(tCtx context.Context, b sip.RegBinding, expiresSec int) error {
+			if pgSt == nil {
+				return nil
+			}
+			if _, tErr := pgSt.TouchSIPRegistration(tCtx, store.SIPRegTouchInput{
+				TenantID:   b.TenantID,
+				TrunkID:    b.TrunkID,
+				SourceAddr: b.SourceAddr,
+				ContactURI: b.ContactURI,
+				UserAgent:  b.UserAgent,
+				ExpiresSec: expiresSec,
+			}); tErr != nil {
+				return tErr
+			}
+			if nErr := trunkTable.HandleNotify(tCtx, b.TenantID); nErr != nil {
+				logger.Warn("refresh trunk table after sip register failed", slog.String("tenant_id", b.TenantID), slog.Any("err", nErr))
+			}
+			return nil
+		},
+	})
+
+	// Register outbound call_queue batch consumer (disk guard -> TrunkGate.ReserveOutbound -> dynamic TrunkTable + BorrowSecret -> ESL.Originate).
 	relay.RegisterTopic(outbox.TopicCallQueue, func(qCtx context.Context, rec outbox.Record) error {
 		if low, freeB, ratio := metrics.CheckDiskLowSpace(); low {
 			logger.Warn("disk low-space guard rejecting bulk outbound batch",
@@ -789,7 +1005,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 			)
 			return errors.New("voxd: bulk outbound paused due to low disk space")
 		}
-		var batch mcp.QueueCallsInput
+		var batch struct {
+			mcp.QueueCallsInput
+			CallID  string `json:"call_id"`
+			TrunkID string `json:"trunk_id"`
+			RouteID string `json:"route_id"`
+		}
 		if jErr := json.Unmarshal(rec.Payload, &batch); jErr != nil {
 			return fmt.Errorf("decode call_queue payload: %w", jErr)
 		}
@@ -797,16 +1018,51 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		if activeESL == nil {
 			return errors.New("voxd: esl disconnected for outbound batch")
 		}
-		trunkID := sanitizeCode(batch.RoutePattern)
+		tid := strings.TrimSpace(rec.TenantID)
+		if tid == "" {
+			tid = tenant.LocalID
+		}
+		routeRef := firstNonEmpty(batch.RouteID, batch.RoutePattern)
+		var route store.Route
+		if pgSt != nil && routeRef != "" {
+			if rtRow, rErr := pgSt.GetRoute(qCtx, tid, routeRef); rErr == nil {
+				route = rtRow
+			}
+		}
 		for idx, tgt := range batch.Targets {
 			callID := fmt.Sprintf("%s_%d", rec.IdempotencyKey, idx+1)
+			if idx == 0 && strings.TrimSpace(batch.CallID) != "" {
+				callID = strings.TrimSpace(batch.CallID)
+			}
+			if cidRaw, ok := tgt.Variables["call_id"].(string); ok && strings.TrimSpace(cidRaw) != "" {
+				callID = strings.TrimSpace(cidRaw)
+			}
+			reqTrunkID := firstNonEmpty(batch.TrunkID, route.TrunkID)
+			if tidRaw, ok := tgt.Variables["trunk_id"].(string); ok && strings.TrimSpace(tidRaw) != "" {
+				reqTrunkID = strings.TrimSpace(tidRaw)
+			}
+			snap, trMeta, hasSnap := resolveOutboundTrunk(qCtx, pgSt, trunkTable, tid, reqTrunkID)
+			gateTrunkID := sanitizeCode(batch.RoutePattern)
+			if hasSnap {
+				gateTrunkID = snap.TrunkID
+			}
 			if trunkGate != nil {
-				dec, gErr := trunkGate.ReserveOutbound(qCtx, trunkID, batch.RoutePattern, callID, tgt.Phone, trunk.TrunkQuota{
+				quota := trunk.TrunkQuota{
 					MaxLines:       30,
 					MaxTrunkCPS:    10,
 					MaxNumberCPS:   1,
 					MaxAttempts24h: 3,
-				}, time.Now())
+				}
+				if hasSnap && trMeta.MaxLines > 0 {
+					quota.MaxLines = trMeta.MaxLines
+				}
+				if hasSnap && trMeta.CPSLimit > 0 {
+					quota.MaxTrunkCPS = trMeta.CPSLimit
+				}
+				if hasSnap && trMeta.RetryCap24h > 0 {
+					quota.MaxAttempts24h = trMeta.RetryCap24h
+				}
+				dec, gErr := trunkGate.ReserveOutbound(qCtx, gateTrunkID, batch.RoutePattern, callID, tgt.Phone, quota, time.Now())
 				if gErr != nil {
 					return gErr
 				}
@@ -818,18 +1074,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 					continue
 				}
 			}
-			vars := map[string]string{
-				"vox_call_id":        callID,
-				"vox_tenant_id":      rec.TenantID,
-				"vox_trunk_id":       trunkID,
-				"vox_route_id":       batch.RoutePattern,
-				"ignore_early_media": "true",
-			}
-			if _, oErr := activeESL.Originate(qCtx, vars, "sofia/gateway/default/"+tgt.Phone, "&park()"); oErr != nil {
+			oErr := originateOutboundCall(qCtx, activeESL, pgSt, vault, trunkTable, tid, callID, batch.RoutePattern, route.DID, tgt.Phone, snap, trMeta, hasSnap, logger)
+			if oErr != nil {
 				if trunkGate != nil {
-					_ = trunkGate.ReleaseCall(qCtx, trunkID, callID)
+					_ = trunkGate.ReleaseCall(qCtx, gateTrunkID, callID)
 				}
-				return fmt.Errorf("originate %s: %w", callID, oErr)
+				return fmt.Errorf("originate %s: %s", callID, sip.RedactESLCommand(oErr.Error()))
 			}
 		}
 		return nil
@@ -844,10 +1094,21 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	}
 	voicePool := api.NewVoicePool(kv)
 	voiceVault := api.LoadVoiceVaultFromEnv()
-	liveRouter := speech.NewLiveRouter(cfg.Edition)
+	speechRouter := speech.NewTenantSpeechRouter(
+		cfg.Edition,
+		credBridge,
+		secretBridge,
+		safeHTTP,
+		mediaBridge.asr,
+		mediaBridge.tts,
+	)
+	if hybridKB != nil {
+		speechRouter.LiveRouter().Register(speech.NewCascadeDriver().WithHybridKB(hybridKB))
+	}
+	liveRouter := speechRouter.LiveRouter()
 	var voiceDispatch *api.VoiceDispatchClient
 	if cfg.Edition == string(tenant.ModeCloud) && cfg.PlatformGateway != "" {
-		voiceDispatch = api.NewVoiceDispatchClient(cfg.PlatformGateway, nil)
+		voiceDispatch = api.NewVoiceDispatchClient(cfg.PlatformGateway, safeHTTP)
 	}
 	dispatchTok := cfg.RunnerSecret
 	if dispatchTok == "" {
@@ -872,6 +1133,9 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		InferPool:     inferPool,
 		Guard:         defaultGuard,
 		LiveRouter:    liveRouter,
+		SpeechRouter:  speechRouter,
+		LLMRouter:     llmRouter,
+		Vault:         vault,
 		VoicePool:     voicePool,
 		VoiceDispatch: voiceDispatch,
 		DispatchToken: dispatchTok,
@@ -880,10 +1144,10 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Store:         st,
 		PGStore:       pgSt,
 		KBClient:      kbCli,
-		LLM:           llmSrc,
+		LLM:           activeLLM,
 		BotClient:     botCli,
 		AudioDir:      cfg.AudioDir,
-		SealSecret:    cfg.SealSecret,
+		SealSecret:    wavSealSecret,
 		QIMKey:        qimKeyCopy,
 		TenantTag16:   qimTag16,
 		Metrics:       metrics,
@@ -900,10 +1164,14 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	if sealVer == nil {
 		sealVer = &wavVerifier{
 			pgStore:     pgSt,
-			secret:      cfg.SealSecret,
+			secret:      wavSealSecret,
 			qimKey:      qimKeyCopy,
 			tenantTag16: qimTag16,
 		}
+	}
+
+	ttsPreviewFn := func(pCtx context.Context, tenantID, voiceID, sampleText string) ([]byte, error) {
+		return synthesizeTenantTTSPreview(pCtx, speechRouter, tenantID, voiceID, sampleText)
 	}
 
 	var billingGate api.BillingGate
@@ -974,10 +1242,16 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 
 	portal, err := api.NewPortal(api.Config{
 		Edition:                 cfg.Edition,
+		Vault:                   vault,
 		Store:                   pgSt,
 		KV:                      kv,
 		VoicePool:               voicePool,
 		VoiceVault:              voiceVault,
+		TTSPreviewFn:            ttsPreviewFn,
+		WebDistDir:              cfg.WebDistDir,
+		TOTPEncKey:              totpEncKey,
+		JWTSigningPriv:          jwtSignPriv,
+		LicenseSignPriv:         licSignPriv,
 		RunnerSecret:            cfg.RunnerSecret,
 		Billing:                 billingGate,
 		Media:                   portalMedia,
@@ -990,7 +1264,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		KB:                      kbCli,
 		BotClient:               botCli,
 		Runner:                  runnerCli,
-		LLM:                     llmSrc,
+		LLM:                     activeLLM,
 		BrandName:               cfg.BrandName,
 		BootstrapTokenPath:      cfg.BootstrapPath,
 		DSBotWebBaseURL:         cfg.DSBotURL,
@@ -999,7 +1273,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		WeKnoraAPIKey:           cfg.WeKnoraAPIKey,
 		VDISealPubKey:           cfg.VDISealPubKey,
 		LicensePubKey:           cfg.LicensePubKey,
-		SecondaryLicensePubKeys: cfg.SecondaryLicensePubKeys,
+		SecondaryLicensePubKeys: secLicPubs,
 		SIPSecret:               cfg.SIPSecret,
 		SecondarySIPSecrets:     cfg.SecondarySIPSecrets,
 		SIPDomain:               cfg.SIPDomain,
@@ -1082,36 +1356,43 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	}
 
 	return &Runtime{
-		Config:       cfg,
-		Logger:       logger,
-		LogRing:      logRing,
-		DiagDeps:     *diagDeps,
-		Store:        st,
-		PGStore:      pgSt,
-		LLM:          llmSrc,
-		KBClient:     kbCli,
-		BotClient:    botCli,
-		RunnerClient: runnerCli,
-		Relay:        relay,
-		MCPGateway:   mcpGW,
-		Portal:       portal,
-		Billing:      billing,
-		Assets:       unsealed,
-		ClockAnchor:  auth.NewMonotonicAnchor(),
+		Config:        cfg,
+		Logger:        logger,
+		LogRing:       logRing,
+		DiagDeps:      *diagDeps,
+		Store:         st,
+		PGStore:       pgSt,
+		Vault:         vault,
+		NetPolicy:     netPolicy,
+		LLM:           activeLLM,
+		LLMRouter:     llmRouter,
+		fallbackLLM:   llmSrc,
+		KBClient:      kbCli,
+		BotClient:     botCli,
+		RunnerClient:  runnerCli,
+		Relay:         relay,
+		MCPGateway:    mcpGW,
+		Portal:        portal,
+		Billing:       billing,
+		Assets:        unsealed,
+		ClockAnchor:   auth.NewMonotonicAnchor(),
 		InferPool:     inferPool,
 		Media:         mediaBridge,
 		MediaWS:       mediaWS,
 		LiveRouter:    liveRouter,
+		SpeechRouter:  speechRouter,
 		VoicePool:     voicePool,
 		Metrics:       metrics,
 		ESLSupervisor: eslSup,
+		TrunkTable:    trunkTable,
+		Registrar:     registrar,
 		TrunkRESP:     trunkRESP,
-		TrunkGate:    trunkGate,
-		NullMon:      nullMon,
-		HTTPServer:   mcpSrv,
-		PortalServer: portalSrv,
-		OpsServer:    opsSrv,
-		ProxyServer:  proxySrv,
+		TrunkGate:     trunkGate,
+		NullMon:       nullMon,
+		HTTPServer:    mcpSrv,
+		PortalServer:  portalSrv,
+		OpsServer:     opsSrv,
+		ProxyServer:   proxySrv,
 	}, nil
 }
 
@@ -1154,9 +1435,24 @@ func applyUnsealedPack(ctx context.Context, st seed.Store, tenantID string, pack
 	return nil
 }
 
-// Close releases LLM watchers, ORT sessions, ESL/Redis connections, derived keys, and database pools.
+// Close releases LLM watchers, ORT sessions, ESL/Redis/SIP connections, derived keys, and database pools.
 func (rt *Runtime) Close() error {
 	var closeErr error
+	rt.sipRegMu.Lock()
+	if rt.sipRegUDP != nil {
+		if err := rt.sipRegUDP.Close(); err != nil && !errors.Is(err, net.ErrClosed) && closeErr == nil {
+			closeErr = err
+		}
+		rt.sipRegUDP = nil
+	}
+	if rt.sipRegTCP != nil {
+		if err := rt.sipRegTCP.Close(); err != nil && !errors.Is(err, net.ErrClosed) && closeErr == nil {
+			closeErr = err
+		}
+		rt.sipRegTCP = nil
+	}
+	rt.sipRegMu.Unlock()
+
 	if rt.InferPool != nil {
 		rt.InferPool.Close()
 	}
@@ -1178,15 +1474,230 @@ func (rt *Runtime) Close() error {
 			closeErr = err
 		}
 	}
-	if rt.LLM != nil {
+	if rt.LLMRouter != nil {
+		if err := rt.LLMRouter.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
+	if rt.fallbackLLM != nil {
+		if err := rt.fallbackLLM.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	} else if rt.LLM != nil && rt.LLM != rt.LLMRouter {
 		if err := rt.LLM.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
+	}
+	if rt.Vault != nil {
+		rt.Vault.Close()
 	}
 	if rt.Store != nil {
 		rt.Store.Close()
 	}
 	return closeErr
+}
+
+// HandleCredEpochNotify evicts cached LLM and speech credentials for the notified tenant.
+func (rt *Runtime) HandleCredEpochNotify(payload string) {
+	if rt == nil {
+		return
+	}
+	tid := strings.TrimSpace(payload)
+	if rt.LLMRouter != nil {
+		rt.LLMRouter.InvalidateTenant(tid)
+	}
+	if rt.SpeechRouter != nil {
+		rt.SpeechRouter.InvalidateTenant(tid)
+	}
+}
+
+// HandleTrunkChangedNotify hot-reloads the notified tenant's trunk table in memory.
+func (rt *Runtime) HandleTrunkChangedNotify(ctx context.Context, payload string) error {
+	if rt == nil || rt.TrunkTable == nil {
+		return nil
+	}
+	return rt.TrunkTable.HandleNotify(ctx, payload)
+}
+
+// StartSIPRegistrar binds UDP and TCP SIP REGISTER listeners and launches Registrar.RunKeepalive(ctx).
+func (rt *Runtime) StartSIPRegistrar(ctx context.Context) (udpAddr string, tcpAddr string, err error) {
+	if rt == nil || rt.Registrar == nil {
+		return "", "", nil
+	}
+	addr := strings.TrimSpace(rt.Config.SIPRegAddr)
+	if addr == "" || strings.EqualFold(addr, "off") {
+		return "", "", nil
+	}
+	udpConn, uErr := net.ListenPacket("udp", addr)
+	if uErr != nil {
+		return "", "", fmt.Errorf("voxd: listen sip register udp %s: %w", addr, uErr)
+	}
+	tcpListenAddr := addr
+	if host, port, sErr := net.SplitHostPort(addr); sErr == nil && port == "0" {
+		tcpListenAddr = net.JoinHostPort(host, "0")
+	}
+	tcpLn, tErr := net.Listen("tcp", tcpListenAddr)
+	if tErr != nil {
+		_ = udpConn.Close()
+		return "", "", fmt.Errorf("voxd: listen sip register tcp %s: %w", tcpListenAddr, tErr)
+	}
+
+	rt.sipRegMu.Lock()
+	rt.sipRegUDP = udpConn
+	rt.sipRegTCP = tcpLn
+	rt.sipRegMu.Unlock()
+
+	go func() {
+		<-ctx.Done()
+		_ = udpConn.Close()
+		_ = tcpLn.Close()
+	}()
+	go rt.serveSIPRegUDP(ctx, udpConn)
+	go rt.serveSIPRegTCP(ctx, tcpLn)
+	go func() {
+		if kErr := rt.Registrar.RunKeepalive(ctx); kErr != nil && !errors.Is(kErr, context.Canceled) {
+			rt.Logger.Warn("sip registrar keepalive exited", slog.Any("err", kErr))
+		}
+	}()
+
+	rt.Logger.Info("started sip registrar listeners",
+		slog.String("udp_addr", udpConn.LocalAddr().String()),
+		slog.String("tcp_addr", tcpLn.Addr().String()),
+	)
+	return udpConn.LocalAddr().String(), tcpLn.Addr().String(), nil
+}
+
+func (rt *Runtime) serveSIPRegUDP(ctx context.Context, pc net.PacketConn) {
+	buf := make([]byte, 65535)
+	for {
+		n, remote, rErr := pc.ReadFrom(buf)
+		if rErr != nil {
+			if ctx.Err() != nil || errors.Is(rErr, net.ErrClosed) {
+				return
+			}
+			rt.Logger.Warn("sip register udp read error", slog.Any("err", rErr))
+			continue
+		}
+		if n <= 0 {
+			continue
+		}
+		pkt := append([]byte(nil), buf[:n]...)
+		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		reply, _, hErr := rt.Registrar.HandleRegister(reqCtx, remote.String(), pkt)
+		cancel()
+		if hErr != nil && !errors.Is(hErr, sip.ErrNotRegisterMethod) {
+			rt.Logger.Warn("sip register udp handle error", slog.String("remote", remote.String()), slog.Any("err", hErr))
+		}
+		if len(reply) > 0 {
+			if _, wErr := pc.WriteTo(reply, remote); wErr != nil && !errors.Is(wErr, net.ErrClosed) {
+				rt.Logger.Warn("sip register udp write error", slog.String("remote", remote.String()), slog.Any("err", wErr))
+			}
+		}
+	}
+}
+
+func (rt *Runtime) serveSIPRegTCP(ctx context.Context, ln net.Listener) {
+	for {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			if ctx.Err() != nil || errors.Is(aErr, net.ErrClosed) {
+				return
+			}
+			rt.Logger.Warn("sip register tcp accept error", slog.Any("err", aErr))
+			continue
+		}
+		go func(c net.Conn) {
+			defer func() {
+				_ = c.Close()
+			}()
+			_ = c.SetDeadline(time.Now().Add(10 * time.Second))
+			raw, rErr := readSIPTCPRequest(c)
+			if rErr != nil || len(raw) == 0 {
+				return
+			}
+			reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			reply, _, hErr := rt.Registrar.HandleRegister(reqCtx, c.RemoteAddr().String(), raw)
+			cancel()
+			if hErr != nil && !errors.Is(hErr, sip.ErrNotRegisterMethod) {
+				rt.Logger.Warn("sip register tcp handle error", slog.String("remote", c.RemoteAddr().String()), slog.Any("err", hErr))
+			}
+			if len(reply) > 0 {
+				_, _ = c.Write(reply)
+			}
+		}(conn)
+	}
+}
+
+func readSIPTCPRequest(r io.Reader) ([]byte, error) {
+	br := bufio.NewReaderSize(r, 16*1024)
+	var out bytes.Buffer
+	contentLen := 0
+	for {
+		line, err := br.ReadBytes('\n')
+		if len(line) > 0 {
+			out.Write(line)
+			if out.Len() > 64*1024 {
+				return nil, errors.New("sip request headers exceed limit")
+			}
+			trimmed := strings.TrimRight(string(line), "\r\n")
+			if trimmed == "" {
+				break
+			}
+			if colon := strings.IndexByte(trimmed, ':'); colon > 0 {
+				k := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
+				if k == "content-length" || k == "l" {
+					if n, pErr := strconv.Atoi(strings.TrimSpace(trimmed[colon+1:])); pErr == nil && n > 0 && n <= 64*1024 {
+						contentLen = n
+					}
+				}
+			}
+		}
+		if err != nil {
+			if errors.Is(err, io.EOF) && out.Len() > 0 {
+				return out.Bytes(), nil
+			}
+			return nil, err
+		}
+	}
+	if contentLen > 0 {
+		body := make([]byte, contentLen)
+		if _, err := io.ReadFull(br, body); err != nil {
+			return nil, err
+		}
+		out.Write(body)
+	}
+	return out.Bytes(), nil
+}
+
+func runPGNotifyLoop(ctx context.Context, pgSt *store.Store, channel string, logger *slog.Logger, onNotify func(payload string)) {
+	backoff := 200 * time.Millisecond
+	const maxBackoff = 5 * time.Second
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := pgSt.ListenChannel(ctx, channel, onNotify)
+		if ctx.Err() != nil {
+			return
+		}
+		if logger != nil {
+			logger.Warn("pg listen channel disconnected, reconnecting",
+				slog.String("channel", channel),
+				slog.Any("err", err),
+			)
+		}
+		timer := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+		backoff *= 2
+		if backoff > maxBackoff {
+			backoff = maxBackoff
+		}
+	}
 }
 
 // Run starts all voxd HTTP planes (:8080, :8081 onprem, :8090, :18080), outbox Relay,
@@ -1215,6 +1726,16 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 
 	if rt.PGStore != nil {
+		go runPGNotifyLoop(ctx, rt.PGStore, store.CredEpochNotifyChannel, rt.Logger, func(payload string) {
+			rt.HandleCredEpochNotify(payload)
+		})
+		go runPGNotifyLoop(ctx, rt.PGStore, store.TrunkChangedNotifyChannel, rt.Logger, func(payload string) {
+			nCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+			defer cancel()
+			if err := rt.HandleTrunkChangedNotify(nCtx, payload); err != nil {
+				rt.Logger.Warn("trunk changed hot reload failed", slog.String("payload", payload), slog.Any("err", err))
+			}
+		})
 		go func() {
 			reapTicker := time.NewTicker(30 * time.Second)
 			partTicker := time.NewTicker(6 * time.Hour)
@@ -1255,6 +1776,12 @@ func (rt *Runtime) Run(ctx context.Context) error {
 				}
 			}
 		}()
+	}
+
+	if rt.Registrar != nil && !strings.EqualFold(strings.TrimSpace(rt.Config.SIPRegAddr), "off") && strings.TrimSpace(rt.Config.SIPRegAddr) != "" {
+		if _, _, sErr := rt.StartSIPRegistrar(ctx); sErr != nil {
+			rt.Logger.Warn("start sip registrar failed", slog.String("addr", rt.Config.SIPRegAddr), slog.Any("err", sErr))
+		}
 	}
 
 	if rt.Config.Edition == string(tenant.ModeOnPrem) && (rt.Assets != nil || rt.PGStore != nil) {
@@ -1988,4 +2515,286 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 		}
 	}
 	return fired, nil
+}
+
+func parseOptional32ByteKey(raw, envName string) ([]byte, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	if len(trimmed) == 64 {
+		if dec, err := hex.DecodeString(trimmed); err == nil && len(dec) == 32 {
+			return dec, nil
+		}
+	}
+	for _, enc := range []*base64.Encoding{base64.StdEncoding, base64.RawStdEncoding, base64.URLEncoding, base64.RawURLEncoding} {
+		if dec, err := enc.DecodeString(trimmed); err == nil && len(dec) == 32 {
+			return dec, nil
+		}
+	}
+	if len(trimmed) == 32 {
+		return []byte(trimmed), nil
+	}
+	return nil, fmt.Errorf("voxd: invalid %s (expected 32-byte hex, base64, or raw key)", envName)
+}
+
+func parseOptionalEd25519PrivKey(raw, envName string) (ed25519.PrivateKey, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	dec, err := hex.DecodeString(trimmed)
+	if err != nil {
+		return nil, fmt.Errorf("voxd: invalid %s hex: %w", envName, err)
+	}
+	switch len(dec) {
+	case ed25519.SeedSize:
+		priv := ed25519.NewKeyFromSeed(dec)
+		clear(dec)
+		return priv, nil
+	case ed25519.PrivateKeySize:
+		return ed25519.PrivateKey(dec), nil
+	default:
+		clear(dec)
+		return nil, fmt.Errorf("voxd: invalid %s length %d (expected 32-byte seed or 64-byte key)", envName, len(dec))
+	}
+}
+
+func hasEd25519PubKey(list []ed25519.PublicKey, target ed25519.PublicKey) bool {
+	for _, k := range list {
+		if bytes.Equal(k, target) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveOutboundTrunk(ctx context.Context, pgSt *store.Store, table *sip.TrunkTable, tenantID, explicitTrunkID string) (sip.TrunkSnapshot, store.Trunk, bool) {
+	if pgSt == nil || table == nil {
+		return sip.TrunkSnapshot{}, store.Trunk{}, false
+	}
+	tid := strings.TrimSpace(tenantID)
+	kid := strings.TrimSpace(explicitTrunkID)
+
+	if kid != "" {
+		snap, ok := table.Resolve(tid, kid)
+		if !ok {
+			if err := table.HandleNotify(ctx, tid); err == nil {
+				snap, ok = table.Resolve(tid, kid)
+			}
+		}
+		if ok {
+			meta, _ := pgSt.GetTrunk(ctx, tid, kid)
+			return snap, meta, true
+		}
+	}
+
+	trunks, err := pgSt.ListTrunks(ctx, tid)
+	if err != nil || len(trunks) == 0 {
+		return sip.TrunkSnapshot{}, store.Trunk{}, false
+	}
+	snaps := make([]sip.TrunkSnapshot, 0, len(trunks))
+	var chosen store.Trunk
+	var chosenSnap sip.TrunkSnapshot
+	found := false
+	for _, tr := range trunks {
+		s := sip.TrunkSnapshot{
+			TenantID:      tr.TenantID,
+			TrunkID:       tr.ID,
+			Mode:          tr.Mode,
+			Host:          tr.Host,
+			Port:          tr.Port,
+			Transport:     tr.Transport,
+			AuthUser:      tr.AuthUser,
+			Callers:       tr.Callers,
+			RegSourceAddr: tr.RegSourceAddr,
+			ConfigRev:     tr.ConfigRev,
+			Enabled:       tr.Enabled,
+		}
+		if tr.RegExpiresAt != nil {
+			s.RegExpiresAt = *tr.RegExpiresAt
+		}
+		snaps = append(snaps, s)
+		if !found && tr.Enabled && (kid == "" || tr.ID == kid) {
+			chosen = tr
+			chosenSnap = s
+			found = true
+		}
+	}
+	table.ReplaceTenant(tid, snaps)
+	if !found {
+		return sip.TrunkSnapshot{}, store.Trunk{}, false
+	}
+	return chosenSnap, chosen, true
+}
+
+func originateOutboundCall(
+	ctx context.Context,
+	esl *sip.ESLClient,
+	pgSt *store.Store,
+	vault *seal.Vault,
+	table *sip.TrunkTable,
+	tenantID, callID, routePattern, routeDID, callee string,
+	snap sip.TrunkSnapshot,
+	trMeta store.Trunk,
+	hasSnap bool,
+	logger *slog.Logger,
+) error {
+	if !hasSnap {
+		if pgSt != nil {
+			if ten, err := pgSt.GetTenant(ctx, tenantID); err == nil && !ten.AllowGlobalFallback {
+				return errors.New("voxd: no enabled tenant trunk and global fallback disabled")
+			}
+		}
+		vars := map[string]string{
+			"vox_call_id":        callID,
+			"vox_tenant_id":      tenantID,
+			"vox_trunk_id":       sanitizeCode(routePattern),
+			"vox_route_id":       routePattern,
+			"ignore_early_media": "true",
+		}
+		_, err := esl.Originate(ctx, vars, "sofia/gateway/default/"+callee, "&park()")
+		return err
+	}
+
+	callerID := strings.TrimSpace(routeDID)
+	if callerID == "" || !sip.ValidateCallerID(snap.Callers, callerID) {
+		if len(snap.Callers) > 0 {
+			callerID = snap.Callers[0]
+		} else {
+			callerID = ""
+		}
+	}
+
+	dialWithSecret := func(secret []byte) error {
+		legVars, dialTarget, bErr := table.BuildOutboundLeg(snap, callee, callerID, secret)
+		if bErr != nil {
+			return bErr
+		}
+		legVars["vox_call_id"] = callID
+		legVars["vox_route_id"] = routePattern
+		legVars["ignore_early_media"] = "true"
+		_, oErr := esl.Originate(ctx, legVars, dialTarget, "&park()")
+		if oErr != nil && logger != nil {
+			logger.Warn("outbound dynamic originate failed",
+				slog.String("call_id", callID),
+				slog.String("target", sip.RedactESLCommand(dialTarget)),
+				slog.Any("vars", sip.RedactDialVars(legVars)),
+				slog.String("err", sip.RedactESLCommand(oErr.Error())),
+			)
+		}
+		return oErr
+	}
+
+	if !trMeta.HasSecret || strings.TrimSpace(snap.AuthUser) == "" {
+		return dialWithSecret(nil)
+	}
+	if pgSt == nil || vault == nil {
+		return seal.ErrVaultKeyMissing
+	}
+
+	var (
+		secretEnc []byte
+		dekWrap   []byte
+		managedBy = strings.TrimSpace(trMeta.ManagedBy)
+	)
+	if strings.EqualFold(strings.TrimSpace(snap.Mode), "reverse_reg") {
+		regCred, rErr := pgSt.ResolveSIPRegistration(ctx, snap.AuthUser)
+		if rErr != nil {
+			return fmt.Errorf("resolve reverse_reg trunk secret: %w", rErr)
+		}
+		secretEnc = regCred.SecretEnc
+		dekWrap = regCred.DEKWrap
+		if regCred.ManagedBy != "" {
+			managedBy = regCred.ManagedBy
+		}
+	} else {
+		_, _, enc, _, rErr := pgSt.ResolveSIPTrunk(ctx, snap.AuthUser)
+		if rErr != nil {
+			return fmt.Errorf("resolve sip trunk secret: %w", rErr)
+		}
+		secretEnc = enc
+		wrap, wErr := pgSt.GetTenantDEKWrap(ctx, tenantID)
+		if wErr != nil {
+			return fmt.Errorf("resolve tenant dek_wrap for trunk: %w", wErr)
+		}
+		dekWrap = wrap
+	}
+	if managedBy == "" {
+		managedBy = "tenant"
+	}
+	return vault.BorrowSecret(dekWrap, seal.CredAAD{
+		TenantID:  tenantID,
+		Kind:      "trunk",
+		ManagedBy: managedBy,
+		RecordID:  snap.TrunkID,
+	}, secretEnc, dialWithSecret)
+}
+
+func synthesizeTenantTTSPreview(ctx context.Context, router *speech.TenantSpeechRouter, tenantID, voiceID, sampleText string) ([]byte, error) {
+	if router == nil {
+		return nil, speech.ErrNoSpeechCreds
+	}
+	ttsCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	ttsCli, err := router.ResolveTTS(ttsCtx, tenantID, "")
+	if err != nil || ttsCli == nil {
+		return nil, err
+	}
+	text := strings.TrimSpace(sampleText)
+	if text == "" {
+		text = "您好，这是语音播报效果试听。"
+	}
+	down24 := audio.NewDownResampler24to8()
+	var pcm8k []int16
+	_, err = ttsCli.SynthesizeStream(ttsCtx, speech.TTSRequest{
+		Text:      text,
+		SpeakerID: strings.TrimSpace(voiceID),
+		Mode:      "sft",
+	}, func(pcm24k []int16) error {
+		usable := len(pcm24k) - (len(pcm24k) % 3)
+		if usable <= 0 {
+			return nil
+		}
+		chunk8k := make([]int16, usable/3)
+		n, pErr := down24.Process(chunk8k, pcm24k[:usable])
+		if pErr != nil {
+			return pErr
+		}
+		pcm8k = append(pcm8k, chunk8k[:n]...)
+		if len(pcm8k) > 8000*15 {
+			return context.Canceled
+		}
+		return nil
+	})
+	if err != nil && !errors.Is(err, context.Canceled) {
+		return nil, err
+	}
+	if len(pcm8k) == 0 {
+		return nil, errors.New("voxd: tts preview returned empty audio")
+	}
+	return encodePCM8kWAV(pcm8k), nil
+}
+
+func encodePCM8kWAV(pcm8k []int16) []byte {
+	const sampleRate = 8000
+	dataLen := len(pcm8k) * 2
+	var buf bytes.Buffer
+	buf.Grow(44 + dataLen)
+	buf.WriteString("RIFF")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataLen))
+	buf.WriteString("WAVEfmt ")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
+	buf.WriteString("data")
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataLen))
+	for _, s := range pcm8k {
+		_ = binary.Write(&buf, binary.LittleEndian, s)
+	}
+	return buf.Bytes()
 }

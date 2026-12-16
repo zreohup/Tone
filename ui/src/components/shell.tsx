@@ -55,7 +55,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       return
     }
     let active = true
-    void apiFetch<{ ready?: boolean; has_route?: boolean; has_provider?: boolean }>(
+    void apiFetch<{ ready?: boolean; has_route?: boolean; has_cred?: boolean; has_provider?: boolean }>(
       'GET',
       '/api/v1/onboarding/readiness',
       undefined,
@@ -63,7 +63,8 @@ export function AppShell({ children }: { children: ReactNode }) {
     )
       .then((res) => {
         if (!active) return
-        const ready = res.ready ?? (res.has_route !== false && res.has_provider !== false)
+        const hasCred = res.has_cred ?? res.has_provider
+        const ready = res.ready ?? (res.has_route !== false && hasCred !== false)
         setOnboardingNeeded(!ready)
       })
       .catch(() => {

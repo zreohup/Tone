@@ -34,7 +34,7 @@ export function UsersPage() {
     try {
       const res = await apiFetch<{ items?: UserItem[]; users?: UserItem[] }>('GET', '/api/v1/users', undefined, true)
       if (!mountedRef.current) return
-      const list = res.items ?? res.users ?? []
+      const list = res.users ?? res.items ?? []
       setUsers(list)
       if (list.length > 0) {
         setSelectedId((prev) => prev || list[0].id)
@@ -78,7 +78,7 @@ export function UsersPage() {
   const createOrSyncMember = async () => {
     try {
       if (newLogin.trim() && newName.trim()) {
-        const createdRes = await apiFetch<{ id?: string; temp_password?: string }>(
+        const createdRes = await apiFetch<{ id?: string; user?: { id?: string }; temp_password?: string }>(
           'POST',
           '/api/v1/users',
           {
@@ -90,7 +90,7 @@ export function UsersPage() {
           true,
         )
         const created: UserItem = {
-          id: createdRes.id || `usr_${Date.now()}`,
+          id: createdRes.id || createdRes.user?.id || `usr_${Date.now()}`,
           login: newLogin.trim(),
           displayName: newName.trim(),
           dept: deptFilter === 'all' ? '一线服务组' : deptFilter,

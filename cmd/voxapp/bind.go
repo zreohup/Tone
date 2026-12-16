@@ -118,6 +118,15 @@ type APIResp struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// APIBinResp wraps a lossless binary HTTP response returned across the Wails IPC bridge.
+type APIBinResp struct {
+	Status      int               `json:"status"`
+	ContentType string            `json:"content_type"`
+	BodyB64     string            `json:"body_b64"`
+	Err         string            `json:"err,omitempty"`
+	Headers     map[string]string `json:"headers,omitempty"`
+}
+
 // DevicePubKeyView exposes the device P-256 SPKI DER public key and SHA-256 fingerprint for enrollment.
 type DevicePubKeyView struct {
 	PubDERB64   string `json:"pub_der_b64"`
@@ -779,6 +788,37 @@ func (b *Bridge) CallAPI(method, path, bodyJSON string, needPoP bool) (APIResp, 
 
 // CallAPIWithHeaders proxies REST calls with optional extra headers (such as X-Vox-StepUp).
 func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool, extraHeaders map[string]string) (APIResp, error) {
+	status, respBytes, _, headers, err := b.doAPIRequest(method, path, bodyJSON, needPoP, extraHeaders, 4<<20)
+	if err != nil {
+		return APIResp{}, err
+	}
+	return APIResp{
+		Status:  status,
+		Body:    string(respBytes),
+		Headers: headers,
+	}, nil
+}
+
+// CallAPIBinary proxies REST calls returning raw binary payloads (WAV/ZIP) encoded as lossless Base64.
+func (b *Bridge) CallAPIBinary(method, path, bodyJSON string, needPoP bool) (APIBinResp, error) {
+	status, respBytes, contentType, headers, err := b.doAPIRequest(method, path, bodyJSON, needPoP, nil, 32<<20)
+	if err != nil {
+		return APIBinResp{}, err
+	}
+	var errMsg string
+	if status >= 400 {
+		errMsg = strings.TrimSpace(string(respBytes))
+	}
+	return APIBinResp{
+		Status:      status,
+		ContentType: contentType,
+		BodyB64:     base64.StdEncoding.EncodeToString(respBytes),
+		Err:         errMsg,
+		Headers:     headers,
+	}, nil
+}
+
+func (b *Bridge) doAPIRequest(method, path, bodyJSON string, needPoP bool, extraHeaders map[string]string, maxRespBytes int64) (int, []byte, string, map[string]string, error) {
 	b.mu.RLock()
 	baseURL := b.baseURL
 	client := b.httpClient
@@ -788,7 +828,7 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 	b.mu.RUnlock()
 
 	if baseURL == "" {
-		return APIResp{}, errors.New("endpoint not discovered")
+		return 0, nil, "", nil, errors.New("endpoint not discovered")
 	}
 	cleanMethod := strings.ToUpper(strings.TrimSpace(method))
 	if cleanMethod == "" {
@@ -796,11 +836,11 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 	}
 	cleanPath := strings.TrimSpace(path)
 	if !strings.HasPrefix(cleanPath, "/") {
-		return APIResp{}, errors.New("relative path starting with / required")
+		return 0, nil, "", nil, errors.New("relative path starting with / required")
 	}
 	parsedPath, err := url.Parse(cleanPath)
 	if err != nil || parsedPath.IsAbs() {
-		return APIResp{}, errors.New("invalid relative path")
+		return 0, nil, "", nil, errors.New("invalid relative path")
 	}
 
 	var bodyBytes []byte
@@ -814,7 +854,7 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, cleanMethod, baseURL+cleanPath, bodyReader)
 	if err != nil {
-		return APIResp{}, err
+		return 0, nil, "", nil, err
 	}
 	if len(bodyBytes) > 0 {
 		req.Header.Set("Content-Type", "application/json")
@@ -830,7 +870,7 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 	if needPoP {
 		pop, pErr := SignPoP(signer, cleanMethod, cleanPath, connID, bodyBytes, time.Now())
 		if pErr != nil {
-			return APIResp{}, pErr
+			return 0, nil, "", nil, pErr
 		}
 		req.Header.Set("X-Vox-PoP", pop)
 	}
@@ -842,16 +882,16 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 			b.recordAndReportDiag("api", "api_transport_error", "critical",
 				fmt.Sprintf("%s %s transport error", cleanMethod, parsedPath.Path), err.Error())
 		}
-		return APIResp{}, err
+		return 0, nil, "", nil, err
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes))
 	if err != nil {
 		if !isDiagReportPath {
 			b.recordAndReportDiag("api", "api_read_error", "warn",
 				fmt.Sprintf("%s %s read error", cleanMethod, parsedPath.Path), err.Error())
 		}
-		return APIResp{}, err
+		return 0, nil, "", nil, err
 	}
 	if resp.StatusCode >= 500 && !isDiagReportPath {
 		b.recordAndReportDiag("api", fmt.Sprintf("http_%d", resp.StatusCode), "critical",
@@ -863,11 +903,7 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 			headers[k] = vals[0]
 		}
 	}
-	return APIResp{
-		Status:  resp.StatusCode,
-		Body:    string(respBytes),
-		Headers: headers,
-	}, nil
+	return resp.StatusCode, respBytes, resp.Header.Get("Content-Type"), headers, nil
 }
 
 // SetStreamKey registers a 32-byte AES-256-GCM key for a call's encrypted audio chunks.

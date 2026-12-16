@@ -11,6 +11,7 @@ export interface QuickInitWizardProps {
 
 interface ReadinessState {
   has_trunk?: boolean
+  has_cred?: boolean
   has_provider?: boolean
   has_route?: boolean
   has_voice?: boolean
@@ -25,6 +26,7 @@ interface ScanGatewayHit {
   transport: string
   user_agent?: string
   vendor_hint?: string
+  vendor?: string
   rtt_ms?: number
 }
 
@@ -96,7 +98,7 @@ const CATEGORY_LABELS: Record<string, string> = {
   tts: '语音合成',
 }
 
-function downsampleToPcm16(input: Float32Array, inRate: number, outRate = 16000): ArrayBuffer {
+function downsampleToPcm16(input: Float32Array, inRate: number, outRate = 8000): ArrayBuffer {
   if (inRate <= outRate) {
     const buf = new ArrayBuffer(input.length * 2)
     const view = new DataView(buf)
@@ -111,8 +113,16 @@ function downsampleToPcm16(input: Float32Array, inRate: number, outRate = 16000)
   const buf = new ArrayBuffer(newLen * 2)
   const view = new DataView(buf)
   for (let i = 0; i < newLen; i += 1) {
-    const idx = Math.floor(i * ratio)
-    const s = Math.max(-1, Math.min(1, input[idx] ?? 0))
+    const start = Math.floor(i * ratio)
+    const end = Math.min(input.length, Math.floor((i + 1) * ratio))
+    let sum = 0
+    let count = 0
+    for (let j = start; j < end; j += 1) {
+      sum += input[j] ?? 0
+      count += 1
+    }
+    const avg = count > 0 ? sum / count : (input[start] ?? 0)
+    const s = Math.max(-1, Math.min(1, avg))
     view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true)
   }
   return buf
@@ -162,9 +172,69 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   const wsRef = useRef<WebSocket | null>(null)
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
+  const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null)
+  const processorRef = useRef<ScriptProcessorNode | null>(null)
+  const silentGainRef = useRef<GainNode | null>(null)
+  const nextPlayTimeRef = useRef(0)
+  const activeSourcesRef = useRef<Set<AudioBufferSourceNode>>(new Set())
+  const hangupTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
 
+  const stopPlaybackQueue = useCallback(() => {
+    for (const src of activeSourcesRef.current) {
+      try {
+        src.onended = null
+        src.stop()
+        src.disconnect()
+      } catch {
+        // ignore already stopped source
+      }
+    }
+    activeSourcesRef.current.clear()
+    nextPlayTimeRef.current = 0
+  }, [])
+
+  const stopMicCapture = useCallback(() => {
+    if (processorRef.current) {
+      try {
+        processorRef.current.onaudioprocess = null
+        processorRef.current.disconnect()
+      } catch {
+        // ignore disconnect error
+      }
+      processorRef.current = null
+    }
+    if (micSourceRef.current) {
+      try {
+        micSourceRef.current.disconnect()
+      } catch {
+        // ignore disconnect error
+      }
+      micSourceRef.current = null
+    }
+    if (silentGainRef.current) {
+      try {
+        silentGainRef.current.disconnect()
+      } catch {
+        // ignore disconnect error
+      }
+      silentGainRef.current = null
+    }
+    if (mediaStreamRef.current) {
+      for (const track of mediaStreamRef.current.getTracks()) {
+        track.stop()
+      }
+      mediaStreamRef.current = null
+    }
+  }, [])
+
   const cleanupLoopback = useCallback(() => {
+    if (hangupTimerRef.current !== null) {
+      window.clearTimeout(hangupTimerRef.current)
+      hangupTimerRef.current = null
+    }
+    stopPlaybackQueue()
+    stopMicCapture()
     if (wsRef.current) {
       try {
         wsRef.current.close()
@@ -173,17 +243,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       }
       wsRef.current = null
     }
-    if (mediaStreamRef.current) {
-      for (const track of mediaStreamRef.current.getTracks()) {
-        track.stop()
-      }
-      mediaStreamRef.current = null
-    }
     if (audioCtxRef.current) {
       void audioCtxRef.current.close().catch(() => undefined)
       audioCtxRef.current = null
     }
-  }, [])
+  }, [stopMicCapture, stopPlaybackQueue])
 
   useEffect(() => {
     mountedRef.current = true
@@ -197,10 +261,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     try {
       const res = await apiFetch<ReadinessState>('GET', '/api/v1/onboarding/readiness', undefined, true)
       if (!mountedRef.current) return
-      setReadiness(res)
+      const hasCred = res.has_cred ?? res.has_provider
+      setReadiness({ ...res, has_cred: hasCred, has_provider: hasCred })
       if (!res.has_trunk) {
         setStep(1)
-      } else if (!res.has_provider) {
+      } else if (!hasCred) {
         setStep(2)
       } else if (!res.has_route) {
         setStep(3)
@@ -248,13 +313,17 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     setStepErr('')
     setBusy(true)
     try {
-      const res = await apiFetch<{ hits?: ScanGatewayHit[]; items?: ScanGatewayHit[] }>(
+      const res = await apiFetch<{
+        gateways?: ScanGatewayHit[]
+        hits?: ScanGatewayHit[]
+        items?: ScanGatewayHit[]
+      }>(
         'POST',
         '/api/v1/trunks/scan',
         { cidr: scanCidr.trim() || undefined },
         true,
       )
-      const hits = res.hits ?? res.items ?? []
+      const hits = res.gateways ?? res.hits ?? res.items ?? []
       setGwHits(hits)
       if (hits.length === 0) {
         notify('扫描完成', '当前网段暂未发现应答语音网关，可使用反向注册或先开启内网试拨', 'info')
@@ -270,11 +339,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     setStepErr('')
     setBusy(true)
     try {
+      const vendorLabel = hit.vendor_hint || hit.vendor
       await apiFetch(
         'POST',
         '/api/v1/trunks',
         {
-          name: hit.vendor_hint ? `${hit.vendor_hint} (${hit.ip})` : `内网网关 ${hit.ip}`,
+          name: vendorLabel ? `${vendorLabel} (${hit.ip})` : `内网网关 ${hit.ip}`,
           mode: 'static',
           host: hit.ip,
           port: hit.port || 5060,
@@ -297,7 +367,14 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     setStepErr('')
     setBusy(true)
     try {
-      const res = await apiFetch<ReverseRegCreated>(
+      const res = await apiFetch<{
+        id?: string
+        name?: string
+        auth_user?: string
+        auth_secret?: string
+        reg_source_addr?: string
+        trunk?: { id?: string; name?: string; auth_user?: string; reg_source_addr?: string }
+      }>(
         'POST',
         '/api/v1/trunks',
         {
@@ -308,7 +385,13 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         },
         true,
       )
-      setRevCreated(res)
+      setRevCreated({
+        id: res.trunk?.id ?? res.id ?? '',
+        name: res.trunk?.name ?? res.name ?? (revName.trim() || '弱电井语音网关'),
+        auth_user: res.auth_user ?? res.trunk?.auth_user ?? '',
+        auth_secret: res.auth_secret ?? '',
+        reg_source_addr: res.trunk?.reg_source_addr ?? res.reg_source_addr,
+      })
       setReadiness((prev) => ({ ...prev, has_trunk: true }))
       notify('已生成反向注册凭据', '请将账号与密码填入语音网关，密钥仅本次展示', 'success')
     } catch (err) {
@@ -381,7 +464,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         },
         true,
       )
-      setReadiness((prev) => ({ ...prev, has_provider: true }))
+      setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
       notify('算力通道已绑定', `${ep.name} 已设为默认通道`, 'success')
     } catch (err) {
       setStepErr(formatUserError(err, '绑定算力通道失败'))
@@ -450,7 +533,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         true,
       )
       setCredSecret('')
-      setReadiness((prev) => ({ ...prev, has_provider: true }))
+      setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
       notify('模型通道已加密保存', '已设为当前默认通道', 'success')
       setStep(3)
     } catch (err) {
@@ -467,16 +550,23 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     try {
       const res = await apiFetch<{
         applied?: boolean
+        route?: { id?: string; name?: string }
         route_id?: string
         route_name?: string
         kb_chunks?: number
-        schema_fields?: number
-      }>('POST', '/api/v1/onboarding/pack', { pack_id: selectedPack }, true)
+        schema_fields?: number | Array<unknown>
+      }>('POST', '/api/v1/onboarding/quick-route', { pack_id: selectedPack }, true)
       const tpl = PACK_TEMPLATES.find((p) => p.id === selectedPack)
+      const resolvedRouteId = res.route_id ?? res.route?.id ?? ''
+      const fieldCount = Array.isArray(res.schema_fields)
+        ? res.schema_fields.length
+        : typeof res.schema_fields === 'number'
+          ? res.schema_fields
+          : 5
       setPackAppliedMsg(
-        `已完成「${tpl?.name ?? selectedPack}」开箱装配：默认音色、人设问候、${res.schema_fields ?? 5} 项采集字段、${res.kb_chunks ?? 10} 条问答知识库与激活路由均已就绪。`,
+        `已完成「${tpl?.name ?? selectedPack}」开箱装配：默认音色、人设问候、${fieldCount} 项采集字段、${res.kb_chunks ?? 10} 条问答知识库与激活路由均已就绪。`,
       )
-      if (res.route_id) setDialRouteId(res.route_id)
+      if (resolvedRouteId) setDialRouteId(resolvedRouteId)
       setReadiness((prev) => ({ ...prev, has_route: true, has_voice: true }))
       notify('业务模板装配完成', '可立即进入第 4 步开展真机语音验收', 'success')
       setStep(4)
@@ -494,36 +584,60 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
       setStepErr('当前环境不支持麦克风采集，请改用安全加密地址或桌面客户端')
       return
     }
+    cleanupLoopback()
     setLoopLines([])
     setLoopFields([])
     setLoopSealStatus('')
     setLoopState('connecting')
     try {
+      const ticketRes = await apiFetch<{ ticket?: string; expires_in?: number }>(
+        'POST',
+        '/api/v1/calls/loopback/ticket',
+        { route_id: dialRouteId },
+        true,
+      )
+      const ticket = ticketRes.ticket?.trim() ?? ''
+      if (!ticket) {
+        setLoopState('idle')
+        setStepErr('未能签发回环试拨票据，请确认会话有效后重试')
+        return
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
       mediaStreamRef.current = stream
-
-      const base = meta?.serverUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8443')
-      const wsBase = base.replace(/^http/i, 'ws').replace(/\/$/, '')
-      const query = dialRouteId ? `?route_id=${encodeURIComponent(dialRouteId)}` : ''
-      const ws = new WebSocket(`${wsBase}/api/v1/calls/loopback/ws${query}`)
-      ws.binaryType = 'arraybuffer'
-      wsRef.current = ws
 
       const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext
       const ctx = new AudioCtx()
       audioCtxRef.current = ctx
+      nextPlayTimeRef.current = 0
+      if (ctx.state === 'suspended') {
+        await ctx.resume()
+      }
+
+      const base = meta?.serverUrl || (typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8443')
+      const wsBase = base.replace(/^http/i, 'ws').replace(/\/$/, '')
+      const wsUrl = `${wsBase}/api/v1/calls/loopback/ws?loopback_ticket=${encodeURIComponent(ticket)}&route_id=${encodeURIComponent(dialRouteId)}&sample_rate=8000`
+      const ws = new WebSocket(wsUrl)
+      ws.binaryType = 'arraybuffer'
+      wsRef.current = ws
 
       ws.onopen = () => {
         setLoopState('live')
         const src = ctx.createMediaStreamSource(stream)
         const proc = ctx.createScriptProcessor(4096, 1, 1)
+        const silentGain = ctx.createGain()
+        silentGain.gain.value = 0
         proc.onaudioprocess = (ev) => {
           if (ws.readyState !== WebSocket.OPEN) return
           const ch = ev.inputBuffer.getChannelData(0)
-          ws.send(downsampleToPcm16(ch, ctx.sampleRate, 16000))
+          ws.send(downsampleToPcm16(ch, ctx.sampleRate, 8000))
         }
         src.connect(proc)
-        proc.connect(ctx.destination)
+        proc.connect(silentGain)
+        silentGain.connect(ctx.destination)
+        micSourceRef.current = src
+        processorRef.current = proc
+        silentGainRef.current = silentGain
       }
 
       ws.onmessage = (ev) => {
@@ -535,9 +649,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
               text?: string
               seq?: number
               seal_status?: string
-              fields?: ExtractedField[]
+              fields?: ExtractedField[] | Record<string, unknown>
             }
-            if (msg.type === 'utterance' && msg.text) {
+            if (msg.type === 'barge_in' || msg.type === 'vad.barge_in' || msg.type === 'clear') {
+              stopPlaybackQueue()
+            } else if (msg.type === 'utterance' && msg.text) {
               setLoopLines((prev) => [
                 ...prev,
                 {
@@ -547,29 +663,43 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 },
               ])
             } else if (msg.type === 'summary' || msg.type === 'ended') {
-              if (Array.isArray(msg.fields)) setLoopFields(msg.fields)
+              if (Array.isArray(msg.fields)) {
+                setLoopFields(msg.fields)
+              } else if (msg.fields && typeof msg.fields === 'object') {
+                const normalized = Object.entries(msg.fields)
+                  .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+                  .map(([k, v]) => ({ key: k, label: k, value: String(v) }))
+                setLoopFields(normalized)
+              }
               if (msg.seal_status) setLoopSealStatus(msg.seal_status)
               setLoopState('ended')
+              cleanupLoopback()
             }
           } catch {
             // ignore non-json control frames
           }
           return
         }
-        if (ev.data instanceof ArrayBuffer && ev.data.byteLength > 0 && audioCtxRef.current) {
-          const copy = ev.data.slice(0)
-          void audioCtxRef.current
-            .decodeAudioData(copy)
-            .then((decoded) => {
-              if (!audioCtxRef.current) return
-              const player = audioCtxRef.current.createBufferSource()
-              player.buffer = decoded
-              player.connect(audioCtxRef.current.destination)
-              player.start()
-            })
-            .catch(() => {
-              // raw PCM playback skipped if headerless chunk
-            })
+        if (ev.data instanceof ArrayBuffer && ev.data.byteLength >= 2 && audioCtxRef.current) {
+          const playCtx = audioCtxRef.current
+          const sampleCount = Math.floor(ev.data.byteLength / 2)
+          if (sampleCount <= 0) return
+          const int16 = new Int16Array(ev.data, 0, sampleCount)
+          const audioBuf = playCtx.createBuffer(1, sampleCount, 8000)
+          const channel = audioBuf.getChannelData(0)
+          for (let i = 0; i < sampleCount; i += 1) {
+            channel[i] = int16[i] / 32768
+          }
+          const player = playCtx.createBufferSource()
+          player.buffer = audioBuf
+          player.connect(playCtx.destination)
+          const startAt = Math.max(playCtx.currentTime + 0.01, nextPlayTimeRef.current)
+          nextPlayTimeRef.current = startAt + audioBuf.duration
+          activeSourcesRef.current.add(player)
+          player.onended = () => {
+            activeSourcesRef.current.delete(player)
+          }
+          player.start(startAt)
         }
       }
 
@@ -591,14 +721,25 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   }
 
   const handleBargeIn = () => {
+    stopPlaybackQueue()
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'barge_in' }))
     }
   }
 
   const handleHangupLoopback = () => {
+    stopPlaybackQueue()
+    stopMicCapture()
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'hangup' }))
+      if (hangupTimerRef.current !== null) {
+        window.clearTimeout(hangupTimerRef.current)
+      }
+      hangupTimerRef.current = window.setTimeout(() => {
+        cleanupLoopback()
+        setLoopState('ended')
+      }, 2500)
+      return
     }
     cleanupLoopback()
     setLoopState('ended')
@@ -658,7 +799,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
           {STEPS.map((s) => {
             const done =
               (s.num === 1 && readiness.has_trunk) ||
-              (s.num === 2 && readiness.has_provider) ||
+              (s.num === 2 && (readiness.has_cred ?? readiness.has_provider)) ||
               (s.num === 3 && readiness.has_route) ||
               (s.num === 4 && loopState === 'ended')
             const active = step === s.num
@@ -732,7 +873,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         >
                           <div>
                             <div className="font-medium text-white">
-                              {hit.vendor_hint || '标准语音网关'} · {hit.ip}:{hit.port}
+                              {hit.vendor_hint || hit.vendor || '标准语音网关'} · {hit.ip}:{hit.port}
                             </div>
                             <div className="text-[11px] text-slate-400">
                               传输协议 {hit.transport.toUpperCase()} · 延迟 {hit.rtt_ms ?? 0} 毫秒
@@ -1058,7 +1199,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                             onClick={handleBargeIn}
                             className="rounded-lg border border-amber-400/40 bg-amber-500/15 px-3 py-1.5 text-amber-200 hover:bg-amber-500/25"
                           >
-                            语音打断
+                            模拟说话打断
                           </button>
                           <button
                             type="button"

@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -47,6 +48,9 @@ type mediaWSConfig struct {
 	InferPool        *seal.InferencePool
 	Guard            *speech.GuardEngine
 	LiveRouter       *speech.LiveRouter
+	SpeechRouter     *speech.TenantSpeechRouter
+	LLMRouter        *llm.TenantRouter
+	Vault            *seal.Vault
 	VoicePool        *api.VoicePool
 	VoiceDispatch    *api.VoiceDispatchClient
 	DispatchToken    string
@@ -334,14 +338,21 @@ func (s *mediaWSServer) serve(w http.ResponseWriter, r *http.Request, requireTic
 		}
 	}
 	reqID := strings.TrimSpace(r.Header.Get("X-Request-ID"))
+	sampleRate := 8000
+	if rawSR := firstNonEmpty(r.URL.Query().Get("sample_rate"), r.Header.Get("X-Sample-Rate")); rawSR != "" {
+		if parsedSR, srErr := strconv.Atoi(rawSR); srErr == nil && (parsedSR == 8000 || parsedSR == 16000) {
+			sampleRate = parsedSR
+		}
+	}
 	meta := mediaSessionMeta{
-		Direction: firstNonEmpty(r.URL.Query().Get("direction"), r.Header.Get("X-Call-Direction")),
-		Caller:    firstNonEmpty(r.URL.Query().Get("caller"), r.URL.Query().Get("from"), r.Header.Get("X-Caller")),
-		Callee:    firstNonEmpty(r.URL.Query().Get("callee"), r.URL.Query().Get("to"), r.Header.Get("X-Callee")),
-		RouteID:   firstNonEmpty(r.URL.Query().Get("route_id"), r.Header.Get("X-Route-ID")),
-		TrunkID:   firstNonEmpty(r.URL.Query().Get("trunk_id"), r.Header.Get("X-Trunk-ID")),
-		EntryID:   firstNonEmpty(r.URL.Query().Get("entry_id"), r.Header.Get("X-Entry-ID")),
-		BatchID:   firstNonEmpty(r.URL.Query().Get("batch_id"), r.Header.Get("X-Batch-ID")),
+		Direction:  firstNonEmpty(r.URL.Query().Get("direction"), r.Header.Get("X-Call-Direction")),
+		Caller:     firstNonEmpty(r.URL.Query().Get("caller"), r.URL.Query().Get("from"), r.Header.Get("X-Caller")),
+		Callee:     firstNonEmpty(r.URL.Query().Get("callee"), r.URL.Query().Get("to"), r.Header.Get("X-Callee")),
+		RouteID:    firstNonEmpty(r.URL.Query().Get("route_id"), r.Header.Get("X-Route-ID")),
+		TrunkID:    firstNonEmpty(r.URL.Query().Get("trunk_id"), r.Header.Get("X-Trunk-ID")),
+		EntryID:    firstNonEmpty(r.URL.Query().Get("entry_id"), r.Header.Get("X-Entry-ID")),
+		BatchID:    firstNonEmpty(r.URL.Query().Get("batch_id"), r.Header.Get("X-Batch-ID")),
+		SampleRate: sampleRate,
 	}
 	if meta.Direction == "" {
 		meta.Direction = "inbound"
@@ -370,13 +381,14 @@ func (s *mediaWSServer) serve(w http.ResponseWriter, r *http.Request, requireTic
 }
 
 type mediaSessionMeta struct {
-	Direction string
-	Caller    string
-	Callee    string
-	RouteID   string
-	TrunkID   string
-	EntryID   string
-	BatchID   string
+	Direction  string
+	Caller     string
+	Callee     string
+	RouteID    string
+	TrunkID    string
+	EntryID    string
+	BatchID    string
+	SampleRate int
 }
 
 type callSpeechProfile struct {
@@ -411,6 +423,14 @@ type mediaWSControl struct {
 	Final       bool   `json:"final,omitempty"`
 	PCMB64      string `json:"pcm_b64,omitempty"`
 	Active      *bool  `json:"active,omitempty"`
+	SampleRate  int    `json:"sample_rate,omitempty"`
+}
+
+func (s *mediaWSServer) activeLLM() llm.Source {
+	if s.cfg.LLMRouter != nil {
+		return s.cfg.LLMRouter
+	}
+	return s.cfg.LLM
 }
 
 // truncateTextByPlayback truncates an AI utterance proportionally to playedMS / queuedMS on barge-in.
@@ -560,6 +580,13 @@ func (s *mediaWSServer) handleSession(
 
 	echoGuard := speech.NewEchoBargeGuard(speech.DefaultEchoAttenDB, speech.DefaultEchoMarginDB)
 	up8to16 := audio.NewUpResampler8to16()
+	down16to8 := audio.NewDownResampler16to8()
+	isLoopback := strings.EqualFold(meta.Direction, "loopback_test")
+	uplinkRate := meta.SampleRate
+	if uplinkRate != 16000 {
+		uplinkRate = 8000
+	}
+	var pcm16OddCarry []int16
 
 	handle := &liveCallHandle{voicePool: s.cfg.VoicePool}
 	pacer := audio.NewPacer(audio.PacerConfig{
@@ -592,27 +619,104 @@ func (s *mediaWSServer) handleSession(
 	}()
 
 	var (
-		memMu          sync.Mutex
-		warmMemory     []speech.MemoryTurn
-		turnMu         sync.Mutex
-		aiTurnBuf      strings.Builder
-		custTurnBuf    strings.Builder
-		aiTurnSeq      int
-		custTurnSeq    int
-		aiTurnStartMS  int
-		custTurnStart  int
-		utterSeq       int
-		pendingAIKind  string
-		aiTurns        atomic.Int64
-		custTurns      atomic.Int64
-		guardHits      atomic.Int64
-		resolutionMu   sync.Mutex
-		callResolution = "ai_auto"
-		pcm16Queue     []int16
-		bargeCount     int
-		echoBlocked    int
-		lastNearAt     atomic.Int64
+		memMu                   sync.Mutex
+		warmMemory              []speech.MemoryTurn
+		turnMu                  sync.Mutex
+		aiTurnBuf               strings.Builder
+		custTurnBuf             strings.Builder
+		aiTurnSeq               int
+		custTurnSeq             int
+		aiTurnStartMS           int
+		custTurnStart           int
+		utterSeq                int
+		pendingAIKind           string
+		aiTurns                 atomic.Int64
+		custTurns               atomic.Int64
+		guardHits               atomic.Int64
+		sessionHasASR           atomic.Bool
+		sessionHasTTS           atomic.Bool
+		speechGovernanceBlocked atomic.Bool
+		resolutionMu            sync.Mutex
+		callResolution          = "ai_auto"
+		pcm16Queue              []int16
+		bargeCount              int
+		echoBlocked             int
+		lastNearAt              atomic.Int64
+		hangupRequested         bool
+		offlineTurnMu           sync.Mutex
+		offlineTurnCancel       context.CancelFunc
+		offlineInSpeech         bool
+		offlineVoicedFrames     int
+		offlineSilenceFrames    int
 	)
+	cancelOfflineTurn := func() {
+		offlineTurnMu.Lock()
+		if offlineTurnCancel != nil {
+			offlineTurnCancel()
+			offlineTurnCancel = nil
+		}
+		offlineTurnMu.Unlock()
+	}
+	defer cancelOfflineTurn()
+
+	emitLoopbackUtterance := func(seq int, ch int16, text string) {
+		if !isLoopback {
+			return
+		}
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return
+		}
+		role := "ai"
+		if ch == 1 {
+			role = "caller"
+		}
+		writeJSON(map[string]any{
+			"type":    "utterance",
+			"call_id": callID,
+			"seq":     seq,
+			"channel": ch,
+			"role":    role,
+			"text":    trimmed,
+		})
+	}
+
+	playOfflineLoopbackPCM := func(text string) {
+		if !isLoopback || speechGovernanceBlocked.Load() {
+			return
+		}
+		cancelOfflineTurn()
+		turnCtx, turnCancel := context.WithCancel(sessCtx)
+		offlineTurnMu.Lock()
+		offlineTurnCancel = turnCancel
+		offlineTurnMu.Unlock()
+		pcm8k := synthesizeLoopbackChimePCM8k(text)
+		go func() {
+			defer turnCancel()
+			if len(pcm8k) == 0 || turnCtx.Err() != nil {
+				return
+			}
+			echoGuard.ObserveFarEnd(pcm8k, true, time.Now())
+			if wavWriter != nil {
+				_ = wavWriter.WriteLeft(pcm8k)
+			}
+			raw := pcm16ToBytes(pcm8k)
+			const chunkBytes = audio.FrameSamples20ms * 2
+			turnEpoch := pacer.Epoch()
+			for off := 0; off < len(raw); off += chunkBytes {
+				if turnCtx.Err() != nil || pacer.Epoch() != turnEpoch {
+					return
+				}
+				end := off + chunkBytes
+				if end > len(raw) {
+					end = len(raw)
+				}
+				if qErr := enqueuePacerFrame(turnCtx, pacer, raw[off:end], "loopback", "offline", "chk", 20, handle.isDisconnected); qErr != nil {
+					return
+				}
+			}
+		}()
+	}
 	setResolution := func(res string) {
 		resolutionMu.Lock()
 		callResolution = res
@@ -825,6 +929,10 @@ func (s *mediaWSServer) handleSession(
 							turnMu.Unlock()
 							appendMemory("assistant", finalText)
 							enqueueUtterance(seq, 0, startMS, nowMS, finalText, kind, false)
+							emitLoopbackUtterance(seq, 0, finalText)
+							if isLoopback && !sessionHasTTS.Load() && !speechGovernanceBlocked.Load() {
+								playOfflineLoopbackPCM(finalText)
+							}
 							if s.cfg.Bridge != nil {
 								s.cfg.Bridge.emitCallUtterance(tenantID, callID, seq, 0, finalText)
 							}
@@ -905,6 +1013,7 @@ func (s *mediaWSServer) handleSession(
 						if ev.Final {
 							appendMemory("user", evalText)
 							enqueueUtterance(seq, 1, startMS, nowMS, evalText, "speech", false)
+							emitLoopbackUtterance(seq, 1, evalText)
 						}
 						if s.cfg.Bridge != nil {
 							s.cfg.Bridge.emitCallUtterance(tenantID, callID, seq, 1, evalText)
@@ -932,6 +1041,86 @@ func (s *mediaWSServer) handleSession(
 	}
 
 	openAndBind := func(excludeProvider string, memory []speech.MemoryTurn) (string, error) {
+		if s.cfg.SpeechRouter != nil {
+			baseGuard := s.resolveBaseGuard(sessCtx, tenantID)
+			callGuardPtr.Store(baseGuard)
+			responder := s.cfg.CascadeResponder
+			if responder == nil {
+				responder = s.defaultCascadeResponder(tenantID, callSpeech)
+			}
+			strictCascade := s.cfg.StrictCascade || callSpeech.StrictCascade
+			baseCfg := speech.LiveConfig{
+				CallID:        callID,
+				TenantID:      tenantID,
+				VoiceID:       callSpeech.VoiceID,
+				SystemPrompt:  []byte(composeCallSystemPrompt(callSpeech)),
+				StrictCascade: strictCascade,
+				Tools:         speech.DefaultVoiceTools(),
+				Responder:     responder,
+			}
+			if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) || strictCascade {
+				asrCreds, asrAllowFB, asrChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryASR, "")
+				ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
+				asrBlocked := asrChainErr == nil && len(asrCreds) == 0 && !asrAllowFB
+				ttsBlocked := ttsChainErr == nil && len(ttsCreds) == 0 && !ttsAllowFB
+				if asrBlocked && ttsBlocked {
+					speechGovernanceBlocked.Store(true)
+					sessionHasASR.Store(false)
+					sessionHasTTS.Store(false)
+					return "", speech.ErrNoSpeechCreds
+				}
+				if !asrBlocked {
+					if asrCli, asrErr := s.cfg.SpeechRouter.ResolveASR(sessCtx, tenantID, ""); asrErr == nil && asrCli != nil {
+						baseCfg.ASR = asrCli
+						sessionHasASR.Store(true)
+					} else {
+						sessionHasASR.Store(false)
+					}
+				} else {
+					sessionHasASR.Store(false)
+				}
+				if !ttsBlocked {
+					if ttsCli, ttsErr := s.cfg.SpeechRouter.ResolveTTS(sessCtx, tenantID, ""); ttsErr == nil && ttsCli != nil {
+						baseCfg.TTS = ttsCli
+						sessionHasTTS.Store(true)
+					} else {
+						sessionHasTTS.Store(false)
+					}
+				} else {
+					sessionHasTTS.Store(false)
+				}
+			} else {
+				sessionHasASR.Store(true)
+				sessionHasTTS.Store(true)
+			}
+			opened, drvKind, err := s.cfg.SpeechRouter.OpenLive(sessCtx, tenantID, "", baseCfg, memory)
+			if err != nil {
+				if errors.Is(err, speech.ErrNoSpeechCreds) {
+					speechGovernanceBlocked.Store(true)
+				}
+				return "", err
+			}
+			cfgCopy := baseCfg
+			oldSess, oldLease, oldProf, oldCfg := handle.swapSession(opened, api.SlotLease{}, nil, &cfgCopy)
+			taskRelay.SetSession(opened)
+			if oldSess != nil {
+				_ = oldSess.Close()
+			}
+			if s.cfg.VoicePool != nil && oldLease.Provider != "" {
+				_ = s.cfg.VoicePool.ReleaseSlot(context.Background(), oldLease)
+			}
+			if oldProf != nil {
+				oldProf.Clear()
+			}
+			if oldCfg != nil {
+				oldCfg.Clear()
+			}
+			if s.cfg.Bridge != nil {
+				s.cfg.Bridge.emitVoiceState(tenantID, callID, "live")
+			}
+			startSessionPump(opened, drvKind)
+			return drvKind, nil
+		}
 		if s.cfg.LiveRouter == nil {
 			return "", nil
 		}
@@ -956,6 +1145,12 @@ func (s *mediaWSServer) handleSession(
 			return "", err
 		}
 		cfgCopy := candidates[0]
+		if cfgCopy.DriverKind != speech.DriverLocalCascade || cfgCopy.ASR != nil {
+			sessionHasASR.Store(true)
+		}
+		if cfgCopy.DriverKind != speech.DriverLocalCascade || cfgCopy.TTS != nil {
+			sessionHasTTS.Store(true)
+		}
 		oldSess, oldLease, oldProf, oldCfg := handle.swapSession(opened, lease, prof, &cfgCopy)
 		taskRelay.SetSession(opened)
 		if oldSess != nil {
@@ -1054,8 +1249,12 @@ func (s *mediaWSServer) handleSession(
 	})
 
 	// Turn-0 Greeting: speak via active live session or emit/persist directly when configured.
-	if greet := llm.ScrubText(strings.TrimSpace(callSpeech.Greeting)); greet != "" {
-		if sess := handle.getSession(); sess != nil {
+	greet := llm.ScrubText(strings.TrimSpace(callSpeech.Greeting))
+	if greet == "" && isLoopback && !speechGovernanceBlocked.Load() {
+		greet = "您好，这里是智能语音回环试拨通道，请说出您的需求。"
+	}
+	if greet != "" {
+		if sess := handle.getSession(); sess != nil && (!isLoopback || sessionHasTTS.Load()) {
 			turnMu.Lock()
 			pendingAIKind = "greeting"
 			turnMu.Unlock()
@@ -1067,8 +1266,12 @@ func (s *mediaWSServer) handleSession(
 				turnMu.Unlock()
 				appendMemory("assistant", greet)
 				enqueueUtterance(gSeq, 0, 0, int(time.Since(callStart).Milliseconds()), greet, "greeting", false)
+				emitLoopbackUtterance(gSeq, 0, greet)
 				if s.cfg.Bridge != nil {
 					s.cfg.Bridge.emitCallUtterance(tenantID, callID, gSeq, 0, greet)
+				}
+				if isLoopback && !speechGovernanceBlocked.Load() {
+					playOfflineLoopbackPCM(greet)
 				}
 			}
 		} else {
@@ -1078,6 +1281,7 @@ func (s *mediaWSServer) handleSession(
 			turnMu.Unlock()
 			appendMemory("assistant", greet)
 			enqueueUtterance(gSeq, 0, 0, int(time.Since(callStart).Milliseconds()), greet, "greeting", false)
+			emitLoopbackUtterance(gSeq, 0, greet)
 			if s.cfg.Bridge != nil {
 				s.cfg.Bridge.emitCallUtterance(tenantID, callID, gSeq, 0, greet)
 			}
@@ -1087,6 +1291,9 @@ func (s *mediaWSServer) handleSession(
 				"seq":     gSeq,
 				"text":    greet,
 			})
+			if isLoopback && !speechGovernanceBlocked.Load() {
+				playOfflineLoopbackPCM(greet)
+			}
 		}
 	}
 
@@ -1104,12 +1311,40 @@ func (s *mediaWSServer) handleSession(
 			goto finalize
 		case 0x9: // Ping
 			_ = writeFrame(0xA, payload)
-		case 0x2: // Binary: uplink Ch1 8kHz PCM16 LE from customer
+		case 0x2: // Binary: uplink Ch1 PCM16 LE from customer (8kHz default, or 16kHz if declared)
 			if len(payload) < 2 {
 				continue
 			}
-			pcm8k := bytesToPCM16(payload)
-			if wavWriter != nil {
+			var pcm8k []int16
+			var pcm16ForVAD []int16
+			if uplinkRate == 16000 {
+				raw16 := bytesToPCM16(payload)
+				pcm16ForVAD = raw16
+				combined := raw16
+				if len(pcm16OddCarry) > 0 {
+					combined = make([]int16, len(pcm16OddCarry)+len(raw16))
+					copy(combined, pcm16OddCarry)
+					copy(combined[len(pcm16OddCarry):], raw16)
+					pcm16OddCarry = pcm16OddCarry[:0]
+				}
+				if len(combined)%2 == 1 {
+					pcm16OddCarry = append(pcm16OddCarry[:0], combined[len(combined)-1])
+					combined = combined[:len(combined)-1]
+				}
+				if len(combined) >= 2 {
+					downOut := make([]int16, len(combined)/2)
+					if n8, dErr := down16to8.Process(downOut, combined); dErr == nil && n8 > 0 {
+						pcm8k = downOut[:n8]
+					}
+				}
+			} else {
+				pcm8k = bytesToPCM16(payload)
+				upOut := make([]int16, len(pcm8k)*2)
+				if n16, uErr := up8to16.Process(upOut, pcm8k); uErr == nil && n16 > 0 {
+					pcm16ForVAD = upOut[:n16]
+				}
+			}
+			if wavWriter != nil && len(pcm8k) > 0 {
 				_ = wavWriter.WriteRight(pcm8k)
 			}
 			now := time.Now()
@@ -1121,10 +1356,39 @@ func (s *mediaWSServer) handleSession(
 				s.cfg.Bridge.emitCallLevel(tenantID, callID, nearDB)
 			}
 
-			upOut := make([]int16, len(pcm8k)*2)
-			n16, uErr := up8to16.Process(upOut, pcm8k)
-			if uErr == nil && n16 > 0 && vadStream != nil {
-				pcm16Queue = append(pcm16Queue, upOut[:n16]...)
+			if isLoopback && !sessionHasASR.Load() && !speechGovernanceBlocked.Load() && len(pcm8k) > 0 {
+				if nearDB >= -42.0 {
+					offlineInSpeech = true
+					offlineVoicedFrames++
+					offlineSilenceFrames = 0
+				} else if offlineInSpeech {
+					offlineSilenceFrames++
+					if offlineVoicedFrames >= 4 && offlineSilenceFrames >= 10 {
+						offlineInSpeech = false
+						offlineVoicedFrames = 0
+						offlineSilenceFrames = 0
+						nowMS := int(time.Since(callStart).Milliseconds())
+						turnMu.Lock()
+						utterSeq++
+						cSeq := utterSeq
+						utterSeq++
+						aSeq := utterSeq
+						turnMu.Unlock()
+						callerNote := "已收到语音输入"
+						replyText := buildOfflineLoopbackReply(callerNote)
+						appendMemory("user", callerNote)
+						enqueueUtterance(cSeq, 1, nowMS, nowMS, callerNote, "speech", false)
+						emitLoopbackUtterance(cSeq, 1, callerNote)
+						appendMemory("assistant", replyText)
+						enqueueUtterance(aSeq, 0, nowMS, nowMS, replyText, "speech", false)
+						emitLoopbackUtterance(aSeq, 0, replyText)
+						playOfflineLoopbackPCM(replyText)
+					}
+				}
+			}
+
+			if len(pcm16ForVAD) > 0 && vadStream != nil {
+				pcm16Queue = append(pcm16Queue, pcm16ForVAD...)
 				ch0DB, aiActive := echoGuard.FarEndState(now)
 				for len(pcm16Queue) >= seal.VADNewSamples {
 					frame16 := pcm16Queue[:seal.VADNewSamples]
@@ -1151,6 +1415,7 @@ func (s *mediaWSServer) handleSession(
 						})
 					} else if ev.BargeIn {
 						bargeCount++
+						cancelOfflineTurn()
 						rec := pacer.ResetHardReceipt()
 						// Calibrate AI warmMemory and persist barge_truncated utterance by PlayedAudioMS / QueuedTurnMS.
 						turnMu.Lock()
@@ -1199,6 +1464,52 @@ func (s *mediaWSServer) handleSession(
 				continue
 			}
 			switch msg.Type {
+			case "start":
+				if msg.SampleRate == 8000 || msg.SampleRate == 16000 {
+					uplinkRate = msg.SampleRate
+					pcm16OddCarry = pcm16OddCarry[:0]
+				}
+				writeJSON(map[string]any{
+					"type":        "start.ack",
+					"call_id":     callID,
+					"sample_rate": uplinkRate,
+				})
+
+			case "barge_in":
+				bargeCount++
+				cancelOfflineTurn()
+				rec := pacer.ResetHardReceipt()
+				turnMu.Lock()
+				if aiTurnBuf.Len() > 0 {
+					truncated := truncateTextByPlayback(aiTurnBuf.String(), rec.PlayedAudioMS, rec.QueuedTurnMS)
+					bSeq := aiTurnSeq
+					if bSeq == 0 {
+						utterSeq++
+						bSeq = utterSeq
+					}
+					bStart := aiTurnStartMS
+					aiTurnBuf.Reset()
+					aiTurnSeq = 0
+					pendingAIKind = ""
+					turnMu.Unlock()
+					appendMemory("assistant", truncated)
+					enqueueUtterance(bSeq, 0, bStart, int(time.Since(callStart).Milliseconds()), truncated, "barge_truncated", true)
+				} else {
+					turnMu.Unlock()
+				}
+				if sess := handle.getSession(); sess != nil {
+					_ = sess.CancelResponse(rec.RunID, rec.TurnID, rec.PlayedAudioMS)
+				}
+				writeJSON(map[string]any{
+					"type":            "barge_in",
+					"call_id":         callID,
+					"played_audio_ms": rec.PlayedAudioMS,
+				})
+
+			case "hangup":
+				hangupRequested = true
+				goto finalize
+
 			case "ai_audio":
 				raw, dErr := base64.StdEncoding.DecodeString(msg.PCMB64)
 				if dErr != nil || len(raw) < 2 {
@@ -1287,11 +1598,45 @@ func (s *mediaWSServer) handleSession(
 					"call_id": callID,
 					"seq":     seq,
 				})
+				if isLoopback && msg.Final && strings.TrimSpace(textOut) != "" {
+					emitLoopbackUtterance(seq, ch, textOut)
+					if ch == 1 && !speechGovernanceBlocked.Load() {
+						responder := s.cfg.CascadeResponder
+						if responder == nil {
+							responder = s.defaultCascadeResponder(tenantID, callSpeech)
+						}
+						rCtx, rCancel := context.WithTimeout(sessCtx, 5*time.Second)
+						reply, rErr := responder(rCtx, textOut)
+						rCancel()
+						if errors.Is(rErr, llm.ErrNoCredsConfigured) {
+							continue
+						}
+						cleanReply := llm.ScrubText(strings.TrimSpace(reply))
+						if cleanReply == "" {
+							cleanReply = buildOfflineLoopbackReply(textOut)
+						}
+						if cleanReply != "" {
+							turnMu.Lock()
+							utterSeq++
+							aiSeq := utterSeq
+							turnMu.Unlock()
+							replyMS := int(time.Since(callStart).Milliseconds())
+							appendMemory("assistant", cleanReply)
+							enqueueUtterance(aiSeq, 0, replyMS, replyMS, cleanReply, "speech", false)
+							emitLoopbackUtterance(aiSeq, 0, cleanReply)
+							if s.cfg.Bridge != nil {
+								s.cfg.Bridge.emitCallUtterance(tenantID, callID, aiSeq, 0, cleanReply)
+							}
+							playOfflineLoopbackPCM(cleanReply)
+						}
+					}
+				}
 			}
 		}
 	}
 
 finalize:
+	cancelOfflineTurn()
 	sessCancel()
 	paceCancel()
 	handle.ForceDisconnect()
@@ -1330,6 +1675,25 @@ finalize:
 		}
 	}
 
+	sealStatus := "unsealed"
+	if wavPath != "" && len(sealManifest) > 0 && len(s.cfg.SealSecret) > 0 {
+		var env seal.Envelope
+		if uErr := json.Unmarshal(sealManifest, &env); uErr == nil {
+			if wavBytes, rErr := os.ReadFile(wavPath); rErr == nil {
+				if vErr := seal.VerifyWAV(s.cfg.SealSecret, wavBytes, env); vErr == nil {
+					sealStatus = "verified"
+				} else {
+					sealStatus = "verify_failed"
+					log.Warn("wav seal verification failed", slog.Any("err", vErr))
+				}
+			} else {
+				sealStatus = "verify_failed"
+			}
+		} else {
+			sealStatus = "verify_failed"
+		}
+	}
+
 	durSec := flushedSec
 	if wallSec := int(time.Since(callStart).Seconds()); wallSec > durSec {
 		durSec = wallSec
@@ -1341,8 +1705,9 @@ finalize:
 	uttersSnap := append([]store.Utterance(nil), committedUtters...)
 	committedMu.Unlock()
 
+	var extractedFields map[string]any
 	if s.cfg.PGStore != nil {
-		s.finalizeCallAndExtract(drainCtx, log, tenantID, dbCallID, resolvedEntryID, meta, callSpeech, uttersSnap, callFinalizeMeta{
+		extractedFields = s.finalizeCallAndExtract(drainCtx, log, tenantID, dbCallID, resolvedEntryID, meta, callSpeech, uttersSnap, callFinalizeMeta{
 			DurationSec:  durSec,
 			WAVPath:      wavPath,
 			SealHash:     sealHash,
@@ -1352,6 +1717,32 @@ finalize:
 			AITurns:      int(aiTurns.Load()),
 			CustTurns:    int(custTurns.Load()),
 		})
+	} else if isLoopback || hangupRequested {
+		rightUtters := make([]store.Utterance, 0, len(uttersSnap))
+		validRightSeq := make(map[int]string, len(uttersSnap))
+		for _, u := range uttersSnap {
+			if u.Channel == 1 && strings.TrimSpace(u.Text) != "" {
+				rightUtters = append(rightUtters, u)
+				validRightSeq[u.Seq] = u.Text
+			}
+		}
+		if recData, _ := s.extractRightChannelRecord(drainCtx, tenantID, nil, rightUtters, validRightSeq); len(recData) > 0 {
+			_ = json.Unmarshal(recData, &extractedFields)
+		}
+	}
+	if extractedFields == nil {
+		extractedFields = map[string]any{}
+	}
+	if hangupRequested || isLoopback {
+		writeJSON(map[string]any{
+			"type":        "summary",
+			"call_id":     dbCallID,
+			"fields":      extractedFields,
+			"seal_status": sealStatus,
+		})
+		if hangupRequested {
+			_ = writeFrame(0x8, nil)
+		}
 	}
 	drainCancel()
 
@@ -1672,7 +2063,7 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 	sp callSpeechProfile,
 	utters []store.Utterance,
 	fm callFinalizeMeta,
-) {
+) map[string]any {
 	summary := buildCallSummary(utters, fm.Resolution)
 	endedAt := time.Now().UTC()
 
@@ -1705,18 +2096,24 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 
 	// Transaction 2: Auto-extract structured right-channel evidence record (3-layer schemas.spec safety gate).
 	var savedRecordID string
-	if len(rightUtters) > 0 && strings.TrimSpace(sp.SchemaID) != "" && sp.AutoExtract {
+	var extractedFields map[string]any
+	if len(rightUtters) > 0 && sp.AutoExtract {
 		var schemaSpec json.RawMessage
-		if schemas, sErr := s.cfg.PGStore.ListSchemas(ctx, tenantID); sErr == nil {
-			for _, sc := range schemas {
-				if sc.ID == sp.SchemaID || sc.Code == sp.SchemaID {
-					schemaSpec = sc.Spec
-					break
+		if strings.TrimSpace(sp.SchemaID) != "" {
+			if schemas, sErr := s.cfg.PGStore.ListSchemas(ctx, tenantID); sErr == nil {
+				for _, sc := range schemas {
+					if sc.ID == sp.SchemaID || sc.Code == sp.SchemaID {
+						schemaSpec = sc.Spec
+						break
+					}
 				}
 			}
 		}
 		recData, evItems := s.extractRightChannelRecord(ctx, tenantID, schemaSpec, rightUtters, validRightSeq)
-		if len(evItems) > 0 && len(recData) > 0 {
+		if len(recData) > 0 {
+			_ = json.Unmarshal(recData, &extractedFields)
+		}
+		if len(evItems) > 0 && len(recData) > 0 && strings.TrimSpace(sp.SchemaID) != "" {
 			recID := fmt.Sprintf("rec_%s_%d", sanitizeCode(dbCallID), recordIDSeq.Add(1))
 			if saved, rErr := s.cfg.PGStore.UpsertRecord(ctx, tenantID, store.Record{
 				ID:       recID,
@@ -1764,6 +2161,7 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 			log.Warn("create post-hangup brief failed", slog.String("db_call_id", dbCallID), slog.Any("err", bErr))
 		}
 	}
+	return extractedFields
 }
 
 func buildCallSummary(utters []store.Utterance, resolution string) string {
@@ -1790,13 +2188,13 @@ func buildCallSummary(utters []store.Utterance, resolution string) string {
 	return fmt.Sprintf("客户发言 %d 轮 / AI 回复 %d 轮（%s）：%s", len(custParts), aiCount, resolution, joined)
 }
 
-type schemaFieldDef struct {
-	Key     string   `json:"key"`
-	Label   string   `json:"label"`
-	Type    string   `json:"type"`
-	Options []string `json:"options"`
-	Pattern string   `json:"pattern"`
-}
+var (
+	reExtractPhoneCN   = regexp.MustCompile(`1[3-9]\d{9}`)
+	reExtractPhoneGen  = regexp.MustCompile(`\d{7,12}`)
+	reExtractNameCN    = regexp.MustCompile(`(?:我叫|我是|姓名(?:是|为)?|联系人(?:是|为)?)([\p{Han}A-Za-z]{2,6})`)
+	reExtractTimeCN    = regexp.MustCompile(`(?:今天|明天|后天|下周[一二三四五六日天]?|周[一二三四五六日天]|\d{1,2}[月/.-]\d{1,2}[日号]?)(?:上午|中午|下午|晚上)?(?:\d{1,2}[:点时]\d{0,2})?`)
+	reExtractAddressCN = regexp.MustCompile(`(?:地址(?:是|为)?|住在|位于|在)([^\s，。！？,!?]{2,28})`)
+)
 
 func (s *mediaWSServer) extractRightChannelRecord(
 	ctx context.Context,
@@ -1808,13 +2206,8 @@ func (s *mediaWSServer) extractRightChannelRecord(
 	if len(rightUtters) == 0 {
 		return nil, nil
 	}
-	var spec struct {
-		Fields []schemaFieldDef `json:"fields"`
-	}
-	if len(schemaSpec) > 0 {
-		_ = json.Unmarshal(schemaSpec, &spec)
-	}
-	if len(spec.Fields) == 0 {
+	normSpec, normFields := store.NormalizeSchemaSpec(schemaSpec)
+	if len(normFields) == 0 {
 		return buildRightChannelRecord(rightUtters, validRightSeq)
 	}
 
@@ -1825,23 +2218,23 @@ func (s *mediaWSServer) extractRightChannelRecord(
 
 	// Gate 3a: Try LLM structured extraction with 3s bounded timeout; fall back deterministically on failure/timeout.
 	dataMap := make(map[string]any)
-	evidence := make([]store.EvidenceItem, 0, len(spec.Fields))
-	allowedFields := make(map[string]schemaFieldDef, len(spec.Fields))
-	for _, f := range spec.Fields {
+	evidence := make([]store.EvidenceItem, 0, len(normFields))
+	allowedFields := make(map[string]store.SchemaFieldSpec, len(normFields))
+	for _, f := range normFields {
 		if k := strings.TrimSpace(f.Key); k != "" {
 			allowedFields[k] = f
 		}
 	}
 
-	if s.cfg.LLM != nil {
+	if activeLLM := s.activeLLM(); activeLLM != nil {
 		llmCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 		var lines []string
 		for _, u := range rightUtters {
 			lines = append(lines, fmt.Sprintf("[seq=%d] %s", u.Seq, u.Text))
 		}
-		prompt := "根据以下客户原话，仅提取符合 schema 字段定义的 JSON（格式: {\"values\":{key:val},\"evidence\":[{\"field\":key,\"utterance_seq\":seq}]}），严禁编造。\nSchema: " + string(schemaSpec) + "\n客户发言:\n" + strings.Join(lines, "\n")
+		prompt := "根据以下客户原话，仅提取符合 schema 字段定义的 JSON（格式: {\"values\":{key:val},\"evidence\":[{\"field\":key,\"utterance_seq\":seq}]}），严禁编造。\nSchema: " + string(normSpec) + "\n客户发言:\n" + strings.Join(lines, "\n")
 		var sb strings.Builder
-		_, llmErr := s.cfg.LLM.Stream(tenant.WithID(llmCtx, tenantID), llm.TurnReq{
+		_, llmErr := activeLLM.Stream(tenant.WithID(llmCtx, tenantID), llm.TurnReq{
 			Messages: []llm.Message{{Role: "user", Content: prompt}},
 		}, func(delta string) error {
 			sb.WriteString(delta)
@@ -1889,8 +2282,8 @@ func (s *mediaWSServer) extractRightChannelRecord(
 		}
 	}
 
-	// Gate 3b: Deterministic enum/regex extraction for any fields not filled by LLM.
-	for _, f := range spec.Fields {
+	// Gate 3b: Deterministic enum/regex/rule-based extraction for any fields not filled by LLM.
+	for _, f := range normFields {
 		k := strings.TrimSpace(f.Key)
 		if k == "" {
 			continue
@@ -1933,6 +2326,15 @@ func (s *mediaWSServer) extractRightChannelRecord(
 					}
 				}
 			}
+			continue
+		}
+		if val, u, ok := extractDeterministicField(f, rightUtters); ok {
+			dataMap[k] = val
+			evidence = append(evidence, store.EvidenceItem{
+				Field:        k,
+				UtteranceSeq: u.Seq,
+				Quote:        trimQuoteRunes(u.Text, 120),
+			})
 		}
 	}
 
@@ -1947,11 +2349,52 @@ func (s *mediaWSServer) extractRightChannelRecord(
 	return raw, evidence
 }
 
-func validateSchemaFieldValue(f schemaFieldDef, val any) bool {
+func extractDeterministicField(f store.SchemaFieldSpec, rightUtters []store.Utterance) (any, store.Utterance, bool) {
+	hint := strings.ToLower(strings.TrimSpace(f.Key + " " + f.Label + " " + f.DataType + " " + f.Type))
+	switch {
+	case strings.Contains(hint, "phone") || strings.Contains(hint, "mobile") || strings.Contains(hint, "tel") || strings.Contains(hint, "电话") || strings.Contains(hint, "手机"):
+		for _, u := range rightUtters {
+			if m := reExtractPhoneCN.FindString(u.Text); m != "" {
+				return m, u, true
+			}
+			if m := reExtractPhoneGen.FindString(u.Text); m != "" {
+				return m, u, true
+			}
+		}
+	case strings.Contains(hint, "name") || strings.Contains(hint, "contact") || strings.Contains(hint, "姓名") || strings.Contains(hint, "联系人"):
+		for _, u := range rightUtters {
+			if sub := reExtractNameCN.FindStringSubmatch(u.Text); len(sub) >= 2 && strings.TrimSpace(sub[1]) != "" {
+				return strings.TrimSpace(sub[1]), u, true
+			}
+		}
+	case strings.Contains(hint, "time") || strings.Contains(hint, "date") || strings.Contains(hint, "schedule") || strings.Contains(hint, "时间") || strings.Contains(hint, "日期") || strings.Contains(hint, "预约"):
+		for _, u := range rightUtters {
+			if m := reExtractTimeCN.FindString(u.Text); m != "" {
+				return m, u, true
+			}
+		}
+	case strings.Contains(hint, "addr") || strings.Contains(hint, "location") || strings.Contains(hint, "building") || strings.Contains(hint, "room") || strings.Contains(hint, "地址") || strings.Contains(hint, "位置") || strings.Contains(hint, "楼栋"):
+		for _, u := range rightUtters {
+			if sub := reExtractAddressCN.FindStringSubmatch(u.Text); len(sub) >= 2 && strings.TrimSpace(sub[1]) != "" {
+				return strings.TrimSpace(sub[1]), u, true
+			}
+		}
+	case strings.Contains(hint, "issue") || strings.Contains(hint, "reason") || strings.Contains(hint, "summary") || strings.Contains(hint, "request") || strings.Contains(hint, "desc") || strings.Contains(hint, "remark") || strings.Contains(hint, "note") || strings.Contains(hint, "需求") || strings.Contains(hint, "问题") || strings.Contains(hint, "事由") || strings.Contains(hint, "备注"):
+		for _, u := range rightUtters {
+			if txt := trimQuoteRunes(u.Text, 120); txt != "" {
+				return txt, u, true
+			}
+		}
+	}
+	return nil, store.Utterance{}, false
+}
+
+func validateSchemaFieldValue(f store.SchemaFieldSpec, val any) bool {
 	if val == nil {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(f.Type)) {
+	fieldType := strings.ToLower(strings.TrimSpace(firstNonEmpty(f.Type, f.DataType)))
+	switch fieldType {
 	case "enum":
 		s, ok := val.(string)
 		if !ok || strings.TrimSpace(s) == "" {
@@ -2072,7 +2515,8 @@ func (s *mediaWSServer) defaultCascadeResponder(tenantID string, sp callSpeechPr
 				kbContext = kb.FormatSnippets(res.Hits, 900)
 			}
 		}
-		if s.cfg.LLM == nil {
+		activeLLM := s.activeLLM()
+		if activeLLM == nil {
 			if kbContext != "" {
 				return llm.ScrubText(kbContext), nil
 			}
@@ -2091,7 +2535,7 @@ func (s *mediaWSServer) defaultCascadeResponder(tenantID string, sp callSpeechPr
 		}
 		msgs = append(msgs, llm.Message{Role: "user", Content: transcript})
 		var sb strings.Builder
-		_, err := s.cfg.LLM.Stream(tenant.WithID(ctx, tenantID), llm.TurnReq{Messages: msgs}, func(delta string) error {
+		_, err := activeLLM.Stream(tenant.WithID(ctx, tenantID), llm.TurnReq{Messages: msgs}, func(delta string) error {
 			sb.WriteString(delta)
 			return nil
 		})
@@ -2100,6 +2544,61 @@ func (s *mediaWSServer) defaultCascadeResponder(tenantID string, sp callSpeechPr
 		}
 		return llm.ScrubText(sb.String()), nil
 	}
+}
+
+func buildOfflineLoopbackReply(callerText string) string {
+	txt := strings.TrimSpace(callerText)
+	switch {
+	case strings.Contains(txt, "预约") || strings.Contains(txt, "安排"):
+		return "好的，已为您记录预约信息，请补充您的联系电话或确认时间。"
+	case strings.Contains(txt, "报修") || strings.Contains(txt, "故障") || strings.Contains(txt, "维修"):
+		return "已记录您的报修诉求，请告知具体位置和联系方式，我们将尽快安排处理。"
+	case strings.Contains(txt, "退费") || strings.Contains(txt, "退款") || strings.Contains(txt, "投诉"):
+		return "已记录您的反馈事项，稍后将由专员核实并为您回电处理。"
+	default:
+		return "已收到您的需求，请问还有其他需要登记的信息吗？"
+	}
+}
+
+// synthesizeLoopbackChimePCM8k generates a clear, audible 8kHz mono PCM16 harmonic prompt
+// so air-gapped loopback trials always produce real audio without external TTS.
+func synthesizeLoopbackChimePCM8k(text string) []int16 {
+	runeCount := len([]rune(strings.TrimSpace(text)))
+	durMS := 480
+	if runeCount > 12 {
+		durMS = 640
+	}
+	if runeCount > 28 {
+		durMS = 800
+	}
+	totalSamples := (8000 * durMS) / 1000
+	if totalSamples%audio.FrameSamples20ms != 0 {
+		totalSamples += audio.FrameSamples20ms - (totalSamples % audio.FrameSamples20ms)
+	}
+	out := make([]int16, totalSamples)
+	const (
+		sr   = 8000.0
+		amp  = 5200.0
+		fade = 160 // 20ms smooth fade-in/out
+	)
+	half := totalSamples / 2
+	for i := 0; i < totalSamples; i++ {
+		t := float64(i) / sr
+		f1, f2 := 440.0, 659.25
+		if i >= half {
+			f1, f2 = 523.25, 783.99
+		}
+		env := 1.0
+		if i < fade {
+			env = 0.5 * (1.0 - math.Cos(math.Pi*float64(i)/float64(fade)))
+		} else if i >= totalSamples-fade {
+			rem := totalSamples - 1 - i
+			env = 0.5 * (1.0 - math.Cos(math.Pi*float64(rem)/float64(fade)))
+		}
+		sample := env * amp * (0.65*math.Sin(2.0*math.Pi*f1*t) + 0.35*math.Sin(2.0*math.Pi*f2*t))
+		out[i] = int16(math.Round(sample))
+	}
+	return out
 }
 
 func (s *mediaWSServer) execFastMCP(ctx context.Context, tenantID, callID, toolHint string, args map[string]any) (string, error) {

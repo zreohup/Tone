@@ -447,10 +447,6 @@ func (p *Portal) handleRecordsExport(w http.ResponseWriter, r *http.Request, ac 
 	buf.WriteString("\xef\xbb\xbf")
 	cw := csv.NewWriter(&buf)
 
-	type specField struct {
-		Key   string `json:"key"`
-		Label string `json:"label"`
-	}
 	schemaTitles := make(map[string]string)
 	var fieldKeys []string
 	fieldLabels := make(map[string]string)
@@ -458,19 +454,15 @@ func (p *Portal) handleRecordsExport(w http.ResponseWriter, r *http.Request, ac 
 		if schemas, sErr := p.store.ListSchemas(r.Context(), ac.Claims.TID); sErr == nil {
 			for _, sc := range schemas {
 				schemaTitles[sc.ID] = nonEmptyOr(sc.Title, sc.ID)
-				var spec struct {
-					Fields []specField `json:"fields"`
-				}
-				if json.Unmarshal(sc.Spec, &spec) == nil {
-					for _, f := range spec.Fields {
-						k := strings.TrimSpace(f.Key)
-						if k == "" {
-							continue
-						}
-						if _, exists := fieldLabels[k]; !exists {
-							fieldKeys = append(fieldKeys, k)
-							fieldLabels[k] = nonEmptyOr(f.Label, k)
-						}
+				_, parsedFields := store.NormalizeSchemaSpec(sc.Spec)
+				for _, f := range parsedFields {
+					k := strings.TrimSpace(f.Key)
+					if k == "" {
+						continue
+					}
+					if _, exists := fieldLabels[k]; !exists {
+						fieldKeys = append(fieldKeys, k)
+						fieldLabels[k] = nonEmptyOr(f.Label, k)
 					}
 				}
 			}

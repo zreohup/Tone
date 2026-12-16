@@ -87,6 +87,15 @@ export default defineConfig({
   define: {
     __VOX_TARGET__: JSON.stringify(target),
   },
+  server: {
+    proxy: {
+      '/api': {
+        target: process.env.VOX_DEV_API_ORIGIN || 'http://127.0.0.1:8080',
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
   resolve: {
     dedupe: ['react', 'react-dom'],
     alias: {
@@ -98,7 +107,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     minify: 'esbuild',
-    modulePreload: { polyfill: false },
+    modulePreload: false,
     rollupOptions: {
       output: {
         manualChunks(id) {

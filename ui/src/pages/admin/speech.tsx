@@ -123,12 +123,12 @@ export function SpeechPage() {
         ])
         if (cancelled) return
         if (vRes.status === 'fulfilled') {
-          setVoices(vRes.value.items ?? vRes.value.voices ?? [])
+          setVoices(vRes.value.voices ?? vRes.value.items ?? [])
         } else {
           setLoadError(formatUserError(vRes.reason, '音色列表加载失败，请稍后重试'))
         }
         if (gRes.status === 'fulfilled') {
-          setGuards(gRes.value.items ?? gRes.value.guards ?? [])
+          setGuards(gRes.value.guards ?? gRes.value.items ?? [])
         }
         if (cRes.status === 'fulfilled' && Array.isArray(cRes.value.configs) && cRes.value.configs.length > 0) {
           const first = cRes.value.configs[0]
@@ -305,8 +305,14 @@ export function SpeechPage() {
 
     let nextPhrase = '青松映照晨雾驿站七号灯塔'
     try {
-      const chRes = await apiFetch<{ phrase?: string }>('POST', '/api/v1/voices/challenge', {}, true)
-      if (chRes.phrase) nextPhrase = chRes.phrase
+      const chRes = await apiFetch<{ challenge?: string; phrase?: string }>(
+        'POST',
+        '/api/v1/voices/challenge',
+        {},
+        true,
+      )
+      const resolved = chRes.challenge ?? chRes.phrase ?? ''
+      if (resolved) nextPhrase = resolved
     } catch {
       // keep fallback phrase if challenge endpoint is unavailable
     }

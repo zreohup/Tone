@@ -15,7 +15,10 @@ import (
 	"strings"
 	"time"
 
+	"vox/internal/mcp"
+	"vox/internal/outbox"
 	"vox/internal/store"
+	"vox/internal/tenant"
 )
 
 func (p *Portal) handleCallsSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -475,8 +478,122 @@ func (p *Portal) handleCallVoiceTicket(w http.ResponseWriter, r *http.Request, a
 	})
 }
 
-func (p *Portal) handleCallLoopbackWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+const (
+	loopbackTicketTTLSec = 60
+	errCodeTrunkNotReady = "trunk_not_ready"
+)
+
+type loopbackTicketPayload struct {
+	TenantID string `json:"tenant_id"`
+	UserID   string `json:"user_id"`
+	Role     string `json:"role"`
+	RouteID  string `json:"route_id"`
+}
+
+func (p *Portal) handleCallLoopbackTicket(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
 	if ac.Claims.Role == "auditor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "auditor cannot request loopback ticket")
+		return
+	}
+	if p.kv == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "kv store unavailable")
+		return
+	}
+	var req struct {
+		RouteID string `json:"route_id"`
+	}
+	if len(ac.RawBody) > 0 {
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid loopback ticket json")
+			return
+		}
+	}
+	routeID := nonEmptyOr(req.RouteID, r.URL.Query().Get("route_id"))
+
+	var raw [24]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "failed to generate loopback ticket")
+		return
+	}
+	ticket := "lbt_" + hex.EncodeToString(raw[:])
+	payload, err := json.Marshal(loopbackTicketPayload{
+		TenantID: ac.Claims.TID,
+		UserID:   ac.Claims.UID,
+		Role:     ac.Claims.Role,
+		RouteID:  routeID,
+	})
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	if err := p.kv.Set(r.Context(), "vox:lbt:"+ticket, string(payload), loopbackTicketTTLSec*time.Second); err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticket":     ticket,
+		"expires_in": loopbackTicketTTLSec,
+	})
+}
+
+func (p *Portal) handleCallLoopbackWS(w http.ResponseWriter, r *http.Request) {
+	var tenantID, userID, role, boundRouteID string
+
+	if lbt := strings.TrimSpace(r.URL.Query().Get("loopback_ticket")); lbt != "" {
+		if !strings.HasPrefix(lbt, "lbt_") || p.kv == nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid loopback ticket")
+			return
+		}
+		claimed, cErr := p.kv.SetNX(r.Context(), "vox:lbt_used:"+lbt, "1", 2*loopbackTicketTTLSec*time.Second)
+		if cErr != nil || !claimed {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "loopback ticket already used or expired")
+			return
+		}
+		rawVal, ok, gErr := p.kv.Get(r.Context(), "vox:lbt:"+lbt)
+		_ = p.kv.Del(r.Context(), "vox:lbt:"+lbt)
+		if gErr != nil || !ok || strings.TrimSpace(rawVal) == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid or expired loopback ticket")
+			return
+		}
+		var payload loopbackTicketPayload
+		if err := json.Unmarshal([]byte(rawVal), &payload); err != nil || strings.TrimSpace(payload.TenantID) == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "malformed loopback ticket")
+			return
+		}
+		tenantID = payload.TenantID
+		userID = payload.UserID
+		role = payload.Role
+		boundRouteID = strings.TrimSpace(payload.RouteID)
+	} else {
+		tok := extractBearer(r)
+		if tok == "" {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "missing loopback_ticket or bearer token")
+			return
+		}
+		claims, err := p.auth.VerifyJWT(r.Context(), tok)
+		if err != nil {
+			writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "invalid or expired token")
+			return
+		}
+		if claims.Scope == "pwd_reset_only" {
+			writeError(w, r, http.StatusForbidden, ErrCodePasswordChangeRequired, "password change required before accessing portal")
+			return
+		}
+		_, _, _, _, errStatus, errCode, ok := p.loadDeviceAndCheckVersions(r.Context(), claims)
+		if !ok {
+			writeError(w, r, errStatus, errCode, "session invalid or device revoked")
+			return
+		}
+		tenantID = claims.TID
+		userID = claims.UID
+		role = claims.Role
+	}
+
+	if role == "auditor" {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "auditor cannot start loopback test call")
 		return
 	}
@@ -488,14 +605,196 @@ func (p *Portal) handleCallLoopbackWS(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "loopback media handler unavailable")
 		return
 	}
-	r2 := r.Clone(r.Context())
-	r2.Header.Set("X-Tenant-ID", ac.Claims.TID)
+	ctx := tenant.WithID(r.Context(), tenantID)
+	r2 := r.Clone(ctx)
+	r2.Header.Set("X-Tenant-ID", tenantID)
+	if userID != "" {
+		r2.Header.Set("X-User-ID", userID)
+	}
 	r2.Header.Set("X-Call-Direction", "loopback_test")
 	if strings.TrimSpace(r2.Header.Get("X-Caller")) == "" {
-		r2.Header.Set("X-Caller", "loopback:"+ac.Claims.UID)
+		r2.Header.Set("X-Caller", "loopback:"+nonEmptyOr(userID, "user"))
 	}
-	if routeID := strings.TrimSpace(r2.URL.Query().Get("route_id")); routeID != "" {
+	routeID := nonEmptyOr(boundRouteID, r2.URL.Query().Get("route_id"))
+	if routeID != "" {
 		r2.Header.Set("X-Route-ID", routeID)
 	}
 	target.ServeHTTP(w, r2)
+}
+
+func isValidDialCallee(raw string) bool {
+	s := strings.TrimSpace(raw)
+	if len(s) < 3 || len(s) > 32 {
+		return false
+	}
+	digits := 0
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c >= '0' && c <= '9':
+			digits++
+		case c == '+' || c == '-' || c == ' ' || c == '*' || c == '#':
+		default:
+			return false
+		}
+	}
+	return digits >= 3
+}
+
+func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *authCtx) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
+		return
+	}
+	tid := ac.Claims.TID
+	if p.edition == EditionOnPrem && p.licenses != nil {
+		restricted, err := p.licenses.IsOutboundRestricted(r.Context(), tid)
+		if err == nil && restricted {
+			writeError(w, r, http.StatusForbidden, ErrCodeLicenseOutboundRestricted, "outbound dial restricted under L3 license protection")
+			return
+		}
+	}
+
+	var req struct {
+		Callee  string `json:"callee"`
+		Phone   string `json:"phone"`
+		RouteID string `json:"route_id"`
+		TrunkID string `json:"trunk_id"`
+	}
+	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid dial json")
+		return
+	}
+	callee := nonEmptyOr(req.Callee, req.Phone)
+	if !isValidDialCallee(callee) {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "valid callee phone number required")
+		return
+	}
+
+	routeID := strings.TrimSpace(req.RouteID)
+	trunkID := strings.TrimSpace(req.TrunkID)
+	caller := "vox"
+
+	if p.store != nil {
+		if routeID != "" {
+			rt, err := p.store.GetRoute(r.Context(), tid, routeID)
+			if err != nil {
+				if errors.Is(err, store.ErrNotFound) {
+					writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "route not found")
+					return
+				}
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+				return
+			}
+			if strings.TrimSpace(rt.DID) != "" {
+				caller = strings.TrimSpace(rt.DID)
+			}
+			if trunkID == "" && strings.TrimSpace(rt.TrunkID) != "" {
+				trunkID = strings.TrimSpace(rt.TrunkID)
+			}
+		} else if routes, rErr := p.store.ListRoutes(r.Context(), tid); rErr == nil {
+			for _, rt := range routes {
+				if rt.Enabled {
+					routeID = rt.ID
+					if strings.TrimSpace(rt.DID) != "" {
+						caller = strings.TrimSpace(rt.DID)
+					}
+					if trunkID == "" && strings.TrimSpace(rt.TrunkID) != "" {
+						trunkID = strings.TrimSpace(rt.TrunkID)
+					}
+					break
+				}
+			}
+		}
+
+		var activeTrunk *store.Trunk
+		if trunkID != "" {
+			if tr, tErr := p.store.GetTrunk(r.Context(), tid, trunkID); tErr == nil && tr.Enabled {
+				activeTrunk = &tr
+			}
+		} else if trunks, tErr := p.store.ListTrunks(r.Context(), tid); tErr == nil {
+			for i := range trunks {
+				if trunks[i].Enabled {
+					activeTrunk = &trunks[i]
+					break
+				}
+			}
+		}
+		if activeTrunk == nil {
+			writeError(w, r, http.StatusUnprocessableEntity, errCodeTrunkNotReady, "no enabled SIP trunk configured for outbound dial")
+			return
+		}
+		trunkID = activeTrunk.ID
+		if len(activeTrunk.Callers) > 0 && strings.TrimSpace(activeTrunk.Callers[0]) != "" {
+			caller = strings.TrimSpace(activeTrunk.Callers[0])
+		}
+
+		callID := store.NewUUIDv7()
+		metaBytes, _ := json.Marshal(map[string]any{
+			"source":   "manual_dial",
+			"trunk_id": trunkID,
+			"actor_id": ac.Claims.UID,
+		})
+		created, cErr := p.store.CreateCall(r.Context(), tid, store.Call{
+			ID:        callID,
+			Direction: "outbound",
+			Caller:    caller,
+			Callee:    callee,
+			RouteID:   routeID,
+			Status:    "queued",
+			Meta:      metaBytes,
+		})
+		if cErr != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, cErr.Error())
+			return
+		}
+
+		qPayload, _ := json.Marshal(struct {
+			mcp.QueueCallsInput
+			CallID  string `json:"call_id"`
+			TrunkID string `json:"trunk_id"`
+			RouteID string `json:"route_id"`
+		}{
+			QueueCallsInput: mcp.QueueCallsInput{
+				RoutePattern:   nonEmptyOr(routeID, trunkID),
+				Targets:        []mcp.CallTarget{{Phone: callee}},
+				IdempotencyKey: "dial_" + created.ID,
+			},
+			CallID:  created.ID,
+			TrunkID: trunkID,
+			RouteID: routeID,
+		})
+		if _, oErr := p.store.EnqueueOutbox(r.Context(), tid, store.OutboxItem{
+			Topic:    outbox.TopicCallQueue,
+			DedupKey: "dial:" + created.ID,
+			Payload:  qPayload,
+		}); oErr != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, oErr.Error())
+			return
+		}
+
+		_ = p.store.AppendAudit(r.Context(), tid, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "call.dial",
+			TargetKind: "call",
+			TargetID:   created.ID,
+			IPAddr:     clientIPFromRequest(r),
+		})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"call_id":  created.ID,
+			"status":   "queued",
+			"route_id": routeID,
+			"trunk_id": trunkID,
+		})
+		return
+	}
+
+	writeError(w, r, http.StatusUnprocessableEntity, errCodeTrunkNotReady, "no enabled SIP trunk configured for outbound dial")
 }

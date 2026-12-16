@@ -33,12 +33,14 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/sync/singleflight"
 
+	"vox/internal/auth"
 	"vox/internal/kb"
 	"vox/internal/llm"
 	"vox/internal/mcp"
 	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/store"
+	"vox/internal/tenant"
 )
 
 const (
@@ -206,6 +208,7 @@ type OIDCProvider struct {
 // Config configures the multi-port Vox HTTP/WebSocket Portal.
 type Config struct {
 	Edition            string
+	WebDistDir         string
 	OpsEnabled         *bool
 	TLSCertSHA256      string
 	CACertPath         string
@@ -366,6 +369,9 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if kv == nil {
 		kv = NewMemKV(nowFn)
 	}
+	if strings.TrimSpace(cfg.WebDistDir) == "" {
+		cfg.WebDistDir = strings.TrimSpace(os.Getenv("VOX_WEB_DIR"))
+	}
 	if strings.TrimSpace(cfg.BootstrapTokenPath) == "" {
 		cfg.BootstrapTokenPath = DefaultBootstrapTokenPath
 	}
@@ -378,6 +384,27 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if strings.TrimSpace(cfg.MinClientVer) == "" {
 		cfg.MinClientVer = "3.0.0"
 	}
+
+	vault := cfg.Vault
+	if vault == nil {
+		if cfg.Store != nil {
+			loaded, vErr := seal.EnsureOrLoadVault("")
+			if vErr != nil {
+				return nil, fmt.Errorf("api: ensure seal vault: %w", vErr)
+			}
+			vault = loaded
+		} else if loaded, vErr := seal.LoadVault(""); vErr == nil {
+			vault = loaded
+		} else {
+			ephemeralKey := make([]byte, 32)
+			_, _ = rand.Read(ephemeralKey)
+			if v, nErr := seal.NewVault(ephemeralKey, nil); nErr == nil {
+				vault = v
+			}
+			clear(ephemeralKey)
+		}
+	}
+
 	if len(cfg.BotAttachSecret) == 0 {
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
@@ -386,11 +413,43 @@ func NewPortal(cfg Config) (*Portal, error) {
 		cfg.BotAttachSecret = b
 	}
 	if len(cfg.TOTPEncKey) == 0 {
-		b := make([]byte, 32)
-		if _, err := rand.Read(b); err != nil {
-			return nil, fmt.Errorf("api: totp key: %w", err)
+		if vault != nil {
+			dk, err := vault.DeriveSubkey(seal.PurposeTOTPAES256, 32)
+			if err != nil {
+				return nil, fmt.Errorf("api: derive totp key: %w", err)
+			}
+			cfg.TOTPEncKey = dk
+		} else {
+			b := make([]byte, 32)
+			if _, err := rand.Read(b); err != nil {
+				return nil, fmt.Errorf("api: totp key: %w", err)
+			}
+			cfg.TOTPEncKey = b
 		}
-		cfg.TOTPEncKey = b
+	}
+	if len(cfg.JWTSigningPriv) == 0 {
+		if vault != nil {
+			seed, err := vault.DeriveSubkey(seal.PurposeJWTEd25519, ed25519.SeedSize)
+			if err != nil {
+				return nil, fmt.Errorf("api: derive jwt keypair: %w", err)
+			}
+			cfg.JWTSigningPriv = ed25519.NewKeyFromSeed(seed)
+			clear(seed)
+		} else {
+			_, priv, err := ed25519.GenerateKey(rand.Reader)
+			if err != nil {
+				return nil, fmt.Errorf("api: generate jwt keypair: %w", err)
+			}
+			cfg.JWTSigningPriv = priv
+		}
+	}
+	if len(cfg.LicenseSignPriv) == 0 && vault != nil {
+		seed, err := vault.DeriveSubkey(seal.PurposeLicEd25519, ed25519.SeedSize)
+		if err != nil {
+			return nil, fmt.Errorf("api: derive license keypair: %w", err)
+		}
+		cfg.LicenseSignPriv = ed25519.NewKeyFromSeed(seed)
+		clear(seed)
 	}
 	secondarySIPSecrets := append([][]byte(nil), cfg.SecondarySIPSecrets...)
 	if len(cfg.SIPSecret) > 0 && bytes.Contains(cfg.SIPSecret, []byte(",")) {
@@ -415,42 +474,36 @@ func NewPortal(cfg Config) (*Portal, error) {
 		cfg.SIPSecret = b
 	}
 	var licensePubKeys []ed25519.PublicKey
-	if len(cfg.LicensePubKey) == ed25519.PublicKeySize {
-		licensePubKeys = append(licensePubKeys, cfg.LicensePubKey)
-	}
-	for _, sk := range cfg.SecondaryLicensePubKeys {
-		if len(sk) == ed25519.PublicKeySize {
-			licensePubKeys = append(licensePubKeys, sk)
+	appendUniqueKey := func(k ed25519.PublicKey) {
+		if len(k) != ed25519.PublicKeySize {
+			return
 		}
+		for _, existing := range licensePubKeys {
+			if bytes.Equal(existing, k) {
+				return
+			}
+		}
+		licensePubKeys = append(licensePubKeys, k)
+	}
+	appendUniqueKey(cfg.LicensePubKey)
+	for _, sk := range cfg.SecondaryLicensePubKeys {
+		appendUniqueKey(sk)
 	}
 	if envLic := strings.TrimSpace(os.Getenv("VOX_LICENSE_PUBKEY_HEX")); envLic != "" {
 		prim, secs := ParseLicensePubKeys(envLic)
-		appendUniqueKey := func(k ed25519.PublicKey) {
-			if len(k) != ed25519.PublicKeySize {
-				return
-			}
-			for _, existing := range licensePubKeys {
-				if bytes.Equal(existing, k) {
-					return
-				}
-			}
-			licensePubKeys = append(licensePubKeys, k)
-		}
 		appendUniqueKey(prim)
 		for _, sk := range secs {
 			appendUniqueKey(sk)
 		}
 	}
+	if len(cfg.LicenseSignPriv) == ed25519.PrivateKeySize {
+		if pub, ok := cfg.LicenseSignPriv.Public().(ed25519.PublicKey); ok {
+			appendUniqueKey(pub)
+		}
+	}
 	runnerSecret := strings.TrimSpace(cfg.RunnerSecret)
 	if runnerSecret == "" {
 		runnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
-	}
-	if len(cfg.JWTSigningPriv) == 0 {
-		_, priv, err := ed25519.GenerateKey(rand.Reader)
-		if err != nil {
-			return nil, fmt.Errorf("api: generate jwt keypair: %w", err)
-		}
-		cfg.JWTSigningPriv = priv
 	}
 
 	opsTID := nonEmptyOr(cfg.OpsTenantID, os.Getenv("VOX_OPS_TENANT_ID"))
@@ -464,20 +517,6 @@ func NewPortal(cfg Config) (*Portal, error) {
 	hostAnchor := nonEmptyOr(cfg.HostAnchor, cfg.Hostname)
 	if hostAnchor == "" {
 		hostAnchor = defaultDiagHostname()
-	}
-
-	vault := cfg.Vault
-	if vault == nil {
-		if loaded, vErr := seal.LoadVault(""); vErr == nil {
-			vault = loaded
-		} else {
-			ephemeralKey := make([]byte, 32)
-			_, _ = rand.Read(ephemeralKey)
-			if v, nErr := seal.NewVault(ephemeralKey, nil); nErr == nil {
-				vault = v
-			}
-			clear(ephemeralKey)
-		}
 	}
 
 	p := &Portal{
@@ -558,9 +597,11 @@ func NewPortal(cfg Config) (*Portal, error) {
 		p.licenses = cfg.Licenses
 	} else {
 		p.licenses = &licenseVerifier{
-			store:   cfg.Store,
-			pubKeys: licensePubKeys,
-			nowFn:   nowFn,
+			store:           cfg.Store,
+			pubKeys:         licensePubKeys,
+			hostFingerprint: computeHostFingerprint(ed),
+			edition:         ed,
+			nowFn:           nowFn,
 		}
 	}
 	if cfg.Billing != nil {
@@ -1711,25 +1752,84 @@ func (s *StreamLimiter) RecordStepUpResult(ctx context.Context, tenantID, userID
 // --- licenseVerifier / billingStore / sipMediaBridge / manifestSealVerifier / SandboxAuth ---
 
 type licenseVerifier struct {
-	store   *store.Store
-	pubKeys []ed25519.PublicKey
-	nowFn   func() time.Time
+	store           *store.Store
+	pubKeys         []ed25519.PublicKey
+	hostFingerprint string
+	edition         string
+	nowFn           func() time.Time
+}
+
+func computeHostFingerprint(edition string) string {
+	fpSrc := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT"))
+	if fpSrc == "" {
+		host, _ := os.Hostname()
+		mid, _ := os.ReadFile("/etc/machine-id")
+		fpSrc = host + "|" + strings.TrimSpace(string(mid)) + "|" + edition
+	}
+	sum := sha256.Sum256([]byte(fpSrc))
+	return hex.EncodeToString(sum[:])
+}
+
+type flexUnixTime int64
+
+func (f *flexUnixTime) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*f = 0
+		return nil
+	}
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		s = strings.TrimSpace(s)
+		if s == "" {
+			*f = 0
+			return nil
+		}
+		if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+			*f = flexUnixTime(t.UTC().Unix())
+			return nil
+		}
+		if t, err := time.Parse(time.RFC3339, s); err == nil {
+			*f = flexUnixTime(t.UTC().Unix())
+			return nil
+		}
+		if n, err := strconv.ParseInt(s, 10, 64); err == nil {
+			*f = flexUnixTime(n)
+			return nil
+		}
+		return fmt.Errorf("invalid timestamp %q", s)
+	}
+	var n int64
+	if err := json.Unmarshal(trimmed, &n); err == nil {
+		*f = flexUnixTime(n)
+		return nil
+	}
+	var fl float64
+	if err := json.Unmarshal(trimmed, &fl); err != nil {
+		return err
+	}
+	*f = flexUnixTime(int64(fl))
+	return nil
 }
 
 type licensePayload struct {
-	SerialNo   string   `json:"serial_no"`
-	LicID      string   `json:"lic_id"`
-	Profile    string   `json:"profile"`
-	Tag16      int      `json:"tag16"`
-	MaxDevices int      `json:"max_devices"`
-	VDISlots   int      `json:"vdi_slots"`
-	MaxSeats   int      `json:"max_seats"`
-	MaxLines   int      `json:"max_lines"`
-	Packs      []string `json:"packs"`
-	IssuedAt   int64    `json:"issued_at"`
-	ExpiresAt  int64    `json:"expires_at"`
-	SigB64     string   `json:"sig_ed25519"`
-	SigAltB64  string   `json:"sig"`
+	SerialNo          string       `json:"serial_no"`
+	LicID             string       `json:"lic_id"`
+	Profile           string       `json:"profile"`
+	Tag16             int          `json:"tag16"`
+	MaxDevices        int          `json:"max_devices"`
+	VDISlots          int          `json:"vdi_slots"`
+	MaxSeats          int          `json:"max_seats"`
+	MaxLines          int          `json:"max_lines"`
+	Packs             []string     `json:"packs"`
+	FingerprintSHA256 string       `json:"fingerprint_sha256"`
+	IssuedAt          flexUnixTime `json:"issued_at"`
+	ExpiresAt         flexUnixTime `json:"expires_at"`
+	SigB64            string       `json:"sig_ed25519"`
+	SigAltB64         string       `json:"sig"`
 }
 
 func canonicalizeJSONBytes(raw []byte) ([]byte, error) {
@@ -1871,6 +1971,20 @@ func (l *licenseVerifier) Parse(tenantID, licBase64 string) (store.License, erro
 		return store.License{}, errors.New("invalid license ed25519 signature")
 	}
 
+	if fp := strings.TrimSpace(env.FingerprintSHA256); fp != "" && strings.TrimSpace(l.hostFingerprint) != "" {
+		fpMatched := strings.EqualFold(fp, l.hostFingerprint)
+		if !fpMatched {
+			if rawEnv := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT")); rawEnv != "" {
+				fpMatched = strings.EqualFold(fp, rawEnv)
+			} else {
+				fpMatched = strings.EqualFold(fp, auth.HostHardwareFingerprint(env.Profile))
+			}
+		}
+		if !fpMatched {
+			return store.License{}, errors.New("license hardware fingerprint mismatch")
+		}
+	}
+
 	serial := strings.TrimSpace(env.SerialNo)
 	if serial == "" {
 		serial = strings.TrimSpace(env.LicID)
@@ -1881,11 +1995,11 @@ func (l *licenseVerifier) Parse(tenantID, licBase64 string) (store.License, erro
 	now := l.nowFn().UTC()
 	issuedAt := now
 	if env.IssuedAt > 0 {
-		issuedAt = time.Unix(env.IssuedAt, 0).UTC()
+		issuedAt = time.Unix(int64(env.IssuedAt), 0).UTC()
 	}
 	expiresAt := now.Add(365 * 24 * time.Hour)
 	if env.ExpiresAt > 0 {
-		expiresAt = time.Unix(env.ExpiresAt, 0).UTC()
+		expiresAt = time.Unix(int64(env.ExpiresAt), 0).UTC()
 	}
 	return store.License{
 		TenantID:   tenantID,
@@ -2223,9 +2337,12 @@ func (s *SandboxAuth) DecryptPackPrompt(_ context.Context, tenantID, packCode st
 	return buf, nil
 }
 
-func (s *SandboxAuth) ForwardChat(ctx context.Context, _ string, prompt []byte, body []byte, w http.ResponseWriter, _ *http.Request) error {
+func (s *SandboxAuth) ForwardChat(ctx context.Context, tenantID string, prompt []byte, body []byte, w http.ResponseWriter, _ *http.Request) error {
 	if s.llmSrc == nil {
 		return errors.New("api: llm source not configured")
+	}
+	if tid := strings.TrimSpace(tenantID); tid != "" {
+		ctx = tenant.WithID(ctx, tid)
 	}
 	var reqPayload struct {
 		Messages    []llm.Message `json:"messages"`

@@ -10,6 +10,46 @@ import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { KbDocItem, ScheduleSlot, SchemaFieldSpec } from '../../lib/types'
 
+function parseSchemaSpec(spec: unknown): SchemaFieldSpec[] {
+  let raw = spec
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw) as unknown
+    } catch {
+      return []
+    }
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { fields?: unknown }).fields)
+      ? (raw as { fields: unknown[] }).fields
+      : []
+  const out: SchemaFieldSpec[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const key = String(rec.key ?? '').trim()
+    const label = String(rec.label ?? key).trim()
+    if (!key) continue
+    const dt = String(rec.dataType ?? rec.data_type ?? 'text')
+    const dataType: SchemaFieldSpec['dataType'] =
+      dt === 'number' || dt === 'enum' || dt === 'datetime' ? dt : 'text'
+    out.push({
+      key,
+      label,
+      dataType,
+      required: rec.required !== undefined ? Boolean(rec.required) : true,
+      needEvidence:
+        rec.needEvidence !== undefined
+          ? Boolean(rec.needEvidence)
+          : rec.need_evidence !== undefined
+            ? Boolean(rec.need_evidence)
+            : true,
+    })
+  }
+  return out
+}
+
 export function SchemasPage() {
   const { openModal, notify } = useAppStore()
   const [section, setSection] = useState<'schedule' | 'schema' | 'kb'>('schedule')
@@ -56,22 +96,33 @@ export function SchemasPage() {
     try {
       const [schRes, formRes, resList, docRes] = await Promise.allSettled([
         apiFetch<{ items?: ScheduleSlot[]; schedules?: ScheduleSlot[] }>('GET', '/api/v1/schedules', undefined, true),
-        apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
-        apiFetch<{ items?: Array<{ id: string; name: string }> }>('GET', '/api/v1/resources', undefined, true),
+        apiFetch<{ schemas?: Array<{ spec?: unknown }>; items?: Array<{ spec?: unknown }> }>(
+          'GET',
+          '/api/v1/schemas',
+          undefined,
+          true,
+        ),
+        apiFetch<{ resources?: Array<{ id: string; name: string }>; items?: Array<{ id: string; name: string }> }>(
+          'GET',
+          '/api/v1/resources',
+          undefined,
+          true,
+        ),
         apiFetch<{ items?: KbDocItem[]; docs?: KbDocItem[] }>('GET', '/api/v1/kb/docs', undefined, true),
       ])
       if (!mountedRef.current) return
       if (schRes.status === 'fulfilled') {
-        setSlots(schRes.value.items ?? schRes.value.schedules ?? [])
+        setSlots(schRes.value.schedules ?? schRes.value.items ?? [])
       } else {
         setLoadError(formatUserError(schRes.reason, '排班数据加载失败，请稍后重试'))
       }
       if (formRes.status === 'fulfilled') {
-        const spec = formRes.value.items?.[0]?.spec
-        if (Array.isArray(spec)) setFields(spec)
+        const schemaItems = formRes.value.schemas ?? formRes.value.items ?? []
+        const parsed = parseSchemaSpec(schemaItems[0]?.spec)
+        if (parsed.length > 0) setFields(parsed)
       }
       if (resList.status === 'fulfilled') {
-        const list = resList.value.items ?? []
+        const list = resList.value.resources ?? resList.value.items ?? []
         setResources(list)
         if (list.length > 0) setNewSlotResId((prev) => prev || list[0].id)
       }
@@ -263,7 +314,15 @@ export function SchemasPage() {
           {
             code: 'default_confirm',
             title: '机构动态采集表单',
-            spec: next,
+            spec: {
+              fields: next.map((f) => ({
+                key: f.key,
+                label: f.label,
+                data_type: f.dataType || 'text',
+                required: f.required,
+                need_evidence: f.needEvidence,
+              })),
+            },
             need_evidence: true,
           },
           true,

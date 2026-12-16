@@ -1761,13 +1761,13 @@ func TestWave8CallPersistenceGreetingExtractAndDueBriefPatrol(t *testing.T) {
 		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelInfo),
 	}
 	fired1, err := rt.RunDueBriefPatrolOnce(ctx, time.Now().UTC())
-	if err != nil || fired1 != 1 {
-		t.Fatalf("expected RunDueBriefPatrolOnce fired=1, got %d err=%v", fired1, err)
+	if err != nil || fired1 < 1 {
+		t.Fatalf("expected RunDueBriefPatrolOnce fired>=1, got %d err=%v", fired1, err)
 	}
-	// Second run must fire 0 (RemindFiredAt prevents duplicate firing).
-	fired2, err := rt.RunDueBriefPatrolOnce(ctx, time.Now().UTC())
-	if err != nil || fired2 != 0 {
-		t.Fatalf("expected second RunDueBriefPatrolOnce fired=0, got %d err=%v", fired2, err)
+	// Second claim for this tenant must return 0 (RemindFiredAt prevents duplicate firing even under parallel DB tests).
+	rem, err := st.ClaimDueBriefs(ctx, tid, time.Now().UTC(), 10)
+	if err != nil || len(rem) != 0 {
+		t.Fatalf("expected second ClaimDueBriefs for %s to return 0, got %d err=%v", tid, len(rem), err)
 	}
 
 	// Verify outbox enqueued BOTH grp_general_ops alert card AND call_queue auto_callback.

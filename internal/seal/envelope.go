@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -25,6 +26,10 @@ import (
 const (
 	KEKSaltV1             = "vox-kek-salt-v1"
 	KEKInfoV1             = "vox:envelope:kek:v1"
+	SubkeySaltV1          = "vox-subkey-salt-v1"
+	PurposeTOTPAES256     = "vox:subkey:totp-aes256:v1"
+	PurposeJWTEd25519     = "vox:subkey:jwt-ed25519:v1"
+	PurposeLicEd25519     = "vox:subkey:license-ed25519:v1"
 	DEKAADPrefixV1        = "vox:dek:v1|"
 	DefaultSealSecretPath = "/var/lib/vox/secrets/seal_secret"
 
@@ -92,7 +97,7 @@ type Vault struct {
 	hasPrev bool
 }
 
-// LoadVault reads raw key entropy from VOX_SEAL_KEY (or a 0400/0600 file at secretFilePath)
+// LoadVault reads raw key entropy from VOX_SEAL_KEY (or a 0400/0600 file at secretFilePath / VOX_SEAL_KEY_FILE)
 // plus optional VOX_SEAL_KEY_PREV for smooth key rotation, derives 32B KEK(s), and zeroes raw IKM.
 func LoadVault(secretFilePath string) (*Vault, error) {
 	var primaryIKM []byte
@@ -103,10 +108,7 @@ func LoadVault(secretFilePath string) (*Vault, error) {
 			return nil, fmt.Errorf("seal: decode VOX_SEAL_KEY: %w", err)
 		}
 	} else {
-		path := strings.TrimSpace(secretFilePath)
-		if path == "" {
-			path = DefaultSealSecretPath
-		}
+		path := resolveSecretFilePath(secretFilePath)
 		primaryIKM, err = readSecretFile(path)
 		if err != nil {
 			return nil, err
@@ -117,12 +119,11 @@ func LoadVault(secretFilePath string) (*Vault, error) {
 		runtime.KeepAlive(primaryIKM)
 	}()
 
-	var prevIKM []byte
-	if prevEnv := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_PREV")); prevEnv != "" {
-		prevIKM, err = decodeKeyMaterial([]byte(prevEnv))
-		if err != nil {
-			return nil, fmt.Errorf("seal: decode VOX_SEAL_KEY_PREV: %w", err)
-		}
+	prevIKM, err := loadPrevIKM()
+	if err != nil {
+		return nil, err
+	}
+	if len(prevIKM) > 0 {
 		defer func() {
 			clear(prevIKM)
 			runtime.KeepAlive(prevIKM)
@@ -130,6 +131,141 @@ func LoadVault(secretFilePath string) (*Vault, error) {
 	}
 
 	return NewVault(primaryIKM, prevIKM)
+}
+
+// EnsureOrLoadVault loads the master vault from VOX_SEAL_KEY or secretFilePath (falling back to
+// VOX_SEAL_KEY_FILE then DefaultSealSecretPath). If no env key is set and the secret file does not
+// exist, it creates parent directories (0700), generates 32 cryptographic random bytes, persists them
+// atomically with 0600 permissions, and loads the vault. It never falls back to an ephemeral key.
+func EnsureOrLoadVault(secretFilePath string) (*Vault, error) {
+	if envKey := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY")); envKey != "" {
+		return LoadVault(secretFilePath)
+	}
+
+	path := resolveSecretFilePath(secretFilePath)
+	if _, err := os.Stat(path); err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, fmt.Errorf("%w: stat %s: %v", ErrVaultKeyMissing, path, err)
+		}
+		if err := createSecretFileAtomic(path); err != nil {
+			return nil, err
+		}
+	}
+
+	primaryIKM, err := readSecretFile(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		clear(primaryIKM)
+		runtime.KeepAlive(primaryIKM)
+	}()
+
+	prevIKM, err := loadPrevIKM()
+	if err != nil {
+		return nil, err
+	}
+	if len(prevIKM) > 0 {
+		defer func() {
+			clear(prevIKM)
+			runtime.KeepAlive(prevIKM)
+		}()
+	}
+
+	return NewVault(primaryIKM, prevIKM)
+}
+
+func resolveSecretFilePath(secretFilePath string) string {
+	if path := strings.TrimSpace(secretFilePath); path != "" {
+		return path
+	}
+	if envPath := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_FILE")); envPath != "" {
+		return envPath
+	}
+	return DefaultSealSecretPath
+}
+
+func loadPrevIKM() ([]byte, error) {
+	prevEnv := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_PREV"))
+	if prevEnv == "" {
+		return nil, nil
+	}
+	prevIKM, err := decodeKeyMaterial([]byte(prevEnv))
+	if err != nil {
+		return nil, fmt.Errorf("seal: decode VOX_SEAL_KEY_PREV: %w", err)
+	}
+	return prevIKM, nil
+}
+
+func createSecretFileAtomic(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("%w: create secret dir %s: %v", ErrVaultKeyMissing, dir, err)
+	}
+
+	raw := make([]byte, 32)
+	defer func() {
+		clear(raw)
+		runtime.KeepAlive(raw)
+	}()
+	if _, err := rand.Read(raw); err != nil {
+		return fmt.Errorf("%w: generate random key: %v", ErrVaultKeyMissing, err)
+	}
+
+	encoded := make([]byte, hex.EncodedLen(len(raw))+1)
+	defer func() {
+		clear(encoded)
+		runtime.KeepAlive(encoded)
+	}()
+	hex.Encode(encoded, raw)
+	encoded[len(encoded)-1] = '\n'
+
+	tmp, err := os.CreateTemp(dir, ".seal_secret.*")
+	if err != nil {
+		return fmt.Errorf("%w: create temp secret in %s: %v", ErrVaultKeyMissing, dir, err)
+	}
+	tmpPath := tmp.Name()
+	removeTmp := func() {
+		if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+			return
+		}
+	}
+
+	if runtime.GOOS != "windows" {
+		if err := tmp.Chmod(0o600); err != nil {
+			_ = tmp.Close()
+			removeTmp()
+			return fmt.Errorf("%w: chmod temp secret %s: %v", ErrVaultKeyMissing, tmpPath, err)
+		}
+	}
+	if _, err := tmp.Write(encoded); err != nil {
+		_ = tmp.Close()
+		removeTmp()
+		return fmt.Errorf("%w: write temp secret %s: %v", ErrVaultKeyMissing, tmpPath, err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		removeTmp()
+		return fmt.Errorf("%w: sync temp secret %s: %v", ErrVaultKeyMissing, tmpPath, err)
+	}
+	if err := tmp.Close(); err != nil {
+		removeTmp()
+		return fmt.Errorf("%w: close temp secret %s: %v", ErrVaultKeyMissing, tmpPath, err)
+	}
+
+	if err := os.Link(tmpPath, path); err == nil {
+		removeTmp()
+		return nil
+	} else if errors.Is(err, os.ErrExist) {
+		removeTmp()
+		return nil
+	}
+
+	if err := os.Rename(tmpPath, path); err != nil {
+		removeTmp()
+		return fmt.Errorf("%w: persist secret %s: %v", ErrVaultKeyMissing, path, err)
+	}
+	return nil
 }
 
 // NewVault derives primary (and optional previous) 32-byte KEKs via HKDF-SHA256.
@@ -164,6 +300,43 @@ func (v *Vault) Close() {
 	clear(v.prevKEK[:])
 	v.hasPrev = false
 	runtime.KeepAlive(v)
+}
+
+// DeriveSubkey derives a deterministic, domain-separated subkey from the vault's primary KEK
+// using HKDF-SHA256 without exposing raw KEK material.
+func (v *Vault) DeriveSubkey(purpose string, length int) ([]byte, error) {
+	if v == nil || v.kek == ([32]byte{}) {
+		return nil, ErrVaultKeyMissing
+	}
+	p := strings.TrimSpace(purpose)
+	if p == "" {
+		return nil, errors.New("seal: subkey purpose is required")
+	}
+	const maxHKDFBytes = 255 * sha256.Size
+	if length <= 0 || length > maxHKDFBytes {
+		return nil, fmt.Errorf("seal: invalid subkey length %d", length)
+	}
+
+	var ikm [32]byte
+	copy(ikm[:], v.kek[:])
+	defer func() {
+		clear(ikm[:])
+		runtime.KeepAlive(&ikm)
+	}()
+	info := []byte(p)
+	defer func() {
+		clear(info)
+		runtime.KeepAlive(info)
+	}()
+
+	r := hkdf.New(sha256.New, ikm[:], []byte(SubkeySaltV1), info)
+	out := make([]byte, length)
+	if _, err := io.ReadFull(r, out); err != nil {
+		clear(out)
+		runtime.KeepAlive(out)
+		return nil, fmt.Errorf("seal: derive subkey %q: %w", p, err)
+	}
+	return out, nil
 }
 
 func deriveKEK(dst *[32]byte, ikm []byte) error {

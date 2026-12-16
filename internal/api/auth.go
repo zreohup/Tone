@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"vox/internal/auth"
 	"vox/internal/store"
 )
 
@@ -202,7 +203,53 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		lic = parsedLic
-	} else if !req.EvalLicense && p.edition != EditionOnPrem {
+	} else if p.edition == EditionOnPrem {
+		if !req.EvalLicense {
+			writeError(w, r, http.StatusBadRequest, "license_required", "license or eval_license required for onprem bootstrap")
+			return
+		}
+		signPriv := p.cfg.LicenseSignPriv
+		if len(signPriv) != ed25519.PrivateKeySize {
+			signPriv = p.cfg.JWTSigningPriv
+		}
+		if len(signPriv) != ed25519.PrivateKeySize {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "license signing key unavailable")
+			return
+		}
+		evalBlob, evalClaims, evalErr := auth.IssueEvalLicense(
+			signPriv,
+			"local",
+			nonEmptyOr(p.cfg.BrandName, "Vox Evaluation"),
+			licProfile,
+			auth.HostAnchors{},
+			nowUTC,
+		)
+		if evalErr != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "issue eval license failed")
+			return
+		}
+		var env auth.LicEnvelope
+		if uErr := json.Unmarshal(evalBlob, &env); uErr != nil {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "decode eval license envelope failed")
+			return
+		}
+		lic = store.License{
+			TenantID:   "local",
+			SerialNo:   evalClaims.LicID,
+			Profile:    evalClaims.Profile,
+			Tag16:      evalClaims.Tag16,
+			MaxDevices: evalClaims.MaxDevices,
+			VDISlots:   evalClaims.VDISlots,
+			MaxSeats:   evalClaims.MaxSeats,
+			MaxLines:   evalClaims.MaxLines,
+			Packs:      evalClaims.Packs,
+			RawBlob:    evalBlob,
+			SigEd25519: env.SigEd25519,
+			IssuedAt:   time.Unix(evalClaims.IssuedAt, 0).UTC(),
+			ExpiresAt:  time.Unix(evalClaims.ExpiresAt, 0).UTC(),
+			Status:     "active",
+		}
+	} else if !req.EvalLicense {
 		lic.ExpiresAt = nowUTC.Add(365 * 24 * time.Hour)
 	}
 

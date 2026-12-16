@@ -23,12 +23,18 @@ func TestSecretJSONAndLogRedaction(t *testing.T) {
 	trk := Trunk{TenantID: "org_red", ID: "trk_1", Name: "GW", SecretEnc: enc, HasSecret: true, SecretHint: "••••1234"}
 	crd := ProviderCred{TenantID: "org_red", ID: "prc_1", Category: "chat", Protocol: "openai_compat", Name: "LLM", SecretEnc: enc, HasSecret: true, SecretHint: "••••9999"}
 	env := ProviderCredEnvelope{TenantID: "org_red", CredID: "prc_1", Category: "chat", SecretEnc: enc, DEKWrap: dek}
+	chn := ProviderCredChain{TenantID: "org_red", ModelMode: "tenant_self", DEKWrap: dek, Creds: []ProviderCredEnvelope{env}}
+	sip := SIPRegCred{TenantID: "org_red", TrunkID: "trk_1", ManagedBy: "tenant", AuthUser: "gw_red_01", SecretEnc: enc, DEKWrap: dek, Enabled: true}
+	dkr := TenantDEKRow{TenantID: "org_red", DEKWrap: dek}
 
 	for name, val := range map[string]any{
 		"tenant":   ten,
 		"trunk":    trk,
 		"cred":     crd,
 		"envelope": env,
+		"chain":    chn,
+		"sip_reg":  sip,
+		"dek_row":  dkr,
 	} {
 		raw, err := json.Marshal(val)
 		if err != nil {
@@ -45,7 +51,7 @@ func TestSecretJSONAndLogRedaction(t *testing.T) {
 
 	var buf bytes.Buffer
 	logger := slog.New(slog.NewJSONHandler(&buf, nil))
-	logger.Info("inspect", "tenant", ten, "trunk", trk, "cred", crd, "env", env)
+	logger.Info("inspect", "tenant", ten, "trunk", trk, "cred", crd, "env", env, "chain", chn, "sip", sip, "dek", dkr)
 	logged := buf.String()
 	if strings.Contains(logged, "super-secret") {
 		t.Fatalf("slog output leaked secret bytes: %s", logged)
@@ -79,8 +85,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 6 {
-		t.Fatalf("expected 6 migrations, got %d", migCnt)
+	if migCnt != 7 {
+		t.Fatalf("expected 7 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `
@@ -103,14 +109,26 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 		FROM pg_catalog.pg_proc p
 		JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
 		WHERE n.nspname = 'vox_sys'
-		  AND p.proname IN ('sys_resolve_provider_cred', 'sys_touch_sip_registration')
+		  AND p.proname IN ('sys_resolve_provider_cred', 'sys_touch_sip_registration', 'sys_resolve_cred_chain', 'sys_resolve_sip_reg')
 		  AND p.prosecdef = true
 		  AND pg_get_userbyid(p.proowner) = 'vox_sys'
 	`).Scan(&sysFuncs); err != nil {
 		t.Fatalf("inspect new vox_sys functions: %v", err)
 	}
-	if sysFuncs != 2 {
-		t.Fatalf("expected both new vox_sys SECURITY DEFINER functions owned by vox_sys, got %d", sysFuncs)
+	if sysFuncs != 4 {
+		t.Fatalf("expected all 4 vault vox_sys SECURITY DEFINER functions owned by vox_sys, got %d", sysFuncs)
+	}
+
+	var canExecChain, canExecSIPReg bool
+	if err := adminPool.QueryRow(ctx, `
+		SELECT
+			has_function_privilege('vox_app', 'vox_sys.sys_resolve_cred_chain(text,text,text)', 'EXECUTE'),
+			has_function_privilege('vox_app', 'vox_sys.sys_resolve_sip_reg(text)', 'EXECUTE')
+	`).Scan(&canExecChain, &canExecSIPReg); err != nil {
+		t.Fatalf("inspect vox_app execute privileges: %v", err)
+	}
+	if !canExecChain || !canExecSIPReg {
+		t.Fatalf("expected vox_app EXECUTE on new vox_sys functions, got chain=%v sip_reg=%v", canExecChain, canExecSIPReg)
 	}
 }
 
@@ -234,12 +252,15 @@ func TestVaultDEKWrapAndProviderCredsWaterfall(t *testing.T) {
 	}
 
 	// Waterfall under tenant_self: tenant cred first, ops cred second
-	envs, err := st.ResolveProviderCreds(ctx, "org_alpha", "chat", "")
+	chain, err := st.ResolveProviderCreds(ctx, "org_alpha", "chat", "")
 	if err != nil {
 		t.Fatalf("resolve creds (tenant_self): %v", err)
 	}
-	if len(envs) != 2 || envs[0].CredID != "prc_local" || envs[1].CredID != "prc_ops" {
-		t.Fatalf("unexpected tenant_self order: %+v", envs)
+	if chain.ModelMode != "tenant_self" || !chain.AllowGlobalFallback || !bytes.Equal(chain.DEKWrap, cand1) {
+		t.Fatalf("unexpected tenant_self governance header: %+v", chain)
+	}
+	if len(chain.Creds) != 2 || chain.Creds[0].CredID != "prc_local" || chain.Creds[1].CredID != "prc_ops" {
+		t.Fatalf("unexpected tenant_self order: %+v", chain.Creds)
 	}
 
 	// Anti-lockout: sip_mode=ops_managed + allow_global_fallback=false without ops trunk -> ErrLockWithoutResource
@@ -265,12 +286,33 @@ func TestVaultDEKWrapAndProviderCredsWaterfall(t *testing.T) {
 	}
 
 	// Under ops_managed, even passing tenant credID must skip tenant cred and return only ops cred
-	envsLocked, err := st.ResolveProviderCreds(ctx, "org_alpha", "chat", "prc_local")
+	chainLocked, err := st.ResolveProviderCreds(ctx, "org_alpha", "chat", "prc_local")
 	if err != nil {
 		t.Fatalf("resolve creds (ops_managed): %v", err)
 	}
-	if len(envsLocked) != 1 || envsLocked[0].CredID != "prc_ops" || !bytes.Equal(envsLocked[0].DEKWrap, cand1) {
-		t.Fatalf("expected only prc_ops under ops_managed, got %+v", envsLocked)
+	if chainLocked.ModelMode != "ops_managed" || chainLocked.AllowGlobalFallback || chainLocked.CredEpoch < 2 {
+		t.Fatalf("unexpected locked governance header: %+v", chainLocked)
+	}
+	if len(chainLocked.Creds) != 1 || chainLocked.Creds[0].CredID != "prc_ops" || !bytes.Equal(chainLocked.Creds[0].DEKWrap, cand1) {
+		t.Fatalf("expected only prc_ops under ops_managed, got %+v", chainLocked.Creds)
+	}
+
+	// Empty-creds governance lock closure: category "realtime" has 0 rows, yet LEFT JOIN
+	// must still return allow_global_fallback=false, model_mode=ops_managed, cred_epoch, dek_wrap!
+	emptyChain, err := st.ResolveProviderCreds(ctx, "org_alpha", "realtime", "")
+	if err != nil {
+		t.Fatalf("resolve empty category cred chain: %v", err)
+	}
+	if len(emptyChain.Creds) != 0 {
+		t.Fatalf("expected 0 realtime creds, got %d", len(emptyChain.Creds))
+	}
+	if emptyChain.AllowGlobalFallback || emptyChain.ModelMode != "ops_managed" || emptyChain.CredEpoch < 2 || !bytes.Equal(emptyChain.DEKWrap, cand1) {
+		t.Fatalf("empty cred chain lost tenant governance header: %+v", emptyChain)
+	}
+
+	// Unknown tenant returns ErrNotFound
+	if _, err := st.ResolveProviderCreds(ctx, "org_missing", "chat", ""); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing tenant, got %v", err)
 	}
 }
 
@@ -363,5 +405,218 @@ func TestTrunkReverseRegAndGetCallAlignment(t *testing.T) {
 	byExt, err := st.GetCall(ctx, "org_alpha", "sip-ext-9988")
 	if err != nil || byExt.ID != created.ID {
 		t.Fatalf("GetCall by ext_call_id mismatch: %+v err=%v", byExt, err)
+	}
+}
+
+func TestResolveSIPRegistrationAndGovernance(t *testing.T) {
+	st, adminPool := setupRLSStore(t)
+	ctx := context.Background()
+	tid := "org_sip_" + NewUUIDv7()[:8]
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+	})
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: tid,
+		Name:     "SIP Reg Org",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("upsert %s: %v", tid, err)
+	}
+	dekWrap := bytes.Repeat([]byte{0x44}, 62)
+	if _, _, err := st.EnsureDEKWrap(ctx, tid, dekWrap); err != nil {
+		t.Fatalf("EnsureDEKWrap: %v", err)
+	}
+
+	tenantAuthUser := "gw_t_" + NewUUIDv7()[:8]
+	tenantSecret := bytes.Repeat([]byte{0xA1}, 40)
+	if _, err := st.UpsertTrunkAs(ctx, tid, Trunk{
+		ID:         "trk_rev_t",
+		Name:       "Tenant Reverse GW",
+		Mode:       "reverse_reg",
+		AuthUser:   tenantAuthUser,
+		SecretEnc:  tenantSecret,
+		SecretHint: "••••1111",
+		ManagedBy:  "tenant",
+		Enabled:    true,
+	}, "org_admin"); err != nil {
+		t.Fatalf("upsert tenant reverse_reg trunk: %v", err)
+	}
+
+	opsAuthUser := "gw_o_" + NewUUIDv7()[:8]
+	opsSecret := bytes.Repeat([]byte{0xB2}, 40)
+	if _, err := st.UpsertTrunkAs(ctx, tid, Trunk{
+		ID:         "trk_rev_ops",
+		Name:       "Ops Reverse GW",
+		Mode:       "reverse_reg",
+		AuthUser:   opsAuthUser,
+		SecretEnc:  opsSecret,
+		SecretHint: "••••2222",
+		ManagedBy:  "ops",
+		Enabled:    true,
+	}, "super_admin"); err != nil {
+		t.Fatalf("upsert ops reverse_reg trunk: %v", err)
+	}
+
+	// Under tenant_self, tenant reverse_reg trunk resolves with full envelope metadata.
+	reg, err := st.ResolveSIPRegistration(ctx, tenantAuthUser)
+	if err != nil {
+		t.Fatalf("ResolveSIPRegistration(tenant): %v", err)
+	}
+	if reg.TenantID != tid || reg.TrunkID != "trk_rev_t" || reg.ManagedBy != "tenant" ||
+		reg.AuthUser != tenantAuthUser || !reg.Enabled ||
+		!bytes.Equal(reg.SecretEnc, tenantSecret) || !bytes.Equal(reg.DEKWrap, dekWrap) {
+		t.Fatalf("unexpected tenant SIPRegCred: %+v", reg)
+	}
+
+	// Lock sip_mode=ops_managed -> tenant reverse_reg trunk must be blocked; ops trunk still resolves.
+	opsMode := "ops_managed"
+	if _, err := st.UpdateTenantOps(ctx, tid, TenantOpsPatch{SIPMode: &opsMode}); err != nil {
+		t.Fatalf("lock sip_mode=ops_managed: %v", err)
+	}
+	if _, err := st.ResolveSIPRegistration(ctx, tenantAuthUser); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for tenant reverse_reg trunk under ops_managed, got %v", err)
+	}
+	opsReg, err := st.ResolveSIPRegistration(ctx, opsAuthUser)
+	if err != nil {
+		t.Fatalf("ResolveSIPRegistration(ops): %v", err)
+	}
+	if opsReg.TrunkID != "trk_rev_ops" || opsReg.ManagedBy != "ops" ||
+		!bytes.Equal(opsReg.SecretEnc, opsSecret) || !bytes.Equal(opsReg.DEKWrap, dekWrap) {
+		t.Fatalf("unexpected ops SIPRegCred: %+v", opsReg)
+	}
+}
+
+func TestListTenantsWithDEKWrapAndCASRewrap(t *testing.T) {
+	st, adminPool := setupRLSStore(t)
+	ctx := context.Background()
+	tidA := "org_rw_" + NewUUIDv7()[:8]
+	tidEmpty := "org_em_" + NewUUIDv7()[:8]
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = ANY($1)`, []string{tidA, tidEmpty})
+	})
+
+	for _, tid := range []string{"ops", tidA, tidEmpty} {
+		if _, err := st.UpsertTenant(ctx, Tenant{
+			TenantID: tid,
+			Name:     "Tenant " + tid,
+			Edition:  "onprem",
+			Status:   "active",
+		}); err != nil {
+			t.Fatalf("upsert %s: %v", tid, err)
+		}
+	}
+
+	wrapOps := bytes.Repeat([]byte{0x10}, 62)
+	wrapA := bytes.Repeat([]byte{0x20}, 62)
+	wrapANew := bytes.Repeat([]byte{0x30}, 62)
+	wrapStale := bytes.Repeat([]byte{0x99}, 62)
+
+	effOps, _, err := st.EnsureDEKWrap(ctx, "ops", wrapOps)
+	if err != nil {
+		t.Fatalf("EnsureDEKWrap ops: %v", err)
+	}
+	if _, _, err := st.EnsureDEKWrap(ctx, tidA, wrapA); err != nil {
+		t.Fatalf("EnsureDEKWrap %s: %v", tidA, err)
+	}
+
+	rows, err := st.ListTenantsWithDEKWrap(ctx)
+	if err != nil {
+		t.Fatalf("ListTenantsWithDEKWrap: %v", err)
+	}
+	found := make(map[string][]byte, len(rows))
+	for _, r := range rows {
+		found[r.TenantID] = r.DEKWrap
+	}
+	if !bytes.Equal(found["ops"], effOps) {
+		t.Fatalf("expected ops dek_wrap in ListTenantsWithDEKWrap, got %x", found["ops"])
+	}
+	if !bytes.Equal(found[tidA], wrapA) {
+		t.Fatalf("expected %s dek_wrap in ListTenantsWithDEKWrap, got %x", tidA, found[tidA])
+	}
+	if _, exists := found[tidEmpty]; exists {
+		t.Fatalf("%s without dek_wrap must not be returned", tidEmpty)
+	}
+
+	// CAS with mismatched oldWrap must return false without mutating.
+	ok, err := st.UpdateTenantDEKWrapCAS(ctx, tidA, wrapStale, wrapANew)
+	if err != nil || ok {
+		t.Fatalf("expected CAS miss (false, nil), got ok=%v err=%v", ok, err)
+	}
+	// CAS with matching oldWrap succeeds atomically.
+	ok, err = st.UpdateTenantDEKWrapCAS(ctx, tidA, wrapA, wrapANew)
+	if err != nil || !ok {
+		t.Fatalf("expected CAS hit (true, nil), got ok=%v err=%v", ok, err)
+	}
+	got, err := st.GetTenantDEKWrap(ctx, tidA)
+	if err != nil || !bytes.Equal(got, wrapANew) {
+		t.Fatalf("expected updated dek_wrap after CAS, got %x err=%v", got, err)
+	}
+}
+
+func TestNormalizeSchemaSpecAndPutSchema(t *testing.T) {
+	// Top-level array with camelCase keys -> canonical {"fields":[...]}
+	arrRaw := json.RawMessage(`[{"key":"caller_name","label":"联系人","dataType":"text","required":true,"needEvidence":true}]`)
+	normArr, fieldsArr := NormalizeSchemaSpec(arrRaw)
+	if len(fieldsArr) != 1 || fieldsArr[0].Key != "caller_name" || fieldsArr[0].DataType != "text" || !fieldsArr[0].NeedEvidence || !fieldsArr[0].Required {
+		t.Fatalf("unexpected normalized array fields: %+v", fieldsArr)
+	}
+	if !strings.HasPrefix(string(normArr), `{"fields":[`) || !strings.Contains(string(normArr), `"data_type":"text"`) || !strings.Contains(string(normArr), `"need_evidence":true`) {
+		t.Fatalf("unexpected canonical array JSON: %s", string(normArr))
+	}
+
+	// Object with fields using type/options/pattern
+	objRaw := json.RawMessage(`{"fields":[{"key":"urgency","label":"紧急程度","type":"enum","options":["普通","加急"],"pattern":"^(普通|加急)$"}]}`)
+	normObj, fieldsObj := NormalizeSchemaSpec(objRaw)
+	if len(fieldsObj) != 1 || fieldsObj[0].Type != "enum" || fieldsObj[0].DataType != "enum" || len(fieldsObj[0].Options) != 2 || fieldsObj[0].Pattern == "" {
+		t.Fatalf("unexpected normalized object fields: %+v", fieldsObj)
+	}
+	if !strings.HasPrefix(string(normObj), `{"fields":[`) {
+		t.Fatalf("unexpected canonical object JSON: %s", string(normObj))
+	}
+
+	// String array shorthand {"fields":["intent","budget"]}
+	strRaw := json.RawMessage(`{"fields":["intent","budget"]}`)
+	_, fieldsStr := NormalizeSchemaSpec(strRaw)
+	if len(fieldsStr) != 2 || fieldsStr[0].Key != "intent" || fieldsStr[1].Key != "budget" {
+		t.Fatalf("unexpected string array fields: %+v", fieldsStr)
+	}
+
+	// Legacy JSON Schema object without fields is preserved intact
+	legacyRaw := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}}}`)
+	normLegacy, fieldsLegacy := NormalizeSchemaSpec(legacyRaw)
+	if len(fieldsLegacy) != 0 || string(normLegacy) != string(legacyRaw) {
+		t.Fatalf("legacy schema mutated: norm=%s fields=%+v", string(normLegacy), fieldsLegacy)
+	}
+
+	// End-to-end PutSchema normalizes top-level array before storing in PG.
+	if strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")) == "" {
+		return
+	}
+	st, adminPool := setupRLSStore(t)
+	ctx := context.Background()
+	tid := "org_sch_" + NewUUIDv7()[:8]
+	t.Cleanup(func() {
+		_, _ = adminPool.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+	})
+	if _, err := st.UpsertTenant(ctx, Tenant{TenantID: tid, Name: "Schema Org", Edition: "onprem", Status: "active"}); err != nil {
+		t.Fatalf("upsert %s: %v", tid, err)
+	}
+	saved, err := st.PutSchema(ctx, tid, Schema{
+		Code:         "intake_arr",
+		Title:        "数组形态表单",
+		Spec:         arrRaw,
+		NeedEvidence: true,
+	})
+	if err != nil {
+		t.Fatalf("PutSchema array spec: %v", err)
+	}
+	_, parsed := NormalizeSchemaSpec(saved.Spec)
+	if len(parsed) != 1 || parsed[0].Key != "caller_name" || !parsed[0].NeedEvidence {
+		t.Fatalf("stored schema spec not canonical: %s", string(saved.Spec))
+	}
+	if !strings.Contains(string(saved.Spec), `"fields"`) {
+		t.Fatalf("expected stored spec to be canonical object with fields key, got %s", string(saved.Spec))
 	}
 }

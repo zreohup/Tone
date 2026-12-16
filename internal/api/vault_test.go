@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"crypto/ecdsa"
+	"crypto/ed25519"
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
@@ -16,8 +17,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"vox/internal/seal"
 	"vox/internal/store"
+	"vox/internal/tenant"
 )
 
 func TestWave9MetaProvidersAndPublicCA(t *testing.T) {
@@ -211,5 +215,254 @@ func TestWave9ActivationCodeBruteForceLockout(t *testing.T) {
 	}
 	if _, exists, _ := p.kv.Get(ctx, "vox:actcode:"+tid+":"+realCode); exists {
 		t.Fatalf("legacy activation code key was not burned on lockout")
+	}
+}
+
+func TestWave10DeterministicSubkeysAndLicenseParse(t *testing.T) {
+	kek := bytes.Repeat([]byte{0x42}, 32)
+	v1, err := seal.NewVault(kek, nil)
+	if err != nil {
+		t.Fatalf("NewVault 1: %v", err)
+	}
+	v2, err := seal.NewVault(kek, nil)
+	if err != nil {
+		t.Fatalf("NewVault 2: %v", err)
+	}
+
+	p1, err := NewPortal(Config{Edition: EditionOnPrem, Vault: v1})
+	if err != nil {
+		t.Fatalf("NewPortal 1: %v", err)
+	}
+	p2, err := NewPortal(Config{Edition: EditionOnPrem, Vault: v2})
+	if err != nil {
+		t.Fatalf("NewPortal 2: %v", err)
+	}
+	if !bytes.Equal(p1.cfg.TOTPEncKey, p2.cfg.TOTPEncKey) {
+		t.Fatal("TOTPEncKey not deterministically derived across restarts")
+	}
+	if !bytes.Equal(p1.cfg.JWTSigningPriv, p2.cfg.JWTSigningPriv) {
+		t.Fatal("JWTSigningPriv not deterministically derived across restarts")
+	}
+	if !bytes.Equal(p1.cfg.LicenseSignPriv, p2.cfg.LicenseSignPriv) {
+		t.Fatal("LicenseSignPriv not deterministically derived across restarts")
+	}
+
+	now := time.Now().UTC().Truncate(time.Second)
+	hostFP := computeHostFingerprint(EditionOnPrem)
+
+	// 1. RFC3339 issued_at/expires_at + matching fingerprint_sha256 signed by derived LicenseSignPriv
+	rfcBlob := p1.encodeSignedLicenseBlob("local", store.License{
+		SerialNo:   "lic_rfc_01",
+		Profile:    "baremetal",
+		MaxDevices: 10,
+		MaxSeats:   5,
+		MaxLines:   10,
+		IssuedAt:   now,
+		ExpiresAt:  now.Add(30 * 24 * time.Hour),
+	}, hostFP)
+	lic1, err := p2.licenses.Parse("local", rfcBlob)
+	if err != nil {
+		t.Fatalf("Parse RFC3339 license across restart: %v", err)
+	}
+	if lic1.SerialNo != "lic_rfc_01" || !lic1.ExpiresAt.Equal(now.Add(30*24*time.Hour)) {
+		t.Fatalf("unexpected parsed RFC3339 license: %+v", lic1)
+	}
+
+	// 2. Unix-second int64 issued_at/expires_at + empty fingerprint_sha256
+	unixClaims := map[string]any{
+		"serial_no":  "lic_unix_02",
+		"profile":    "baremetal",
+		"issued_at":  now.Unix(),
+		"expires_at": now.Add(60 * 24 * time.Hour).Unix(),
+	}
+	cb, _ := json.Marshal(unixClaims)
+	canon, _ := canonicalizeJSONBytes(cb)
+	sig := ed25519.Sign(p1.cfg.LicenseSignPriv, canon)
+	envBytes, _ := json.Marshal(map[string]any{
+		"claims":      json.RawMessage(canon),
+		"sig_ed25519": base64.StdEncoding.EncodeToString(sig),
+	})
+	lic2, err := p2.licenses.Parse("local", base64.StdEncoding.EncodeToString(envBytes))
+	if err != nil {
+		t.Fatalf("Parse Unix license: %v", err)
+	}
+	if lic2.SerialNo != "lic_unix_02" || !lic2.ExpiresAt.Equal(now.Add(60*24*time.Hour)) {
+		t.Fatalf("unexpected parsed Unix license: %+v", lic2)
+	}
+
+	// 3. Mismatched non-empty fingerprint_sha256 MUST fail
+	badBlob := p1.encodeSignedLicenseBlob("local", store.License{
+		SerialNo:  "lic_bad_fp",
+		Profile:   "baremetal",
+		IssuedAt:  now,
+		ExpiresAt: now.Add(30 * 24 * time.Hour),
+	}, "0000000000000000000000000000000000000000000000000000000000000000")
+	if _, err := p2.licenses.Parse("local", badBlob); err == nil {
+		t.Fatal("expected mismatched fingerprint_sha256 to be rejected")
+	}
+}
+
+func TestWave10SPAStaticFallbackAndMapBlock(t *testing.T) {
+	webDir := t.TempDir()
+	assetsDir := filepath.Join(webDir, "assets")
+	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
+		t.Fatalf("mkdir assets: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html><body>vox-spa</body></html>"), 0o644); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte("console.log('ok')"), 0o644); err != nil {
+		t.Fatalf("write app.js: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(assetsDir, "app.js.map"), []byte(`{"version":3}`), 0o644); err != nil {
+		t.Fatalf("write app.js.map: %v", err)
+	}
+
+	p, err := NewPortal(Config{Edition: EditionOnPrem, WebDistDir: webDir})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+
+	// 1. Static asset served with immutable cache header
+	rrAsset := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrAsset, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil))
+	if rrAsset.Code != http.StatusOK || !strings.Contains(rrAsset.Body.String(), "console.log") {
+		t.Fatalf("static asset status=%d body=%s", rrAsset.Code, rrAsset.Body.String())
+	}
+	if !strings.Contains(rrAsset.Header().Get("Cache-Control"), "immutable") {
+		t.Fatalf("expected immutable Cache-Control, got %q", rrAsset.Header().Get("Cache-Control"))
+	}
+
+	// 2. Source map blocked with 404
+	rrMap := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrMap, httptest.NewRequest(http.MethodGet, "/assets/app.js.map", nil))
+	if rrMap.Code != http.StatusNotFound {
+		t.Fatalf("*.map status=%d want 404", rrMap.Code)
+	}
+
+	// 3. SPA route falls back to index.html
+	rrSPA := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrSPA, httptest.NewRequest(http.MethodGet, "/console/calls", nil))
+	if rrSPA.Code != http.StatusOK || !strings.Contains(rrSPA.Body.String(), "vox-spa") {
+		t.Fatalf("SPA fallback status=%d body=%s", rrSPA.Code, rrSPA.Body.String())
+	}
+
+	// 4. Unknown /api/ and /internal/ routes MUST NOT fall back to index.html
+	for _, path := range []string{"/api/v1/does-not-exist", "/internal/does-not-exist"} {
+		rrAPI := httptest.NewRecorder()
+		p.Handler().ServeHTTP(rrAPI, httptest.NewRequest(http.MethodGet, path, nil))
+		if rrAPI.Code != http.StatusNotFound {
+			t.Fatalf("path %s status=%d want 404", path, rrAPI.Code)
+		}
+	}
+}
+
+func TestWave10LoopbackTicketSingleUseAndDialValidation(t *testing.T) {
+	var seenTenant, seenRoute, seenUser, seenCtxTenant string
+	loopbackSrv := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenTenant = r.Header.Get("X-Tenant-ID")
+		seenRoute = r.Header.Get("X-Route-ID")
+		seenUser = r.Header.Get("X-User-ID")
+		if tid, err := tenant.ResolveID(r.Context(), tenant.ModeCloud); err == nil {
+			seenCtxTenant = tid
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+
+	p, err := NewPortal(Config{
+		Edition:           EditionOnPrem,
+		LoopbackWSHandler: loopbackSrv,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubDER, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	ctx := httptest.NewRequest(http.MethodPost, "/", nil).Context()
+	_ = p.kv.Set(ctx, "vox:devpub:local:dev_lbt", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = p.kv.Set(ctx, "vox:wss_grace:local:u_admin_lbt:dev_lbt", "ws_lbt_1|192.168.10.20", 30*time.Second)
+	pubSum := sha256.Sum256(pubDER)
+	pair, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
+		UserID: "u_admin_lbt", TenantID: "local", Role: "org_admin", AuthVer: 1, Status: "active",
+	}, store.Device{
+		ID: "dev_lbt", TenantID: "local", Status: "active", SessVer: 1, PubKey: pubDER,
+	}, base64.RawURLEncoding.EncodeToString(pubSum[:]), "full")
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+
+	// 1. Issue single-use loopback ticket
+	rrTok := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/loopback/ticket", pair.AccessToken, priv, "ws_lbt_1", map[string]any{
+		"route_id": "rt_tpl_gov_hotline",
+	}, nil)
+	if rrTok.Code != http.StatusOK {
+		t.Fatalf("loopback ticket status=%d body=%s", rrTok.Code, rrTok.Body.String())
+	}
+	var tokResp struct {
+		Ticket    string `json:"ticket"`
+		ExpiresIn int    `json:"expires_in"`
+	}
+	if err := json.Unmarshal(rrTok.Body.Bytes(), &tokResp); err != nil {
+		t.Fatalf("decode ticket: %v", err)
+	}
+	if !strings.HasPrefix(tokResp.Ticket, "lbt_") || len(tokResp.Ticket) != 52 || tokResp.ExpiresIn != 60 {
+		t.Fatalf("unexpected ticket response: %+v", tokResp)
+	}
+
+	// 2. First WS request with loopback_ticket succeeds
+	rrWS1 := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrWS1, httptest.NewRequest(http.MethodGet, "/api/v1/calls/loopback/ws?loopback_ticket="+tokResp.Ticket, nil))
+	if rrWS1.Code != http.StatusOK {
+		t.Fatalf("loopback ws first consume status=%d body=%s", rrWS1.Code, rrWS1.Body.String())
+	}
+	if seenTenant != "local" || seenRoute != "rt_tpl_gov_hotline" || seenUser != "u_admin_lbt" || seenCtxTenant != "local" {
+		t.Fatalf("unexpected forwarded headers/ctx: tenant=%q route=%q user=%q ctxTenant=%q", seenTenant, seenRoute, seenUser, seenCtxTenant)
+	}
+
+	// 3. Replaying the same loopback_ticket MUST fail with 401
+	rrWS2 := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrWS2, httptest.NewRequest(http.MethodGet, "/api/v1/calls/loopback/ws?loopback_ticket="+tokResp.Ticket, nil))
+	if rrWS2.Code != http.StatusUnauthorized {
+		t.Fatalf("loopback ws replay status=%d want 401", rrWS2.Code)
+	}
+
+	// 4. ?token= fallback still works
+	rrWS3 := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrWS3, httptest.NewRequest(http.MethodGet, "/api/v1/calls/loopback/ws?token="+pair.AccessToken+"&route_id=rt_fallback", nil))
+	if rrWS3.Code != http.StatusOK || seenRoute != "rt_fallback" {
+		t.Fatalf("loopback ws token fallback status=%d route=%q", rrWS3.Code, seenRoute)
+	}
+
+	// 5. POST /api/v1/calls/dial validates callee and returns 422 trunk_not_ready when no trunk exists
+	rrBadCallee := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/dial", pair.AccessToken, priv, "ws_lbt_1", map[string]any{
+		"callee": "abc",
+	}, nil)
+	if rrBadCallee.Code != http.StatusBadRequest {
+		t.Fatalf("bad callee status=%d want 400", rrBadCallee.Code)
+	}
+	rrNoTrunk := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/dial", pair.AccessToken, priv, "ws_lbt_1", map[string]any{
+		"callee": "13800138000",
+	}, nil)
+	if rrNoTrunk.Code != http.StatusUnprocessableEntity || !strings.Contains(rrNoTrunk.Body.String(), "trunk_not_ready") {
+		t.Fatalf("no trunk status=%d body=%s", rrNoTrunk.Code, rrNoTrunk.Body.String())
+	}
+
+	// 6. Template alias mapping
+	cases := map[string]string{
+		"gov_hotline":      "gov_hotline",
+		"service_followup": "cs_callback",
+		"cs_callback":      "cs_callback",
+		"campus_repair":    "park_repair",
+		"park_repair":      "park_repair",
+		"notice_confirm":   "notice_confirm",
+	}
+	for in, want := range cases {
+		if got := resolveOnboardTemplateKey(in); got != want {
+			t.Fatalf("resolveOnboardTemplateKey(%q) = %q, want %q", in, got, want)
+		}
 	}
 }

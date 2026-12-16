@@ -4,18 +4,25 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestProbeLANTargetsTOFUAndRejectMITM(t *testing.T) {
@@ -386,5 +393,151 @@ func TestEncryptedLockDraftHKDFAndTenantUserIsolation(t *testing.T) {
 	}
 	if again, err := bridge.PopLockDraft("brf_02"); err != nil || again != "" {
 		t.Fatalf("expected one-shot draft erase after pop, got %q (err=%v)", again, err)
+	}
+}
+
+func makeTestCert(t *testing.T, cn string, isCA bool, parent *x509.Certificate, parentKey *ecdsa.PrivateKey) (*x509.Certificate, []byte, *ecdsa.PrivateKey, string) {
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 62))
+	if err != nil {
+		t.Fatalf("rand serial: %v", err)
+	}
+	now := time.Now().Add(-time.Hour)
+	tmpl := &x509.Certificate{
+		SerialNumber:          serial,
+		Subject:               pkix.Name{CommonName: cn},
+		NotBefore:             now,
+		NotAfter:              now.Add(825 * 24 * time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+	}
+	if isCA {
+		tmpl.IsCA = true
+		tmpl.KeyUsage |= x509.KeyUsageCertSign
+	}
+	signerCert := tmpl
+	signerKey := key
+	if parent != nil && parentKey != nil {
+		signerCert = parent
+		signerKey = parentKey
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, signerCert, &key.PublicKey, signerKey)
+	if err != nil {
+		t.Fatalf("CreateCertificate(%s): %v", cn, err)
+	}
+	cert, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("ParseCertificate(%s): %v", cn, err)
+	}
+	sum := sha256.Sum256(der)
+	return cert, der, key, hex.EncodeToString(sum[:])
+}
+
+func startCustomTLSServer(t *testing.T, certChain [][]byte, key *ecdsa.PrivateKey, leafPin string) *httptest.Server {
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/meta" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"edition":         "onprem",
+			"ops_enabled":     true,
+			"tls_cert_sha256": leafPin,
+			"tenant_code":     "local",
+			"min_client_ver":  "1.0.0",
+			"brand":           map[string]string{"name": "双指纹续签节点"},
+		})
+	}))
+	srv.TLS = &tls.Config{
+		Certificates: []tls.Certificate{{
+			Certificate: certChain,
+			PrivateKey:  key,
+		}},
+	}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestDualLeafAndCAPinsSeamlessRenewalAndRejectForged(t *testing.T) {
+	caCert, caDER, caKey, caPin := makeTestCert(t, "Vox OnPrem Root CA", true, nil, nil)
+	_, oldLeafDER, oldLeafKey, oldLeafPin := makeTestCert(t, "vox-old-leaf", false, caCert, caKey)
+	_, newLeafDER, newLeafKey, newLeafPin := makeTestCert(t, "vox-new-leaf", false, caCert, caKey)
+	_, chainLeafDER, chainLeafKey, chainLeafPin := makeTestCert(t, "vox-chain-leaf", false, caCert, caKey)
+	_, forgedDER, forgedKey, forgedPin := makeTestCert(t, "vox-forged-mitm", false, nil, nil)
+
+	oldSrv := startCustomTLSServer(t, [][]byte{oldLeafDER}, oldLeafKey, oldLeafPin)
+	newSrv := startCustomTLSServer(t, [][]byte{newLeafDER}, newLeafKey, newLeafPin)
+	caChainSrv := startCustomTLSServer(t, [][]byte{chainLeafDER, caDER}, chainLeafKey, chainLeafPin)
+	forgedSrv := startCustomTLSServer(t, [][]byte{forgedDER}, forgedKey, forgedPin)
+
+	pins := []string{newLeafPin, oldLeafPin, caPin}
+	tmpDir := t.TempDir()
+
+	writeEP := func(name, targetURL string) string {
+		p := filepath.Join(tmpDir, name)
+		raw, err := json.Marshal(EndpointConfig{
+			URL:          targetURL,
+			TenantCode:   "local",
+			CASHA256Pins: pins,
+		})
+		if err != nil {
+			t.Fatalf("marshal endpoint.json: %v", err)
+		}
+		if err := os.WriteFile(p, raw, 0o600); err != nil {
+			t.Fatalf("write endpoint.json: %v", err)
+		}
+		return p
+	}
+
+	// 1. Old leaf cert accepted during dual-pin transition.
+	metaOld, _, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{
+		EndpointFile: writeEP("old.json", oldSrv.URL),
+		DisableMDNS:  true,
+	})
+	if err != nil {
+		t.Fatalf("old leaf cert must be accepted by dual pins: %v", err)
+	}
+	if !metaOld.PinnedCA || metaOld.TLSCertSHA256 != oldLeafPin {
+		t.Fatalf("unexpected old meta: %+v", metaOld)
+	}
+
+	// 2. Renewed new leaf cert accepted seamlessly without client reconfiguration.
+	metaNew, _, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{
+		EndpointFile: writeEP("new.json", newSrv.URL),
+		DisableMDNS:  true,
+	})
+	if err != nil {
+		t.Fatalf("renewed leaf cert must be accepted by dual pins: %v", err)
+	}
+	if !metaNew.PinnedCA || metaNew.TLSCertSHA256 != newLeafPin {
+		t.Fatalf("unexpected new meta: %+v", metaNew)
+	}
+
+	// 3. Another leaf signed by the pinned CA (presenting chain [leaf, ca]) accepted via caPin.
+	metaCA, _, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{
+		EndpointFile: writeEP("ca-chain.json", caChainSrv.URL),
+		DisableMDNS:  true,
+	})
+	if err != nil {
+		t.Fatalf("leaf chaining to pinned CA must be accepted: %v", err)
+	}
+	if !metaCA.PinnedCA || metaCA.TLSCertSHA256 != chainLeafPin {
+		t.Fatalf("unexpected CA-chained meta: %+v", metaCA)
+	}
+
+	// 4. Unknown forged cert must be strictly rejected with tls_pin_mismatch.
+	if _, _, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{
+		EndpointFile: writeEP("forged.json", forgedSrv.URL),
+		DisableMDNS:  true,
+	}); err == nil || !strings.Contains(err.Error(), "tls_pin_mismatch") {
+		t.Fatalf("expected tls_pin_mismatch for forged cert, got err=%v", err)
 	}
 }

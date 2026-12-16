@@ -54,10 +54,64 @@ interface EntryRow {
   id: string
   name: string
   phone: string
-  tags?: string[]
+  tags?: string[] | string | null
   note?: string
+  attrs?: Record<string, unknown> | null
   opt_out?: boolean
   created_at?: string
+}
+
+export function normalizeTags(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw.map((item) => String(item ?? '').trim()).filter(Boolean)
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(/[,，;\n]+/)
+      .map((item) => item.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+export function parseSchemaSpecFields(spec: unknown): SchemaFieldSpec[] {
+  let raw = spec
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw) as unknown
+    } catch {
+      return []
+    }
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { fields?: unknown }).fields)
+      ? (raw as { fields: unknown[] }).fields
+      : []
+  const out: SchemaFieldSpec[] = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const key = String(rec.key ?? '').trim()
+    const label = String(rec.label ?? key).trim()
+    if (!key) continue
+    const dt = String(rec.dataType ?? rec.data_type ?? 'text')
+    const dataType: SchemaFieldSpec['dataType'] =
+      dt === 'number' || dt === 'enum' || dt === 'datetime' ? dt : 'text'
+    out.push({
+      key,
+      label,
+      dataType,
+      required: rec.required !== undefined ? Boolean(rec.required) : true,
+      needEvidence:
+        rec.needEvidence !== undefined
+          ? Boolean(rec.needEvidence)
+          : rec.need_evidence !== undefined
+            ? Boolean(rec.need_evidence)
+            : true,
+    })
+  }
+  return out
 }
 
 interface RecordLedgerRow {
@@ -189,7 +243,12 @@ export function CallsPage() {
         apiFetch<{ items?: RecordLedgerRow[]; records?: RecordLedgerRow[] }>('GET', '/api/v1/records', undefined, true),
         apiFetch<{ items?: BriefTimelineRow[]; briefs?: BriefTimelineRow[] }>('GET', '/api/v1/briefs', undefined, true),
         apiFetch<{ items?: AuditItem[]; audits?: AuditItem[] }>('GET', '/api/v1/audits', undefined, true),
-        apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
+        apiFetch<{ schemas?: Array<{ spec?: unknown }>; items?: Array<{ spec?: unknown }> }>(
+          'GET',
+          '/api/v1/schemas',
+          undefined,
+          true,
+        ),
       ])
       if (!mountedRef.current) return
 
@@ -201,7 +260,8 @@ export function CallsPage() {
         if (list.length > 0) setBatchRouteId((prev) => prev || list[0].id)
       }
       if (entRes.status === 'fulfilled') {
-        setEntries(entRes.value.entries ?? entRes.value.items ?? [])
+        const rawEntries = entRes.value.entries ?? entRes.value.items ?? []
+        setEntries(rawEntries.map((e) => ({ ...e, tags: normalizeTags(e.tags) })))
       }
       if (callRes.status === 'fulfilled') {
         const list = callRes.value.calls ?? callRes.value.items ?? []
@@ -223,11 +283,9 @@ export function CallsPage() {
       }
       if (schRes.status === 'fulfilled') {
         const map: Record<string, string> = {}
-        for (const item of schRes.value.items ?? []) {
-          if (Array.isArray(item.spec)) {
-            for (const f of item.spec) {
-              if (f.key && f.label) map[f.key] = f.label
-            }
+        for (const item of schRes.value.schemas ?? schRes.value.items ?? []) {
+          for (const f of parseSchemaSpecFields(item.spec)) {
+            if (f.key && f.label) map[f.key] = f.label
           }
         }
         setSchemaFieldLabels(map)
@@ -926,7 +984,7 @@ export function CallsPage() {
                       <tr key={e.id} className="h-9 hover:bg-white/[0.03]">
                         <td className="px-3 text-white">{e.name}</td>
                         <td className="px-3 font-mono text-sky-300">{e.phone}</td>
-                        <td className="px-3 text-slate-300">{(e.tags ?? []).join('、') || '—'}</td>
+                        <td className="px-3 text-slate-300">{normalizeTags(e.tags).join('、') || '—'}</td>
                         <td className="px-3">
                           <span className={e.opt_out ? 'text-rose-300' : 'text-emerald-300'}>
                             {e.opt_out ? '已退订禁呼' : '可外呼'}
@@ -939,8 +997,8 @@ export function CallsPage() {
                               setEditingEntryId(e.id)
                               setEntryName(e.name)
                               setEntryPhone(e.phone)
-                              setEntryTags((e.tags ?? []).join(', '))
-                              setEntryNote(e.note ?? '')
+                              setEntryTags(normalizeTags(e.tags).join(', '))
+                              setEntryNote(e.note ?? (typeof e.attrs?.note === 'string' ? e.attrs.note : ''))
                               setEntryOptOut(Boolean(e.opt_out))
                             }}
                             className="text-sky-300 hover:underline"

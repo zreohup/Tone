@@ -504,6 +504,145 @@ func (s *Store) UpsertResource(ctx context.Context, tenantID string, in Resource
 	return out, err
 }
 
+type rawSchemaFieldSpec struct {
+	Key            string   `json:"key"`
+	Label          string   `json:"label"`
+	Type           string   `json:"type"`
+	DataType       string   `json:"data_type"`
+	DataTypeCamel  string   `json:"dataType"`
+	Required       bool     `json:"required"`
+	NeedEvidence   bool     `json:"need_evidence"`
+	NeedEvidCamel  bool     `json:"needEvidence"`
+	Options        []string `json:"options"`
+	Pattern        string   `json:"pattern"`
+}
+
+func parseSchemaFieldList(raw json.RawMessage) ([]SchemaFieldSpec, bool) {
+	var elems []json.RawMessage
+	if err := json.Unmarshal(raw, &elems); err != nil {
+		return nil, false
+	}
+	fields := make([]SchemaFieldSpec, 0, len(elems))
+	for _, elem := range elems {
+		trimmed := strings.TrimSpace(string(elem))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, `"`) {
+			var key string
+			if err := json.Unmarshal(elem, &key); err == nil {
+				key = strings.TrimSpace(key)
+				if key != "" {
+					fields = append(fields, SchemaFieldSpec{
+						Key:      key,
+						Label:    key,
+						DataType: "text",
+					})
+				}
+			}
+			continue
+		}
+		var rf rawSchemaFieldSpec
+		if err := json.Unmarshal(elem, &rf); err != nil {
+			continue
+		}
+		key := strings.TrimSpace(rf.Key)
+		label := strings.TrimSpace(rf.Label)
+		if key == "" && label == "" {
+			continue
+		}
+		if label == "" {
+			label = key
+		}
+		if key == "" {
+			key = label
+		}
+		dt := strings.TrimSpace(rf.DataType)
+		if dt == "" {
+			dt = strings.TrimSpace(rf.DataTypeCamel)
+		}
+		typ := strings.TrimSpace(rf.Type)
+		if dt == "" {
+			if typ != "" {
+				dt = typ
+			} else {
+				dt = "text"
+			}
+		}
+		fields = append(fields, SchemaFieldSpec{
+			Key:          key,
+			Label:        label,
+			Type:         typ,
+			DataType:     dt,
+			Required:     rf.Required,
+			NeedEvidence: rf.NeedEvidence || rf.NeedEvidCamel,
+			Options:      rf.Options,
+			Pattern:      strings.TrimSpace(rf.Pattern),
+		})
+	}
+	return fields, true
+}
+
+// NormalizeSchemaSpec parses both top-level array `[...]` and object `{"fields":[...]}`
+// schema specs into the canonical `{"fields":[...]}` representation while preserving
+// non-field legacy JSON Schema objects intact.
+func NormalizeSchemaSpec(raw json.RawMessage) (json.RawMessage, []SchemaFieldSpec) {
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || !json.Valid([]byte(trimmed)) {
+		return json.RawMessage(`{"fields":[]}`), nil
+	}
+
+	if strings.HasPrefix(trimmed, "[") {
+		fields, ok := parseSchemaFieldList([]byte(trimmed))
+		if !ok {
+			return json.RawMessage(`{"fields":[]}`), nil
+		}
+		canonical, err := json.Marshal(struct {
+			Fields []SchemaFieldSpec `json:"fields"`
+		}{Fields: fields})
+		if err != nil {
+			return json.RawMessage(`{"fields":[]}`), fields
+		}
+		return json.RawMessage(canonical), fields
+	}
+
+	if strings.HasPrefix(trimmed, "{") {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal([]byte(trimmed), &obj); err != nil {
+			return json.RawMessage(trimmed), nil
+		}
+		rawFields, hasFields := obj["fields"]
+		if !hasFields {
+			return json.RawMessage(trimmed), nil
+		}
+		fields, ok := parseSchemaFieldList(rawFields)
+		if !ok {
+			return json.RawMessage(trimmed), nil
+		}
+		if len(obj) == 1 {
+			canonical, mErr := json.Marshal(struct {
+				Fields []SchemaFieldSpec `json:"fields"`
+			}{Fields: fields})
+			if mErr != nil {
+				return json.RawMessage(trimmed), fields
+			}
+			return json.RawMessage(canonical), fields
+		}
+		fieldsBytes, mErr := json.Marshal(fields)
+		if mErr != nil {
+			return json.RawMessage(trimmed), fields
+		}
+		obj["fields"] = json.RawMessage(fieldsBytes)
+		canonical, mErr := json.Marshal(obj)
+		if mErr != nil {
+			return json.RawMessage(trimmed), fields
+		}
+		return json.RawMessage(canonical), fields
+	}
+
+	return json.RawMessage(`{"fields":[]}`), nil
+}
+
 // PutSchema registers or updates a versioned structured extraction schema.
 func (s *Store) PutSchema(ctx context.Context, tenantID string, in Schema) (Schema, error) {
 	code := strings.TrimSpace(in.Code)
@@ -521,6 +660,7 @@ func (s *Store) PutSchema(ctx context.Context, tenantID string, in Schema) (Sche
 	if len(strings.TrimSpace(string(in.Spec))) == 0 || !json.Valid(in.Spec) {
 		return Schema{}, fmt.Errorf("%w: valid non-empty schema spec json is required", ErrInvalidArgument)
 	}
+	normSpec, _ := NormalizeSchemaSpec(in.Spec)
 
 	var out Schema
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
@@ -537,7 +677,7 @@ func (s *Store) PutSchema(ctx context.Context, tenantID string, in Schema) (Sche
 				need_evidence = EXCLUDED.need_evidence,
 				updated_at = NOW()
 			RETURNING tenant_id, id, code, title, version, spec::text, need_evidence, created_at, updated_at
-		`, strings.TrimSpace(tenantID), id, code, in.Title, ver, string(in.Spec), in.NeedEvidence,
+		`, strings.TrimSpace(tenantID), id, code, in.Title, ver, string(normSpec), in.NeedEvidence,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Code, &out.Title, &out.Version,
 			&specRaw, &out.NeedEvidence, &out.CreatedAt, &out.UpdatedAt,

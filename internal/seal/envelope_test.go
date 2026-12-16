@@ -3,6 +3,7 @@ package seal
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
@@ -286,5 +287,294 @@ func TestSecretHintExtraCfgAndOriginChecks(t *testing.T) {
 	}
 	if !SIPTargetChanged("10.0.0.5", 5060, "10.0.0.6", 5060) {
 		t.Fatalf("SIP host change must be detected")
+	}
+}
+
+func TestEnsureOrLoadVaultCreatesAndReloads0600(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY", "")
+	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("VOX_SEAL_KEY_FILE", "")
+
+	secretDir := filepath.Join(t.TempDir(), "secrets")
+	secretPath := filepath.Join(secretDir, "seal_secret")
+
+	v1, err := EnsureOrLoadVault(secretPath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault create: %v", err)
+	}
+	defer v1.Close()
+
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(secretDir)
+		if err != nil {
+			t.Fatalf("stat secretDir: %v", err)
+		}
+		if perm := dirInfo.Mode().Perm(); perm != 0o700 {
+			t.Fatalf("secretDir perm = %04o, want 0700", perm)
+		}
+		fileInfo, err := os.Stat(secretPath)
+		if err != nil {
+			t.Fatalf("stat secretPath: %v", err)
+		}
+		if perm := fileInfo.Mode().Perm(); perm != 0o600 {
+			t.Fatalf("secretPath perm = %04o, want 0600", perm)
+		}
+	}
+
+	st := &memDEKStore{}
+	dekWrap, err := v1.EnsureTenantDEKWrap(context.Background(), st, "local")
+	if err != nil {
+		t.Fatalf("EnsureTenantDEKWrap: %v", err)
+	}
+	aad := CredAAD{TenantID: "local", Kind: "cred:chat", ManagedBy: "tenant", RecordID: "c1"}
+	sealed, err := v1.SealSecret(dekWrap, aad, []byte("persisted-secret-value"))
+	if err != nil {
+		t.Fatalf("SealSecret: %v", err)
+	}
+
+	totp1, err := v1.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey totp v1: %v", err)
+	}
+	jwt1, err := v1.DeriveSubkey(PurposeJWTEd25519, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey jwt v1: %v", err)
+	}
+	lic1, err := v1.DeriveSubkey(PurposeLicEd25519, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey lic v1: %v", err)
+	}
+
+	// Reload from the same file path (simulating process restart).
+	v2, err := EnsureOrLoadVault(secretPath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault reload: %v", err)
+	}
+	defer v2.Close()
+
+	if err := v2.BorrowSecret(dekWrap, aad, sealed, func(plain []byte) error {
+		if string(plain) != "persisted-secret-value" {
+			t.Fatalf("reloaded plaintext = %q", plain)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("BorrowSecret after reload: %v", err)
+	}
+
+	totp2, err := v2.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil || !bytes.Equal(totp1, totp2) {
+		t.Fatalf("totp subkey not deterministic across reload: err=%v", err)
+	}
+	jwt2, err := v2.DeriveSubkey(PurposeJWTEd25519, 32)
+	if err != nil || !bytes.Equal(jwt1, jwt2) {
+		t.Fatalf("jwt subkey not deterministic across reload: err=%v", err)
+	}
+	lic2, err := v2.DeriveSubkey(PurposeLicEd25519, 32)
+	if err != nil || !bytes.Equal(lic1, lic2) {
+		t.Fatalf("lic subkey not deterministic across reload: err=%v", err)
+	}
+
+	// Verify VOX_SEAL_KEY_FILE fallback when secretFilePath is empty.
+	t.Setenv("VOX_SEAL_KEY_FILE", secretPath)
+	v3, err := EnsureOrLoadVault("")
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault via VOX_SEAL_KEY_FILE: %v", err)
+	}
+	defer v3.Close()
+	totp3, err := v3.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil || !bytes.Equal(totp1, totp3) {
+		t.Fatalf("VOX_SEAL_KEY_FILE reload subkey mismatch: err=%v", err)
+	}
+}
+
+func TestEnsureOrLoadVaultPriorityAndReadOnlyDirError(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("VOX_SEAL_KEY_FILE", "")
+
+	// Priority 1: VOX_SEAL_KEY overrides file path.
+	filePath := filepath.Join(t.TempDir(), "file_secret")
+	t.Setenv("VOX_SEAL_KEY", "")
+	vFile, err := EnsureOrLoadVault(filePath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault file: %v", err)
+	}
+	fileSub, err := vFile.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey file: %v", err)
+	}
+	vFile.Close()
+
+	envKeyHex := hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32))
+	t.Setenv("VOX_SEAL_KEY", envKeyHex)
+	vEnv, err := EnsureOrLoadVault(filePath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault env override: %v", err)
+	}
+	envSub, err := vEnv.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey env: %v", err)
+	}
+	vEnv.Close()
+	if bytes.Equal(fileSub, envSub) {
+		t.Fatalf("VOX_SEAL_KEY did not take priority over file")
+	}
+
+	// Read-only directory must fail cleanly and never fall back to an ephemeral key.
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("read-only directory permission test requires non-root unix")
+	}
+	t.Setenv("VOX_SEAL_KEY", "")
+	roDir := filepath.Join(t.TempDir(), "ro")
+	if err := os.Mkdir(roDir, 0o700); err != nil {
+		t.Fatalf("mkdir ro: %v", err)
+	}
+	if err := os.Chmod(roDir, 0o500); err != nil {
+		t.Fatalf("chmod ro: %v", err)
+	}
+	t.Cleanup(func() {
+		_ = os.Chmod(roDir, 0o700)
+	})
+
+	if _, err := EnsureOrLoadVault(filepath.Join(roDir, "seal_secret")); !errors.Is(err, ErrVaultKeyMissing) {
+		t.Fatalf("expected ErrVaultKeyMissing for read-only dir, got %v", err)
+	}
+	if _, err := EnsureOrLoadVault(filepath.Join(roDir, "nested", "seal_secret")); !errors.Is(err, ErrVaultKeyMissing) {
+		t.Fatalf("expected ErrVaultKeyMissing for read-only parent dir, got %v", err)
+	}
+}
+
+func TestVaultDeriveSubkeyIsolationAndValidation(t *testing.T) {
+	ikm := bytes.Repeat([]byte{0x5a}, 32)
+	v1, err := NewVault(ikm, nil)
+	if err != nil {
+		t.Fatalf("NewVault v1: %v", err)
+	}
+	v2, err := NewVault(ikm, nil)
+	if err != nil {
+		t.Fatalf("NewVault v2: %v", err)
+	}
+	defer v2.Close()
+
+	totp, err := v1.DeriveSubkey(PurposeTOTPAES256, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey totp: %v", err)
+	}
+	jwtSeed, err := v1.DeriveSubkey(PurposeJWTEd25519, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey jwt: %v", err)
+	}
+	licSeed, err := v1.DeriveSubkey(PurposeLicEd25519, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey lic: %v", err)
+	}
+	if len(totp) != 32 || len(jwtSeed) != 32 || len(licSeed) != 32 {
+		t.Fatalf("unexpected subkey lengths: %d %d %d", len(totp), len(jwtSeed), len(licSeed))
+	}
+	if bytes.Equal(totp, jwtSeed) || bytes.Equal(totp, licSeed) || bytes.Equal(jwtSeed, licSeed) {
+		t.Fatalf("domain-separated subkeys must be distinct")
+	}
+	if bytes.Equal(totp, v1.kek[:]) || bytes.Equal(jwtSeed, v1.kek[:]) || bytes.Equal(licSeed, v1.kek[:]) {
+		t.Fatalf("subkey must never equal raw KEK")
+	}
+	if bytes.Equal(totp, ikm) || bytes.Equal(jwtSeed, ikm) || bytes.Equal(licSeed, ikm) {
+		t.Fatalf("subkey must never equal raw IKM")
+	}
+
+	jwtPriv1 := ed25519.NewKeyFromSeed(jwtSeed)
+	jwtSeed2, err := v2.DeriveSubkey(PurposeJWTEd25519, 32)
+	if err != nil {
+		t.Fatalf("DeriveSubkey jwt v2: %v", err)
+	}
+	jwtPriv2 := ed25519.NewKeyFromSeed(jwtSeed2)
+	if !bytes.Equal(jwtPriv1, jwtPriv2) {
+		t.Fatalf("derived Ed25519 JWT key not deterministic across instances")
+	}
+
+	if _, err := v1.DeriveSubkey("", 32); err == nil {
+		t.Fatalf("expected error for empty purpose")
+	}
+	if _, err := v1.DeriveSubkey("   ", 32); err == nil {
+		t.Fatalf("expected error for whitespace purpose")
+	}
+	if _, err := v1.DeriveSubkey(PurposeTOTPAES256, 0); err == nil {
+		t.Fatalf("expected error for zero length")
+	}
+	if _, err := v1.DeriveSubkey(PurposeTOTPAES256, 255*32+1); err == nil {
+		t.Fatalf("expected error for oversized length")
+	}
+
+	v1.Close()
+	if _, err := v1.DeriveSubkey(PurposeTOTPAES256, 32); !errors.Is(err, ErrVaultKeyMissing) {
+		t.Fatalf("expected ErrVaultKeyMissing after Close, got %v", err)
+	}
+	var nilVault *Vault
+	if _, err := nilVault.DeriveSubkey(PurposeTOTPAES256, 32); !errors.Is(err, ErrVaultKeyMissing) {
+		t.Fatalf("expected ErrVaultKeyMissing for nil vault, got %v", err)
+	}
+}
+
+func TestEnsureOrLoadVaultRewrapDEKWithPrev(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY", "")
+	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("VOX_SEAL_KEY_FILE", "")
+
+	dir := t.TempDir()
+	oldPath := filepath.Join(dir, "old_secret")
+	newPath := filepath.Join(dir, "new_secret")
+
+	vOld, err := EnsureOrLoadVault(oldPath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault old: %v", err)
+	}
+	st := &memDEKStore{}
+	oldWrap, err := vOld.EnsureTenantDEKWrap(context.Background(), st, "t-file-rot")
+	if err != nil {
+		t.Fatalf("EnsureTenantDEKWrap: %v", err)
+	}
+	aad := CredAAD{TenantID: "t-file-rot", Kind: "trunk", ManagedBy: "ops", RecordID: "trk_rot"}
+	sealed, err := vOld.SealSecret(oldWrap, aad, []byte("sip-file-rot-secret"))
+	if err != nil {
+		t.Fatalf("SealSecret: %v", err)
+	}
+	vOld.Close()
+
+	oldHexBytes, err := os.ReadFile(oldPath)
+	if err != nil {
+		t.Fatalf("read old_secret: %v", err)
+	}
+	t.Setenv("VOX_SEAL_KEY_PREV", string(bytes.TrimSpace(oldHexBytes)))
+
+	vRot, err := EnsureOrLoadVault(newPath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault new with prev: %v", err)
+	}
+	defer vRot.Close()
+
+	rewrapped, changed, err := vRot.RewrapDEK("t-file-rot", oldWrap)
+	if err != nil || !changed {
+		t.Fatalf("RewrapDEK: changed=%v err=%v", changed, err)
+	}
+	sameWrap, changedAgain, err := vRot.RewrapDEK("t-file-rot", rewrapped)
+	if err != nil || changedAgain || !bytes.Equal(sameWrap, rewrapped) {
+		t.Fatalf("second RewrapDEK: changed=%v err=%v", changedAgain, err)
+	}
+
+	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	vNewOnly, err := EnsureOrLoadVault(newPath)
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault new only: %v", err)
+	}
+	defer vNewOnly.Close()
+
+	if err := vNewOnly.BorrowSecret(rewrapped, aad, sealed, func(plain []byte) error {
+		if string(plain) != "sip-file-rot-secret" {
+			t.Fatalf("unexpected plaintext %q", plain)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("BorrowSecret rewrapped: %v", err)
+	}
+	if err := vNewOnly.BorrowSecret(oldWrap, aad, sealed, func([]byte) error { return nil }); !errors.Is(err, ErrDecryptFailed) {
+		t.Fatalf("old wrap should fail without VOX_SEAL_KEY_PREV, got %v", err)
 	}
 }

@@ -20,6 +20,7 @@
 | `specs/05-ui-wails.md` | `cmd/voxapp` Wails v2 原生壳、11 屏压降后 WebGL2 核算、`#112` VDI 回退、`F-001`～`F-036` 完整八维深化规格 | **Lane D**（写 `./ui`）；**Lane E**（写 `cmd/voxapp`） | `./ui/**`, `cmd/voxapp/*` |
 | `specs/06-biz-loop.md` | Wave 8 云端与内网双态总控及子后台穿透、AI 双向对话全落库、自包含知识库训练、统计线索与跟进提醒全闭环契约 | **Wave 8 全体智能体** | `migrations/005_biz_loop.sql`, `cmd/voxd/*`, `internal/{store,kb,api,speech}/*`, `ui/src/**` |
 | `specs/07-pro-vault.md` | Wave 9 主动式极简交付、政企多租户双层信封加密金库、总子后台防冲突锁、22 项孤岛清零与三维去 AI 化契约 | **Wave 9 全体 1+12 智能体** | `migrations/006_tenant_vault.sql`, `deploy/onprem/*`, `cmd/{voxd,voxapp}/*`, `internal/{seal,sip,llm,speech,store,auth,api}/*`, `ui/src/**` |
+| `specs/08-closeout.md` | Wave 10 守护进程总装合流、Caddy 全面替代、根密钥重启持久化、跨栈字段契约对齐与第 16 道门禁契约 | **Wave 10 全体 1+12 智能体** | `migrations/007_vault_close.sql`, `deploy/**`, `cmd/{voxd,voxapp}/*`, `internal/{seal,sip,llm,speech,store,auth,api}/*`, `ui/**` |
 
 ---
 

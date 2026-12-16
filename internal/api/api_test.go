@@ -111,6 +111,7 @@ func TestCanonicalErrorCodesAndSandboxRejection(t *testing.T) {
 	if len(CanonicalErrorCodes) != 25 {
 		t.Fatalf("CanonicalErrorCodes len = %d, want 25", len(CanonicalErrorCodes))
 	}
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition:      EditionOnPrem,
 		SandboxCIDRs: []string{"10.240.1.0/29"},
@@ -145,6 +146,7 @@ func TestCanonicalErrorCodesAndSandboxRejection(t *testing.T) {
 func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 	now := time.Now().UTC()
 	kv := NewMemKV(func() time.Time { return now })
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition: EditionOnPrem,
 		KV:      kv,
@@ -349,6 +351,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}))
 	defer kamRPC.Close()
 
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition:            EditionOnPrem,
 		Store:              st,

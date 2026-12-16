@@ -82,6 +82,83 @@ func (s *Store) GetTenantDEKWrap(ctx context.Context, tenantID string) ([]byte, 
 	return dek, err
 }
 
+// ListTenantsWithDEKWrap returns all tenants (including 'local' and 'ops') that have a non-empty dek_wrap.
+// It discovers business tenants via vox_sys.sys_ops_list_tenants and reads each tenant's dek_wrap under RLS.
+func (s *Store) ListTenantsWithDEKWrap(ctx context.Context) ([]TenantDEKRow, error) {
+	if s == nil || s.pool == nil {
+		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	listed, err := s.OpsListTenants(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list tenants for dek_wrap: %w", err)
+	}
+
+	seen := make(map[string]struct{}, len(listed)+2)
+	ids := make([]string, 0, len(listed)+2)
+	addID := func(tid string) {
+		tid = strings.TrimSpace(tid)
+		if tid == "" {
+			return
+		}
+		if _, ok := seen[tid]; ok {
+			return
+		}
+		seen[tid] = struct{}{}
+		ids = append(ids, tid)
+	}
+	for _, t := range listed {
+		addID(t.TenantID)
+	}
+	addID("local")
+	addID("ops")
+
+	out := make([]TenantDEKRow, 0, len(ids))
+	for _, tid := range ids {
+		dek, gErr := s.GetTenantDEKWrap(ctx, tid)
+		if errors.Is(gErr, ErrNotFound) {
+			continue
+		}
+		if gErr != nil {
+			return nil, fmt.Errorf("read dek_wrap for tenant %s: %w", tid, gErr)
+		}
+		if len(dek) == 0 {
+			continue
+		}
+		out = append(out, TenantDEKRow{
+			TenantID: tid,
+			DEKWrap:  dek,
+		})
+	}
+	return out, nil
+}
+
+// UpdateTenantDEKWrapCAS atomically replaces a tenant's wrapped DEK if the stored bytes match oldWrap.
+func (s *Store) UpdateTenantDEKWrapCAS(ctx context.Context, tenantID string, oldWrap, newWrap []byte) (bool, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return false, ErrEmptyTenant
+	}
+	if len(oldWrap) == 0 || len(newWrap) == 0 {
+		return false, fmt.Errorf("%w: oldWrap and newWrap must be non-empty", ErrInvalidArgument)
+	}
+	var updated bool
+	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		tag, uErr := tx.Exec(ctx, `
+			UPDATE tenants
+			SET dek_wrap = $3,
+			    updated_at = NOW()
+			WHERE tenant_id = $1
+			  AND dek_wrap = $2
+		`, tid, oldWrap, newWrap)
+		if uErr != nil {
+			return fmt.Errorf("cas update tenant dek_wrap: %w", uErr)
+		}
+		updated = tag.RowsAffected() > 0
+		return nil
+	})
+	return updated, err
+}
+
 func isOpsCaller(role string) bool {
 	return strings.TrimSpace(role) == "super_admin"
 }
@@ -445,45 +522,165 @@ func (s *Store) UpdateProviderCredProbe(ctx context.Context, tenantID, id string
 	})
 }
 
-// ResolveProviderCreds resolves ordered candidate encrypted envelopes via vox_sys.sys_resolve_provider_cred.
-func (s *Store) ResolveProviderCreds(ctx context.Context, tenantID, category, credID string) ([]ProviderCredEnvelope, error) {
+// ResolveProviderCreds resolves tenant governance headers and ordered candidate encrypted
+// envelopes via vox_sys.sys_resolve_cred_chain (LEFT JOIN from public.tenants so governance
+// flags remain accurate even when zero provider_creds rows match).
+func (s *Store) ResolveProviderCreds(ctx context.Context, tenantID, category, credID string) (ProviderCredChain, error) {
 	if s == nil || s.pool == nil {
-		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+		return ProviderCredChain{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
 	}
 	tid := strings.TrimSpace(tenantID)
 	cat := strings.TrimSpace(category)
 	if tid == "" || cat == "" {
-		return nil, fmt.Errorf("%w: tenant_id and category are required", ErrInvalidArgument)
+		return ProviderCredChain{}, fmt.Errorf("%w: tenant_id and category are required", ErrInvalidArgument)
 	}
 	rows, err := s.pool.Query(ctx, `
-		SELECT cred_id, category, protocol, base_url, model_name,
-		       auth_scheme, auth_header, extra_cfg::text, secret_enc,
-		       managed_by, dek_wrap, allow_global_fallback
-		FROM vox_sys.sys_resolve_provider_cred($1, $2, $3)
+		SELECT model_mode, allow_global_fallback, cred_epoch, dek_wrap,
+		       cred_id, category, protocol, name, base_url, model_name,
+		       auth_scheme, auth_header, extra_cfg::text, secret_enc, secret_hint,
+		       managed_by, priority, is_default, updated_at
+		FROM vox_sys.sys_resolve_cred_chain($1, $2, $3)
 	`, tid, cat, nullIfEmpty(credID))
 	if err != nil {
-		return nil, fmt.Errorf("resolve provider creds: %w", err)
+		return ProviderCredChain{}, fmt.Errorf("resolve provider cred chain: %w", err)
 	}
 	defer rows.Close()
 
-	out := []ProviderCredEnvelope{}
+	chain := ProviderCredChain{
+		TenantID: tid,
+		Creds:    []ProviderCredEnvelope{},
+	}
+	foundTenant := false
 	for rows.Next() {
 		var (
-			e        ProviderCredEnvelope
-			extraRaw string
+			modelMode     string
+			allowFallback bool
+			credEpoch     int64
+			dekWrap       []byte
+			cidPtr        *string
+			catPtr        *string
+			protoPtr      *string
+			namePtr       *string
+			baseURLPtr    *string
+			modelNamePtr  *string
+			authSchemePtr *string
+			authHeaderPtr *string
+			extraRawPtr   *string
+			secretEnc     []byte
+			secretHintPtr *string
+			managedByPtr  *string
+			priorityPtr   *int16
+			isDefaultPtr  *bool
+			updatedAtPtr  *time.Time
 		)
-		e.TenantID = tid
 		if sErr := rows.Scan(
-			&e.CredID, &e.Category, &e.Protocol, &e.BaseURL, &e.ModelName,
-			&e.AuthScheme, &e.AuthHeader, &extraRaw, &e.SecretEnc,
-			&e.ManagedBy, &e.DEKWrap, &e.AllowGlobalFallback,
+			&modelMode, &allowFallback, &credEpoch, &dekWrap,
+			&cidPtr, &catPtr, &protoPtr, &namePtr, &baseURLPtr, &modelNamePtr,
+			&authSchemePtr, &authHeaderPtr, &extraRawPtr, &secretEnc, &secretHintPtr,
+			&managedByPtr, &priorityPtr, &isDefaultPtr, &updatedAtPtr,
 		); sErr != nil {
-			return nil, fmt.Errorf("scan resolved provider cred: %w", sErr)
+			return ProviderCredChain{}, fmt.Errorf("scan resolved provider cred chain: %w", sErr)
 		}
-		e.ExtraCfg = json.RawMessage(extraRaw)
-		out = append(out, e)
+		if !foundTenant {
+			foundTenant = true
+			chain.ModelMode = modelMode
+			chain.AllowGlobalFallback = allowFallback
+			chain.CredEpoch = credEpoch
+			if len(dekWrap) > 0 {
+				chain.DEKWrap = append([]byte(nil), dekWrap...)
+			}
+		}
+		if cidPtr == nil || strings.TrimSpace(*cidPtr) == "" {
+			continue
+		}
+		env := ProviderCredEnvelope{
+			TenantID:            tid,
+			CredID:              *cidPtr,
+			SecretEnc:           secretEnc,
+			ModelMode:           modelMode,
+			AllowGlobalFallback: allowFallback,
+			CredEpoch:           credEpoch,
+		}
+		if len(dekWrap) > 0 {
+			env.DEKWrap = append([]byte(nil), dekWrap...)
+		}
+		if catPtr != nil {
+			env.Category = *catPtr
+		}
+		if protoPtr != nil {
+			env.Protocol = *protoPtr
+		}
+		if namePtr != nil {
+			env.Name = *namePtr
+		}
+		if baseURLPtr != nil {
+			env.BaseURL = *baseURLPtr
+		}
+		if modelNamePtr != nil {
+			env.ModelName = *modelNamePtr
+		}
+		if authSchemePtr != nil {
+			env.AuthScheme = *authSchemePtr
+		}
+		if authHeaderPtr != nil {
+			env.AuthHeader = *authHeaderPtr
+		}
+		if extraRawPtr != nil && strings.TrimSpace(*extraRawPtr) != "" {
+			env.ExtraCfg = json.RawMessage(*extraRawPtr)
+		} else {
+			env.ExtraCfg = json.RawMessage(`{}`)
+		}
+		if secretHintPtr != nil {
+			env.SecretHint = *secretHintPtr
+		}
+		if managedByPtr != nil {
+			env.ManagedBy = *managedByPtr
+		}
+		if priorityPtr != nil {
+			env.Priority = *priorityPtr
+		}
+		if isDefaultPtr != nil {
+			env.IsDefault = *isDefaultPtr
+		}
+		if updatedAtPtr != nil {
+			env.UpdatedAt = *updatedAtPtr
+		}
+		chain.Creds = append(chain.Creds, env)
 	}
-	return out, rows.Err()
+	if rErr := rows.Err(); rErr != nil {
+		return ProviderCredChain{}, rErr
+	}
+	if !foundTenant {
+		return ProviderCredChain{}, ErrNotFound
+	}
+	return chain, nil
+}
+
+// ResolveSIPRegistration resolves a reverse_reg SIP trunk credential and tenant DEK wrap
+// across tenants via vox_sys.sys_resolve_sip_reg.
+func (s *Store) ResolveSIPRegistration(ctx context.Context, authUser string) (SIPRegCred, error) {
+	if s == nil || s.pool == nil {
+		return SIPRegCred{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	au := strings.TrimSpace(authUser)
+	if au == "" {
+		return SIPRegCred{}, fmt.Errorf("%w: auth_user is required", ErrInvalidArgument)
+	}
+	var out SIPRegCred
+	qErr := s.pool.QueryRow(ctx, `
+		SELECT tenant_id, trunk_id, managed_by, auth_user, secret_enc, dek_wrap, enabled
+		FROM vox_sys.sys_resolve_sip_reg($1)
+	`, au).Scan(
+		&out.TenantID, &out.TrunkID, &out.ManagedBy, &out.AuthUser,
+		&out.SecretEnc, &out.DEKWrap, &out.Enabled,
+	)
+	if errors.Is(qErr, pgx.ErrNoRows) {
+		return SIPRegCred{}, ErrNotFound
+	}
+	if qErr != nil {
+		return SIPRegCred{}, fmt.Errorf("resolve sip registration: %w", qErr)
+	}
+	return out, nil
 }
 
 // TouchSIPRegistration atomically refreshes reverse-registration NAT address and expiry via vox_sys.

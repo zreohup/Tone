@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -64,6 +65,7 @@ func signChallengeDER(t *testing.T, priv *ecdsa.PrivateKey, challenge string) st
 }
 
 func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)

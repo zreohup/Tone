@@ -35,8 +35,8 @@ PG_SYS_PASS="$(cat "${VOX_STATE_DIR}/secrets/pg_sys_pass")"
 VOX_PG_APP_PASSWORD="$(cat "${VOX_STATE_DIR}/secrets/pg_app_pass")"
 VOX_RUNNER_SECRET="$(cat "${VOX_STATE_DIR}/secrets/runner_secret")"
 VOX_SIP_SECRET="$(cat "${VOX_STATE_DIR}/secrets/sip_secret")"
-VOX_SEAL_SECRET="$(cat "${VOX_STATE_DIR}/secrets/seal_secret")"
-export VOX_STATE_DIR VOX_PG_APP_PASSWORD VOX_RUNNER_SECRET VOX_SIP_SECRET VOX_SEAL_SECRET
+VOX_SEAL_KEY="$(cat "${VOX_STATE_DIR}/secrets/seal_secret")"
+export VOX_STATE_DIR VOX_PG_APP_PASSWORD VOX_RUNNER_SECRET VOX_SIP_SECRET VOX_SEAL_KEY
 
 hash_sha256_stdin() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -134,8 +134,18 @@ if [ ! -f "${VOX_STATE_DIR}/tls/ca.crt" ] || [ ! -f "${VOX_STATE_DIR}/tls/ca.key
   chmod 0644 "${VOX_STATE_DIR}/tls/ca.crt"
 fi
 
+PREV_LEAF_PIN=""
+NEED_LEAF_ISSUE=0
 if [ ! -f "${VOX_STATE_DIR}/tls/server.crt" ] || [ ! -f "${VOX_STATE_DIR}/tls/server.key" ]; then
-  echo "Generating TLS 1.3 IP-SAN certificate for ${VOX_HOST_DNS} (${VOX_HOST_IP})..."
+  NEED_LEAF_ISSUE=1
+elif ! openssl x509 -checkend 2592000 -noout -in "${VOX_STATE_DIR}/tls/server.crt" >/dev/null 2>&1; then
+  PREV_LEAF_PIN="$(openssl x509 -in "${VOX_STATE_DIR}/tls/server.crt" -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
+  echo "Existing server certificate expires within 30 days; renewing with dual-pin transition..."
+  NEED_LEAF_ISSUE=1
+fi
+
+if [ "${NEED_LEAF_ISSUE}" -eq 1 ]; then
+  echo "Generating TLS 1.3 IP-SAN certificate (825d) for ${VOX_HOST_DNS} (${VOX_HOST_IP})..."
   umask 077
   SAN_EXT="subjectAltName=DNS:vox.local,DNS:localhost,DNS:${VOX_HOST_DNS},IP:127.0.0.1"
   if [ "${VOX_HOST_IP}" != "127.0.0.1" ]; then
@@ -158,7 +168,7 @@ EOF
     -CA "${VOX_STATE_DIR}/tls/ca.crt" \
     -CAkey "${VOX_STATE_DIR}/tls/ca.key" \
     -CAcreateserial \
-    -sha256 -days 3650 \
+    -sha256 -days 825 \
     -extfile "${EXT_FILE}" \
     -out "${VOX_STATE_DIR}/tls/server.crt" >/dev/null 2>&1
   rm -f "${EXT_FILE}" "${CSR_FILE}"
@@ -168,7 +178,24 @@ fi
 
 LEAF_PIN="$(openssl x509 -in "${VOX_STATE_DIR}/tls/server.crt" -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
 CA_PIN="$(openssl x509 -in "${VOX_STATE_DIR}/tls/ca.crt" -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
-if [ "${LEAF_PIN}" = "${CA_PIN}" ]; then
+VOX_TLS_CERT_SHA256="${LEAF_PIN}"
+export VOX_TLS_CERT_SHA256
+
+ENV_FILE="${VOX_STATE_DIR}/vox.env"
+umask 077
+cat > "${ENV_FILE}" <<EOF
+VOX_STATE_DIR=${VOX_STATE_DIR}
+VOX_PG_APP_PASSWORD=${VOX_PG_APP_PASSWORD}
+VOX_RUNNER_SECRET=${VOX_RUNNER_SECRET}
+VOX_SIP_SECRET=${VOX_SIP_SECRET}
+VOX_SEAL_KEY=${VOX_SEAL_KEY}
+VOX_TLS_CERT_SHA256=${VOX_TLS_CERT_SHA256}
+EOF
+chmod 0600 "${ENV_FILE}"
+
+if [ -n "${PREV_LEAF_PIN}" ] && [ "${PREV_LEAF_PIN}" != "${LEAF_PIN}" ] && [ "${PREV_LEAF_PIN}" != "${CA_PIN}" ]; then
+  PIN_LIST="[\"${LEAF_PIN}\", \"${PREV_LEAF_PIN}\", \"${CA_PIN}\"]"
+elif [ "${LEAF_PIN}" = "${CA_PIN}" ]; then
   PIN_LIST="[\"${LEAF_PIN}\"]"
 else
   PIN_LIST="[\"${LEAF_PIN}\", \"${CA_PIN}\"]"
@@ -184,7 +211,7 @@ EOF
 chmod 0644 "${VOX_STATE_DIR}/endpoint.json"
 
 echo "Starting PostgreSQL 17 for idempotent schema and four-role initialization..."
-docker compose -f "${COMPOSE_FILE}" up -d postgres
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d postgres
 
 i=0
 until docker compose -f "${COMPOSE_FILE}" exec -T postgres pg_isready -U postgres -d vox >/dev/null 2>&1; do
@@ -262,7 +289,7 @@ ALTER ROLE vox_app WITH PASSWORD :'p_app';
 SQL
 
 echo "Bringing up dual-bridge airgap_core + lan_edge stack..."
-docker compose -f "${COMPOSE_FILE}" up -d --build
+docker compose --env-file "${ENV_FILE}" -f "${COMPOSE_FILE}" up -d --build
 
 HW_FINGERPRINT="$(compute_hw_fingerprint)"
 SETUP_CODE=""

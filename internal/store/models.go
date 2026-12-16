@@ -160,15 +160,22 @@ type ProviderCredEnvelope struct {
 	CredID              string          `json:"cred_id"`
 	Category            string          `json:"category"`
 	Protocol            string          `json:"protocol"`
+	Name                string          `json:"name,omitempty"`
 	BaseURL             string          `json:"base_url"`
 	ModelName           string          `json:"model_name"`
 	AuthScheme          string          `json:"auth_scheme"`
 	AuthHeader          string          `json:"auth_header"`
 	ExtraCfg            json.RawMessage `json:"extra_cfg"`
 	SecretEnc           []byte          `json:"-"`
+	SecretHint          string          `json:"secret_hint,omitempty"`
 	ManagedBy           string          `json:"managed_by"`
+	Priority            int16           `json:"priority"`
+	IsDefault           bool            `json:"is_default"`
 	DEKWrap             []byte          `json:"-"`
+	ModelMode           string          `json:"model_mode,omitempty"`
 	AllowGlobalFallback bool            `json:"allow_global_fallback"`
+	CredEpoch           int64           `json:"cred_epoch,omitempty"`
+	UpdatedAt           time.Time       `json:"updated_at,omitempty"`
 }
 
 func (e ProviderCredEnvelope) LogValue() slog.Value {
@@ -179,6 +186,60 @@ func (e ProviderCredEnvelope) LogValue() slog.Value {
 		slog.String("protocol", e.Protocol),
 		slog.String("managed_by", e.ManagedBy),
 		slog.String("secret_enc", "[REDACTED]"),
+		slog.String("dek_wrap", "[REDACTED]"),
+	)
+}
+
+type ProviderCredChain struct {
+	TenantID            string                 `json:"tenant_id"`
+	ModelMode           string                 `json:"model_mode"`
+	AllowGlobalFallback bool                   `json:"allow_global_fallback"`
+	CredEpoch           int64                  `json:"cred_epoch"`
+	DEKWrap             []byte                 `json:"-"`
+	Creds               []ProviderCredEnvelope `json:"creds"`
+}
+
+func (c ProviderCredChain) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", c.TenantID),
+		slog.String("model_mode", c.ModelMode),
+		slog.Bool("allow_global_fallback", c.AllowGlobalFallback),
+		slog.Int64("cred_epoch", c.CredEpoch),
+		slog.Int("cred_count", len(c.Creds)),
+		slog.String("dek_wrap", "[REDACTED]"),
+	)
+}
+
+type SIPRegCred struct {
+	TenantID  string `json:"tenant_id"`
+	TrunkID   string `json:"trunk_id"`
+	ManagedBy string `json:"managed_by"`
+	AuthUser  string `json:"auth_user"`
+	SecretEnc []byte `json:"-"`
+	DEKWrap   []byte `json:"-"`
+	Enabled   bool   `json:"enabled"`
+}
+
+func (c SIPRegCred) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", c.TenantID),
+		slog.String("trunk_id", c.TrunkID),
+		slog.String("managed_by", c.ManagedBy),
+		slog.String("auth_user", c.AuthUser),
+		slog.Bool("enabled", c.Enabled),
+		slog.String("secret_enc", "[REDACTED]"),
+		slog.String("dek_wrap", "[REDACTED]"),
+	)
+}
+
+type TenantDEKRow struct {
+	TenantID string `json:"tenant_id"`
+	DEKWrap  []byte `json:"-"`
+}
+
+func (r TenantDEKRow) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("tenant_id", r.TenantID),
 		slog.String("dek_wrap", "[REDACTED]"),
 	)
 }
@@ -244,6 +305,17 @@ type Voice struct {
 	CosineMin   float32   `json:"cosine_min,omitempty"`
 	AuthDocHash string    `json:"auth_doc_hash,omitempty"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+type SchemaFieldSpec struct {
+	Key          string   `json:"key"`
+	Label        string   `json:"label"`
+	Type         string   `json:"type,omitempty"`
+	DataType     string   `json:"data_type,omitempty"`
+	Required     bool     `json:"required,omitempty"`
+	NeedEvidence bool     `json:"need_evidence,omitempty"`
+	Options      []string `json:"options,omitempty"`
+	Pattern      string   `json:"pattern,omitempty"`
 }
 
 type Schema struct {

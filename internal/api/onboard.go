@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
+
 	"vox/internal/store"
 )
 
@@ -153,7 +155,7 @@ func (p *Portal) handleOnboardingSubroute(w http.ResponseWriter, r *http.Request
 	switch {
 	case rest == "readiness" && r.Method == http.MethodGet:
 		p.handleOnboardingReadiness(w, r, ac)
-	case rest == "pack" && r.Method == http.MethodPost:
+	case (rest == "pack" || rest == "quick-route") && r.Method == http.MethodPost:
 		p.handleOnboardingPack(w, r, ac)
 	default:
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown onboarding route")
@@ -198,6 +200,7 @@ func (p *Portal) handleOnboardingReadiness(w http.ResponseWriter, r *http.Reques
 		"ready":                     ready,
 		"has_trunk":                 hasTrunk,
 		"has_cred":                  hasCred,
+		"has_provider":              hasCred,
 		"has_route":                 hasRoute,
 		"has_test_call":             hasTestCall,
 		"default_route_id":          defaultRouteID,
@@ -212,12 +215,36 @@ func (p *Portal) handleOnboardingReadiness(w http.ResponseWriter, r *http.Reques
 	})
 }
 
+func resolveOnboardTemplateKey(raw string) string {
+	key := strings.ToLower(strings.TrimSpace(raw))
+	switch key {
+	case "", "cs_callback", "service_followup":
+		return "cs_callback"
+	case "park_repair", "campus_repair":
+		return "park_repair"
+	case "gov_hotline":
+		return "gov_hotline"
+	case "notice_confirm":
+		return "notice_confirm"
+	default:
+		return key
+	}
+}
+
+func nullableText(s string) any {
+	if strings.TrimSpace(s) == "" {
+		return nil
+	}
+	return strings.TrimSpace(s)
+}
+
 func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
 		return
 	}
 	var req struct {
+		PackID   string `json:"pack_id"`
 		Template string `json:"template"`
 		DID      string `json:"did"`
 		TrunkID  string `json:"trunk_id"`
@@ -226,85 +253,15 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid onboarding pack json")
 		return
 	}
-	tplKey := strings.ToLower(strings.TrimSpace(req.Template))
-	if tplKey == "" {
-		tplKey = "cs_callback"
-	}
+	rawKey := nonEmptyOr(req.Template, req.PackID)
+	tplKey := resolveOnboardTemplateKey(rawKey)
 	tpl, ok := onboardTemplates[tplKey]
 	if !ok {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported onboarding template")
 		return
 	}
 
-	tid := ac.Claims.TID
-	voiceID := "vc_tpl_" + tpl.Key
-	voice, err := p.store.UpsertVoice(r.Context(), tid, store.Voice{
-		ID:         voiceID,
-		Name:       tpl.VoiceName,
-		SpeakerRef: "builtin:" + tpl.Key,
-		Phrase:     tpl.Greeting,
-		Enabled:    true,
-		Role:       "tts_clone",
-	})
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-		return
-	}
-
-	scID := "sc_tpl_" + tpl.Key
-	speechCfg, err := p.store.UpsertSpeechCfg(r.Context(), tid, store.SpeechCfg{
-		ID:           scID,
-		Code:         tpl.Key,
-		Name:         tpl.Name + "话术配置",
-		IsDefault:    true,
-		VoiceID:      voice.ID,
-		SystemPrompt: tpl.SystemPrompt,
-		Greeting:     tpl.Greeting,
-		SoothingText: tpl.SoothingText,
-		Objective:    tpl.Objective,
-	})
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-		return
-	}
-
-	schID := "sch_tpl_" + tpl.Key
-	schema, err := p.store.PutSchema(r.Context(), tid, store.Schema{
-		ID:           schID,
-		Code:         tpl.Key,
-		Title:        tpl.SchemaTitle,
-		Version:      1,
-		Spec:         json.RawMessage(tpl.SchemaSpec),
-		NeedEvidence: true,
-	})
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-		return
-	}
-
-	kbID := "kb_tpl_" + tpl.Key
-	chunks := make([]store.KBChunk, 0, len(tpl.FAQs))
-	for i, faq := range tpl.FAQs {
-		chunks = append(chunks, store.KBChunk{
-			ID:      fmt.Sprintf("%s_c%02d", kbID, i+1),
-			DocID:   kbID,
-			Seq:     i + 1,
-			Heading: tpl.Name,
-			Content: faq,
-		})
-	}
-	kbDoc, err := p.store.UpsertKBDoc(r.Context(), tid, store.KBDoc{
-		ID:       kbID,
-		Title:    tpl.Name + "高频问答库",
-		Kind:     "faq",
-		RawText:  strings.Join(tpl.FAQs, "\n"),
-		IdxState: "ready",
-	}, chunks)
-	if err != nil {
-		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-		return
-	}
-
+	tid := strings.TrimSpace(ac.Claims.TID)
 	trunkID := strings.TrimSpace(req.TrunkID)
 	if trunkID == "" {
 		if trunks, tErr := p.store.ListTrunks(r.Context(), tid); tErr == nil {
@@ -316,25 +273,206 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 			}
 		}
 	}
-	did := nonEmptyOr(req.DID, tpl.DefaultDID)
+
+	voiceID := "vc_tpl_" + tpl.Key
+	scID := "sc_tpl_" + tpl.Key
+	schID := "sch_tpl_" + tpl.Key
+	kbID := "kb_tpl_" + tpl.Key
 	rtID := "rt_tpl_" + tpl.Key
-	route, err := p.store.BindRoute(r.Context(), tid, store.Route{
-		ID:           rtID,
-		Code:         tpl.Key,
-		Name:         tpl.Name + "默认路由",
-		Direction:    "inbound",
-		DID:          did,
-		TrunkID:      trunkID,
-		SpeechID:     speechCfg.ID,
-		SchemaID:     schema.ID,
-		VoiceID:      voice.ID,
-		KBID:         kbDoc.ID,
-		Greeting:     tpl.Greeting,
-		SystemPrompt: tpl.SystemPrompt,
-		SoothingText: tpl.SoothingText,
-		AutoExtract:  true,
-		Enabled:      true,
-		DIDVerified:  true,
+	did := nonEmptyOr(req.DID, tpl.DefaultDID)
+	normSpec, schemaFields := store.NormalizeSchemaSpec(json.RawMessage(tpl.SchemaSpec))
+
+	chunks := make([]store.KBChunk, 0, len(tpl.FAQs))
+	for i, faq := range tpl.FAQs {
+		chunks = append(chunks, store.KBChunk{
+			ID:      fmt.Sprintf("%s_c%02d", kbID, i+1),
+			DocID:   kbID,
+			Seq:     i + 1,
+			Heading: tpl.Name,
+			Content: faq,
+		})
+	}
+
+	var voice store.Voice
+	var speechCfg store.SpeechCfg
+	var schema store.Schema
+	var kbDoc store.KBDoc
+	var route store.Route
+
+	err := p.store.WithTx(r.Context(), tid, func(tx pgx.Tx) error {
+		// 1. Upsert voice
+		if qErr := tx.QueryRow(r.Context(), `
+			INSERT INTO voices (
+				tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled,
+				role, embedding, cosine_min, auth_doc_hash
+			) VALUES (
+				$1, $2, $3, $4, $5, '', 0::float8, true,
+				'tts_clone', NULL, 0.78, ''
+			)
+			ON CONFLICT (tenant_id, id) DO UPDATE SET
+				name = EXCLUDED.name,
+				speaker_ref = EXCLUDED.speaker_ref,
+				phrase = EXCLUDED.phrase,
+				enabled = EXCLUDED.enabled,
+				role = EXCLUDED.role
+			RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
+			          role, embedding, cosine_min, auth_doc_hash, created_at
+		`, tid, voiceID, tpl.VoiceName, "builtin:"+tpl.Key, tpl.Greeting).Scan(
+			&voice.TenantID, &voice.ID, &voice.Name, &voice.SpeakerRef, &voice.Phrase,
+			&voice.SealHash, &voice.SNRdB, &voice.Enabled,
+			&voice.Role, &voice.Embedding, &voice.CosineMin, &voice.AuthDocHash, &voice.CreatedAt,
+		); qErr != nil {
+			return fmt.Errorf("upsert voice: %w", qErr)
+		}
+
+		// 2. Upsert speech_cfg (clearing previous default)
+		if _, cErr := tx.Exec(r.Context(), `
+			UPDATE speech_cfg
+			SET is_default = false, updated_at = NOW()
+			WHERE tenant_id = $1 AND id <> $2 AND is_default = true
+		`, tid, scID); cErr != nil {
+			return fmt.Errorf("clear previous default speech_cfg: %w", cErr)
+		}
+		var hotwordsRaw string
+		if qErr := tx.QueryRow(r.Context(), `
+			INSERT INTO speech_cfg (
+				tenant_id, id, code, name, is_default, asr_kind, asr_url,
+				tts_kind, tts_url, speed, silence_ms, barge_ms, hotwords,
+				voice_id, system_prompt, greeting, soothing_text, objective, strict_cascade
+			) VALUES (
+				$1, $2, $3, $4, true, 'local', 'http://127.0.0.1:8001',
+				'local', 'http://127.0.0.1:8002', 1.00::float8, 600, 160, '[]'::jsonb,
+				$5, $6, $7, $8, $9, false
+			)
+			ON CONFLICT (tenant_id, id) DO UPDATE SET
+				code = EXCLUDED.code,
+				name = EXCLUDED.name,
+				is_default = EXCLUDED.is_default,
+				voice_id = EXCLUDED.voice_id,
+				system_prompt = EXCLUDED.system_prompt,
+				greeting = EXCLUDED.greeting,
+				soothing_text = EXCLUDED.soothing_text,
+				objective = EXCLUDED.objective,
+				updated_at = NOW()
+			RETURNING tenant_id, id, code, name, is_default, asr_kind, asr_url,
+			          tts_kind, tts_url, speed::float8, silence_ms, barge_ms, hotwords::text,
+			          voice_id, system_prompt, greeting, soothing_text, objective, strict_cascade,
+			          created_at, updated_at
+		`, tid, scID, tpl.Key, tpl.Name+"话术配置",
+			voice.ID, tpl.SystemPrompt, tpl.Greeting, tpl.SoothingText, tpl.Objective,
+		).Scan(
+			&speechCfg.TenantID, &speechCfg.ID, &speechCfg.Code, &speechCfg.Name, &speechCfg.IsDefault,
+			&speechCfg.ASRKind, &speechCfg.ASRURL, &speechCfg.TTSKind, &speechCfg.TTSURL,
+			&speechCfg.Speed, &speechCfg.SilenceMS, &speechCfg.BargeMS, &hotwordsRaw,
+			&speechCfg.VoiceID, &speechCfg.SystemPrompt, &speechCfg.Greeting, &speechCfg.SoothingText,
+			&speechCfg.Objective, &speechCfg.StrictCascade, &speechCfg.CreatedAt, &speechCfg.UpdatedAt,
+		); qErr != nil {
+			return fmt.Errorf("upsert speech_cfg: %w", qErr)
+		}
+		_ = json.Unmarshal([]byte(hotwordsRaw), &speechCfg.Hotwords)
+
+		// 3. Upsert schema
+		var specRaw string
+		if qErr := tx.QueryRow(r.Context(), `
+			INSERT INTO schemas (
+				tenant_id, id, code, title, version, spec, need_evidence
+			) VALUES (
+				$1, $2, $3, $4, 1, $5::text::jsonb, true
+			)
+			ON CONFLICT (tenant_id, code, version) DO UPDATE SET
+				title = EXCLUDED.title,
+				spec = EXCLUDED.spec,
+				need_evidence = EXCLUDED.need_evidence,
+				updated_at = NOW()
+			RETURNING tenant_id, id, code, title, version, spec::text, need_evidence, created_at, updated_at
+		`, tid, schID, tpl.Key, tpl.SchemaTitle, string(normSpec)).Scan(
+			&schema.TenantID, &schema.ID, &schema.Code, &schema.Title, &schema.Version,
+			&specRaw, &schema.NeedEvidence, &schema.CreatedAt, &schema.UpdatedAt,
+		); qErr != nil {
+			return fmt.Errorf("put schema: %w", qErr)
+		}
+		schema.Spec = json.RawMessage(specRaw)
+
+		// 4. Upsert kb_doc + kb_chunks
+		var cfgRaw string
+		if qErr := tx.QueryRow(r.Context(), `
+			INSERT INTO kb_docs (
+				tenant_id, id, title, kind, raw_text, chunk_cfg, chunk_cnt, idx_state
+			) VALUES (
+				$1, $2, $3, 'faq', $4, '{}'::jsonb, $5, 'ready'
+			)
+			ON CONFLICT (tenant_id, id) DO UPDATE SET
+				title = EXCLUDED.title,
+				kind = EXCLUDED.kind,
+				raw_text = EXCLUDED.raw_text,
+				chunk_cnt = EXCLUDED.chunk_cnt,
+				idx_state = EXCLUDED.idx_state,
+				updated_at = NOW()
+			RETURNING tenant_id, id, title, kind, raw_text, chunk_cfg::text, chunk_cnt, idx_state, created_at, updated_at
+		`, tid, kbID, tpl.Name+"高频问答库", strings.Join(tpl.FAQs, "\n"), len(chunks)).Scan(
+			&kbDoc.TenantID, &kbDoc.ID, &kbDoc.Title, &kbDoc.Kind, &kbDoc.RawText,
+			&cfgRaw, &kbDoc.ChunkCnt, &kbDoc.IdxState, &kbDoc.CreatedAt, &kbDoc.UpdatedAt,
+		); qErr != nil {
+			return fmt.Errorf("upsert kb_doc: %w", qErr)
+		}
+		kbDoc.ChunkCfg = json.RawMessage(cfgRaw)
+		if _, dErr := tx.Exec(r.Context(), `DELETE FROM kb_chunks WHERE tenant_id = $1 AND doc_id = $2`, tid, kbDoc.ID); dErr != nil {
+			return fmt.Errorf("clear kb_chunks: %w", dErr)
+		}
+		for _, ch := range chunks {
+			ftsSource := strings.TrimSpace(ch.Heading + " " + ch.Content)
+			if _, iErr := tx.Exec(r.Context(), `
+				INSERT INTO kb_chunks (
+					tenant_id, id, doc_id, seq, heading, faq_q, content, fts
+				) VALUES (
+					$1, $2, $3, $4, $5, $6, $7, to_tsvector('simple', $8)
+				)
+			`, tid, ch.ID, kbDoc.ID, ch.Seq, ch.Heading, ch.FAQQ, ch.Content, ftsSource); iErr != nil {
+				return fmt.Errorf("insert kb_chunk seq=%d: %w", ch.Seq, iErr)
+			}
+		}
+
+		// 5. Bind route
+		if qErr := tx.QueryRow(r.Context(), `
+			INSERT INTO routes (
+				tenant_id, id, code, name, direction, did,
+				trunk_id, speech_id, schema_id, voice_id,
+				kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled
+			) VALUES (
+				$1, $2, $3, $4, 'inbound', $5,
+				$6, $7, $8, $9,
+				$10, '', $11, $12, $13, true, true
+			)
+			ON CONFLICT (tenant_id, code) DO UPDATE SET
+				name = EXCLUDED.name,
+				direction = EXCLUDED.direction,
+				did = EXCLUDED.did,
+				trunk_id = EXCLUDED.trunk_id,
+				speech_id = EXCLUDED.speech_id,
+				schema_id = EXCLUDED.schema_id,
+				voice_id = EXCLUDED.voice_id,
+				kb_id = EXCLUDED.kb_id,
+				greeting = EXCLUDED.greeting,
+				system_prompt = EXCLUDED.system_prompt,
+				soothing_text = EXCLUDED.soothing_text,
+				auto_extract = EXCLUDED.auto_extract,
+				enabled = EXCLUDED.enabled,
+				updated_at = NOW()
+			RETURNING tenant_id, id, code, name, direction, did,
+			          COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
+			          kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled, created_at, updated_at
+		`, tid, rtID, tpl.Key, tpl.Name+"默认路由", did,
+			nullableText(trunkID), nullableText(speechCfg.ID), nullableText(schema.ID), nullableText(voice.ID),
+			kbDoc.ID, tpl.Greeting, tpl.SystemPrompt, tpl.SoothingText,
+		).Scan(
+			&route.TenantID, &route.ID, &route.Code, &route.Name, &route.Direction, &route.DID,
+			&route.TrunkID, &route.SpeechID, &route.SchemaID, &route.VoiceID,
+			&route.KBID, &route.GroupID, &route.Greeting, &route.SystemPrompt, &route.SoothingText,
+			&route.AutoExtract, &route.Enabled, &route.CreatedAt, &route.UpdatedAt,
+		); qErr != nil {
+			return fmt.Errorf("bind route: %w", qErr)
+		}
+		return nil
 	})
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
@@ -353,15 +491,22 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 		Detail:     json.RawMessage(fmt.Sprintf(`{"template":%q,"kb_chunks":%d}`, tpl.Key, len(chunks))),
 	})
 
+	if schemaFields == nil {
+		schemaFields = []store.SchemaFieldSpec{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"applied":    true,
-		"template":   tpl.Key,
-		"name":       tpl.Name,
-		"voice":      voice,
-		"speech_cfg": speechCfg,
-		"schema":     schema,
-		"kb_doc":     kbDoc,
-		"kb_chunks":  len(chunks),
-		"route":      route,
+		"applied":       true,
+		"template":      tpl.Key,
+		"pack_id":       nonEmptyOr(req.PackID, tpl.Key),
+		"name":          tpl.Name,
+		"voice":         voice,
+		"speech_cfg":    speechCfg,
+		"schema":        schema,
+		"schema_id":     schema.ID,
+		"schema_fields": schemaFields,
+		"kb_doc":        kbDoc,
+		"kb_chunks":     len(chunks),
+		"route":         route,
+		"route_id":      route.ID,
 	})
 }

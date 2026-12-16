@@ -132,6 +132,7 @@ func TestLivePostgresMCPAndPacksEndToEnd(t *testing.T) {
 		Edition:         "cloud",
 		PlatformGateway: "https://platform.example.com/v1",
 		TenantHeader:    "X-Tenant-ID",
+		SealKeyFile:     filepath.Join(t.TempDir(), "seal_secret"),
 	}, NewLogger(&logBuf, slog.LevelInfo), Dependencies{
 		Store:        adapter,
 		SkipAutoSeed: true,

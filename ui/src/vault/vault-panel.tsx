@@ -75,6 +75,7 @@ interface ScannedTrunk {
   transport?: string
   rtt_ms?: number
   user_agent?: string
+  vendor_hint?: string
   vendor?: string
 }
 
@@ -323,7 +324,7 @@ export function VaultPanel({
     setTestingCredId(key)
     try {
       const payload = credId
-        ? { id: credId }
+        ? { cred_id: credId }
         : {
             category: credCategory,
             protocol: credProtocol,
@@ -357,13 +358,17 @@ export function VaultPanel({
   const scanLocalProviders = async () => {
     setScanningProviders(true)
     try {
-      const res = await apiFetch<{ items?: ScannedProvider[]; providers?: ScannedProvider[] }>(
+      const res = await apiFetch<{
+        endpoints?: ScannedProvider[]
+        items?: ScannedProvider[]
+        providers?: ScannedProvider[]
+      }>(
         'POST',
         '/api/v1/providers/scan',
         {},
         true,
       )
-      const list = res.items ?? res.providers ?? []
+      const list = res.endpoints ?? res.items ?? res.providers ?? []
       setScannedProviders(list)
       notify(
         list.length > 0 ? '内网算力嗅探完成' : '未发现可用本地算力',
@@ -484,13 +489,17 @@ export function VaultPanel({
   const scanLanTrunks = async () => {
     setScanningTrunks(true)
     try {
-      const res = await apiFetch<{ items?: ScannedTrunk[]; gateways?: ScannedTrunk[] }>(
+      const res = await apiFetch<{
+        gateways?: ScannedTrunk[]
+        hits?: ScannedTrunk[]
+        items?: ScannedTrunk[]
+      }>(
         'POST',
         '/api/v1/trunks/scan',
         scanCidr.trim() ? { cidr: scanCidr.trim() } : {},
         true,
       )
-      const list = res.items ?? res.gateways ?? []
+      const list = res.gateways ?? res.hits ?? res.items ?? []
       setScannedTrunks(list)
       notify(
         list.length > 0 ? '内网语音网关扫描完成' : '未发现内网语音网关',
@@ -970,7 +979,7 @@ export function VaultPanel({
                         {st.ip}:{st.port}
                       </div>
                       <div className="text-[11px] text-slate-300">
-                        {st.vendor || st.user_agent || '标准语音网关'}
+                        {st.vendor_hint || st.vendor || st.user_agent || '标准语音网关'}
                         {typeof st.rtt_ms === 'number' ? ` · ${st.rtt_ms}ms` : ''}
                       </div>
                     </div>
@@ -978,7 +987,7 @@ export function VaultPanel({
                       type="button"
                       onClick={() => {
                         setEditingTrunkId('')
-                        setTrunkName(st.vendor || `内网网关 ${st.ip}`)
+                        setTrunkName(st.vendor_hint || st.vendor || `内网网关 ${st.ip}`)
                         setTrunkMode('static')
                         setTrunkHost(st.ip)
                         setTrunkPort(String(st.port))

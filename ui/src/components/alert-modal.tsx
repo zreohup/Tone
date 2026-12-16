@@ -1,5 +1,5 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import {
   GlassDialog,
   GlassDialogClose,
@@ -8,7 +8,6 @@ import {
   GlassDialogFooter,
   GlassDialogTitle,
 } from './liquid-glass/glass-dialog'
-import { GlassSlideToConfirm } from './liquid-glass/glass-slide'
 import {
   apiFetch,
   enrollDeviceByCode,
@@ -18,7 +17,10 @@ import {
 } from '../lib/bridge'
 import { formatUserError } from '../err/auth-err'
 import { useAppStore } from '../lib/store'
-import { claimRedlineCall } from '../rtc/offhook'
+
+const GlassSlideToConfirm = lazy(() =>
+  import('./liquid-glass/glass-slide').then((m) => ({ default: m.GlassSlideToConfirm })),
+)
 
 // Global single top modal slot (caps modal WebGL2 overhead at +2 contexts)
 export function ModalHost() {
@@ -67,21 +69,24 @@ export function ModalHost() {
             </div>
           </GlassDialogDescription>
           <div className="mt-4">
-            <GlassSlideToConfirm
-              size="md"
-              fillClassName="bg-rose-600 text-white"
-              pendingLabel="正在桥接通话"
-              successLabel="已接管通话"
-              onConfirm={async () => {
-                await claimRedlineCall(alert.callId)
-                setCallState('IN_CALL')
-                await setUrgentTopWindow(false)
-                notify('紧急来电接管成功', `已接入通话 ${alert.callId}`, 'success')
-                closeModal()
-              }}
-            >
-              向右滑动立即接管当前通话
-            </GlassSlideToConfirm>
+            <Suspense fallback={null}>
+              <GlassSlideToConfirm
+                size="md"
+                fillClassName="bg-rose-600 text-white"
+                pendingLabel="正在桥接通话"
+                successLabel="已接管通话"
+                onConfirm={async () => {
+                  const { claimRedlineCall } = await import('../rtc/offhook')
+                  await claimRedlineCall(alert.callId)
+                  setCallState('IN_CALL')
+                  await setUrgentTopWindow(false)
+                  notify('紧急来电接管成功', `已接入通话 ${alert.callId}`, 'success')
+                  closeModal()
+                }}
+              >
+                向右滑动立即接管当前通话
+              </GlassSlideToConfirm>
+            </Suspense>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose variant="quiet" onClick={closeModal}>
@@ -115,20 +120,22 @@ export function ModalHost() {
             )}
           </GlassDialogDescription>
           <div className="mt-4">
-            <GlassSlideToConfirm
-              size="md"
-              disabled={!canApprove}
-              fillClassName="bg-emerald-600 text-white"
-              pendingLabel="签发执行中"
-              successLabel="已批准执行"
-              onConfirm={async () => {
-                await apiFetch('POST', `/api/v1/mcp/approvals/${item.id}/confirm`, {}, true)
-                notify('协同动作已批准', '已推入执行队列', 'success')
-                closeModal()
-              }}
-            >
-              主管向右滑动签名放行
-            </GlassSlideToConfirm>
+            <Suspense fallback={null}>
+              <GlassSlideToConfirm
+                size="md"
+                disabled={!canApprove}
+                fillClassName="bg-emerald-600 text-white"
+                pendingLabel="签发执行中"
+                successLabel="已批准执行"
+                onConfirm={async () => {
+                  await apiFetch('POST', `/api/v1/mcp/approvals/${item.id}/confirm`, {}, true)
+                  notify('协同动作已批准', '已推入执行队列', 'success')
+                  closeModal()
+                }}
+              >
+                主管向右滑动签名放行
+              </GlassSlideToConfirm>
+            </Suspense>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose variant="quiet" onClick={closeModal}>
@@ -152,25 +159,27 @@ export function ModalHost() {
             <p>确认服务对象已亲口核对辅助身份要素后，滑动滑轨写入审计并解锁敏感详情。</p>
           </GlassDialogDescription>
           <div className="mt-4">
-            <GlassSlideToConfirm
-              size="md"
-              fillClassName="bg-sky-600 text-white"
-              pendingLabel="写入审计中"
-              successLabel="已解锁详情"
-              onConfirm={async () => {
-                await apiFetch(
-                  'POST',
-                  `/api/v1/calls/${encodeURIComponent(topModal.callId)}/unlock-gate`,
-                  { utterance_seq: topModal.utteranceSeq },
-                  true,
-                )
-                topModal.onUnlocked()
-                notify('受保护信息已解锁', '已绑定客户语音核身记录', 'success')
-                closeModal()
-              }}
-            >
-              向右滑动确认人工核身解锁
-            </GlassSlideToConfirm>
+            <Suspense fallback={null}>
+              <GlassSlideToConfirm
+                size="md"
+                fillClassName="bg-sky-600 text-white"
+                pendingLabel="写入审计中"
+                successLabel="已解锁详情"
+                onConfirm={async () => {
+                  await apiFetch(
+                    'POST',
+                    `/api/v1/calls/${encodeURIComponent(topModal.callId)}/unlock-gate`,
+                    { utterance_seq: topModal.utteranceSeq },
+                    true,
+                  )
+                  topModal.onUnlocked()
+                  notify('受保护信息已解锁', '已绑定客户语音核身记录', 'success')
+                  closeModal()
+                }}
+              >
+                向右滑动确认人工核身解锁
+              </GlassSlideToConfirm>
+            </Suspense>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose variant="quiet" onClick={closeModal}>
@@ -191,18 +200,20 @@ export function ModalHost() {
             {topModal.description}
           </GlassDialogDescription>
           <div className="mt-4">
-            <GlassSlideToConfirm
-              size="md"
-              fillClassName={topModal.danger ? 'bg-rose-600 text-white' : 'bg-sky-600 text-white'}
-              pendingLabel="提交执行中"
-              successLabel="操作已完成"
-              onConfirm={async () => {
-                await topModal.onConfirm()
-                closeModal()
-              }}
-            >
-              {topModal.confirmLabel}
-            </GlassSlideToConfirm>
+            <Suspense fallback={null}>
+              <GlassSlideToConfirm
+                size="md"
+                fillClassName={topModal.danger ? 'bg-rose-600 text-white' : 'bg-sky-600 text-white'}
+                pendingLabel="提交执行中"
+                successLabel="操作已完成"
+                onConfirm={async () => {
+                  await topModal.onConfirm()
+                  closeModal()
+                }}
+              >
+                {topModal.confirmLabel}
+              </GlassSlideToConfirm>
+            </Suspense>
           </div>
           <GlassDialogFooter>
             <GlassDialogClose variant="quiet" onClick={closeModal}>

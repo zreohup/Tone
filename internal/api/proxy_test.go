@@ -20,15 +20,20 @@ import (
 
 	"vox/internal/kb"
 	"vox/internal/llm"
+	"vox/internal/tenant"
 )
 
 type stubProxyLLM struct {
-	replyText string
-	seenMsgs  []llm.Message
+	replyText  string
+	seenMsgs   []llm.Message
+	seenTenant string
 }
 
-func (s *stubProxyLLM) Stream(_ context.Context, req llm.TurnReq, onDelta func(chunk string) error) (llm.TurnResult, error) {
+func (s *stubProxyLLM) Stream(ctx context.Context, req llm.TurnReq, onDelta func(chunk string) error) (llm.TurnResult, error) {
 	s.seenMsgs = req.Messages
+	if tid, err := tenant.ResolveID(ctx, tenant.ModeCloud); err == nil {
+		s.seenTenant = tid
+	}
 	cleaned := llm.ScrubText(s.replyText)
 	if onDelta != nil {
 		if err := onDelta(cleaned); err != nil {
@@ -109,6 +114,9 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 	}
 	if len(llmStub.seenMsgs) < 2 || llmStub.seenMsgs[0].Role != "system" || llmStub.seenMsgs[0].Content != "EPHEMERAL_PACK_SYSTEM_PROMPT" {
 		t.Fatalf("ephemeral pack prompt was not injected: %+v", llmStub.seenMsgs)
+	}
+	if llmStub.seenTenant != "org_delta" {
+		t.Fatalf("ForwardChat tenant context = %q, want org_delta", llmStub.seenTenant)
 	}
 	chatOut, _ := io.ReadAll(rrChat.Body)
 	for _, brand := range []string{"DeepSeek", "Qwen", "DS-Bot", "DSH"} {
@@ -382,6 +390,7 @@ func TestVoiceDispatchAndWSRelay18080(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewPortal: %v", err)
 	}
+	p.netPolicy.AllowLoopback = true
 	defer p.Hub().Close()
 
 	proxySrv := httptest.NewServer(p.ProxyHandler())
@@ -505,5 +514,55 @@ func TestVoiceDispatchAndWSRelay18080(t *testing.T) {
 	_ = respReplay.Body.Close()
 	if respReplay.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("replayed /v1/voice/ws status=%d, want 401", respReplay.StatusCode)
+	}
+}
+
+func TestVoiceWSRelayCloudBlocksLoopbackByDefault(t *testing.T) {
+	upstreamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstreamSrv.Close()
+
+	vault := NewVoiceVault()
+	vault.SetTenantKey("t_ssrf", "scoped-key-ssrf-1")
+	vault.SetProvider(VoiceProviderConfig{
+		Kind:        "moss_live",
+		UpstreamURL: "ws://" + strings.TrimPrefix(upstreamSrv.URL, "http://") + "/upstream",
+		Model:       "rt-model-1",
+		APIKey:      []byte("secret-key"),
+	})
+
+	p, err := NewPortal(Config{
+		Edition:    EditionCloud,
+		VoiceVault: vault,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	proxySrv := httptest.NewServer(p.ProxyHandler())
+	defer proxySrv.Close()
+
+	dispatchCli := NewVoiceDispatchClient(proxySrv.URL, proxySrv.Client())
+	prof, err := dispatchCli.Dispatch(context.Background(), "t_ssrf", "call-ssrf-1", "scoped-key-ssrf-1", "moss_live")
+	if err != nil {
+		t.Fatalf("Dispatch: %v", err)
+	}
+	defer prof.Clear()
+
+	relayPath := strings.TrimPrefix(prof.EndpointURL, "ws://"+strings.TrimPrefix(proxySrv.URL, "http://"))
+	reqWS, _ := http.NewRequest(http.MethodGet, proxySrv.URL+relayPath, nil)
+	reqWS.Header.Set("Upgrade", "websocket")
+	reqWS.Header.Set("Connection", "Upgrade")
+	reqWS.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	reqWS.Header.Set("Authorization", "Bearer "+string(prof.EphemeralAuth))
+	resp, err := http.DefaultClient.Do(reqWS)
+	if err != nil {
+		t.Fatalf("ws req: %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadGateway {
+		t.Fatalf("expected 502 when cloud SafeDialer blocks loopback upstream, got %d", resp.StatusCode)
 	}
 }

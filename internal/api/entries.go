@@ -14,6 +14,64 @@ import (
 	"vox/internal/store"
 )
 
+type flexTags struct {
+	set   bool
+	value string
+}
+
+func (f *flexTags) UnmarshalJSON(data []byte) error {
+	f.set = true
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "" || trimmed == "null" {
+		f.value = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(data, &s); err == nil {
+		f.value = normalizeTagsString(s)
+		return nil
+	}
+	var arr []string
+	if err := json.Unmarshal(data, &arr); err == nil {
+		f.value = normalizeTagsSlice(arr)
+		return nil
+	}
+	return fmt.Errorf("tags must be string or string array")
+}
+
+func normalizeTagsString(raw string) string {
+	parts := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == '，'
+	})
+	return normalizeTagsSlice(parts)
+}
+
+func normalizeTagsSlice(items []string) string {
+	out := make([]string, 0, len(items))
+	for _, it := range items {
+		if s := strings.TrimSpace(it); s != "" {
+			out = append(out, s)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+func mergeEntryNote(attrs json.RawMessage, note string) json.RawMessage {
+	obj := map[string]any{}
+	if len(attrs) > 0 && json.Valid(attrs) {
+		var parsed map[string]any
+		if json.Unmarshal(attrs, &parsed) == nil && parsed != nil {
+			obj = parsed
+		}
+	}
+	obj["note"] = strings.TrimSpace(note)
+	b, err := json.Marshal(obj)
+	if err != nil {
+		return attrs
+	}
+	return json.RawMessage(b)
+}
+
 func (p *Portal) handleEntries(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if p.store == nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
@@ -47,18 +105,45 @@ func (p *Portal) handleEntries(w http.ResponseWriter, r *http.Request, ac *authC
 			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
 			return
 		}
-		var in store.Entry
-		if err := json.Unmarshal(ac.RawBody, &in); err != nil {
+		var req struct {
+			ID       string          `json:"id"`
+			ExtID    string          `json:"ext_id"`
+			Name     string          `json:"name"`
+			Phone    string          `json:"phone"`
+			Region   string          `json:"region"`
+			Tags     flexTags        `json:"tags"`
+			Note     *string         `json:"note"`
+			Attrs    json.RawMessage `json:"attrs"`
+			OptOut   bool            `json:"opt_out"`
+			Timezone string          `json:"timezone"`
+			GateMode string          `json:"gate_mode"`
+			VoiceID  string          `json:"voice_id"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid entry json")
 			return
 		}
-		in.Phone = strings.TrimSpace(in.Phone)
-		in.Name = strings.TrimSpace(in.Name)
+		in := store.Entry{
+			ID:       strings.TrimSpace(req.ID),
+			ExtID:    strings.TrimSpace(req.ExtID),
+			Name:     strings.TrimSpace(req.Name),
+			Phone:    strings.TrimSpace(req.Phone),
+			Region:   strings.TrimSpace(req.Region),
+			Tags:     req.Tags.value,
+			Attrs:    req.Attrs,
+			OptOut:   req.OptOut,
+			Timezone: strings.TrimSpace(req.Timezone),
+			GateMode: strings.TrimSpace(req.GateMode),
+			VoiceID:  strings.TrimSpace(req.VoiceID),
+		}
+		if req.Note != nil {
+			in.Attrs = mergeEntryNote(in.Attrs, *req.Note)
+		}
 		if in.Phone == "" && in.Name == "" {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "phone or name required")
 			return
 		}
-		if strings.TrimSpace(in.ID) == "" {
+		if in.ID == "" {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
 			in.ID = "ent_" + hex.EncodeToString(b[:])
@@ -118,7 +203,8 @@ func (p *Portal) handleEntriesSubroute(w http.ResponseWriter, r *http.Request, a
 			Name     *string         `json:"name"`
 			Phone    *string         `json:"phone"`
 			Region   *string         `json:"region"`
-			Tags     *string         `json:"tags"`
+			Tags     flexTags        `json:"tags"`
+			Note     *string         `json:"note"`
 			Attrs    json.RawMessage `json:"attrs"`
 			OptOut   *bool           `json:"opt_out"`
 			Timezone *string         `json:"timezone"`
@@ -139,11 +225,14 @@ func (p *Portal) handleEntriesSubroute(w http.ResponseWriter, r *http.Request, a
 		if patch.Region != nil {
 			target.Region = strings.TrimSpace(*patch.Region)
 		}
-		if patch.Tags != nil {
-			target.Tags = strings.TrimSpace(*patch.Tags)
+		if patch.Tags.set {
+			target.Tags = patch.Tags.value
 		}
 		if len(patch.Attrs) > 0 && json.Valid(patch.Attrs) {
 			target.Attrs = patch.Attrs
+		}
+		if patch.Note != nil {
+			target.Attrs = mergeEntryNote(target.Attrs, *patch.Note)
 		}
 		if patch.OptOut != nil {
 			target.OptOut = *patch.OptOut
@@ -187,13 +276,14 @@ func (p *Portal) handleEntriesImport(w http.ResponseWriter, r *http.Request, ac 
 	csvText := strings.TrimPrefix(string(ac.RawBody), "\xef\xbb\xbf")
 	if strings.HasPrefix(strings.TrimSpace(csvText), "{") {
 		var payload struct {
-			CSV string `json:"csv"`
+			CSV     string `json:"csv"`
+			CSVText string `json:"csv_text"`
 		}
 		if err := json.Unmarshal(ac.RawBody, &payload); err != nil {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid csv import json")
 			return
 		}
-		csvText = strings.TrimPrefix(payload.CSV, "\xef\xbb\xbf")
+		csvText = strings.TrimPrefix(nonEmptyOr(payload.CSV, payload.CSVText), "\xef\xbb\xbf")
 	}
 	if strings.TrimSpace(csvText) == "" {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "empty csv payload")
@@ -207,7 +297,7 @@ func (p *Portal) handleEntriesImport(w http.ResponseWriter, r *http.Request, ac 
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid csv header")
 		return
 	}
-	colIdx := map[string]int{"phone": -1, "name": -1, "region": -1, "tags": -1, "ext_id": -1}
+	colIdx := map[string]int{"phone": -1, "name": -1, "region": -1, "tags": -1, "ext_id": -1, "note": -1}
 	hasHeader := false
 	for i, rawCol := range header {
 		col := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(rawCol, "\xef\xbb\xbf")))
@@ -227,6 +317,9 @@ func (p *Portal) handleEntriesImport(w http.ResponseWriter, r *http.Request, ac 
 		case "ext_id", "外部编号", "编号":
 			colIdx["ext_id"] = i
 			hasHeader = true
+		case "note", "notes", "remark", "备注":
+			colIdx["note"] = i
+			hasHeader = true
 		}
 	}
 	var rows [][]string
@@ -234,6 +327,7 @@ func (p *Portal) handleEntriesImport(w http.ResponseWriter, r *http.Request, ac 
 		colIdx["name"] = 0
 		colIdx["phone"] = 1
 		colIdx["tags"] = 2
+		colIdx["note"] = 3
 		rows = append(rows, header)
 	}
 	for {
@@ -270,13 +364,18 @@ func (p *Portal) handleEntriesImport(w http.ResponseWriter, r *http.Request, ac 
 		}
 		var b [8]byte
 		_, _ = rand.Read(b[:])
+		var attrs json.RawMessage
+		if note := fieldVal(row, "note"); note != "" {
+			attrs = mergeEntryNote(nil, note)
+		}
 		_, uErr := p.store.UpsertEntry(r.Context(), ac.Claims.TID, store.Entry{
 			ID:     "ent_" + hex.EncodeToString(b[:]),
 			ExtID:  fieldVal(row, "ext_id"),
 			Name:   nonEmptyOr(name, phone),
 			Phone:  phone,
 			Region: fieldVal(row, "region"),
-			Tags:   fieldVal(row, "tags"),
+			Tags:   normalizeTagsString(fieldVal(row, "tags")),
+			Attrs:  attrs,
 		})
 		if uErr != nil {
 			skipped++

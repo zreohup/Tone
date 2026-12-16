@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -45,8 +46,10 @@ func runCLI(args []string, stdout io.Writer) error {
 		return cliMigrate(args[1:], stdout)
 	case "init-ops":
 		return cliInitOps(args[1:], stdout)
+	case "rewrap-keys":
+		return cliRewrapKeys(args[1:], stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag, migrate, init-ops)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag, migrate, init-ops, rewrap-keys)", args[0])
 	}
 }
 
@@ -526,4 +529,90 @@ func cliInitOps(args []string, stdout io.Writer) error {
 	}
 	_, err = fmt.Fprintf(stdout, "ops super_admin %s=%s (tenant=ops, edition=%s, user_id=%s)\n", action, userLogin, ed, userID)
 	return err
+}
+
+type rewrapDEKStore interface {
+	ListTenantsWithDEKWrap(ctx context.Context) ([]store.TenantDEKRow, error)
+	UpdateTenantDEKWrapCAS(ctx context.Context, tenantID string, oldWrap, newWrap []byte) (bool, error)
+}
+
+type rewrapReport struct {
+	Scanned   int `json:"scanned"`
+	Rewrapped int `json:"rewrapped"`
+	Unchanged int `json:"unchanged"`
+}
+
+func rewrapTenantDEKs(ctx context.Context, vault *seal.Vault, st rewrapDEKStore) (rewrapReport, error) {
+	if vault == nil {
+		return rewrapReport{}, seal.ErrVaultKeyMissing
+	}
+	if st == nil {
+		return rewrapReport{}, fmt.Errorf("rewrap-keys: store is nil")
+	}
+	rows, err := st.ListTenantsWithDEKWrap(ctx)
+	if err != nil {
+		return rewrapReport{}, fmt.Errorf("list tenants with dek_wrap: %w", err)
+	}
+	var rep rewrapReport
+	for _, row := range rows {
+		rep.Scanned++
+		newWrap, changed, rErr := vault.RewrapDEK(row.TenantID, row.DEKWrap)
+		if rErr != nil {
+			return rep, fmt.Errorf("rewrap dek for tenant %s: %w", row.TenantID, rErr)
+		}
+		if !changed {
+			rep.Unchanged++
+			continue
+		}
+		updated, uErr := st.UpdateTenantDEKWrapCAS(ctx, row.TenantID, row.DEKWrap, newWrap)
+		if uErr != nil {
+			return rep, fmt.Errorf("update dek_wrap cas for tenant %s: %w", row.TenantID, uErr)
+		}
+		if !updated {
+			return rep, fmt.Errorf("dek_wrap cas conflict for tenant %s", row.TenantID)
+		}
+		rep.Rewrapped++
+	}
+	return rep, nil
+}
+
+func cliRewrapKeys(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("rewrap-keys", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	dsn := fs.String("dsn", os.Getenv("DATABASE_URL"), "PostgreSQL application DSN")
+	asJSON := fs.Bool("json", false, "output JSON summary")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	_ = *asJSON
+	targetDSN := strings.TrimSpace(*dsn)
+	if targetDSN == "" {
+		return fmt.Errorf("--dsn (or DATABASE_URL) is required")
+	}
+
+	keyPath := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_FILE"))
+	if keyPath == "" {
+		if stateDir := strings.TrimSpace(os.Getenv("VOX_STATE_DIR")); stateDir != "" {
+			keyPath = filepath.Join(stateDir, "secrets", "seal_secret")
+		}
+	}
+	vault, err := seal.LoadVault(keyPath)
+	if err != nil {
+		return fmt.Errorf("load seal vault: %w", err)
+	}
+	defer vault.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	st, err := store.Open(ctx, targetDSN)
+	if err != nil {
+		return err
+	}
+	defer st.Close()
+
+	rep, err := rewrapTenantDEKs(ctx, vault, st)
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(stdout).Encode(rep)
 }

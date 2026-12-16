@@ -1,6 +1,12 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"os"
+	"path"
+	"path/filepath"
+	"strings"
+)
 
 func (p *Portal) buildMainHandler() http.Handler {
 	mux := http.NewServeMux()
@@ -40,7 +46,9 @@ func (p *Portal) buildMainHandler() http.Handler {
 
 	mux.HandleFunc("/api/v1/calls", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsList))
 	mux.HandleFunc("/api/v1/calls/stats", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsStats))
-	mux.HandleFunc("/api/v1/calls/loopback/ws", p.requireAuth(authOpts{requirePoP: false, allowBootstrap: false}, p.handleCallLoopbackWS))
+	mux.HandleFunc("/api/v1/calls/dial", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "supervisor"}}, p.handleCallDial))
+	mux.HandleFunc("/api/v1/calls/loopback/ticket", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallLoopbackTicket))
+	mux.HandleFunc("/api/v1/calls/loopback/ws", p.handleCallLoopbackWS)
 	mux.HandleFunc("/api/v1/calls/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleCallsSubroute))
 	mux.HandleFunc("/api/v1/records", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecords))
 	mux.HandleFunc("/api/v1/records/export", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRecordsExport))
@@ -89,6 +97,72 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/diag/silence", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagSilence))
 	mux.HandleFunc("/api/v1/diag/ack", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagAck))
 
+	if webDir := resolveWebDistDir(p.cfg.WebDistDir); webDir != "" {
+		mux.Handle("/", newSPAStaticHandler(webDir))
+	}
+
 	// First middleware rejects /29 sandbox source IPs!
 	return p.rejectSandboxCIDR(p.requestIDMiddleware(mux))
+}
+
+func resolveWebDistDir(configured string) string {
+	candidates := []string{
+		strings.TrimSpace(configured),
+		"/usr/share/vox/web",
+		"./ui/dist",
+	}
+	for _, dir := range candidates {
+		if dir == "" {
+			continue
+		}
+		absDir, err := filepath.Abs(dir)
+		if err != nil {
+			continue
+		}
+		info, err := os.Stat(absDir)
+		if err != nil || !info.IsDir() {
+			continue
+		}
+		if idxInfo, iErr := os.Stat(filepath.Join(absDir, "index.html")); iErr == nil && !idxInfo.IsDir() {
+			return absDir
+		}
+	}
+	return ""
+}
+
+func newSPAStaticHandler(webDir string) http.Handler {
+	cleanRoot := filepath.Clean(webDir)
+	indexPath := filepath.Join(cleanRoot, "index.html")
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rawPath := r.URL.Path
+		if rawPath == "/api" || strings.HasPrefix(rawPath, "/api/") ||
+			rawPath == "/internal" || strings.HasPrefix(rawPath, "/internal/") {
+			http.NotFound(w, r)
+			return
+		}
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			http.NotFound(w, r)
+			return
+		}
+		cleanURL := path.Clean("/" + rawPath)
+		if strings.HasSuffix(strings.ToLower(cleanURL), ".map") {
+			http.NotFound(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(cleanURL, "/")
+		if rel != "" && rel != "index.html" {
+			target := filepath.Join(cleanRoot, filepath.FromSlash(rel))
+			if strings.HasPrefix(target, cleanRoot+string(filepath.Separator)) {
+				if st, err := os.Stat(target); err == nil && !st.IsDir() {
+					if strings.HasPrefix(cleanURL, "/assets/") {
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					}
+					http.ServeFile(w, r, target)
+					return
+				}
+			}
+		}
+		w.Header().Set("Cache-Control", "no-cache, no-store, must-revalidate")
+		http.ServeFile(w, r, indexPath)
+	})
 }

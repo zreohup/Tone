@@ -16,7 +16,39 @@ interface SchemaDef {
   code?: string
   title?: string
   name?: string
-  spec?: Array<{ key: string; label: string; needEvidence?: boolean }>
+  spec?: unknown
+}
+
+function extractPhoneSchemaFields(spec: unknown): Array<{ key: string; label: string; needEvidence: boolean }> {
+  let raw = spec
+  if (typeof raw === 'string') {
+    try {
+      raw = JSON.parse(raw) as unknown
+    } catch {
+      return []
+    }
+  }
+  const list = Array.isArray(raw)
+    ? raw
+    : raw && typeof raw === 'object' && Array.isArray((raw as { fields?: unknown }).fields)
+      ? (raw as { fields: unknown[] }).fields
+      : []
+  const out: Array<{ key: string; label: string; needEvidence: boolean }> = []
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue
+    const rec = entry as Record<string, unknown>
+    const key = String(rec.key ?? '').trim()
+    const label = String(rec.label ?? key).trim()
+    if (!key) continue
+    const needEvidence =
+      rec.needEvidence !== undefined
+        ? Boolean(rec.needEvidence)
+        : rec.need_evidence !== undefined
+          ? Boolean(rec.need_evidence)
+          : true
+    out.push({ key, label, needEvidence })
+  }
+  return out
 }
 
 const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string; pillClass: string }> = {
@@ -126,14 +158,14 @@ export function PhonePage() {
           setLoadError(formatUserError(briefRes.reason, '加载待办简报失败，请稍后重试'))
         }
         if (schemaRes.status === 'fulfilled') {
-          const list = schemaRes.value.items ?? schemaRes.value.schemas ?? []
+          const list = schemaRes.value.schemas ?? schemaRes.value.items ?? []
           setSchemas(list)
           if (list.length > 0) {
             setSelectedSchemaId((prev) => prev || list[0].id)
           }
         }
         if (routeRes.status === 'fulfilled') {
-          setRoutes(routeRes.value.items ?? routeRes.value.routes ?? [])
+          setRoutes(routeRes.value.routes ?? routeRes.value.items ?? [])
         }
       } catch (err) {
         if (!cancelled) {
@@ -196,8 +228,8 @@ export function PhonePage() {
   )
 
   useEffect(() => {
-    const spec = selectedSchema?.spec ?? []
-    if (!Array.isArray(spec) || spec.length === 0) {
+    const spec = extractPhoneSchemaFields(selectedSchema?.spec)
+    if (spec.length === 0) {
       setRecords([])
       setActiveFieldKey('')
       return
@@ -214,7 +246,7 @@ export function PhonePage() {
           channel: existing?.channel,
           startMs: existing?.startMs,
           endMs: existing?.endMs,
-          needEvidence: f.needEvidence ?? true,
+          needEvidence: f.needEvidence,
         }
       })
     })

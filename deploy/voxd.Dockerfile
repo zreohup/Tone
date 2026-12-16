@@ -30,8 +30,8 @@ RUN set -eu; \
       -ldflags "-s -w -X main.version=${VERSION} -X main.defaultEdition=${EDITION}" \
       -o /out/voxd ./cmd/voxd
 
-FROM nginx:1.27-alpine AS web
-COPY --from=ui-builder /src/ui/dist /usr/share/nginx/html
+FROM caddy:2-alpine AS web
+COPY --from=ui-builder /src/ui/dist /srv/vox/web
 
 FROM debian:bookworm-slim AS runtime
 ARG TARGETARCH
