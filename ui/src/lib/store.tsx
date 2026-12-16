@@ -8,7 +8,6 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { toast } from '../components/liquid-glass/glass-toast'
 import { StereoRingPlayer } from './audio-player'
 import {
   apiFetch,
@@ -147,13 +146,17 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   const notify = useCallback(
     (title: string, description?: string, kind: 'info' | 'success' | 'error' = 'info') => {
-      if (kind === 'success') {
-        toast.success(title, description ? { description } : undefined)
-      } else if (kind === 'error') {
-        toast.error(title, description ? { description } : undefined)
-      } else {
-        toast(title, description ? { description } : undefined)
-      }
+      void import('../components/liquid-glass/glass-toast')
+        .then(({ toast }) => {
+          if (kind === 'success') {
+            toast.success(title, description ? { description } : undefined)
+          } else if (kind === 'error') {
+            toast.error(title, description ? { description } : undefined)
+          } else {
+            toast(title, description ? { description } : undefined)
+          }
+        })
+        .catch(() => {})
     },
     [],
   )

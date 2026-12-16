@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,23 @@ type sandboxRegistrar interface {
 	Revoke(ctx context.Context, token, tenantID string)
 }
 
+func (p *Portal) verifyRunnerToken(w http.ResponseWriter, r *http.Request) bool {
+	secret := strings.TrimSpace(p.runnerSecret)
+	if secret == "" {
+		secret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+	}
+	if secret == "" {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "runner secret not configured")
+		return false
+	}
+	got := strings.TrimSpace(r.Header.Get("X-Vox-Runner-Token"))
+	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid X-Vox-Runner-Token")
+		return false
+	}
+	return true
+}
+
 func (p *Portal) handleSandboxRegister(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
@@ -34,6 +52,9 @@ func (p *Portal) handleSandboxRegister(w http.ResponseWriter, r *http.Request) {
 	}
 	if isValidCIDRMatch(clientIPFromRequest(r), p.sandboxNets) {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "sandbox network cannot register tokens")
+		return
+	}
+	if !p.verifyRunnerToken(w, r) {
 		return
 	}
 	var req struct {
@@ -73,6 +94,9 @@ func (p *Portal) handleSandboxRevoke(w http.ResponseWriter, r *http.Request) {
 	}
 	if isValidCIDRMatch(clientIPFromRequest(r), p.sandboxNets) {
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "sandbox network cannot revoke tokens")
+		return
+	}
+	if !p.verifyRunnerToken(w, r) {
 		return
 	}
 	var req struct {

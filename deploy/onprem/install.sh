@@ -24,19 +24,53 @@ gen_secret "${VOX_STATE_DIR}/secrets/pg_migrator_pass" 24
 gen_secret "${VOX_STATE_DIR}/secrets/pg_definer_pass" 24
 gen_secret "${VOX_STATE_DIR}/secrets/pg_sys_pass" 24
 gen_secret "${VOX_STATE_DIR}/secrets/pg_app_pass" 24
+gen_secret "${VOX_STATE_DIR}/secrets/runner_secret" 32
+gen_secret "${VOX_STATE_DIR}/secrets/sip_secret" 32
+gen_secret "${VOX_STATE_DIR}/secrets/seal_secret" 32
 gen_secret "${VOX_STATE_DIR}/bootstrap.token" 32
 
 PG_MIGRATOR_PASS="$(cat "${VOX_STATE_DIR}/secrets/pg_migrator_pass")"
 PG_DEFINER_PASS="$(cat "${VOX_STATE_DIR}/secrets/pg_definer_pass")"
 PG_SYS_PASS="$(cat "${VOX_STATE_DIR}/secrets/pg_sys_pass")"
 VOX_PG_APP_PASSWORD="$(cat "${VOX_STATE_DIR}/secrets/pg_app_pass")"
-export VOX_PG_APP_PASSWORD
+VOX_RUNNER_SECRET="$(cat "${VOX_STATE_DIR}/secrets/runner_secret")"
+VOX_SIP_SECRET="$(cat "${VOX_STATE_DIR}/secrets/sip_secret")"
+VOX_SEAL_SECRET="$(cat "${VOX_STATE_DIR}/secrets/seal_secret")"
+export VOX_STATE_DIR VOX_PG_APP_PASSWORD VOX_RUNNER_SECRET VOX_SIP_SECRET VOX_SEAL_SECRET
 
-if [ ! -f "${ROOT_DIR}/ui/dist/index.html" ] && command -v npm >/dev/null 2>&1; then
-  echo "Building VITE_TARGET=web UI bundle..."
-  VITE_TARGET=web npm --prefix "${ROOT_DIR}/ui" run build
-  find "${ROOT_DIR}/ui/dist" -type f -name '*.map' -delete
+VOX_HOST_DNS="${VOX_HOST_DNS:-$(hostname -s 2>/dev/null || echo vox-onprem)}"
+VOX_HOST_IP="${VOX_HOST_IP:-$(hostname -I 2>/dev/null | awk '{print $1}' || true)}"
+if [ -z "${VOX_HOST_IP}" ]; then
+  VOX_HOST_IP="127.0.0.1"
 fi
+
+if [ ! -f "${VOX_STATE_DIR}/tls/server.crt" ] || [ ! -f "${VOX_STATE_DIR}/tls/server.key" ]; then
+  echo "Generating TLS 1.3 self-signed certificate for ${VOX_HOST_DNS} (${VOX_HOST_IP})..."
+  umask 077
+  SAN_EXT="subjectAltName=DNS:localhost,DNS:${VOX_HOST_DNS},IP:127.0.0.1"
+  if [ "${VOX_HOST_IP}" != "127.0.0.1" ]; then
+    SAN_EXT="${SAN_EXT},IP:${VOX_HOST_IP}"
+  fi
+  openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+    -sha256 -days 3650 -nodes \
+    -subj "/CN=${VOX_HOST_DNS}" \
+    -addext "${SAN_EXT}" \
+    -keyout "${VOX_STATE_DIR}/tls/server.key" \
+    -out "${VOX_STATE_DIR}/tls/server.crt" >/dev/null 2>&1
+  chmod 0600 "${VOX_STATE_DIR}/tls/server.key"
+  chmod 0644 "${VOX_STATE_DIR}/tls/server.crt"
+fi
+
+CA_PIN="$(openssl x509 -in "${VOX_STATE_DIR}/tls/server.crt" -outform DER | openssl dgst -sha256 | awk '{print $NF}')"
+cat > "${VOX_STATE_DIR}/endpoint.json" <<EOF
+{
+  "url": "https://${VOX_HOST_IP}:8443",
+  "tenant_code": "local",
+  "ca_sha256": "${CA_PIN}",
+  "ca_sha256_pins": ["${CA_PIN}"]
+}
+EOF
+chmod 0644 "${VOX_STATE_DIR}/endpoint.json"
 
 echo "Starting PostgreSQL 17 for idempotent schema and four-role initialization..."
 docker compose -f "${COMPOSE_FILE}" up -d postgres
@@ -78,4 +112,4 @@ SQL
 
 echo "Bringing up dual-bridge airgap_core + lan_edge stack..."
 docker compose -f "${COMPOSE_FILE}" up -d --build
-echo "Vox on-premise stack started. Bootstrap token written to ${VOX_STATE_DIR}/bootstrap.token (0600)."
+echo "Vox on-premise stack started. Bootstrap token: ${VOX_STATE_DIR}/bootstrap.token (0600), P0 endpoint config: ${VOX_STATE_DIR}/endpoint.json."

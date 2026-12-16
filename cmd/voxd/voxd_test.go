@@ -1,14 +1,19 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -528,5 +533,247 @@ func TestCLILicIssueONNXSealAndOnpremUnsealBootstrap(t *testing.T) {
 	pipe := rt.Media.NewCallPipeline("local", "call-1", speech.NewGuardEngine(nil), nil)
 	if pipe == nil {
 		t.Fatal("expected non-nil call pipeline")
+	}
+}
+
+func TestWave4DualKeyMetricsDiskGuardAndMediaWSE2E(t *testing.T) {
+	// 1. Dual-key license rotation: license signed by secondary key unseals cleanly.
+	pub1, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen 1: %v", err)
+	}
+	pub2, priv2, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("keygen 2: %v", err)
+	}
+	tmpDir := t.TempDir()
+	licFile := filepath.Join(tmpDir, "rotated.lic")
+	var mAsset [32]byte
+	_, _ = rand.Read(mAsset[:])
+	licBlob, err := auth.SealLicense(priv2, auth.LicClaims{
+		Ver:        3,
+		Edition:    "onprem",
+		OrgName:    "Rotated Org",
+		LicID:      "LIC-ROT-2",
+		TenantID:   "local",
+		Profile:    "baremetal",
+		Tag16:      777,
+		MaxDevices: 10,
+		MaxSeats:   5,
+		MaxLines:   30,
+		Packs:      []string{"default"},
+		IssuedAt:   time.Now().Unix(),
+		ExpiresAt:  time.Now().Add(24 * time.Hour).Unix(),
+		GraceDays:  30,
+	}, auth.CollectHostAnchors("baremetal"), mAsset[:])
+	if err != nil {
+		t.Fatalf("SealLicense: %v", err)
+	}
+	if err := os.WriteFile(licFile, licBlob, 0o600); err != nil {
+		t.Fatalf("write lic: %v", err)
+	}
+
+	audioDir := filepath.Join(tmpDir, "recordings")
+	cfg, err := LoadConfig(func(k string) string {
+		switch k {
+		case "EDITION":
+			return "onprem"
+		case "VOX_LICENSE_PATH":
+			return licFile
+		case "VOX_LICENSE_PUBKEY_HEX":
+			return hex.EncodeToString(pub1) + "," + hex.EncodeToString(pub2)
+		case "VOX_SIP_SECRET":
+			return "sip-primary,sip-secondary"
+		case "VOX_SEAL_SECRET":
+			return "seal-secret-32bytes-key-material!"
+		case "VOX_AUDIO_DIR":
+			return audioDir
+		default:
+			return ""
+		}
+	})
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if len(cfg.SecondaryLicensePubKeys) != 1 || len(cfg.SecondarySIPSecrets) != 1 {
+		t.Fatalf("expected 1 secondary license key and 1 secondary SIP secret")
+	}
+
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store:        &memRuntimeStore{},
+		SkipAutoSeed: true,
+	})
+	if err != nil {
+		t.Fatalf("Assemble with rotated secondary license key: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if rt.Assets == nil || rt.Assets.Claims.Tag16 != 777 {
+		t.Fatalf("expected rotated license unsealed tag16=777, got %+v", rt.Assets)
+	}
+
+	// 2. Prometheus /metrics on :8090
+	mReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
+	mRec := httptest.NewRecorder()
+	rt.HTTPServer.Handler.ServeHTTP(mRec, mReq)
+	if mRec.Code != http.StatusOK {
+		t.Fatalf("/metrics status = %d", mRec.Code)
+	}
+	body := mRec.Body.String()
+	for _, metric := range []string{
+		"vox_active_calls",
+		"vox_asr_ttft_ms",
+		"vox_esl_connected",
+		"vox_ort_online",
+		"vox_recordings_disk_free_bytes",
+		"vox_disk_low_space_guard_active",
+	} {
+		if !strings.Contains(body, metric) {
+			t.Fatalf("/metrics missing %s:\n%s", metric, body)
+		}
+	}
+
+	// 3. Disk low-space guard (<5%) triggers alert and pauses bulk outbound
+	rt.Metrics.diskStatFn = func(_ string) (uint64, uint64, error) {
+		return 3, 100, nil // 3% free < 5%
+	}
+	if low, _, ratio := rt.Metrics.CheckDiskLowSpace(); !low || ratio >= 0.05 {
+		t.Fatalf("expected disk low-space guard active at 3%% free, got low=%v ratio=%f", low, ratio)
+	}
+
+	// 4. Full-duplex /internal/media/ws: Echo-Aware VAD + Redline Brake + Sealed WAV + 51-bit BCH QIM
+	if err := rt.MediaWS.cfg.Guard.Reload([]speech.GuardRule{{
+		ID:      "g-urgent",
+		Code:    "urgent_transfer",
+		Phrases: []string{"立即转人工"},
+		Action:  "flush_transfer",
+		Enabled: true,
+	}}); err != nil {
+		t.Fatalf("Guard.Reload: %v", err)
+	}
+
+	srv := httptest.NewServer(rt.MediaWS)
+	defer srv.Close()
+
+	conn, err := net.Dial("tcp", strings.TrimPrefix(srv.URL, "http://"))
+	if err != nil {
+		t.Fatalf("dial media ws: %v", err)
+	}
+	defer conn.Close()
+
+	_, _ = conn.Write([]byte("GET /internal/media/ws?call_id=call-w4-e2e&tenant_id=local&wm_tag32=246810 HTTP/1.1\r\n" +
+		"Host: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"))
+	br := bufio.NewReader(conn)
+	for {
+		line, rErr := br.ReadString('\n')
+		if rErr != nil {
+			t.Fatalf("read ws handshake: %v", rErr)
+		}
+		if line == "\r\n" {
+			break
+		}
+	}
+	// Read media.ready
+	_, readyPayload, err := readClientWSFrame(br)
+	if err != nil || !strings.Contains(string(readyPayload), `"media.ready"`) {
+		t.Fatalf("expected media.ready, got %s err=%v", string(readyPayload), err)
+	}
+
+	writeMaskedClientFrame := func(op byte, payload []byte) {
+		var hdr [14]byte
+		hdr[0] = 0x80 | op
+		hlen := 2
+		if len(payload) <= 125 {
+			hdr[1] = 0x80 | byte(len(payload))
+		} else {
+			hdr[1] = 0x80 | 126
+			binary.BigEndian.PutUint16(hdr[2:4], uint16(len(payload)))
+			hlen = 4
+		}
+		mask := [4]byte{0x12, 0x34, 0x56, 0x78}
+		copy(hdr[hlen:hlen+4], mask[:])
+		masked := make([]byte, len(payload))
+		for i := range payload {
+			masked[i] = payload[i] ^ mask[i%4]
+		}
+		_, _ = conn.Write(hdr[:hlen+4])
+		_, _ = conn.Write(masked)
+	}
+
+	// Send 1s of loud AI Ch0 audio (8000 samples @ 8kHz)
+	aiBytes := make([]byte, 8000*2)
+	for i := 0; i < 8000; i++ {
+		s := int16(18000 * math.Sin(2.0*math.Pi*440.0*float64(i)/8000.0))
+		binary.LittleEndian.PutUint16(aiBytes[i*2:i*2+2], uint16(s))
+	}
+	aiMsg, _ := json.Marshal(map[string]any{
+		"type":    "ai_audio",
+		"pcm_b64": base64.StdEncoding.EncodeToString(aiBytes),
+	})
+	writeMaskedClientFrame(0x1, aiMsg)
+
+	// Send low-amplitude echo on Ch1 (256 samples @ 8kHz = 512 samples @ 16kHz -> 2 VAD frames)
+	echoBytes := make([]byte, 256*2)
+	for i := 0; i < 256; i++ {
+		s := int16(1200 * math.Sin(2.0*math.Pi*440.0*float64(i)/8000.0))
+		binary.LittleEndian.PutUint16(echoBytes[i*2:i*2+2], uint16(s))
+	}
+	writeMaskedClientFrame(0x2, echoBytes)
+
+	// Send redline transcript -> expect guard.brake
+	trMsg, _ := json.Marshal(map[string]any{
+		"type":    "transcript",
+		"channel": 1,
+		"text":    "请立即转人工处理",
+		"final":   true,
+	})
+	writeMaskedClientFrame(0x1, trMsg)
+
+	gotBrake := false
+	gotBarge := false
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	for !gotBrake {
+		op, pl, rErr := readClientWSFrame(br)
+		if rErr != nil {
+			t.Fatalf("read frame waiting for guard.brake: %v", rErr)
+		}
+		if op == 0x1 {
+			txt := string(pl)
+			if strings.Contains(txt, `"vad.barge_in"`) {
+				gotBarge = true
+			}
+			if strings.Contains(txt, `"guard.brake"`) {
+				gotBrake = true
+			}
+		}
+	}
+	if gotBarge {
+		t.Fatal("low-amplitude echo falsely triggered vad.barge_in")
+	}
+
+	// Close WS and wait briefly for sealed WAV + .seal.json write
+	writeMaskedClientFrame(0x8, nil)
+	_ = conn.Close()
+
+	wavPath := filepath.Join(audioDir, "call-w4-e2e.wav")
+	sealPath := filepath.Join(audioDir, "call-w4-e2e.seal.json")
+	var wavBytes, sealBytes []byte
+	for i := 0; i < 40; i++ {
+		var e1, e2 error
+		wavBytes, e1 = os.ReadFile(wavPath)
+		sealBytes, e2 = os.ReadFile(sealPath)
+		if e1 == nil && e2 == nil && len(wavBytes) > 44 && len(sealBytes) > 0 {
+			break
+		}
+		<-time.After(25 * time.Millisecond)
+	}
+	if len(wavBytes) == 0 || len(sealBytes) == 0 {
+		t.Fatalf("expected sealed wav and .seal.json written on hangup (wav=%d seal=%d)", len(wavBytes), len(sealBytes))
+	}
+	wv := &wavVerifier{secret: cfg.SealSecret, qimKey: rt.Assets.KQIM[:], tenantTag16: 777}
+	vres, err := wv.VerifyRecording(context.Background(), "local", wavBytes, sealBytes)
+	if err != nil || !vres.Valid || vres.TenantTag16 != 777 || vres.WMTag32 != 246810 {
+		t.Fatalf("sealed recording verification failed: res=%+v err=%v", vres, err)
 	}
 }

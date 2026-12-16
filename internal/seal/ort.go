@@ -424,14 +424,11 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 
 	var cIns [C.VOX_ORT_MAX_TENSORS]C.vox_ort_tensor_in
 	var cOuts [C.VOX_ORT_MAX_TENSORS]C.vox_ort_tensor_out
-	var cStrings []*C.char
-	var cShapes []*C.int64_t
+	var cAllocs []unsafe.Pointer
+	var outBufs [C.VOX_ORT_MAX_TENSORS]unsafe.Pointer
 	defer func() {
-		for _, cs := range cStrings {
-			C.free(unsafe.Pointer(cs))
-		}
-		for _, sh := range cShapes {
-			C.free(unsafe.Pointer(sh))
+		for _, ptr := range cAllocs {
+			C.free(ptr)
 		}
 	}()
 
@@ -440,16 +437,21 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 			return fmt.Errorf("seal: empty input tensor %q", in.Name)
 		}
 		cname := C.CString(in.Name)
-		cStrings = append(cStrings, cname)
+		cAllocs = append(cAllocs, unsafe.Pointer(cname))
+
+		cData := C.malloc(C.size_t(in.ByteLen))
+		cAllocs = append(cAllocs, cData)
+		copy(unsafe.Slice((*byte)(cData), in.ByteLen), unsafe.Slice((*byte)(in.Data), in.ByteLen))
+
 		shPtr := (*C.int64_t)(C.malloc(C.size_t(len(in.Shape)) * C.size_t(unsafe.Sizeof(C.int64_t(0)))))
-		cShapes = append(cShapes, shPtr)
+		cAllocs = append(cAllocs, unsafe.Pointer(shPtr))
 		shSlice := unsafe.Slice(shPtr, len(in.Shape))
 		for k, d := range in.Shape {
 			shSlice[k] = C.int64_t(d)
 		}
 		cIns[i] = C.vox_ort_tensor_in{
 			name:      cname,
-			data:      in.Data,
+			data:      cData,
 			byte_len:  C.size_t(in.ByteLen),
 			shape:     shPtr,
 			shape_len: C.size_t(len(in.Shape)),
@@ -462,10 +464,15 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 			return fmt.Errorf("seal: empty output tensor %q", out.Name)
 		}
 		cname := C.CString(out.Name)
-		cStrings = append(cStrings, cname)
+		cAllocs = append(cAllocs, unsafe.Pointer(cname))
+
+		cData := C.malloc(C.size_t(out.ByteLen))
+		cAllocs = append(cAllocs, cData)
+		outBufs[i] = cData
+
 		cOuts[i] = C.vox_ort_tensor_out{
 			name:     cname,
-			data:     out.Data,
+			data:     cData,
 			byte_len: C.size_t(out.ByteLen),
 		}
 	}
@@ -481,11 +488,14 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 		&errBuf[0],
 		C.size_t(len(errBuf)),
 	)
-	runtime.KeepAlive(inputs)
-	runtime.KeepAlive(outputs)
 	if rc != 0 {
 		return fmt.Errorf("seal: ort run (%d): %s", rc, C.GoString(&errBuf[0]))
 	}
+	for i, out := range outputs {
+		copy(unsafe.Slice((*byte)(out.Data), out.ByteLen), unsafe.Slice((*byte)(outBufs[i]), out.ByteLen))
+	}
+	runtime.KeepAlive(inputs)
+	runtime.KeepAlive(outputs)
 	return nil
 }
 

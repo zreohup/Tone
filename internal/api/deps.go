@@ -225,15 +225,53 @@ type Config struct {
 	VDISealPubKey      ed25519.PublicKey
 	JWTSigningPriv     ed25519.PrivateKey
 	TOTPEncKey         []byte
-	SIPSecret          []byte
-	SIPDomain          string
-	SIPWSURL           string
-	TURNServers        []string
-	KamailioRPCURL     string
-	LicensePubKey      ed25519.PublicKey
-	WebAuthnVerifier   func(context.Context, string) bool
-	AudioBaseDir       string
-	Now                func() time.Time
+	SIPSecret               []byte
+	SecondarySIPSecrets     [][]byte
+	SIPDomain               string
+	SIPWSURL                string
+	TURNServers             []string
+	KamailioRPCURL          string
+	LicensePubKey           ed25519.PublicKey
+	SecondaryLicensePubKeys []ed25519.PublicKey
+	RunnerSecret            string
+	MediaWSHandler          http.Handler
+	WebAuthnVerifier        func(context.Context, string) bool
+	AudioBaseDir            string
+	Now                     func() time.Time
+}
+
+// ParseLicensePubKeys parses comma-separated hex-encoded Ed25519 public keys (primary,secondary,...).
+func ParseLicensePubKeys(raw string) (ed25519.PublicKey, []ed25519.PublicKey) {
+	var all []ed25519.PublicKey
+	for _, part := range strings.Split(raw, ",") {
+		pkHex := strings.TrimSpace(part)
+		if pkHex == "" {
+			continue
+		}
+		if dec, err := hex.DecodeString(pkHex); err == nil && len(dec) == ed25519.PublicKeySize {
+			all = append(all, ed25519.PublicKey(dec))
+		}
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all[0], all[1:]
+}
+
+// ParseSIPSecrets parses comma-separated SIP HMAC secrets (primary,secondary,...).
+func ParseSIPSecrets(raw string) ([]byte, [][]byte) {
+	var all [][]byte
+	for _, part := range strings.Split(raw, ",") {
+		s := strings.TrimSpace(part)
+		if s == "" {
+			continue
+		}
+		all = append(all, []byte(s))
+	}
+	if len(all) == 0 {
+		return nil, nil
+	}
+	return all[0], all[1:]
 }
 
 // Portal hosts all 4 gateway planes (:8080 main, :8081 ops, :18080 sandbox proxy, and WSS hub).
@@ -259,6 +297,7 @@ type Portal struct {
 	sandboxNets     []*net.IPNet
 	vdiNets         []*net.IPNet
 	botAttachSecret []byte
+	runnerSecret    string
 	nowFn           func() time.Time
 	mainMux         http.Handler
 	opsMux          http.Handler
@@ -308,12 +347,58 @@ func NewPortal(cfg Config) (*Portal, error) {
 		}
 		cfg.TOTPEncKey = b
 	}
+	secondarySIPSecrets := append([][]byte(nil), cfg.SecondarySIPSecrets...)
+	if len(cfg.SIPSecret) > 0 && bytes.Contains(cfg.SIPSecret, []byte(",")) {
+		prim, secs := ParseSIPSecrets(string(cfg.SIPSecret))
+		if len(prim) > 0 {
+			cfg.SIPSecret = prim
+			secondarySIPSecrets = append(secondarySIPSecrets, secs...)
+		}
+	}
+	if len(cfg.SIPSecret) == 0 {
+		if envSIP := strings.TrimSpace(os.Getenv("VOX_SIP_SECRET")); envSIP != "" {
+			prim, secs := ParseSIPSecrets(envSIP)
+			cfg.SIPSecret = prim
+			secondarySIPSecrets = append(secondarySIPSecrets, secs...)
+		}
+	}
 	if len(cfg.SIPSecret) == 0 {
 		b := make([]byte, 32)
 		if _, err := rand.Read(b); err != nil {
 			return nil, fmt.Errorf("api: sip secret: %w", err)
 		}
 		cfg.SIPSecret = b
+	}
+	var licensePubKeys []ed25519.PublicKey
+	if len(cfg.LicensePubKey) == ed25519.PublicKeySize {
+		licensePubKeys = append(licensePubKeys, cfg.LicensePubKey)
+	}
+	for _, sk := range cfg.SecondaryLicensePubKeys {
+		if len(sk) == ed25519.PublicKeySize {
+			licensePubKeys = append(licensePubKeys, sk)
+		}
+	}
+	if envLic := strings.TrimSpace(os.Getenv("VOX_LICENSE_PUBKEY_HEX")); envLic != "" {
+		prim, secs := ParseLicensePubKeys(envLic)
+		appendUniqueKey := func(k ed25519.PublicKey) {
+			if len(k) != ed25519.PublicKeySize {
+				return
+			}
+			for _, existing := range licensePubKeys {
+				if bytes.Equal(existing, k) {
+					return
+				}
+			}
+			licensePubKeys = append(licensePubKeys, k)
+		}
+		appendUniqueKey(prim)
+		for _, sk := range secs {
+			appendUniqueKey(sk)
+		}
+	}
+	runnerSecret := strings.TrimSpace(cfg.RunnerSecret)
+	if runnerSecret == "" {
+		runnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
 	}
 	if len(cfg.JWTSigningPriv) == 0 {
 		_, priv, err := ed25519.GenerateKey(rand.Reader)
@@ -334,6 +419,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 		runner:          cfg.Runner,
 		httpClient:      &http.Client{Timeout: 15 * time.Second},
 		botAttachSecret: cfg.BotAttachSecret,
+		runnerSecret:    runnerSecret,
 		nowFn:           nowFn,
 	}
 
@@ -377,9 +463,9 @@ func NewPortal(cfg Config) (*Portal, error) {
 		p.licenses = cfg.Licenses
 	} else {
 		p.licenses = &licenseVerifier{
-			store:  cfg.Store,
-			pubKey: cfg.LicensePubKey,
-			nowFn:  nowFn,
+			store:   cfg.Store,
+			pubKeys: licensePubKeys,
+			nowFn:   nowFn,
 		}
 	}
 	if cfg.Billing != nil {
@@ -391,13 +477,14 @@ func NewPortal(cfg Config) (*Portal, error) {
 		p.media = cfg.Media
 	} else {
 		p.media = &sipMediaBridge{
-			sipSecret:      cfg.SIPSecret,
-			sipDomain:      nonEmptyOr(cfg.SIPDomain, "vox.internal"),
-			sipWSURL:       nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
-			turnServers:    cfg.TURNServers,
-			kamailioRPCURL: nonEmptyOr(cfg.KamailioRPCURL, os.Getenv("VOX_KAMAILIO_RPC")),
-			rpcClient:      &http.Client{Timeout: 50 * time.Millisecond},
-			nowFn:          nowFn,
+			sipSecret:           cfg.SIPSecret,
+			secondarySIPSecrets: secondarySIPSecrets,
+			sipDomain:           nonEmptyOr(cfg.SIPDomain, "vox.internal"),
+			sipWSURL:            nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
+			turnServers:         cfg.TURNServers,
+			kamailioRPCURL:      nonEmptyOr(cfg.KamailioRPCURL, os.Getenv("VOX_KAMAILIO_RPC")),
+			rpcClient:           &http.Client{Timeout: 50 * time.Millisecond},
+			nowFn:               nowFn,
 		}
 	}
 	if cfg.Seal != nil {
@@ -1514,9 +1601,9 @@ func (s *StreamLimiter) RecordStepUpResult(ctx context.Context, tenantID, userID
 // --- licenseVerifier / billingStore / sipMediaBridge / manifestSealVerifier / SandboxAuth ---
 
 type licenseVerifier struct {
-	store  *store.Store
-	pubKey ed25519.PublicKey
-	nowFn  func() time.Time
+	store   *store.Store
+	pubKeys []ed25519.PublicKey
+	nowFn   func() time.Time
 }
 
 type licensePayload struct {
@@ -1660,10 +1747,17 @@ func (l *licenseVerifier) Parse(tenantID, licBase64 string) (store.License, erro
 	if sErr != nil || len(sigBytes) != ed25519.SignatureSize {
 		return store.License{}, errors.New("malformed license ed25519 signature")
 	}
-	if len(l.pubKey) != ed25519.PublicKeySize {
+	if len(l.pubKeys) == 0 {
 		return store.License{}, errors.New("license verification public key not configured")
 	}
-	if !ed25519.Verify(l.pubKey, signedPayload, sigBytes) {
+	verified := false
+	for _, pk := range l.pubKeys {
+		if len(pk) == ed25519.PublicKeySize && ed25519.Verify(pk, signedPayload, sigBytes) {
+			verified = true
+			break
+		}
+	}
+	if !verified {
 		return store.License{}, errors.New("invalid license ed25519 signature")
 	}
 
@@ -1752,13 +1846,14 @@ func (b *billingStore) SettleCallLease(ctx context.Context, tenantID, callID str
 }
 
 type sipMediaBridge struct {
-	sipSecret      []byte
-	sipDomain      string
-	sipWSURL       string
-	turnServers    []string
-	kamailioRPCURL string
-	rpcClient      *http.Client
-	nowFn          func() time.Time
+	sipSecret           []byte
+	secondarySIPSecrets [][]byte
+	sipDomain           string
+	sipWSURL            string
+	turnServers         []string
+	kamailioRPCURL      string
+	rpcClient           *http.Client
+	nowFn               func() time.Time
 }
 
 func (m *sipMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserID string) error {
@@ -1841,6 +1936,36 @@ func (m *sipMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceID st
 		TTLSec:        int(ttl.Seconds()),
 		TURNServers:   turns,
 	}, nil
+}
+
+// VerifyRTCCreds verifies an ephemeral SIP credential against the primary or any secondary SIP secret.
+func (m *sipMediaBridge) VerifyRTCCreds(ephemeralUser, ephemeralPass string) bool {
+	return VerifySIPSecret(ephemeralUser, ephemeralPass, m.sipSecret, m.secondarySIPSecrets)
+}
+
+// VerifySIPSecret checks an ephemeral SIP HMAC-SHA1 credential against primary or secondary secrets.
+func VerifySIPSecret(ephemeralUser, ephemeralPass string, primary []byte, secondaries [][]byte) bool {
+	if strings.TrimSpace(ephemeralUser) == "" || strings.TrimSpace(ephemeralPass) == "" {
+		return false
+	}
+	check := func(secret []byte) bool {
+		if len(secret) == 0 {
+			return false
+		}
+		mac := hmac.New(sha1.New, secret)
+		mac.Write([]byte(ephemeralUser))
+		want := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+		return subtle.ConstantTimeCompare([]byte(want), []byte(ephemeralPass)) == 1
+	}
+	if check(primary) {
+		return true
+	}
+	for _, sec := range secondaries {
+		if check(sec) {
+			return true
+		}
+	}
+	return false
 }
 
 type manifestSealVerifier struct{}

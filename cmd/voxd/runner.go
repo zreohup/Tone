@@ -41,6 +41,7 @@ type RunnerConfig struct {
 	Image        string
 	NetworkName  string
 	ProxyURL     string
+	RunnerSecret string
 	IdleTimeout  time.Duration
 	DockerClient *http.Client
 	ProxyClient  *http.Client
@@ -81,6 +82,9 @@ func NewRunnerService(cfg RunnerConfig, logger *slog.Logger) (*RunnerService, er
 		cfg.ProxyURL = strings.TrimSpace(os.Getenv("VOX_SANDBOX_PROXY_URL"))
 	}
 	cfg.ProxyURL = strings.TrimRight(strings.TrimSpace(cfg.ProxyURL), "/")
+	if strings.TrimSpace(cfg.RunnerSecret) == "" {
+		cfg.RunnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+	}
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = defaultSandboxIdleDur
 	}
@@ -346,6 +350,9 @@ func (r *RunnerService) proxyJSON(ctx context.Context, path string, body any) er
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if r.cfg.RunnerSecret != "" {
+		req.Header.Set("X-Vox-Runner-Token", r.cfg.RunnerSecret)
+	}
 	resp, err := r.proxyClient.Do(req)
 	if err != nil {
 		return err

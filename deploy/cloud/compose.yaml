@@ -32,6 +32,7 @@ services:
       VOX_SANDBOX_IMAGE: vox/dsbot:latest
       VOX_SANDBOX_NETWORK: sandbox_net
       VOX_SANDBOX_PROXY_URL: http://voxd:18080
+      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runner_sock:/run/vox-runner
@@ -56,6 +57,7 @@ services:
       MCP_ADDR: 0.0.0.0:8090
       VOX_PROXY_ADDR: 0.0.0.0:18080
       VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
+      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
       VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
       PLATFORM_GATEWAY_URL: ${PLATFORM_GATEWAY_URL}
       VOX_KAMAILIO_RPC: http://kamailio:5062/RPC
@@ -101,7 +103,11 @@ services:
       - public_edge
 
   nginx:
-    image: nginx:1.27-alpine
+    build:
+      context: ../..
+      dockerfile: deploy/voxd.Dockerfile
+      target: web
+    image: vox/nginx-web:latest
     restart: unless-stopped
     depends_on:
       - voxd
@@ -124,5 +130,8 @@ networks:
   sandbox_net:
     driver: bridge
     internal: true
+    ipam:
+      config:
+        - subnet: 10.240.0.0/16
   public_edge:
     driver: bridge

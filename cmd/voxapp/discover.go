@@ -24,9 +24,10 @@ import (
 
 // EndpointConfig matches P0 system readonly endpoint.json schema.
 type EndpointConfig struct {
-	URL        string `json:"url"`
-	TenantCode string `json:"tenant_code"`
-	CASHA256   string `json:"ca_sha256"`
+	URL          string   `json:"url"`
+	TenantCode   string   `json:"tenant_code"`
+	CASHA256     string   `json:"ca_sha256,omitempty"`
+	CASHA256Pins []string `json:"ca_sha256_pins,omitempty"`
 }
 
 // BrandMeta holds white-label brand metadata returned by GET /api/v1/meta.
@@ -158,35 +159,72 @@ func DecodeOnpremShortCode(code string) (string, error) {
 	}
 }
 
-func buildPinnedTLSConfig(caSHA256Hex string) (*tls.Config, error) {
-	pin := strings.ToLower(strings.TrimSpace(caSHA256Hex))
-	if pin != "" {
-		if _, err := hex.DecodeString(pin); err != nil || len(pin) != 64 {
-			return nil, errors.New("invalid ca_sha256 pin format")
+func parseCAPins(single string, extra []string) ([]string, error) {
+	seen := make(map[string]struct{})
+	var pins []string
+	addParts := func(raw string) error {
+		for _, part := range strings.Split(raw, ",") {
+			pin := strings.ToLower(strings.TrimSpace(part))
+			if pin == "" {
+				continue
+			}
+			if _, err := hex.DecodeString(pin); err != nil || len(pin) != 64 {
+				return errors.New("invalid ca_sha256 pin format")
+			}
+			if _, dup := seen[pin]; !dup {
+				seen[pin] = struct{}{}
+				pins = append(pins, pin)
+			}
 		}
+		return nil
+	}
+	if err := addParts(single); err != nil {
+		return nil, err
+	}
+	for _, item := range extra {
+		if err := addParts(item); err != nil {
+			return nil, err
+		}
+	}
+	return pins, nil
+}
+
+func buildPinnedTLSConfig(caSHA256Hex string, extraPins ...string) (*tls.Config, error) {
+	pins, err := parseCAPins(caSHA256Hex, extraPins)
+	if err != nil {
+		return nil, err
 	}
 	tlsCfg := &tls.Config{
 		MinVersion: tls.VersionTLS12,
 	}
-	if pin != "" {
-		// Accept self-signed private enterprise CAs ONLY when exact SHA-256 fingerprint matches.
+	if len(pins) > 0 {
+		pinSet := make(map[string]struct{}, len(pins))
+		for _, p := range pins {
+			pinSet[p] = struct{}{}
+		}
+		// Accept self-signed private enterprise CAs ONLY when exact SHA-256 fingerprint matches any pinned CA.
 		tlsCfg.InsecureSkipVerify = true
 		tlsCfg.VerifyConnection = func(cs tls.ConnectionState) error {
 			for _, cert := range cs.PeerCertificates {
 				sum := sha256.Sum256(cert.Raw)
-				if hex.EncodeToString(sum[:]) == pin {
+				if _, ok := pinSet[hex.EncodeToString(sum[:])]; ok {
 					return nil
 				}
 			}
-			return fmt.Errorf("tls_pin_mismatch: peer certificate sha256 does not match %s", pin)
+			return fmt.Errorf("tls_pin_mismatch: peer certificate sha256 does not match any pinned CA (%d configured)", len(pins))
 		}
 	}
 	return tlsCfg, nil
 }
 
-// BuildPinnedHTTPClient creates an HTTP client enforcing Root/Leaf CA SHA-256 pinning when caSHA256Hex is non-empty.
+// BuildPinnedHTTPClient creates an HTTP client enforcing Root/Leaf CA SHA-256 pinning (single or comma-separated pins).
 func BuildPinnedHTTPClient(caSHA256Hex string, timeout time.Duration) (*http.Client, error) {
-	tlsCfg, err := buildPinnedTLSConfig(caSHA256Hex)
+	return BuildPinnedHTTPClientMulti(caSHA256Hex, nil, timeout)
+}
+
+// BuildPinnedHTTPClientMulti creates an HTTP client enforcing Root/Leaf CA SHA-256 pinning across primary and secondary pins.
+func BuildPinnedHTTPClientMulti(caSHA256Hex string, extraPins []string, timeout time.Duration) (*http.Client, error) {
+	tlsCfg, err := buildPinnedTLSConfig(caSHA256Hex, extraPins...)
 	if err != nil {
 		return nil, err
 	}
@@ -413,11 +451,15 @@ func DiscoverEndpoint(ctx context.Context, manualInput string, opts DiscoverOpts
 				return MetaView{}, nil, fmt.Errorf("parse endpoint.json: %w", jsonErr)
 			}
 			if strings.TrimSpace(cfg.URL) != "" {
-				client, cErr := BuildPinnedHTTPClient(cfg.CASHA256, 3*time.Second)
+				pins, pErr := parseCAPins(cfg.CASHA256, cfg.CASHA256Pins)
+				if pErr != nil {
+					return MetaView{}, nil, pErr
+				}
+				client, cErr := BuildPinnedHTTPClientMulti(cfg.CASHA256, cfg.CASHA256Pins, 3*time.Second)
 				if cErr != nil {
 					return MetaView{}, nil, cErr
 				}
-				meta, mErr := fetchMeta(ctx, client, cfg.URL, "p0_endpoint_file", cfg.TenantCode, cfg.CASHA256 != "")
+				meta, mErr := fetchMeta(ctx, client, cfg.URL, "p0_endpoint_file", cfg.TenantCode, len(pins) > 0)
 				if mErr != nil {
 					return MetaView{}, nil, mErr
 				}
@@ -500,11 +542,15 @@ func DiscoverEndpoint(ctx context.Context, manualInput string, opts DiscoverOpts
 			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
 				var resolved EndpointConfig
 				if json.Unmarshal(rawResp, &resolved) == nil && resolved.URL != "" {
-					pinnedClient, pErr := BuildPinnedHTTPClient(resolved.CASHA256, 3*time.Second)
+					pins, pinErr := parseCAPins(resolved.CASHA256, resolved.CASHA256Pins)
+					if pinErr != nil {
+						return MetaView{}, nil, pinErr
+					}
+					pinnedClient, pErr := BuildPinnedHTTPClientMulti(resolved.CASHA256, resolved.CASHA256Pins, 3*time.Second)
 					if pErr != nil {
 						return MetaView{}, nil, pErr
 					}
-					meta, mErr := fetchMeta(ctx, pinnedClient, resolved.URL, "p2_cloud_code", resolved.TenantCode, resolved.CASHA256 != "")
+					meta, mErr := fetchMeta(ctx, pinnedClient, resolved.URL, "p2_cloud_code", resolved.TenantCode, len(pins) > 0)
 					if mErr != nil {
 						return MetaView{}, nil, mErr
 					}

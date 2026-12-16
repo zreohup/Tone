@@ -8,7 +8,7 @@ import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { BriefItem, GateState, RecordFieldItem, UtteranceItem } from '../../lib/types'
-import { createSoftphoneController, type SoftphoneController } from '../../rtc/softphone'
+import { createSoftphoneController, type IncomingCallOffer, type SoftphoneController } from '../../rtc/softphone'
 
 export function PhonePage() {
   const {
@@ -28,6 +28,7 @@ export function PhonePage() {
 
   const softphoneRef = useRef<SoftphoneController | null>(null)
   const [dialQuery, setDialQuery] = useState('')
+  const [incomingCall, setIncomingCall] = useState<IncomingCallOffer | null>(null)
   const [muted, setMuted] = useState(false)
   const [held, setHeld] = useState(false)
   const [gain, setGain] = useState(72)
@@ -45,6 +46,13 @@ export function PhonePage() {
     const ctrl = createSoftphoneController(
       (nextSeat) => setSeatState(nextSeat),
       (msg) => notify('音频设备变更', msg, 'info'),
+      (offer) => {
+        setIncomingCall(offer)
+        if (offer && !offer.autoAnswered) {
+          notify('新来电呼入', `主叫 ${offer.caller}`, 'info')
+        }
+      },
+      (nextState) => setCallState(nextState),
     )
     softphoneRef.current = ctrl
     const unsub = ctrl.subscribeDevices((devs) => {
@@ -56,7 +64,7 @@ export function PhonePage() {
       unsub()
       void ctrl.unregister().catch(() => {})
     }
-  }, [setSeatState, notify])
+  }, [setSeatState, setCallState, notify])
 
   useEffect(() => {
     let cancelled = false
@@ -227,6 +235,39 @@ export function PhonePage() {
             {seatState === 'standby_queued' ? '满席候补中' : '90s 动态续期'}
           </span>
         </div>
+
+        {incomingCall && !incomingCall.autoAnswered && (
+          <div className="space-y-2 rounded-xl border border-emerald-400/40 bg-emerald-500/15 p-3 text-xs">
+            <div className="font-semibold text-emerald-200">呼入来电：{incomingCall.caller}</div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={async () => {
+                  try {
+                    await softphoneRef.current?.answerIncoming()
+                    setCallState('IN_CALL')
+                    setIncomingCall(null)
+                  } catch (err) {
+                    notify('接听失败', err instanceof Error ? err.message : '请重试', 'error')
+                  }
+                }}
+                className="flex-1 rounded-lg bg-emerald-600 py-1.5 font-medium text-white hover:bg-emerald-500"
+              >
+                接听
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  await softphoneRef.current?.rejectIncoming()
+                  setIncomingCall(null)
+                }}
+                className="flex-1 rounded-lg border border-rose-400/40 bg-rose-500/20 py-1.5 font-medium text-rose-200 hover:bg-rose-500/30"
+              >
+                拒接
+              </button>
+            </div>
+          </div>
+        )}
 
         <GlassSelect
           label="坐席工作状态"

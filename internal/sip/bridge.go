@@ -94,7 +94,7 @@ func DialESL(ctx context.Context, addr, password string) (*ESLClient, error) {
 		_ = c.Close()
 		return nil, fmt.Errorf("%w: %v", ErrESLAuthFailed, err)
 	}
-	if _, err := c.Command(ctx, "event plain CHANNEL_ANSWER CHANNEL_HANGUP CHANNEL_HANGUP_COMPLETE DTMF PLAYBACK_STOP"); err != nil {
+	if _, err := c.Command(ctx, "event plain CHANNEL_PARK CHANNEL_ANSWER CHANNEL_HANGUP CHANNEL_HANGUP_COMPLETE DTMF PLAYBACK_STOP"); err != nil {
 		_ = c.Close()
 		return nil, fmt.Errorf("sip: subscribe events: %w", err)
 	}
@@ -323,6 +323,11 @@ func (c *ESLClient) Originate(ctx context.Context, vars map[string]string, dialT
 		return strings.TrimSpace(strings.TrimPrefix(resp, "+OK ")), nil
 	}
 	return resp, nil
+}
+
+// Done returns a channel closed when the ESL TCP read loop exits.
+func (c *ESLClient) Done() <-chan struct{} {
+	return c.done
 }
 
 // Close closes the underlying ESL TCP connection.

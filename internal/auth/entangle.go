@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -668,6 +669,39 @@ func parseAndVerifyEnvelope(pub ed25519.PublicKey, rawEnv []byte) ([]byte, LicCl
 	return canon, claims, env, nil
 }
 
+// ParseLicensePubKeys parses comma-separated 32-byte hex Ed25519 public keys (primary,secondary...).
+func ParseLicensePubKeys(csvHex string) ([]ed25519.PublicKey, error) {
+	var keys []ed25519.PublicKey
+	for _, part := range strings.Split(csvHex, ",") {
+		trimmed := strings.TrimSpace(part)
+		if trimmed == "" {
+			continue
+		}
+		raw, err := hex.DecodeString(trimmed)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return nil, fmt.Errorf("invalid ed25519 license public key hex")
+		}
+		keys = append(keys, ed25519.PublicKey(raw))
+	}
+	return keys, nil
+}
+
+// ParseAndVerifyLicenseAny verifies a .lic payload against primary or any rotated secondary Ed25519 public key.
+func ParseAndVerifyLicenseAny(pubs []ed25519.PublicKey, licBase64 string) (LicClaims, LicEnvelope, error) {
+	if len(pubs) == 0 {
+		return LicClaims{}, LicEnvelope{}, fmt.Errorf("no license public keys configured")
+	}
+	var lastErr error
+	for _, pub := range pubs {
+		claims, env, err := ParseAndVerifyLicense(pub, licBase64)
+		if err == nil {
+			return claims, env, nil
+		}
+		lastErr = err
+	}
+	return LicClaims{}, LicEnvelope{}, lastErr
+}
+
 // UnsealBootstrap verifies Ed25519, unwraps M_asset via HKDF+XChaCha20-Poly1305, derives working keys,
 // and immediately zeroes M_asset. Any 1-bit tamper or skipped verify fails AEAD decryption cleanly.
 func UnsealBootstrap(pub ed25519.PublicKey, rawEnv []byte, anchors HostAnchors) (UnsealedAssets, error) {
@@ -676,6 +710,22 @@ func UnsealBootstrap(pub ed25519.PublicKey, rawEnv []byte, anchors HostAnchors) 
 		return UnsealedAssets{}, err
 	}
 	return unsealAfterVerify(canon, claims, env, anchors)
+}
+
+// UnsealBootstrapAny verifies and unseals a .lic payload against primary or rotated secondary public keys.
+func UnsealBootstrapAny(pubs []ed25519.PublicKey, rawEnv []byte, anchors HostAnchors) (UnsealedAssets, error) {
+	if len(pubs) == 0 {
+		return UnsealedAssets{}, fmt.Errorf("no license public keys configured")
+	}
+	var lastErr error
+	for _, pub := range pubs {
+		assets, err := UnsealBootstrap(pub, rawEnv, anchors)
+		if err == nil {
+			return assets, nil
+		}
+		lastErr = err
+	}
+	return UnsealedAssets{}, lastErr
 }
 
 // unsealWithSkippedVerifyForTest isolates cryptographic coupling against binary NOP tampering.

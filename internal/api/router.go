@@ -12,6 +12,9 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/auth/reset-request", p.handleResetRequest)
 	mux.HandleFunc("/api/v1/devices/vdi-bind", p.handleVDIBind)
 	mux.HandleFunc("/internal/v1/tenants/provision", p.handleInternalProvision)
+	if p.cfg.MediaWSHandler != nil {
+		mux.Handle("/internal/media/ws", p.cfg.MediaWSHandler)
+	}
 
 	// Authenticated routes (with pwd_reset_only allowed ONLY on password/change)
 	mux.HandleFunc("/api/v1/auth/password/change", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: true, allowPwdResetOnly: true}, p.handlePasswordChange))

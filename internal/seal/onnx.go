@@ -639,14 +639,17 @@ func DecodeEmbedding(raw []byte) ([EmbeddingDim]float32, error) {
 
 // VADEvent summarizes Silero-VAD v5 streaming frame state including hangover and barge-in detection.
 type VADEvent struct {
-	Prob     float32
-	InSpeech bool
-	BargeIn  bool
-	SpeechMS int
+	Prob           float32
+	InSpeech       bool
+	BargeIn        bool
+	EchoSuppressed bool
+	SpeechMS       int
+	NearDB         float64
+	EchoFloorDB    float64
 }
 
 // VADStream maintains the 32-sample history context for 288-sample Silero-VAD v5 frames,
-// enforcing 320ms hangover and >=160ms barge-in triggering.
+// enforcing 320ms hangover, >=160ms barge-in triggering, and +6 dB echo-aware barge-in gating.
 type VADStream struct {
 	pool          *InferencePool
 	ctx32         [VADContextSamples]float32
@@ -657,6 +660,8 @@ type VADStream struct {
 	speechRunMS   int
 	hangoverRemMS int
 	inSpeech      bool
+	echoAttenDB   float64
+	echoMarginDB  float64
 }
 
 // NewVADStream initializes a stateful Silero-VAD v5 stream bound to pool.
@@ -665,15 +670,40 @@ func NewVADStream(pool *InferencePool, threshold float32) *VADStream {
 		threshold = 0.50
 	}
 	return &VADStream{
-		pool:       pool,
-		threshold:  threshold,
-		hangoverMS: VADHangoverMS,
-		bargeInMS:  VADBargeInMS,
+		pool:         pool,
+		threshold:    threshold,
+		hangoverMS:   VADHangoverMS,
+		bargeInMS:    VADBargeInMS,
+		echoAttenDB:  12.0,
+		echoMarginDB: 6.0,
 	}
+}
+
+// PCM16RMSDB computes short-term RMS energy in dBFS for a PCM16 frame.
+func PCM16RMSDB(pcm []int16) float64 {
+	if len(pcm) == 0 {
+		return -96.0
+	}
+	var sumSq float64
+	for _, s := range pcm {
+		f := float64(s) / 32768.0
+		sumSq += f * f
+	}
+	rms := math.Sqrt(sumSq / float64(len(pcm)))
+	if rms < 1e-5 {
+		return -96.0
+	}
+	return 20.0 * math.Log10(rms)
 }
 
 // Push256 processes 256 new 16kHz PCM16 samples (16ms), prepending the 32-sample context window.
 func (s *VADStream) Push256(ctx context.Context, pcm256 []int16) (VADEvent, error) {
+	return s.Push256EchoAware(ctx, pcm256, -96.0, false)
+}
+
+// Push256EchoAware processes 256 new 16kHz Ch1 samples and enforces the +6 dB echo-aware barge-in
+// gate whenever AI Ch0 playback is active so PSTN speakerphone echo never self-interrupts AI.
+func (s *VADStream) Push256EchoAware(ctx context.Context, pcm256 []int16, ch0RMSDB float64, aiActive bool) (VADEvent, error) {
 	if len(pcm256) != VADNewSamples {
 		return VADEvent{}, fmt.Errorf("seal: expected %d new 16kHz samples, got %d", VADNewSamples, len(pcm256))
 	}
@@ -689,8 +719,17 @@ func (s *VADStream) Push256(ctx context.Context, pcm256 []int16) (VADEvent, erro
 		return VADEvent{}, err
 	}
 
+	nearDB := PCM16RMSDB(pcm256)
+	echoFloorDB := ch0RMSDB - s.echoAttenDB
+	echoSuppressed := false
+	isSpeech := prob >= s.threshold
+	if isSpeech && aiActive && ch0RMSDB > -60.0 && nearDB < echoFloorDB+s.echoMarginDB {
+		echoSuppressed = true
+		isSpeech = false
+	}
+
 	bargeIn := false
-	if prob >= s.threshold {
+	if isSpeech {
 		s.inSpeech = true
 		s.hangoverRemMS = s.hangoverMS
 		s.speechRunMS += VADFrameMS
@@ -712,10 +751,13 @@ func (s *VADStream) Push256(ctx context.Context, pcm256 []int16) (VADEvent, erro
 	}
 
 	return VADEvent{
-		Prob:     prob,
-		InSpeech: s.inSpeech,
-		BargeIn:  bargeIn,
-		SpeechMS: s.speechRunMS,
+		Prob:           prob,
+		InSpeech:       s.inSpeech,
+		BargeIn:        bargeIn,
+		EchoSuppressed: echoSuppressed,
+		SpeechMS:       s.speechRunMS,
+		NearDB:         nearDB,
+		EchoFloorDB:    echoFloorDB,
 	}, nil
 }
 

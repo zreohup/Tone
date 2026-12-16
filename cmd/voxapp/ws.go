@@ -144,13 +144,14 @@ func (b *Bridge) runWSLoop(ctx context.Context, sess *wsSession) {
 		signer := b.signer
 		httpClient := b.httpClient
 		caPin := b.caSHA256
+		caPins := append([]string(nil), b.caSHA256Pins...)
 		b.mu.RUnlock()
 
 		if token == "" || baseURL == "" || signer == nil {
 			return
 		}
 
-		gotReady, dialErr := b.runWSOnce(ctx, sess, baseURL, token, signer, httpClient, caPin)
+		gotReady, dialErr := b.runWSOnce(ctx, sess, baseURL, token, signer, httpClient, caPin, caPins)
 		if ctx.Err() != nil {
 			return
 		}
@@ -180,13 +181,13 @@ func (b *Bridge) runWSLoop(ctx context.Context, sess *wsSession) {
 	}
 }
 
-func (b *Bridge) resolveWSTLSConfig(httpClient *http.Client, caPin string) (*tls.Config, error) {
+func (b *Bridge) resolveWSTLSConfig(httpClient *http.Client, caPin string, extraPins []string) (*tls.Config, error) {
 	if httpClient != nil {
 		if tr, ok := httpClient.Transport.(*http.Transport); ok && tr.TLSClientConfig != nil {
 			return tr.TLSClientConfig.Clone(), nil
 		}
 	}
-	return buildPinnedTLSConfig(caPin)
+	return buildPinnedTLSConfig(caPin, extraPins...)
 }
 
 func (b *Bridge) runWSOnce(
@@ -197,6 +198,7 @@ func (b *Bridge) runWSOnce(
 	signer KeySigner,
 	httpClient *http.Client,
 	caPin string,
+	extraPins []string,
 ) (bool, error) {
 	parsed, err := url.Parse(baseURL)
 	if err != nil {
@@ -229,7 +231,7 @@ func (b *Bridge) runWSOnce(
 
 	var conn net.Conn
 	if useTLS {
-		tlsCfg, tErr := b.resolveWSTLSConfig(httpClient, caPin)
+		tlsCfg, tErr := b.resolveWSTLSConfig(httpClient, caPin, extraPins)
 		if tErr != nil {
 			return false, tErr
 		}

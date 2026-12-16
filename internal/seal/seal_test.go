@@ -447,3 +447,194 @@ func TestInferencePoolORTHealthDegradedWarning(t *testing.T) {
 	}
 	pool.ResetVADState()
 }
+
+func pbVarint(v uint64) []byte {
+	var out []byte
+	for v >= 0x80 {
+		out = append(out, byte(v)|0x80)
+		v >>= 7
+	}
+	out = append(out, byte(v))
+	return out
+}
+
+func pbTag(fieldNum uint64, wireType uint64) []byte {
+	return pbVarint((fieldNum << 3) | wireType)
+}
+
+func pbBytes(fieldNum uint64, data []byte) []byte {
+	var b bytes.Buffer
+	b.Write(pbTag(fieldNum, 2))
+	b.Write(pbVarint(uint64(len(data))))
+	b.Write(data)
+	return b.Bytes()
+}
+
+func pbStr(fieldNum uint64, s string) []byte {
+	return pbBytes(fieldNum, []byte(s))
+}
+
+func pbInt(fieldNum uint64, v int64) []byte {
+	var b bytes.Buffer
+	b.Write(pbTag(fieldNum, 0))
+	b.Write(pbVarint(uint64(v)))
+	return b.Bytes()
+}
+
+func onnxValueInfo(name string, elemType int64, dims []int64) []byte {
+	var shape bytes.Buffer
+	for _, d := range dims {
+		dimMsg := pbInt(1, d) // TensorShapeProto.Dimension.dim_value = 1
+		shape.Write(pbBytes(1, dimMsg))
+	}
+	var tensorType bytes.Buffer
+	tensorType.Write(pbInt(1, elemType))       // elem_type = 1
+	tensorType.Write(pbBytes(2, shape.Bytes())) // shape = 2
+	typeProto := pbBytes(1, tensorType.Bytes()) // tensor_type = 1
+
+	var vi bytes.Buffer
+	vi.Write(pbStr(1, name))       // name = 1
+	vi.Write(pbBytes(2, typeProto)) // type = 2
+	return vi.Bytes()
+}
+
+func onnxAttrInt(name string, val int64) []byte {
+	var a bytes.Buffer
+	a.Write(pbStr(1, name))
+	a.Write(pbInt(3, val))  // i = 3
+	a.Write(pbInt(20, 2))   // type = INT (2)
+	return a.Bytes()
+}
+
+func onnxAttrInts(name string, vals []int64) []byte {
+	var a bytes.Buffer
+	a.Write(pbStr(1, name))
+	for _, v := range vals {
+		a.Write(pbInt(7, v)) // ints = 7
+	}
+	a.Write(pbInt(20, 7)) // type = INTS (7)
+	return a.Bytes()
+}
+
+func onnxNode(opType string, inputs, outputs []string, attrs ...[]byte) []byte {
+	var n bytes.Buffer
+	for _, in := range inputs {
+		n.Write(pbStr(1, in))
+	}
+	for _, out := range outputs {
+		n.Write(pbStr(2, out))
+	}
+	n.Write(pbStr(4, opType))
+	for _, a := range attrs {
+		n.Write(pbBytes(5, a))
+	}
+	return n.Bytes()
+}
+
+// buildMinimalSileroVADv5ONNX constructs a valid ONNX IR7/opset13 ModelProto with exact
+// Silero VAD v5 I/O signatures: (input[1,288] f32, state[2,1,128] f32, sr[1] i64) -> (output[1,1] f32, stateN[2,1,128] f32).
+func buildMinimalSileroVADv5ONNX() []byte {
+	nMean := onnxNode("ReduceMean", []string{"input"}, []string{"mean_out"},
+		onnxAttrInts("axes", []int64{1}),
+		onnxAttrInt("keepdims", 1),
+	)
+	nSig := onnxNode("Sigmoid", []string{"mean_out"}, []string{"output"})
+	nState := onnxNode("Identity", []string{"state"}, []string{"stateN"})
+
+	var graph bytes.Buffer
+	graph.Write(pbBytes(1, nMean))
+	graph.Write(pbBytes(1, nSig))
+	graph.Write(pbBytes(1, nState))
+	graph.Write(pbStr(2, "silero_vad_v5_abi_probe"))
+	graph.Write(pbBytes(11, onnxValueInfo("input", 1, []int64{1, VADWindowSamples})))
+	graph.Write(pbBytes(11, onnxValueInfo("state", 1, []int64{2, 1, 128})))
+	graph.Write(pbBytes(11, onnxValueInfo("sr", 7, []int64{1})))
+	graph.Write(pbBytes(12, onnxValueInfo("output", 1, []int64{1, 1})))
+	graph.Write(pbBytes(12, onnxValueInfo("stateN", 1, []int64{2, 1, 128})))
+
+	var opset bytes.Buffer
+	opset.Write(pbStr(1, ""))
+	opset.Write(pbInt(2, 13))
+
+	var model bytes.Buffer
+	model.Write(pbInt(1, 7)) // ir_version = 7
+	model.Write(pbBytes(7, graph.Bytes()))
+	model.Write(pbBytes(8, opset.Bytes()))
+	return model.Bytes()
+}
+
+func findTestORTLib() string {
+	candidates := []string{
+		os.Getenv("VOX_ORT_LIB"),
+		os.Getenv("VOX_ORT_LIB_PATH"),
+		"/tmp/ort-test/lib/libonnxruntime.dylib",
+		"/tmp/ort-test/lib/libonnxruntime.so",
+		"/usr/local/lib/libonnxruntime.so",
+		"/usr/local/lib/libonnxruntime.dylib",
+		"/opt/homebrew/lib/libonnxruntime.dylib",
+	}
+	for _, p := range candidates {
+		if p == "" {
+			continue
+		}
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return ""
+}
+
+func TestRealLibONNXRuntimeMultiTensorSileroVADABI(t *testing.T) {
+	libPath := findTestORTLib()
+	if libPath == "" {
+		t.Skip("libonnxruntime dynamic library not installed; set VOX_ORT_LIB to run native ORT ABI test")
+	}
+
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	rawONNX := buildMinimalSileroVADv5ONNX()
+	encONNX, err := EncryptONNX(key[:], rawONNX)
+	if err != nil {
+		t.Fatalf("EncryptONNX: %v", err)
+	}
+
+	pool, err := NewInferencePool(PoolConfig{
+		ORTLibPath:  libPath,
+		ONNXKey32:   key[:],
+		VADModelEnc: encONNX,
+	})
+	if err != nil {
+		t.Fatalf("NewInferencePool: %v", err)
+	}
+	defer pool.Close()
+
+	if !pool.UsingNativeORT() {
+		t.Fatalf("expected UsingNativeORT() == true, health=%+v", pool.ORTHealth())
+	}
+	h := pool.ORTHealth()
+	if h.Status != "online" || !h.VADLoaded {
+		t.Fatalf("expected online VADLoaded ORTHealth, got %+v", h)
+	}
+
+	ctx := context.Background()
+	posWin := make([]float32, VADWindowSamples)
+	negWin := make([]float32, VADWindowSamples)
+	for i := range posWin {
+		posWin[i] = 2.0  // sigmoid(2.0) ~= 0.8808
+		negWin[i] = -2.0 // sigmoid(-2.0) ~= 0.1192
+	}
+
+	pPos, err := pool.InferVAD288(ctx, posWin)
+	if err != nil {
+		t.Fatalf("InferVAD288 pos: %v", err)
+	}
+	pNeg, err := pool.InferVAD288(ctx, negWin)
+	if err != nil {
+		t.Fatalf("InferVAD288 neg: %v", err)
+	}
+	if pPos < 0.85 || pPos > 0.91 || pNeg < 0.09 || pNeg > 0.15 {
+		t.Fatalf("unexpected native ORT Sigmoid outputs: pPos=%f pNeg=%f (want ~0.8808 / ~0.1192)", pPos, pNeg)
+	}
+}

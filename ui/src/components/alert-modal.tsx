@@ -33,7 +33,7 @@ export function ModalHost() {
         <GlassDialogContent className="max-w-lg text-slate-100">
           <GlassDialogTitle className="flex items-center gap-2 text-rose-300">
             <span className="inline-flex rounded-full bg-rose-600/20 px-2.5 py-0.5 text-xs font-semibold text-rose-300">
-              红线急单强置顶
+              紧急来电待接管
             </span>
             <span>来电人 {alert.caller}</span>
           </GlassDialogTitle>

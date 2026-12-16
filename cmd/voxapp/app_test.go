@@ -6,14 +6,18 @@ import (
 	"crypto/cipher"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -805,8 +809,157 @@ func TestWSSReconnectPinningReadyAndGuardAlert(t *testing.T) {
 	}
 	defer badBridge.Close()
 	badSess := &wsSession{cancel: func() {}}
-	_, pinErr := badBridge.runWSOnce(context.Background(), badSess, srv.URL, "wss_jwt_token", signer, badBridge.httpClient, badPin)
+	_, pinErr := badBridge.runWSOnce(context.Background(), badSess, srv.URL, "wss_jwt_token", signer, badBridge.httpClient, badPin, nil)
 	if pinErr == nil || !strings.Contains(pinErr.Error(), "tls_pin_mismatch") {
 		t.Fatalf("expected tls_pin_mismatch on WSS dial with wrong pin, got %v", pinErr)
+	}
+}
+
+func TestDualCAPinRotationDiscoverAndWSS(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	makeServer := func(connID string, serial int64) (*httptest.Server, string) {
+		priv, gErr := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if gErr != nil {
+			t.Fatal(gErr)
+		}
+		tmpl := &x509.Certificate{
+			SerialNumber: big.NewInt(serial),
+			Subject:      pkix.Name{CommonName: "vox-test-" + connID},
+			NotBefore:    time.Now().Add(-time.Hour),
+			NotAfter:     time.Now().Add(24 * time.Hour),
+			KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
+			ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+			IPAddresses:  []net.IP{net.ParseIP("127.0.0.1")},
+		}
+		der, cErr := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &priv.PublicKey, priv)
+		if cErr != nil {
+			t.Fatal(cErr)
+		}
+		cert := tls.Certificate{
+			Certificate: [][]byte{der},
+			PrivateKey:  priv,
+		}
+		s := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/meta":
+				_, _ = w.Write([]byte(`{"edition":"onprem","min_client_ver":"3.0.0","brand":{"name":"Vox","logo_url":""},"vdi_enabled":false}`))
+			case "/api/v1/ws":
+				wsKey := r.Header.Get("Sec-WebSocket-Key")
+				hj, ok := w.(http.Hijacker)
+				if !ok || wsKey == "" {
+					http.Error(w, "bad ws", http.StatusBadRequest)
+					return
+				}
+				conn, rw, hErr := hj.Hijack()
+				if hErr != nil {
+					return
+				}
+				defer conn.Close()
+				accept := computeWSClientAccept(wsKey)
+				_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+				_ = rw.Flush()
+				_ = writeTestServerWSFrame(conn, 0x1, []byte(`{"type":"ws.ready","conn_id":"`+connID+`"}`))
+				_ = writeTestServerWSFrame(conn, 0x8, nil)
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		s.TLS = &tls.Config{Certificates: []tls.Certificate{cert}}
+		s.StartTLS()
+		sum := sha256.Sum256(der)
+		return s, hex.EncodeToString(sum[:])
+	}
+
+	srvOld, pinOld := makeServer("ws_pin_old", 101)
+	defer srvOld.Close()
+	srvNew, pinNew := makeServer("ws_pin_new", 202)
+	defer srvNew.Close()
+	srvRogue, pinRogue := makeServer("ws_pin_rogue", 303)
+	defer srvRogue.Close()
+
+	if pinOld == pinNew || pinOld == pinRogue || pinNew == pinRogue {
+		t.Fatalf("expected 3 distinct cert pins, got %s / %s / %s", pinOld, pinNew, pinRogue)
+	}
+
+	tmpDir := t.TempDir()
+	epPath := filepath.Join(tmpDir, "endpoint.json")
+
+	// 1) Array ca_sha256_pins: [pinOld, pinNew] accepts both old and new certs.
+	cfgOld, _ := json.Marshal(EndpointConfig{
+		URL:          srvOld.URL,
+		TenantCode:   "local",
+		CASHA256:     pinOld,
+		CASHA256Pins: []string{pinOld, pinNew},
+	})
+	if err := os.WriteFile(epPath, cfgOld, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metaOld, clientOld, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{EndpointFile: epPath, DisableMDNS: true})
+	if err != nil || !metaOld.PinnedCA {
+		t.Fatalf("expected primary pin discover to succeed, got meta=%+v err=%v", metaOld, err)
+	}
+
+	// 2) Rotate server cert to srvNew while keeping [pinOld, pinNew] in endpoint.json.
+	cfgNew, _ := json.Marshal(EndpointConfig{
+		URL:          srvNew.URL,
+		TenantCode:   "local",
+		CASHA256Pins: []string{pinOld, pinNew},
+	})
+	if err := os.WriteFile(epPath, cfgNew, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	metaNew, clientNew, err := DiscoverEndpoint(context.Background(), "", DiscoverOpts{EndpointFile: epPath, DisableMDNS: true})
+	if err != nil || !metaNew.PinnedCA {
+		t.Fatalf("expected secondary pin discover to succeed, got meta=%+v err=%v", metaNew, err)
+	}
+
+	// 3) Comma-separated ca_sha256="pinOld,pinNew" also succeeds for srvNew.
+	cfgCSV, _ := json.Marshal(EndpointConfig{
+		URL:        srvNew.URL,
+		TenantCode: "local",
+		CASHA256:   pinOld + "," + pinNew,
+	})
+	if err := os.WriteFile(epPath, cfgCSV, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if metaCSV, _, csvErr := DiscoverEndpoint(context.Background(), "", DiscoverOpts{EndpointFile: epPath, DisableMDNS: true}); csvErr != nil || !metaCSV.PinnedCA {
+		t.Fatalf("expected comma-separated dual pin discover to succeed, got meta=%+v err=%v", metaCSV, csvErr)
+	}
+
+	// 4) WSS dial succeeds against both srvOld and srvNew using dual-pin Bridge, and rejects srvRogue.
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:       signer,
+		BaseURL:      srvOld.URL,
+		CASHA256:     pinOld,
+		CASHA256Pins: []string{pinNew},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	sessOld := &wsSession{cancel: func() {}}
+	if gotReady, wErr := bridge.runWSOnce(context.Background(), sessOld, srvOld.URL, "tok", signer, clientOld, pinOld, []string{pinNew}); !gotReady {
+		t.Fatalf("expected WSS ws.ready on primary cert, gotReady=%v err=%v", gotReady, wErr)
+	}
+	if bridge.ActiveConnID() != "ws_pin_old" {
+		t.Fatalf("expected ws_pin_old, got %q", bridge.ActiveConnID())
+	}
+
+	sessNew := &wsSession{cancel: func() {}}
+	if gotReady, wErr := bridge.runWSOnce(context.Background(), sessNew, srvNew.URL, "tok", signer, clientNew, pinOld, []string{pinNew}); !gotReady {
+		t.Fatalf("expected WSS ws.ready on rotated secondary cert, gotReady=%v err=%v", gotReady, wErr)
+	}
+	if bridge.ActiveConnID() != "ws_pin_new" {
+		t.Fatalf("expected ws_pin_new, got %q", bridge.ActiveConnID())
+	}
+
+	sessRogue := &wsSession{cancel: func() {}}
+	if _, rErr := bridge.runWSOnce(context.Background(), sessRogue, srvRogue.URL, "tok", signer, clientNew, pinOld, []string{pinNew}); rErr == nil || !strings.Contains(rErr.Error(), "tls_pin_mismatch") {
+		t.Fatalf("expected tls_pin_mismatch on unpinned rogue cert, got %v", rErr)
 	}
 }

@@ -40,6 +40,7 @@ type BridgeConfig struct {
 	HTTPClient   *http.Client
 	BaseURL      string
 	CASHA256     string
+	CASHA256Pins []string
 }
 
 // LoginInput represents credentials submitted from the P1 UI (never storing tokens in WebView).
@@ -115,6 +116,7 @@ type Bridge struct {
 	httpClient     *http.Client
 	baseURL        string
 	caSHA256       string
+	caSHA256Pins   []string
 	meta           MetaView
 	accessToken    string
 	refreshToken   string
@@ -160,7 +162,7 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 	client := cfg.HTTPClient
 	if client == nil {
 		var err error
-		client, err = BuildPinnedHTTPClient(cfg.CASHA256, defaultRequestTimeout)
+		client, err = BuildPinnedHTTPClientMulti(cfg.CASHA256, cfg.CASHA256Pins, defaultRequestTimeout)
 		if err != nil {
 			return nil, err
 		}
@@ -180,6 +182,7 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 		httpClient:    client,
 		baseURL:       strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		caSHA256:      strings.TrimSpace(cfg.CASHA256),
+		caSHA256Pins:  append([]string(nil), cfg.CASHA256Pins...),
 		wsReadyCh:     make(chan struct{}),
 		draftKey:      draftKey,
 		drafts:     make(map[string]*sealedDraft),

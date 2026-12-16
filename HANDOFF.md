@@ -1,4 +1,4 @@
-# HANDOFF.md — Vox 工程交付状态与 Wave 3 闭环基线
+# HANDOFF.md — Vox 工程交付状态与 Wave 4 生产硬化闭环基线
 
 > **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
@@ -6,48 +6,45 @@
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 3 全部闭环，9 道发布门禁全绿）
+## 1. 当前交付状态（Wave 0 ～ Wave 4 全部闭环，10 道发布门禁全绿）
 
-### 1.1 Wave 3 闭环交付摘要
-1. **`voxd` 真实媒体面、解封启动链与 ORT 升级（`cmd/voxd`, `internal/seal`, `internal/outbox`, `internal/store`）**：
-   - `cmd/voxd/main.go` 真实装配 `internal/sip`（`ESLClient` + `OverflowBridge`）、`internal/speech`（流式 `Pipeline` + `<35ms` 红线急停触发 ESL `uuid_break` 与 WSS `guard.alert`）、`internal/audio`（双声道录音与 dBFS 电平）与 `internal/trunk`（`RedisGate` + `NullMonitor` + 启动 `HealFromStore`），并将真实 `voxMediaBridge` 注入 `api.NewPortal`。
-   - `EDITION=onprem` 启动真实执行 `auth.UnsealBootstrap` 解封 `.lic` 派生内存态 `KPack`/`KQIM`/`KONNX`（即时清零 `M_asset`），驱动 `.voxpack` 内存解密、`seal.NewInferencePool`、`wavVerifier`（QIM 盲提 `TenantTag16`/`WMTag32`）与 `60s` 单调时钟 `ClampClock` 巡检。
-   - `cmd/voxd/cli.go` 新增 `lic-issue` 与 `onnx-seal` 离线签发/加密子命令；`cmd/voxd/main.go` 启动及周期性调用 `sys_ensure_monthly_partitions`；`internal/store` + `internal/outbox/relay.go` 落地 PG `LISTEN/NOTIFY`（`vox_outbox`）即时唤醒与兜底轮询。
-   - `internal/seal/ort.go` 改用标准具名 C `struct OrtApi` 字段（零硬编码 vtable 索引）支持 Silero VAD v5 多输入/多输出张量，并在 ORT 不可用时显式输出结构化告警与 `ORTHealth()` 状态。
-   - 清理 `cmd/voxd/store.go` 内存演示存储（移入 `*_test.go`）并完成 `RuntimeStore`/`pgStore`/`billingHook`/`wavVerifier` 命名收敛。
-2. **云端多副本 Redis Pub/Sub、原子 Lua 与动态沙盒代理（`internal/api`, `cmd/voxd/runner.go`, `deploy/cloud/*`）**：
-   - `internal/api/ws.go` 接入 Redis Pub/Sub（`vox:ws:fanout`）跨副本扇出 `guard.alert`、`seat.promoted`、`guard.claimed`、`device.approved` 与强制踢线。
-   - 坐席抢占/释放（含 `vox:seat_wait` 候补自动晋升）与 4D 防爬 `MaxStreams=2` 全量迁入原子 Redis Lua 脚本。
-   - `cmd/voxd/runner.go` + `internal/api/proxy.go` 实现 `:18080` 动态 `vst_<tid>_<nonce>` + 容器源 IP 注册/吊销闭环；`deploy/cloud/kamailio.cfg` 对齐两段式 `exp:uid_did` 临时凭据与 `auth_ephemeral` `secret`；`deploy/cloud/compose.yaml` 移除 `8090`/`17830`/`18080` 公网映射。
-   - 完成 `TokenAuth`/`SeatStore`/`StreamLimiter`/`SandboxAuth` 去 AI 化命名收敛。
-3. **`voxapp` 桌面壳嵌入式前端、Go WSS 重连与部署闭环（`cmd/voxapp`, `Makefile`, `deploy/*`）**：
-   - `cmd/voxapp/shell_wails.go` 切换为 `//go:embed all:assets`，`Makefile` 新增 `ui-desktop`/`ui-web` 与默认 `-tags wails` 的 `build-desktop`，修复桌面壳白屏。
-   - `cmd/voxapp/ws.go` 落地带私有 CA 指纹固定的 RFC 6455 WSS 自动重连循环，`ws.ready` 即时落盘 `activeConnID` 解除 PoP 死锁，`guard.alert` 即时触发 `SetUrgentTop(true)` 与 Wails `EventsEmit`；新增 `GetDevicePubKey()` 返回真实 P-256 SPKI DER 公钥与 SHA-256 指纹；重命名 `Discover` / `SetUrgentTop`。
-   - `deploy/{onprem,cloud}/nginx.conf` 切换为 SPA 静态托管（禁止 `*.map`）；新增多阶段 `deploy/voxd.Dockerfile`；升级 `deploy/onprem/install.sh` 自动初始化 PG17 四角色密码并幂等执行 `migrations/001_init.sql` + `002_auth.sql`。
-4. **前端真实媒体栈、路由分包与去 AI 化清理（`ui/**`, `scripts/lint.sh`）**：
-   - `ui/src/rtc/softphone.ts` 重写为真实 RFC 7118 SIP-over-WSS（`REGISTER`/`INVITE`/`ACK`/`BYE`/Digest 鉴权/60s 无感续期）+ 原生 `RTCPeerConnection`/`getUserMedia`/`RTCDTMFSender`/WebAudio `GainNode`；`SpeechPage` 10s 声纹录入接入真实麦克风 16kHz PCM 采样与上传。
-   - `ui/src/lib/audio-player.ts` 修复 64KB 分片连续预取与无卡顿拼接（384KB 环形缓冲，锁屏即时 `.fill(0)` 清零）；`alert-modal.tsx` 移除硬编码公钥改为调用 `GetDevicePubKey()`。
-   - 全 11 屏移除所有 `INITIAL_*` 静态假数组与 `apr-demo-1` 演示按钮，改为挂载拉取真实 `/api/v1/*` 与 `/api/bot`；落地全 11 屏 `React.lazy` + `Suspense` 路由分包，主入口 JS 体积从 `~1,073 kB` 压降至 **`43.05 kB`（web） / `42.29 kB`（desktop）**（降幅 `-96.0%`）。
-   - 完成 `SwitchField`/`CheckboxField`/`SliderField`/`useAppStore`/`apiFetch`/`ModalHost` 命名与中文化业务文案收敛，并在 `scripts/lint.sh` 固化机械门禁拦截规则。
+### 1.1 Wave 4 生产硬化交付摘要
+1. **实时全双工媒体、ESL 自动重连、真 `libonnxruntime` C ABI 与可观测性（`cmd/voxd`, `internal/{sip,speech,seal,auth}`, `deploy/onprem/freeswitch.xml`）**：
+   - `internal/sip/supervise.go` 落地自动重连 ESL `Supervisor`（订阅 `CHANNEL_PARK`/`CHANNEL_ANSWER`/`CHANNEL_HANGUP_COMPLETE`/`DTMF`，指数退避基于 `time.NewTimer` 零 `time.Sleep`）；`cmd/voxd/main.go` 接线外呼队列消费（`CheckDiskLowSpace` -> `TrunkGate.ReserveOutbound` -> `ESL.Originate`）与挂机释放/空号统计/云端租约结算。
+   - `cmd/voxd/media_ws.go` 落地全双工 RFC 6455 `/internal/media/ws`（同时挂载于 `:8090/internal/media/ws` 与 `api.Config.MediaWSHandler` `:8080/internal/media/ws`），并更新 `deploy/onprem/freeswitch.xml` 通过 `uuid_audio_stream` 推流至 `voxd`：上行 `Ch1` 经回声感知打断守卫 + 红线急停（`<35ms` `UUIDBreak` + WSS `guard.alert`），下行 `Ch0` 经 51-bit BCH `EmbedLeftQIM` + `audio.Pacer` 20ms 节拍回传，挂机自动落盘双声道 WAV 与 `vox.seal.v2` `.seal.json` 证据清单。
+   - `internal/speech/echo.go` & `internal/seal/onnx.go` 落地回声感知打断守卫（AI `Ch0` 播音及 200ms 拖尾期间要求 `Ch1` 同时满足 VAD 概率与近端 RMS 能量高出衰减回声基线 `>= +6 dB`）。
+   - `internal/seal/ort.go` 对齐官方 ONNX Runtime v1.19.2 `onnxruntime_c_api.h`（`ORT_API_VERSION = 14`）全部 101 个具名 C 字段并修复 CGo 张量指针固定；实测加载真实 `libonnxruntime.1.19.2.dylib` 解密运行多输入/多输出 Silero VAD v5 拓扑图（`input`/`state`/`sr` -> `output`/`stateN`），断言 `UsingNativeORT() == true` 且零 `SIGSEGV`。
+   - `internal/auth/entangle.go` & `cmd/voxd/{main.go,metrics.go}` 落地 `VOX_LICENSE_PUBKEY_HEX`/`VOX_SIP_SECRET` 逗号分隔双密钥平滑轮换、零依赖 Prometheus `:8090/metrics` 与 `<5%` 磁盘低空间守卫（拒新批量外呼，保呼入与红线人工接管）。
+2. **沙盒注册鉴权、双密钥验证与云端网络隔离（`internal/api/*`, `cmd/voxd/runner.go`, `deploy/cloud/compose.yaml`）**：
+   - `:18080` `/internal/sandbox/register` 与 `/internal/sandbox/revoke` 强制 fail-closed `VOX_RUNNER_SECRET`（`X-Vox-Runner-Token` + `subtle.ConstantTimeCompare`，缺省或错误返回 `401`），`RunnerService` 自动附带该令牌。
+   - `internal/api` 新增 `X-Request-ID` RFC 4122 UUIDv4 透传/生成中间件、`Config.MediaWSHandler` 挂载钩子与双密钥验签支持。
+   - `deploy/cloud/compose.yaml` 为 `sandbox_net` 显式配置 `10.240.0.0/16` IPAM 子网、透传 `VOX_RUNNER_SECRET` 并将 `nginx` 切换为 `deploy/voxd.Dockerfile` `target: web`。
+3. **容器硬化、一体机 TLS 自动签发与桌面端双 CA Pin 轮换（`cmd/voxapp/*`, `deploy/voxd.Dockerfile`, `deploy/onprem/{install.sh,compose.yaml}`）**：
+   - `deploy/voxd.Dockerfile` 升级为 `golang:1.25-bookworm` (`CGO_ENABLED=1` + `garble` 硬化编译) + `debian:bookworm-slim`（内置架构匹配 `libonnxruntime.so` 与 `VOX_ORT_LIB=/usr/local/lib/libonnxruntime.so`），同时保留 `target: web` 零 `*.map` Nginx 镜像。
+   - `deploy/onprem/install.sh` 自动生成 `runner_secret`/`sip_secret`/`seal_secret`、自动签发带本地 IP/主机名 SAN 的 TLS 1.3 P-256 证书并写出带 CA SHA-256 指纹的 `endpoint.json`；`deploy/onprem/compose.yaml` 修复 `vox_var` 命名卷绑定为 `${VOX_STATE_DIR:-/var/lib/vox}:/var/lib/vox` 并补齐 `voxd` 全部环境变量。
+   - `cmd/voxapp/{discover.go,bind.go,ws.go}` 支持 `ca_sha256` 逗号分隔与 `ca_sha256_pins` 数组双 CA 指纹轮换。
+4. **前端完整入呼 SIP `INVITE`、`re-INVITE` 保持与首屏瘦身（`ui/**`）**：
+   - `ui/src/rtc/softphone.ts` + `ui/src/pages/work/phone.tsx` 完整落地入呼 `INVITE`（解析 `Record-Route` 反转为 `Route`、立即回 `180 Ringing`、红线抢占 `<100ms` 自动接听或常规手动接听/拒接、`200 OK` SDP Answer + `ACK`）、`re-INVITE` 保持（`a=sendonly`/`a=sendrecv`）、`<=150ms` 快速 ICE 收敛与 WSS 指数退避重连 + 25s CRLF NAT 保活。
+   - 拆分 `controls-env.tsx` 并懒加载 `AppShell`/`ModalHost`/`LockScreen`/`GlassToaster`，未登录首屏同步加载 + 预加载体积从 `1,045.46 kB` 压缩至 **`251.45 kB`（`index` `28.36 kB` + `vendor-react` `223.09 kB`，降幅 `-76.0%`）**；清除 `"红线急单强置顶"` 为 `"紧急来电待接管"`。
 
 ---
 
-## 2. 九道发布门禁实测摘要（Wave 3 验收全绿）
+## 2. 十道发布门禁实测摘要（Wave 4 验收全绿）
 
-1. **Gate 1（增强版工程红线）**：`./scripts/lint.sh` 退出码 `0`；`git -C ds-bot status --porcelain` 为空；非测试源码零 `Default*Gate`/`UnifiedStore`/`Adapter`/`INITIAL_*`/违禁文案。
+1. **Gate 1（工程红线与洁净检查）**：`./scripts/lint.sh` 退出码 `0`；`git -C ds-bot status --porcelain` 为空；非测试源码零残次/违禁词。
 2. **Gate 2（Go 静态检查）**：`go vet ./cmd/... ./internal/...` 与 `go vet -tags wails ./cmd/voxapp/...` 零告警。
-3. **Gate 3（全目标构建与硬化）**：`make build-onprem build-cloud build-hardened build-desktop` 全绿，`ui/dist` 与 `cmd/voxapp/assets` 均含 `0` 个 `*.map`。
-4. **Gate 4（真实 PG17 + Redis 全仓 `-race`）**：16 个 Go 包 `go test -race -count=1 ./cmd/... ./internal/...` 与 `go test -tags wails -race -count=1 ./cmd/voxapp/...` 100% 通过。
-5. **Gate 5（前端类型与单测）**：`tsc --noEmit` 退出码 `0`；Vitest `3 files / 22 tests` 全绿。
-6. **Gate 6 & 7（双目标构建与分包体积）**：`VITE_TARGET=web` 主包 `43.05 kB`（gzip `14.64 kB`），`VITE_TARGET=desktop` 主包 `42.29 kB`（gzip `14.33 kB`），零 `>500 kB` 告警。
-7. **Gate 8（真实 Chromium 11+ 屏遍历与 VDI 降级）**：`web`（`org_admin` 8 屏 + `super_admin` 5 屏）与 `desktop`（`org_admin` 9 屏）全覆盖，正常 GPU 模式峰值活跃 WebGL2 上下文 `1 <= 10`，`--disable-gpu` 模式下 `maxWebGL2=0` 且 `SwitchField`/`SliderField`/`CheckboxField` 均可正常点击/调节，零 `pageerror`。
-8. **Gate 9（全栈真实二进制端到端冒烟）**：编译态 `bin/voxd` 执行 `fingerprint` -> `lic-issue` -> `pack` -> `onnx-seal` -> `bootstrap`（实测拒绝 superuser 并以 `NOSUPERUSER NOBYPASSRLS` 角色 `vox_e2e_app` 写入 PG17）-> 真实启动 `voxd`（解封 `.lic`/`.voxpack`/`.onnx.enc` + Redis + ESL 环回）-> 真实 `voxapp.Bridge`（P-256 硬件键 + P0 CA 指纹固定 `Discover` + 零信任设备入网审批 + `SignIn` + Go WSS 拿到实况 `conn_id` + 非 bootstrap PoP 调用 `/api/v1/rtc/credentials` 获取两段式 `exp:uid_did` + RFC 7118 SIP-over-WSS `REGISTER`/`INVITE` `200 OK` + `:18080` 动态 `vst_` 注册/代理/吊销 + 抢占呼叫触发真实 ESL `uuid_break` + `originate` + `uuid_bridge` + Wails 嵌入式 `AssetServer` `/` 返回 `200` `index.html`）全链路通过。
+3. **Gate 3（全目标构建与硬化）**：`make build-onprem build-cloud build-hardened build-desktop` 全绿，`ui/dist` 与 `cmd/voxapp/assets` 含 `0` 个 `*.map`。
+4. **Gate 4（真实 PG17 + Redis 全仓 `-race`）**：16 个 Go 包 + `-tags wails` 100% 通过。
+5. **Gate 5（前端类型与单测）**：`tsc --noEmit` 退出码 `0`；Vitest `4 files / 26 tests`（含 `softphone.test.ts` 4/4）全绿。
+6. **Gate 6 & 7（双目标构建与首屏瘦身）**：`ui/dist/index.html` 仅同步加载 `index` (`28.36 kB`) 与 `vendor-react` (`223.09 kB`)，零登录后业务分包预加载。
+7. **Gate 8（真实 Chromium 11+ 屏遍历与 `--disable-gpu` VDI 降级）**：`web`（8+5 屏）与 `desktop`（9 屏）正常 GPU 峰值 WebGL2 `1 <= 10`，`--disable-gpu` 模式下 `maxWebGL2=0` 且 `SwitchField`/`SliderField`/`CheckboxField` 均可交互，零 `pageerror`。
+8. **Gate 9（全栈编译态二进制端到端冒烟）**：编译态 `bin/voxd` + 真实 PG17 (`vox_e2e_app`) + Redis + `voxapp.Bridge`（P-256 + P0 CA Pin + Go WSS `conn_id` + SIP-over-WSS `REGISTER`/`INVITE` + ESL `uuid_break`/`originate`/`uuid_bridge` + Wails 嵌入式 `AssetServer` `/` `200`）全链路通过。
+9. **Gate 10.1（真实 `libonnxruntime` C ABI 实测）**：`TestRealLibONNXRuntimeMultiTensorSileroVADABI` 加载真实 `/tmp/ort-test/lib/libonnxruntime.dylib` (`1.19.2`) 运行多张量 Silero VAD v5 图，断言 `UsingNativeORT() == true` 且零 `SIGSEGV`。
+10. **Gate 10.2 & 10.3（全双工音频/回声守卫/沙盒鉴权/指标与编排验证）**：`TestEchoBargeGuardRejectsLowEchoAndAllowsLoudHumanBargeIn`、`TestSupervisorAutoReconnectAndEventDispatch`、`TestWave4DualKeyMetricsDiskGuardAndMediaWSE2E`、`softphone.test.ts` 全绿；编译态 `bin/voxd` 实测 `:8090/metrics` 输出 Prometheus 指标、`:18080/internal/sandbox/register` 无令牌 `401` / 有效 `X-Vox-Runner-Token` `200`；`deploy/{onprem,cloud}/compose.yaml` `config` 与 `sh -n deploy/onprem/install.sh` 均通过。
 
 ---
 
-## 3. 上线前待拍板的运维与发行事项（P3）
+## 3. 生产发布前外部依赖事项（需企业运维侧对接）
 
-- **密钥与证书生命周期**：`VOX_LICENSE_PUBKEY_HEX` 轮换、`vox_app` 密码轮换、一体机 TLS 证书自动续期与 `voxapp` 证书 Pin 平滑更新机制。
-- **数据留存与归档**：`calls`/`utterances`/`audits` 月度分区 `DETACH`/`ARCHIVE` 策略、录音 WAV 归档与磁盘满阈值降级策略。
-- **运营商实网互通与财务对账**：SIP Trunk 运营商早媒体 `183`/传真/彩铃/DTMF RFC2833 实测互通，及云端异常中断预冻结补偿对账。
-- **客户端发行签名与自动化**：macOS Notarization / Windows Authenticode 签名、Git 远端托管与 CI/CD 流水线。
+- 运营商真实 SIP Trunk 实网互通（早媒体 `183`/传真/彩铃/DTMF RFC2833 实测）与云端计费对账平台对接。
+- macOS Notarization / Windows Authenticode 客户端代码签名、企业 Git 远端仓库托管与 CI/CD 流水线。

@@ -1,11 +1,13 @@
 import { lazy, Suspense } from 'react'
-import { ModalHost } from './components/alert-modal'
-import { GlassEnvProvider } from './components/controls-gate'
-import { GlassToaster } from './components/liquid-glass/glass-toast'
-import { LockScreen } from './components/lock-screen'
-import { AppShell } from './components/shell'
+import { GlassEnvProvider } from './components/controls-env'
 import { isDesktopTarget } from './lib/bridge'
 import { AppStoreProvider, useAppStore } from './lib/store'
+
+const GlassToaster = lazy(() => import('./components/liquid-glass/glass-toast').then((m) => ({ default: m.GlassToaster })))
+
+const ModalHost = lazy(() => import('./components/alert-modal').then((m) => ({ default: m.ModalHost })))
+const LockScreen = lazy(() => import('./components/lock-screen').then((m) => ({ default: m.LockScreen })))
+const AppShell = lazy(() => import('./components/shell').then((m) => ({ default: m.AppShell })))
 
 const ConnectPage = lazy(() => import('./pages/auth/connect').then((m) => ({ default: m.ConnectPage })))
 const LoginPage = lazy(() => import('./pages/auth/login').then((m) => ({ default: m.LoginPage })))
@@ -35,7 +37,11 @@ function VoxRouter() {
 
   // L-Lock unmounts all business DOM while preserving root audio/WS lifecycle in provider
   if (locked && session) {
-    return <LockScreen />
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <LockScreen />
+      </Suspense>
+    )
   }
 
   if (!session) {
@@ -90,10 +96,12 @@ function VoxRouter() {
   }
 
   return (
-    <AppShell>
-      <Suspense fallback={<PageFallback />}>{renderPage()}</Suspense>
-      <ModalHost />
-    </AppShell>
+    <Suspense fallback={<PageFallback />}>
+      <AppShell>
+        <Suspense fallback={<PageFallback />}>{renderPage()}</Suspense>
+        <ModalHost />
+      </AppShell>
+    </Suspense>
   )
 }
 
@@ -102,7 +110,9 @@ export function App() {
     <GlassEnvProvider>
       <AppStoreProvider>
         <VoxRouter />
-        <GlassToaster maxVisible={1} gather={false} />
+        <Suspense fallback={null}>
+          <GlassToaster maxVisible={1} gather={false} />
+        </Suspense>
       </AppStoreProvider>
     </GlassEnvProvider>
   )

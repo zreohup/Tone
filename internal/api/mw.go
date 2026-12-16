@@ -52,15 +52,35 @@ func clientIPFromRequest(r *http.Request) string {
 	return strings.TrimSpace(r.RemoteAddr)
 }
 
-func (p *Portal) requestIDMiddleware(next http.Handler) http.Handler {
+func sanitizeRequestID(raw string) string {
+	rid := strings.TrimSpace(raw)
+	if rid == "" || len(rid) > 128 {
+		return ""
+	}
+	for i := 0; i < len(rid); i++ {
+		c := rid[i]
+		if c < 0x21 || c > 0x7e {
+			return ""
+		}
+	}
+	return rid
+}
+
+// RequestIDMiddleware propagates a valid incoming X-Request-ID or generates a UUID if absent,
+// echoes it on the response header, and stores it in the request context.
+func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rid := strings.TrimSpace(r.Header.Get("X-Request-ID"))
-		if rid == "" || !strings.HasPrefix(rid, "req_") {
+		rid := sanitizeRequestID(r.Header.Get("X-Request-ID"))
+		if rid == "" {
 			rid = newRequestID()
 		}
 		w.Header().Set("X-Request-ID", rid)
 		next.ServeHTTP(w, r.WithContext(withRequestID(r.Context(), rid)))
 	})
+}
+
+func (p *Portal) requestIDMiddleware(next http.Handler) http.Handler {
+	return RequestIDMiddleware(next)
 }
 
 func (p *Portal) rejectSandboxCIDR(next http.Handler) http.Handler {
