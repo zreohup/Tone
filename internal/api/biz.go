@@ -455,6 +455,51 @@ func (p *Portal) handleSupportGrantsSubroute(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, map[string]any{"revoked": true, "code": code})
 }
 
+type enrichedCallStats struct {
+	store.CallStats
+	QueuedCalls        int64 `json:"queued_calls"`
+	DialingCalls       int64 `json:"dialing_calls"`
+	CanceledCalls      int64 `json:"canceled_calls"`
+	UnansweredCalls    int64 `json:"unanswered_calls"`
+	HumanTakeoverCount int64 `json:"human_takeover_count"`
+	BatchCount         int64 `json:"batch_count"`
+}
+
+func (p *Portal) buildEnrichedCallStats(ctx context.Context, tenantID string, from, to *time.Time) (enrichedCallStats, error) {
+	stats, err := p.store.GetCallStats(ctx, tenantID, from, to)
+	if err != nil {
+		return enrichedCallStats{}, err
+	}
+	out := enrichedCallStats{
+		CallStats:          stats,
+		HumanTakeoverCount: stats.TakeoverCount,
+	}
+	if batches, bErr := p.store.ListBatches(ctx, tenantID, 200); bErr == nil {
+		out.BatchCount = int64(len(batches))
+	}
+	if outbound, cErr := p.store.ListCalls(ctx, tenantID, store.CallFilter{
+		Direction: "outbound",
+		From:      from,
+		To:        to,
+		Limit:     1000,
+	}); cErr == nil {
+		for _, c := range outbound {
+			switch strings.ToLower(strings.TrimSpace(c.Status)) {
+			case "queued":
+				out.QueuedCalls++
+			case "dialing", "active":
+				out.DialingCalls++
+			case "canceled":
+				out.CanceledCalls++
+			}
+			if strings.EqualFold(strings.TrimSpace(c.Resolution), "unanswered") || strings.EqualFold(strings.TrimSpace(c.Status), "unanswered") {
+				out.UnansweredCalls++
+			}
+		}
+	}
+	return out, nil
+}
+
 func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request, ac *authCtx, targetTID, section string) {
 	if r.Method != http.MethodGet {
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
@@ -485,7 +530,7 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, err.Error())
 			return
 		}
-		stats, _ := p.store.GetCallStats(r.Context(), targetTID, nil, nil)
+		stats, _ := p.buildEnrichedCallStats(r.Context(), targetTID, nil, nil)
 		voicesSummary, _, _, _ := p.buildOpsVoicesView(r.Context(), targetTID, masked)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"tenant_id":      targetTID,
@@ -494,6 +539,14 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 			"tenant":         t,
 			"stats":          stats,
 			"voices_summary": voicesSummary,
+			"outbound_summary": map[string]int64{
+				"batches":        stats.BatchCount,
+				"queued":         stats.QueuedCalls,
+				"dialing":        stats.DialingCalls,
+				"canceled":       stats.CanceledCalls,
+				"unanswered":     stats.UnansweredCalls,
+				"human_takeover": stats.HumanTakeoverCount,
+			},
 		})
 	case "voices":
 		summary, pool, voices, err := p.buildOpsVoicesView(r.Context(), targetTID, masked)
@@ -510,7 +563,7 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 			"voices":         voices,
 		})
 	case "stats":
-		stats, err := p.store.GetCallStats(r.Context(), targetTID, nil, nil)
+		stats, err := p.buildEnrichedCallStats(r.Context(), targetTID, nil, nil)
 		if err != nil {
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
@@ -724,7 +777,7 @@ func (p *Portal) handleCallsStats(w http.ResponseWriter, r *http.Request, ac *au
 			from = &t0
 		}
 	}
-	stats, err := p.store.GetCallStats(r.Context(), ac.Claims.TID, from, to)
+	stats, err := p.buildEnrichedCallStats(r.Context(), ac.Claims.TID, from, to)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return

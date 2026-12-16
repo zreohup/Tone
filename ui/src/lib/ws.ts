@@ -1,5 +1,11 @@
 import { recordDiagEvent, reportDiag } from './diag'
-import type { GuardAlertEvent, UtteranceItem, VoiceCallState } from './types'
+import type {
+  CallSteeredEvent,
+  CallTransferEvent,
+  GuardAlertEvent,
+  UtteranceItem,
+  VoiceCallState,
+} from './types'
 
 export interface DiagWsEvent {
   incident_id?: string
@@ -41,6 +47,8 @@ export type WsMessage =
   | ({ type: 'diag.alert'; payload?: DiagWsEvent } & DiagWsEvent)
   | ({ type: 'diag.resolved'; payload?: DiagWsEvent } & DiagWsEvent)
   | ({ type: 'brief.reminder_due'; payload?: BriefReminderEvent } & Partial<BriefReminderEvent>)
+  | ({ type: 'call.steered'; payload?: CallSteeredEvent } & Partial<CallSteeredEvent>)
+  | ({ type: 'call.transfer'; payload?: CallTransferEvent } & Partial<CallTransferEvent>)
   | { type: 'ws.hello'; conn_id?: string; payload?: { conn_id?: string } }
   | { type: 'ws.ready'; conn_id?: string; payload?: { conn_id?: string } }
 
@@ -180,6 +188,8 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
         'diag.alert',
         'diag.resolved',
         'brief.reminder_due',
+        'call.steered',
+        'call.transfer',
       ] as const
     ).map((type) =>
       onEvt(type, (raw) => {

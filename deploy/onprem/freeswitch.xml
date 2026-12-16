@@ -65,6 +65,9 @@
   <section name="dialplan" description="Customer-Leg Stereo Recording Lock">
     <context name="default">
       <extension name="vox_stereo_record_lock" continue="true">
+        <condition field="${vox_tenant_id}" expression="^$" break="never">
+          <action application="set" data="vox_tenant_id=local"/>
+        </condition>
         <condition field="destination_number" expression="^.*$">
           <action application="set" data="RECORD_STEREO=true"/>
           <action application="set" data="RECORD_STEREO_SWAP=true"/>
@@ -74,7 +77,8 @@
           <action application="set" data="recording_follow_transfer=true"/>
           <action application="set" data="RECORD_MIN_SEC=0"/>
           <action application="set" data="vox_call_id=${uuid}"/>
-          <action application="set" data="vox_media_ws_url=ws://voxd:8090/internal/media/ws?call_id=${uuid}&amp;tenant_id=${vox_tenant_id}"/>
+          <action application="set" data="vox_direction=inbound"/>
+          <action application="set" data="vox_media_ws_url=ws://voxd:8090/internal/media/ws?call_id=${uuid}&amp;tenant_id=${vox_tenant_id}&amp;direction=inbound&amp;caller=${caller_id_number}&amp;callee=${destination_number}"/>
           <action application="uuid_audio_stream" data="${uuid} start ${vox_media_ws_url} mono 8k"/>
         </condition>
       </extension>

@@ -481,6 +481,7 @@ func (p *Portal) handleCallVoiceTicket(w http.ResponseWriter, r *http.Request, a
 const (
 	loopbackTicketTTLSec = 60
 	errCodeTrunkNotReady = "trunk_not_ready"
+	errCodeCustomerOptOut = "customer_opt_out"
 )
 
 type loopbackTicketPayload struct {
@@ -660,10 +661,12 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 	}
 
 	var req struct {
-		Callee  string `json:"callee"`
-		Phone   string `json:"phone"`
-		RouteID string `json:"route_id"`
-		TrunkID string `json:"trunk_id"`
+		Callee         string            `json:"callee"`
+		Phone          string            `json:"phone"`
+		RouteID        string            `json:"route_id"`
+		TrunkID        string            `json:"trunk_id"`
+		CallbackReason string            `json:"callback_reason"`
+		Variables      map[string]string `json:"variables"`
 	}
 	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid dial json")
@@ -675,11 +678,24 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 		return
 	}
 
+	dialVars := cleanStringVars(req.Variables, req.CallbackReason)
+	callbackReason := strings.TrimSpace(dialVars["callback_reason"])
+
 	routeID := strings.TrimSpace(req.RouteID)
 	trunkID := strings.TrimSpace(req.TrunkID)
 	caller := "vox"
 
 	if p.store != nil {
+		ent, _, eErr := p.store.EnsureEntryByPhone(r.Context(), tid, callee, "外呼客户")
+		if eErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, eErr.Error())
+			return
+		}
+		if ent.OptOut {
+			writeError(w, r, http.StatusUnprocessableEntity, errCodeCustomerOptOut, "customer has opted out of outbound calls")
+			return
+		}
+
 		if routeID != "" {
 			rt, err := p.store.GetRoute(r.Context(), tid, routeID)
 			if err != nil {
@@ -734,17 +750,27 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 		}
 
 		callID := store.NewUUIDv7()
-		metaBytes, _ := json.Marshal(map[string]any{
+		metaObj := map[string]any{
 			"source":   "manual_dial",
 			"trunk_id": trunkID,
 			"actor_id": ac.Claims.UID,
-		})
+			"entry_id": ent.ID,
+		}
+		if len(dialVars) > 0 {
+			metaObj["variables"] = dialVars
+		}
+		if callbackReason != "" {
+			metaObj["callback_reason"] = callbackReason
+		}
+		metaBytes, _ := json.Marshal(metaObj)
 		created, cErr := p.store.CreateCall(r.Context(), tid, store.Call{
 			ID:        callID,
+			RouteID:   routeID,
+			TrunkID:   trunkID,
+			EntryID:   ent.ID,
 			Direction: "outbound",
 			Caller:    caller,
 			Callee:    callee,
-			RouteID:   routeID,
 			Status:    "queued",
 			Meta:      metaBytes,
 		})
@@ -753,20 +779,36 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 			return
 		}
 
+		var targetVars map[string]any
+		if len(dialVars) > 0 {
+			targetVars = make(map[string]any, len(dialVars))
+			for k, v := range dialVars {
+				targetVars[k] = v
+			}
+		}
 		qPayload, _ := json.Marshal(struct {
 			mcp.QueueCallsInput
-			CallID  string `json:"call_id"`
-			TrunkID string `json:"trunk_id"`
-			RouteID string `json:"route_id"`
+			CallID         string            `json:"call_id"`
+			EntryID        string            `json:"entry_id"`
+			TrunkID        string            `json:"trunk_id"`
+			RouteID        string            `json:"route_id"`
+			CallbackReason string            `json:"callback_reason,omitempty"`
+			Variables      map[string]string `json:"variables,omitempty"`
 		}{
 			QueueCallsInput: mcp.QueueCallsInput{
-				RoutePattern:   nonEmptyOr(routeID, trunkID),
-				Targets:        []mcp.CallTarget{{Phone: callee}},
+				RoutePattern: nonEmptyOr(routeID, trunkID),
+				Targets: []mcp.CallTarget{{
+					Phone:     callee,
+					Variables: targetVars,
+				}},
 				IdempotencyKey: "dial_" + created.ID,
 			},
-			CallID:  created.ID,
-			TrunkID: trunkID,
-			RouteID: routeID,
+			CallID:         created.ID,
+			EntryID:        ent.ID,
+			TrunkID:        trunkID,
+			RouteID:        routeID,
+			CallbackReason: callbackReason,
+			Variables:      dialVars,
 		})
 		if _, oErr := p.store.EnqueueOutbox(r.Context(), tid, store.OutboxItem{
 			Topic:    outbox.TopicCallQueue,
@@ -789,6 +831,7 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 		})
 		writeJSON(w, http.StatusOK, map[string]any{
 			"call_id":  created.ID,
+			"entry_id": ent.ID,
 			"status":   "queued",
 			"route_id": routeID,
 			"trunk_id": trunkID,
@@ -797,4 +840,22 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 	}
 
 	writeError(w, r, http.StatusUnprocessableEntity, errCodeTrunkNotReady, "no enabled SIP trunk configured for outbound dial")
+}
+
+func cleanStringVars(raw map[string]string, callbackReason string) map[string]string {
+	out := make(map[string]string)
+	for k, v := range raw {
+		ck := strings.TrimSpace(k)
+		cv := strings.TrimSpace(v)
+		if ck != "" && cv != "" {
+			out[ck] = cv
+		}
+	}
+	if reason := strings.TrimSpace(callbackReason); reason != "" {
+		out["callback_reason"] = reason
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

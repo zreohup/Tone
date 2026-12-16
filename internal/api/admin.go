@@ -1062,9 +1062,23 @@ func (p *Portal) handleBatchesSubroute(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if p.kv != nil {
-		_ = p.kv.Set(r.Context(), "vox:batch_abort:"+ac.Claims.TID+":"+batchID, "1", 24*time.Hour)
+		if kvErr := p.kv.Set(r.Context(), "vox:batch_abort:"+ac.Claims.TID+":"+batchID, "1", 24*time.Hour); kvErr != nil {
+			slog.Warn("batch abort kv flag set failed", "tenant_id", ac.Claims.TID, "batch_id", batchID, "err", kvErr)
+		}
 	}
+	var canceledCount int64
 	if p.store != nil {
+		var aErr error
+		canceledCount, aErr = p.store.AbortBatchCalls(r.Context(), ac.Claims.TID, batchID)
+		if aErr != nil {
+			if errors.Is(aErr, store.ErrNotFound) {
+				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "batch tenant not found")
+				return
+			}
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, aErr.Error())
+			return
+		}
+		detailBytes, _ := json.Marshal(map[string]any{"canceled_count": canceledCount})
 		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
 			ActorID:    ac.Claims.UID,
 			ActorRole:  ac.Claims.Role,
@@ -1074,9 +1088,99 @@ func (p *Portal) handleBatchesSubroute(w http.ResponseWriter, r *http.Request, a
 			TargetKind: "batch",
 			TargetID:   batchID,
 			IPAddr:     clientIPFromRequest(r),
+			Detail:     detailBytes,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"aborted": true, "batch_id": batchID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"aborted":        true,
+		"batch_id":       batchID,
+		"status":         "aborted",
+		"canceled_count": canceledCount,
+	})
+}
+
+type batchView struct {
+	store.Batch
+	DoneCount     int64 `json:"done_count"`
+	CanceledCount int64 `json:"canceled_count"`
+	Queued        int64 `json:"queued"`
+	Dialing       int64 `json:"dialing"`
+	Done          int64 `json:"done"`
+	Failed        int64 `json:"failed"`
+	Canceled      int64 `json:"canceled"`
+}
+
+func buildBatchView(b store.Batch) batchView {
+	canceled := b.TotalCount - b.QueuedCount - b.DialingCount - b.AnsweredCount - b.FailedCount
+	if canceled < 0 {
+		canceled = 0
+	}
+	if strings.TrimSpace(b.Status) == "" {
+		switch {
+		case b.QueuedCount > 0:
+			b.Status = "queued"
+		case b.DialingCount > 0:
+			b.Status = "dialing"
+		case canceled > 0 && b.AnsweredCount == 0 && b.FailedCount == 0:
+			b.Status = "aborted"
+		default:
+			b.Status = "done"
+		}
+	}
+	return batchView{
+		Batch:         b,
+		DoneCount:     b.AnsweredCount,
+		CanceledCount: canceled,
+		Queued:        b.QueuedCount,
+		Dialing:       b.DialingCount,
+		Done:          b.AnsweredCount,
+		Failed:        b.FailedCount,
+		Canceled:      canceled,
+	}
+}
+
+func parseBatchTargets(rawList []json.RawMessage) ([]store.BatchTarget, error) {
+	out := make([]store.BatchTarget, 0, len(rawList))
+	for _, raw := range rawList {
+		trimmed := strings.TrimSpace(string(raw))
+		if trimmed == "" || trimmed == "null" {
+			continue
+		}
+		if strings.HasPrefix(trimmed, `"`) {
+			var phone string
+			if err := json.Unmarshal(raw, &phone); err != nil {
+				return nil, err
+			}
+			if p := strings.TrimSpace(phone); p != "" {
+				out = append(out, store.BatchTarget{Phone: p})
+			}
+			continue
+		}
+		var obj struct {
+			EntryID        string            `json:"entry_id"`
+			BriefID        string            `json:"brief_id"`
+			Name           string            `json:"name"`
+			Phone          string            `json:"phone"`
+			Callee         string            `json:"callee"`
+			CallbackReason string            `json:"callback_reason"`
+			Variables      map[string]string `json:"variables"`
+		}
+		if err := json.Unmarshal(raw, &obj); err != nil {
+			return nil, err
+		}
+		phone := nonEmptyOr(obj.Phone, obj.Callee)
+		if phone == "" {
+			continue
+		}
+		out = append(out, store.BatchTarget{
+			EntryID:   strings.TrimSpace(obj.EntryID),
+			BriefID:   strings.TrimSpace(obj.BriefID),
+			Name:      strings.TrimSpace(obj.Name),
+			Phone:     phone,
+			Variables: cleanStringVars(obj.Variables, obj.CallbackReason),
+		})
+	}
+	return out, nil
 }
 
 func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -1091,10 +1195,11 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
-		if list == nil {
-			list = []store.Batch{}
+		views := make([]batchView, 0, len(list))
+		for _, b := range list {
+			views = append(views, buildBatchView(b))
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"batches": list})
+		writeJSON(w, http.StatusOK, map[string]any{"batches": views})
 		return
 	}
 	if r.Method != http.MethodPost {
@@ -1113,25 +1218,26 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		}
 	}
 	var req struct {
-		Name        string   `json:"name"`
-		Source      string   `json:"source"`
-		RouteID     string   `json:"route_id"`
-		TrunkID     string   `json:"trunk_id"`
-		Targets     []string `json:"targets"`
-		NumbersText string   `json:"numbers_text"`
-		EntryTag    string   `json:"entry_tag"`
-		BriefIDs    []string `json:"brief_ids"`
+		Name           string            `json:"name"`
+		Source         string            `json:"source"`
+		RouteID        string            `json:"route_id"`
+		TrunkID        string            `json:"trunk_id"`
+		Targets        []json.RawMessage `json:"targets"`
+		NumbersText    string            `json:"numbers_text"`
+		EntryTag       string            `json:"entry_tag"`
+		BriefIDs       []string          `json:"brief_ids"`
+		CallbackReason string            `json:"callback_reason"`
+		Variables      map[string]string `json:"variables"`
 	}
 	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid batch json")
 		return
 	}
 
-	var batchTargets []store.BatchTarget
-	for _, raw := range req.Targets {
-		if phone := strings.TrimSpace(raw); phone != "" {
-			batchTargets = append(batchTargets, store.BatchTarget{Phone: phone})
-		}
+	batchTargets, tErr := parseBatchTargets(req.Targets)
+	if tErr != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid batch targets")
+		return
 	}
 	if strings.TrimSpace(req.NumbersText) != "" {
 		for _, line := range strings.FieldsFunc(req.NumbersText, func(c rune) bool {
@@ -1195,6 +1301,7 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 			}
 		}
 	}
+	batchVars := cleanStringVars(req.Variables, req.CallbackReason)
 	if p.store != nil {
 		batch, err := p.store.CreateBatch(r.Context(), ac.Claims.TID, store.BatchCreate{
 			Name:      nonEmptyOr(req.Name, "外呼批次"),
@@ -1202,23 +1309,64 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 			RouteID:   strings.TrimSpace(req.RouteID),
 			TrunkID:   strings.TrimSpace(req.TrunkID),
 			CreatedBy: ac.Claims.UID,
+			Variables: batchVars,
 			Targets:   batchTargets,
 		})
 		if err != nil {
+			if errors.Is(err, store.ErrInvalidArgument) {
+				if strings.Contains(err.Error(), "opted out") {
+					writeError(w, r, http.StatusUnprocessableEntity, errCodeCustomerOptOut, err.Error())
+					return
+				}
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+				return
+			}
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
+		view := buildBatchView(batch)
+		detailBytes, _ := json.Marshal(map[string]any{
+			"queued":          view.Queued,
+			"skipped_opt_out": view.SkippedOptOut,
+		})
+		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
+			ActorID:    ac.Claims.UID,
+			ActorRole:  ac.Claims.Role,
+			DeviceID:   ac.Claims.DID,
+			AuthFactor: ac.AuthFactor,
+			Action:     "batch.create",
+			TargetKind: "batch",
+			TargetID:   batch.ID,
+			IPAddr:     clientIPFromRequest(r),
+			Detail:     detailBytes,
+		})
 		writeJSON(w, http.StatusAccepted, map[string]any{
-			"batch":    batch,
-			"batch_id": batch.ID,
-			"queued":   batch.QueuedCount,
+			"batch":           view,
+			"batch_id":        batch.ID,
+			"status":          view.Status,
+			"queued":          view.Queued,
+			"dialing":         view.Dialing,
+			"done":            view.Done,
+			"failed":          view.Failed,
+			"canceled":        view.Canceled,
+			"skipped_opt_out": batch.SkippedOptOut,
 		})
 		return
 	}
 	var b [8]byte
 	_, _ = rand.Read(b[:])
 	dedup := "batch_" + hex.EncodeToString(b[:])
-	writeJSON(w, http.StatusAccepted, map[string]any{"batch_id": dedup, "dedup_key": dedup, "queued": len(batchTargets)})
+	writeJSON(w, http.StatusAccepted, map[string]any{
+		"batch_id":        dedup,
+		"dedup_key":       dedup,
+		"status":          "queued",
+		"queued":          len(batchTargets),
+		"dialing":         0,
+		"done":            0,
+		"failed":          0,
+		"canceled":        0,
+		"skipped_opt_out": 0,
+	})
 }
 
 func (p *Portal) handleBriefs(w http.ResponseWriter, r *http.Request, ac *authCtx) {

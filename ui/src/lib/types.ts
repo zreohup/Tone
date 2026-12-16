@@ -57,6 +57,9 @@ export type VoxErrorCode =
   | 'license_invalid'
   | 'trunk_not_ready'
   | 'loopback_unavailable'
+  | 'customer_opt_out'
+  | 'duty_phone_not_allowed'
+  | 'call_not_active'
 
 export interface LanNodeInfo {
   endpoint: string
@@ -163,6 +166,13 @@ export interface BriefItem {
   claimedUntil?: string
   resolved: boolean
   createdAt: string
+  status?: string
+  remind_at?: string
+  auto_callback?: boolean
+  customer_name?: string
+  entry_name?: string
+  title?: string
+  latest_note?: string
 }
 
 export interface McpApprovalItem {
@@ -298,15 +308,65 @@ export interface KbDocItem {
   updatedAt: string
 }
 
+export interface BatchTargetInput {
+  phone: string
+  name?: string
+  entry_id?: string
+  brief_id?: string
+  callback_reason?: string
+  variables?: Record<string, string>
+}
+
+export interface BatchCreateInput {
+  name: string
+  route_id: string
+  source?: 'manual' | 'entries' | 'briefs'
+  targets?: Array<string | BatchTargetInput>
+  numbers_text?: string
+  callback_reason?: string
+  variables?: Record<string, string>
+}
+
+export interface BatchCreateResponse {
+  batch_id?: string
+  id?: string
+  status?: string
+  total?: number
+  total_count?: number
+  queued?: number
+  queued_count?: number
+  dialing?: number
+  done?: number
+  answered?: number
+  failed?: number
+  canceled?: number
+  skipped_opt_out?: number
+}
+
+export interface BatchAbortResponse {
+  aborted?: boolean
+  batch_id?: string
+  status?: string
+  canceled_count?: number
+}
+
 export interface BatchItem {
   id: string
   name: string
   status: 'running' | 'paused' | 'aborted' | 'completed'
+  route_id?: string
+  callback_reason?: string
+  variables?: Record<string, string>
   concurrency: number
   total: number
   queued: number
+  dialing?: number
   earlyMediaProbe: number
   connected: number
+  done?: number
+  failed?: number
+  canceled?: number
+  skipped_opt_out?: number
   confirmed: number
   escalated: number
   filteredDuplicates: number
@@ -314,9 +374,33 @@ export interface BatchItem {
   filteredQuiet: number
 }
 
+export interface CallSteeredEvent {
+  call_id: string
+  directive: string
+  speak_now?: boolean
+  server_ts?: number
+}
+
+export interface CallTransferEvent {
+  call_id: string
+  mode: 'seat' | 'duty_phone' | string
+  target?: string
+  reason: string
+  summary?: string
+  caller?: string
+  customer_name?: string
+  server_ts?: number
+}
+
 export interface CallItem {
   id: string
   tenantId: string
+  entryId?: string
+  entry_id?: string
+  customerName?: string
+  customer_name?: string
+  entryName?: string
+  entry_name?: string
   direction: 'inbound' | 'outbound'
   caller: string
   callee: string

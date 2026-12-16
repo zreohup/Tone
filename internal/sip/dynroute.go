@@ -237,7 +237,7 @@ func RedactESLCommand(cmd string) string {
 	return out
 }
 
-// RedactDialVars returns a log-safe copy of channel variables with secret/password values masked.
+// RedactDialVars returns a log-safe copy of channel variables with secret/password/token values masked.
 func RedactDialVars(vars map[string]string) map[string]string {
 	if len(vars) == 0 {
 		return nil
@@ -248,7 +248,7 @@ func RedactDialVars(vars map[string]string) map[string]string {
 		if strings.Contains(lower, "password") || strings.Contains(lower, "secret") || strings.Contains(lower, "token") {
 			out[k] = "[REDACTED]"
 		} else {
-			out[k] = v
+			out[k] = RedactESLCommand(v)
 		}
 	}
 	return out

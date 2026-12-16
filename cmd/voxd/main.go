@@ -398,6 +398,7 @@ type Runtime struct {
 	sipRegTCP     net.Listener
 	TrunkRESP     *trunk.RESPClient
 	TrunkGate     *trunk.RedisGate
+	DialPool      *trunk.DialPool
 	NullMon       *trunk.NullMonitor
 	HTTPServer    *http.Server // :8090 MCP, /metrics, /internal/media/ws & /healthz
 	PortalServer  *http.Server // :8080 main REST/WSS + /api/bot
@@ -666,12 +667,27 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	if pgSt != nil {
 		notifyListener = pgSt
 	}
+	groupResolver := func(gCtx context.Context, tid string) string {
+		if pgSt == nil {
+			return ""
+		}
+		if ten, gErr := pgSt.GetTenant(gCtx, tid); gErr == nil {
+			return strings.TrimSpace(ten.GroupID)
+		}
+		return ""
+	}
+	var callCompletedHandler outbox.TopicFunc
+	if botCli != nil {
+		callCompletedHandler = outbox.NewCallCompletedHandler(botCli, runnerCli, groupResolver)
+	}
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
-		Store:        st,
-		Listener:     notifyListener,
-		BotClient:    botCli,
-		Runner:       runnerCli,
-		PollInterval: 500 * time.Millisecond,
+		Store:                st,
+		Listener:             notifyListener,
+		BotClient:            botCli,
+		Runner:               runnerCli,
+		GroupResolver:        groupResolver,
+		CallCompletedHandler: callCompletedHandler,
+		PollInterval:         500 * time.Millisecond,
 		OnCycleError: func(cycleErr error) {
 			logger.Error("outbox relay cycle error", slog.Any("err", cycleErr))
 		},
@@ -911,6 +927,10 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 						logger.Warn("cloud settle call lease failed", slog.String("call_id", callID), slog.Any("err", sErr))
 					}
 				}
+				direction := strings.ToLower(strings.TrimSpace(firstNonEmpty(ev.Header("variable_vox_direction"), ev.Header("Call-Direction"))))
+				if direction == "outbound" && billSec == 0 && pgSt != nil && callID != "" {
+					settleUnansweredOutboundLeg(evCtx, pgSt, tid, callID, ev, logger)
+				}
 			},
 		})
 	}
@@ -1007,94 +1027,21 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		},
 	})
 
-	// Register outbound call_queue batch consumer (disk guard -> TrunkGate.ReserveOutbound -> dynamic TrunkTable + BorrowSecret -> ESL.Originate).
+	// Wire bounded concurrent DialPool and feed outbox.TopicCallQueue tasks into it (zero CPS drop).
+	dialPool := newRuntimeDialPool(dialPoolDeps{
+		PGStore:        pgSt,
+		KV:             kv,
+		Vault:          vault,
+		TrunkTable:     trunkTable,
+		TrunkGate:      trunkGate,
+		MediaBridge:    mediaBridge,
+		Metrics:        metrics,
+		MediaWSBaseURL: resolveInternalMediaWSURL(""),
+		MediaToken:     cfg.MediaToken,
+		Logger:         logger,
+	})
 	relay.RegisterTopic(outbox.TopicCallQueue, func(qCtx context.Context, rec outbox.Record) error {
-		if low, freeB, ratio := metrics.CheckDiskLowSpace(); low {
-			logger.Warn("disk low-space guard rejecting bulk outbound batch",
-				slog.Uint64("free_bytes", freeB),
-				slog.Float64("free_pct", ratio*100.0),
-				slog.String("outbox_id", rec.ID),
-			)
-			return errors.New("voxd: bulk outbound paused due to low disk space")
-		}
-		var batch struct {
-			mcp.QueueCallsInput
-			CallID  string `json:"call_id"`
-			TrunkID string `json:"trunk_id"`
-			RouteID string `json:"route_id"`
-		}
-		if jErr := json.Unmarshal(rec.Payload, &batch); jErr != nil {
-			return fmt.Errorf("decode call_queue payload: %w", jErr)
-		}
-		activeESL := mediaBridge.activeESL()
-		if activeESL == nil {
-			return errors.New("voxd: esl disconnected for outbound batch")
-		}
-		tid := strings.TrimSpace(rec.TenantID)
-		if tid == "" {
-			tid = tenant.LocalID
-		}
-		routeRef := firstNonEmpty(batch.RouteID, batch.RoutePattern)
-		var route store.Route
-		if pgSt != nil && routeRef != "" {
-			if rtRow, rErr := pgSt.GetRoute(qCtx, tid, routeRef); rErr == nil {
-				route = rtRow
-			}
-		}
-		for idx, tgt := range batch.Targets {
-			callID := fmt.Sprintf("%s_%d", rec.IdempotencyKey, idx+1)
-			if idx == 0 && strings.TrimSpace(batch.CallID) != "" {
-				callID = strings.TrimSpace(batch.CallID)
-			}
-			if cidRaw, ok := tgt.Variables["call_id"].(string); ok && strings.TrimSpace(cidRaw) != "" {
-				callID = strings.TrimSpace(cidRaw)
-			}
-			reqTrunkID := firstNonEmpty(batch.TrunkID, route.TrunkID)
-			if tidRaw, ok := tgt.Variables["trunk_id"].(string); ok && strings.TrimSpace(tidRaw) != "" {
-				reqTrunkID = strings.TrimSpace(tidRaw)
-			}
-			snap, trMeta, hasSnap := resolveOutboundTrunk(qCtx, pgSt, trunkTable, tid, reqTrunkID)
-			gateTrunkID := sanitizeCode(batch.RoutePattern)
-			if hasSnap {
-				gateTrunkID = snap.TrunkID
-			}
-			if trunkGate != nil {
-				quota := trunk.TrunkQuota{
-					MaxLines:       30,
-					MaxTrunkCPS:    10,
-					MaxNumberCPS:   1,
-					MaxAttempts24h: 3,
-				}
-				if hasSnap && trMeta.MaxLines > 0 {
-					quota.MaxLines = trMeta.MaxLines
-				}
-				if hasSnap && trMeta.CPSLimit > 0 {
-					quota.MaxTrunkCPS = trMeta.CPSLimit
-				}
-				if hasSnap && trMeta.RetryCap24h > 0 {
-					quota.MaxAttempts24h = trMeta.RetryCap24h
-				}
-				dec, gErr := trunkGate.ReserveOutbound(qCtx, gateTrunkID, batch.RoutePattern, callID, tgt.Phone, quota, time.Now())
-				if gErr != nil {
-					return gErr
-				}
-				if !dec.Allowed {
-					logger.Warn("outbound target denied by trunk gate",
-						slog.String("call_id", callID),
-						slog.String("code", string(dec.Code)),
-					)
-					continue
-				}
-			}
-			oErr := originateOutboundCall(qCtx, activeESL, pgSt, vault, trunkTable, tid, callID, batch.RoutePattern, route.DID, tgt.Phone, snap, trMeta, hasSnap, logger)
-			if oErr != nil {
-				if trunkGate != nil {
-					_ = trunkGate.ReleaseCall(qCtx, gateTrunkID, callID)
-				}
-				return fmt.Errorf("originate %s: %s", callID, sip.RedactESLCommand(oErr.Error()))
-			}
-		}
-		return nil
+		return enqueueCallQueueIntoDialPool(qCtx, rec, pgSt, dialPool, metrics, logger)
 	})
 
 	var qimKeyCopy []byte
@@ -1365,6 +1312,13 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		return nil, fmt.Errorf("voxd: init portal: %w", err)
 	}
 	mediaBridge.AttachHub(portal.Hub())
+	mcpGW.SetCallHub(&voxCallHub{
+		pgStore: pgSt,
+		mediaWS: mediaWS,
+		bridge:  mediaBridge,
+		hub:     portal.Hub(),
+		logger:  logger,
+	})
 	diagDeps.EnsureDiagGroup = portal.EnsureSysDiagGroup
 	diagDeps.TenantID = portal.OpsTenantID()
 
@@ -1451,6 +1405,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Registrar:     registrar,
 		TrunkRESP:     trunkRESP,
 		TrunkGate:     trunkGate,
+		DialPool:      dialPool,
 		NullMon:       nullMon,
 		HTTPServer:    mcpSrv,
 		PortalServer:  portalSrv,
@@ -1521,6 +1476,13 @@ func (rt *Runtime) Close() error {
 	}
 	if rt.Assets != nil {
 		rt.Assets.Clear()
+	}
+	if rt.DialPool != nil {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		if err := rt.DialPool.Drain(drainCtx); err != nil && closeErr == nil {
+			closeErr = err
+		}
+		cancel()
 	}
 	if rt.ESLSupervisor != nil {
 		if err := rt.ESLSupervisor.Close(); err != nil && closeErr == nil {
@@ -1774,6 +1736,19 @@ func (rt *Runtime) Run(ctx context.Context) error {
 
 	errCh := make(chan error, 5)
 
+	if rt.DialPool != nil {
+		rt.DialPool.Start(ctx)
+		if rt.PGStore != nil {
+			go func() {
+				recCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				if _, rErr := recoverQueuedCalls(recCtx, rt.PGStore, rt.DialPool, rt.Logger); rErr != nil && !errors.Is(rErr, context.Canceled) {
+					rt.Logger.Warn("startup recover queued calls failed", slog.Any("err", rErr))
+				}
+			}()
+		}
+	}
+
 	go func() {
 		if err := rt.Relay.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			errCh <- err
@@ -1874,6 +1849,11 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	shutdownAll := func() {
 		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
+		if rt.DialPool != nil {
+			if dErr := rt.DialPool.Drain(shutCtx); dErr != nil {
+				rt.Logger.Warn("dial pool drain error", slog.Any("err", dErr))
+			}
+		}
 		for _, srv := range []*http.Server{rt.HTTPServer, rt.PortalServer, rt.OpsServer, rt.ProxyServer} {
 			if srv != nil {
 				if sErr := srv.Shutdown(shutCtx); sErr != nil {
@@ -2689,109 +2669,6 @@ func resolveOutboundTrunk(ctx context.Context, pgSt *store.Store, table *sip.Tru
 		return sip.TrunkSnapshot{}, store.Trunk{}, false
 	}
 	return chosenSnap, chosen, true
-}
-
-func originateOutboundCall(
-	ctx context.Context,
-	esl *sip.ESLClient,
-	pgSt *store.Store,
-	vault *seal.Vault,
-	table *sip.TrunkTable,
-	tenantID, callID, routePattern, routeDID, callee string,
-	snap sip.TrunkSnapshot,
-	trMeta store.Trunk,
-	hasSnap bool,
-	logger *slog.Logger,
-) error {
-	if !hasSnap {
-		if pgSt != nil {
-			if ten, err := pgSt.GetTenant(ctx, tenantID); err == nil && !ten.AllowGlobalFallback {
-				return errors.New("voxd: no enabled tenant trunk and global fallback disabled")
-			}
-		}
-		vars := map[string]string{
-			"vox_call_id":        callID,
-			"vox_tenant_id":      tenantID,
-			"vox_trunk_id":       sanitizeCode(routePattern),
-			"vox_route_id":       routePattern,
-			"ignore_early_media": "true",
-		}
-		_, err := esl.Originate(ctx, vars, "sofia/gateway/default/"+callee, "&park()")
-		return err
-	}
-
-	callerID := strings.TrimSpace(routeDID)
-	if callerID == "" || !sip.ValidateCallerID(snap.Callers, callerID) {
-		if len(snap.Callers) > 0 {
-			callerID = snap.Callers[0]
-		} else {
-			callerID = ""
-		}
-	}
-
-	dialWithSecret := func(secret []byte) error {
-		legVars, dialTarget, bErr := table.BuildOutboundLeg(snap, callee, callerID, secret)
-		if bErr != nil {
-			return bErr
-		}
-		legVars["vox_call_id"] = callID
-		legVars["vox_route_id"] = routePattern
-		legVars["ignore_early_media"] = "true"
-		_, oErr := esl.Originate(ctx, legVars, dialTarget, "&park()")
-		if oErr != nil && logger != nil {
-			logger.Warn("outbound dynamic originate failed",
-				slog.String("call_id", callID),
-				slog.String("target", sip.RedactESLCommand(dialTarget)),
-				slog.Any("vars", sip.RedactDialVars(legVars)),
-				slog.String("err", sip.RedactESLCommand(oErr.Error())),
-			)
-		}
-		return oErr
-	}
-
-	if !trMeta.HasSecret || strings.TrimSpace(snap.AuthUser) == "" {
-		return dialWithSecret(nil)
-	}
-	if pgSt == nil || vault == nil {
-		return seal.ErrVaultKeyMissing
-	}
-
-	var (
-		secretEnc []byte
-		dekWrap   []byte
-		managedBy = strings.TrimSpace(trMeta.ManagedBy)
-	)
-	if strings.EqualFold(strings.TrimSpace(snap.Mode), "reverse_reg") {
-		regCred, rErr := pgSt.ResolveSIPRegistration(ctx, snap.AuthUser)
-		if rErr != nil {
-			return fmt.Errorf("resolve reverse_reg trunk secret: %w", rErr)
-		}
-		secretEnc = regCred.SecretEnc
-		dekWrap = regCred.DEKWrap
-		if regCred.ManagedBy != "" {
-			managedBy = regCred.ManagedBy
-		}
-	} else {
-		_, _, enc, _, rErr := pgSt.ResolveSIPTrunk(ctx, snap.AuthUser)
-		if rErr != nil {
-			return fmt.Errorf("resolve sip trunk secret: %w", rErr)
-		}
-		secretEnc = enc
-		wrap, wErr := pgSt.GetTenantDEKWrap(ctx, tenantID)
-		if wErr != nil {
-			return fmt.Errorf("resolve tenant dek_wrap for trunk: %w", wErr)
-		}
-		dekWrap = wrap
-	}
-	if managedBy == "" {
-		managedBy = "tenant"
-	}
-	return vault.BorrowSecret(dekWrap, seal.CredAAD{
-		TenantID:  tenantID,
-		Kind:      "trunk",
-		ManagedBy: managedBy,
-		RecordID:  snap.TrunkID,
-	}, secretEnc, dialWithSecret)
 }
 
 type voxVoiceHub struct {
@@ -3943,9 +3820,10 @@ func writeTargetAtomic(dstPath, tmpPattern string, data []byte, perm os.FileMode
 	return nil
 }
 
-// syncVoiceStudioSkill idempotently writes embedded packs.VoiceStudioSkillMD into
-// $DSH_HOME/skills/voice-studio/SKILL.md and merges absent voice-studio & vox-mcp entries
-// into $DSH_HOME/bot/state.json capabilities.items without ever touching ./ds-bot.
+// syncVoiceStudioSkill idempotently writes embedded packs.VoiceStudioSkillMD and
+// packs.CallOpsSkillMD into $DSH_HOME/skills/{voice-studio,call-ops}/SKILL.md and merges
+// absent voice-studio, call-ops, and vox-mcp entries into $DSH_HOME/bot/state.json
+// capabilities.items without ever touching ./ds-bot.
 func syncVoiceStudioSkill(packDir, dshHome, mcpURL string) error {
 	dstRoot := strings.TrimSpace(dshHome)
 	if dstRoot == "" {
@@ -3959,39 +3837,56 @@ func syncVoiceStudioSkill(packDir, dshHome, mcpURL string) error {
 		return nil
 	}
 
-	var content []byte
-	if embedded := strings.TrimSpace(packs.VoiceStudioSkillMD); embedded != "" {
-		content = []byte(packs.VoiceStudioSkillMD)
-	} else {
-		srcCandidates := []string{
-			filepath.Join(strings.TrimSpace(packDir), "skills", "voice-studio", "SKILL.md"),
-			filepath.Join("packs", "default", "skills", "voice-studio", "SKILL.md"),
-		}
-		for _, cand := range srcCandidates {
-			if strings.TrimSpace(cand) == "" {
-				continue
-			}
-			if b, rErr := os.ReadFile(cand); rErr == nil && len(b) > 0 {
-				content = b
-				break
-			}
-		}
-	}
-
-	if len(content) > 0 {
+	voiceContent := loadSkillContent(packs.VoiceStudioSkillMD, packDir, "voice-studio")
+	if len(voiceContent) > 0 {
 		dstPath := filepath.Join(absDstRoot, "skills", "voice-studio", "SKILL.md")
 		existing, rErr := os.ReadFile(dstPath)
-		if rErr != nil || !bytes.Equal(existing, content) {
-			if err := writeTargetAtomic(dstPath, ".skill-*.tmp", content, 0o644); err != nil {
+		if rErr != nil || !bytes.Equal(existing, voiceContent) {
+			if err := writeTargetAtomic(dstPath, ".skill-*.tmp", voiceContent, 0o644); err != nil {
 				return err
 			}
 		}
 	}
 
-	return syncDSBotStateCapabilities(absDstRoot, strings.TrimSpace(string(content)), strings.TrimSpace(mcpURL))
+	callOpsContent := loadSkillContent(packs.CallOpsSkillMD, packDir, "call-ops")
+	if len(callOpsContent) > 0 {
+		dstPath := filepath.Join(absDstRoot, "skills", "call-ops", "SKILL.md")
+		existing, rErr := os.ReadFile(dstPath)
+		if rErr != nil || !bytes.Equal(existing, callOpsContent) {
+			if err := writeTargetAtomic(dstPath, ".skill-*.tmp", callOpsContent, 0o644); err != nil {
+				return err
+			}
+		}
+	}
+
+	return syncDSBotStateCapabilities(
+		absDstRoot,
+		strings.TrimSpace(string(voiceContent)),
+		strings.TrimSpace(string(callOpsContent)),
+		strings.TrimSpace(mcpURL),
+	)
 }
 
-func syncDSBotStateCapabilities(absDstRoot, skillContent, mcpURL string) error {
+func loadSkillContent(embedded, packDir, skillName string) []byte {
+	if strings.TrimSpace(embedded) != "" {
+		return []byte(embedded)
+	}
+	srcCandidates := []string{
+		filepath.Join(strings.TrimSpace(packDir), "skills", skillName, "SKILL.md"),
+		filepath.Join("packs", "default", "skills", skillName, "SKILL.md"),
+	}
+	for _, cand := range srcCandidates {
+		if strings.TrimSpace(cand) == "" {
+			continue
+		}
+		if b, rErr := os.ReadFile(cand); rErr == nil && len(b) > 0 {
+			return b
+		}
+	}
+	return nil
+}
+
+func syncDSBotStateCapabilities(absDstRoot, voiceSkillContent, callOpsContent, mcpURL string) error {
 	botDir := filepath.Join(absDstRoot, "bot")
 	statePath := filepath.Join(botDir, "state.json")
 
@@ -4032,12 +3927,24 @@ func syncDSBotStateCapabilities(absDstRoot, skillContent, mcpURL string) error {
 
 	nowMS := time.Now().UnixMilli()
 	changed := false
-	if _, exists := items["voice-studio"]; !exists && skillContent != "" {
+	if _, exists := items["voice-studio"]; !exists && voiceSkillContent != "" {
 		items["voice-studio"] = map[string]any{
 			"name":        "voice-studio",
 			"kind":        "skill",
-			"description": extractSkillDescription(skillContent),
-			"content":     skillContent,
+			"description": extractSkillDescription(voiceSkillContent),
+			"content":     voiceSkillContent,
+			"createdBy":   nil,
+			"createdAt":   nowMS,
+			"updatedAt":   nowMS,
+		}
+		changed = true
+	}
+	if _, exists := items["call-ops"]; !exists && callOpsContent != "" {
+		items["call-ops"] = map[string]any{
+			"name":        "call-ops",
+			"kind":        "skill",
+			"description": extractSkillDescription(callOpsContent),
+			"content":     callOpsContent,
 			"createdBy":   nil,
 			"createdAt":   nowMS,
 			"updatedAt":   nowMS,

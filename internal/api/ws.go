@@ -598,6 +598,48 @@ func (h *WSHub) EmitBriefReminder(tenantID string, brief map[string]any) {
 	})
 }
 
+// EmitCallSteered broadcasts a real-time steering directive to tenant seats and fans out via Pub/Sub.
+func (h *WSHub) EmitCallSteered(tenantID, callID, directive string, speakNow bool) {
+	if h == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":      "call.steered",
+		"call_id":   callID,
+		"directive": directive,
+		"speak_now": speakNow,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
+// EmitCallTransfer broadcasts an immediate human-handoff card to tenant seats and fans out via Pub/Sub.
+func (h *WSHub) EmitCallTransfer(tenantID, callID, mode, target, reason, summary string) {
+	if h == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":      "call.transfer",
+		"call_id":   callID,
+		"mode":      mode,
+		"target":    target,
+		"reason":    reason,
+		"summary":   summary,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
 func (p *Portal) handleWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")

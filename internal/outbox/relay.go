@@ -46,6 +46,9 @@ type Store interface {
 // TopicFunc handles delivery for a specific outbox topic.
 type TopicFunc func(ctx context.Context, rec Record) error
 
+// TopicHandler is an alias for TopicFunc used by topic-specific handler constructors.
+type TopicHandler = TopicFunc
+
 // LeaseSettler settles an active call lease against actual usage micros.
 type LeaseSettler func(ctx context.Context, tenantID, callID string, actualMicros int64) error
 
@@ -66,9 +69,11 @@ type RelayConfig struct {
 	BotClient        *DSBotClient
 	Runner           SandboxWaker
 	LeaseSettler     LeaseSettler
-	SMSHandler       TopicFunc
-	CallQueueHandler TopicFunc
-	PollInterval     time.Duration
+	SMSHandler           TopicFunc
+	CallQueueHandler     TopicFunc
+	CallCompletedHandler TopicFunc
+	GroupResolver        func(ctx context.Context, tenantID string) string
+	PollInterval         time.Duration
 	BatchSize        int
 	BaseBackoff      time.Duration
 	Now              func() time.Time
@@ -135,6 +140,7 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 		r.RegisterTopic(TopicScheduleClosed, r.deliverGroupEvent)
 		r.RegisterTopic("schedule.closed", r.deliverGroupEvent)
 		r.RegisterTopic(TopicCallTranscript, r.deliverTranscriptEvent)
+		r.RegisterTopic(TopicCallCompleted, newCallCompletedHandler(cfg.BotClient, cfg.Runner, cfg.GroupResolver))
 	}
 	if cfg.LeaseSettler != nil {
 		r.RegisterTopic(TopicSettleLease, r.deliverSettleLease)
@@ -145,6 +151,9 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 	}
 	if cfg.CallQueueHandler != nil {
 		r.RegisterTopic(TopicCallQueue, cfg.CallQueueHandler)
+	}
+	if cfg.CallCompletedHandler != nil {
+		r.RegisterTopic(TopicCallCompleted, cfg.CallCompletedHandler)
 	}
 	return r, nil
 }

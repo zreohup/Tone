@@ -454,6 +454,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           }
           break
         }
+        case 'call.steered':
+        case 'call.transfer': {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(msg.type, { detail: msg.payload ?? msg }))
+          }
+          break
+        }
       }
     },
     [appendUtterance, notify, switchShiftLogout],

@@ -1,14 +1,30 @@
-# HANDOFF.md — Vox 工程交付状态与 18 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 19 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 12 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 13 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/10-voice-hub.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/11-call-loop.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 12 全部闭环，18 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 13 全部闭环，19 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 12.1 八大反孤岛收口闭环（2026 音色底座真金库直连、零伪音频与 Gate 18 8 项终审）
+### 1.0 Wave 13 呼入外呼全双工贯通与协同闭环（`specs/11-call-loop.md` + Gate 19 9/9 终审）
+1. **外线信令透传与外呼应答媒体回连（`deploy/onprem/freeswitch.xml`, `internal/sip/{stream,stream_test,dynroute}.go`）**：
+   - `deploy/onprem/freeswitch.xml` 补齐 `vox_tenant_id` 默认回落 `local`，并在呼入 `uuid_audio_stream` WebSocket 参数完整透传 `call_id`、`tenant_id`、`direction=inbound`、`caller`、`callee`（规范 `&amp;` 转义）。
+   - `internal/sip/stream.go` 落地 `BuildMediaStreamURL`、`BuildOutboundAnswerExec`、`BuildOutboundDialVars`（经 `api_on_answer` 触发 `uuid_audio_stream` 携带全量业务参数与 `media_token` 回连 `/internal/media/ws`）及 `BuildStreamStartCmd`；`RedactDialVars` 对 `api_on_answer` 等非凭据键的值统一执行 `RedactESLCommand` 彻底脱敏 `media_token`。
+2. **原子批次入队、`DialPool` 零丢号并发池与崩溃恢复（`migrations/010_call_loop.sql`, `internal/store/{call_loop,biz,models}.go`, `internal/trunk/dial_pool.go`, `cmd/voxd/{call_loop,main,store}.go`）**：
+   - 新增增量迁移 `migrations/010_call_loop.sql`（共 10 个迁移，保持 23 张表 100% `ENABLE + FORCE ROW LEVEL SECURITY`）：扩展 `calls.attempt_no`、`routes.{max_retries,retry_delay_sec}`、`idx_calls_tenant_status` 部分索引，新增 `vox_sys.sys_queued_call_tenants()`（#19，`OWNER TO vox_sys`）。
+   - `CreateBatch` 在单事务内统一完成 `EnsureEntryByPhone` 客户建档（自动跳过 `opt_out=true` 退订客户）、`calls(status='queued')` 与 `outbox(topic='call_queue')` 写入并触发 `pg_notify`；新增 `UpgradeEntryName`、`AbortBatchCalls`、`ClaimQueuedCalls`（`FOR UPDATE SKIP LOCKED`）、`IsDutyPhoneAllowed`、`EnqueueCallCompleted`。
+   - `internal/trunk/dial_pool.go` 实现令牌桶并发外呼池（受 `MaxLines`、`CPSLimit`、`quiet_hours`、退订检查、批次急停键 `vox:batch_abort:{tid}:{batch_id}`、磁盘余量保护调控，瞬时限流通过绑定 `context` 的 `time.NewTimer` 退避续拨实现 20/20 零丢号，零 `time.Sleep`）；`cmd/voxd/call_loop.go` 修复空 `task.TrunkID` 在拨号失败时 `Reserve`/`Release` 租约一致性，并按 `routes.{max_retries,retry_delay_sec}` 动态驱动复呼策略，启动自动执行 `recoverQueuedCalls` 恢复未完批次。
+3. **千人千面上下文注入、挂机真名养成、口头回访排期与 `call.completed` 事件回流（`internal/speech/{call_ctx,cb_parse}.go`, `cmd/voxd/media_ws.go`, `internal/outbox/{call_ev,relay}.go`）**：
+   - `internal/speech/call_ctx.go` 聚合客户档案（自动剥离临时编号）、`calls.meta` 与 `variables`、历史 `briefs.latest_note`，安全渲染 `greeting` 与 `system_prompt` 模板并过滤注入字符与控制字符；`internal/speech/cb_parse.go` 确定性解析自然语言口头回访时间并按 `quiet_hours` 自动顺延至次日可呼时段。
+   - `cmd/voxd/media_ws.go` 挂机提炼自动升级客户真名（`UpgradeEntryName`）、按解析时间生成回访单与提醒、写入 `TopicCallCompleted`（`call.completed`）；`internal/outbox/call_ev.go` 将客户转写、摘要与提取字段全部封装进随机盐 `<untrusted_transcript salt="...">` 边界后投递至 `ds-bot` 业务协同群。
+4. **受控 5 项通话 MCP 工具、`call-ops` 技能与前后台闭环（`internal/mcp/{call_loop,server}.go`, `packs/default/skills/call-ops/SKILL.md`, `packs/embed.go`, `deploy/dsbot.Dockerfile`, `internal/api/{ws,calls,admin,biz}.go`, `ui/src/**`, `scripts/gate19_call_loop.sh`）**：
+   - `:8090/mcp` 保持 `All10Tools()` 零破坏，新增 `SetCallHub` 暴露 `list_briefs`、`update_brief`、`get_call`、`steer_call`、`transfer_call` 5 个受控工具（外部来电 `UntrustedTurnFromContext` 物理拦截；`transfer_call(duty_phone)` 在切断 AI 前强制校验租户白名单 `IsDutyPhoneAllowed` 防盗打；写入 `public.audits` 并经 `WSHub` 实时广播 `call.steered` / `call.transfer`）。
+   - `packs/embed.go` 内嵌 `call-ops` 技能，`deploy/dsbot.Dockerfile`（`init-caps.js`）与 `voxd` 启动同步至 `$DSH_HOME/skills/call-ops/SKILL.md` 及 `state.json`（`./ds-bot` 保持 `f45bf59` 零改动）。
+   - 前端补齐纯浏览器模式 `/api/v1/ws` `call.steered` / `call.transfer` 事件转发（`ui/src/lib/{ws.ts,store.tsx}`）与坐席转接卡片提示（`phone.tsx`）、外呼批次变量与急停展示（`calls.tsx` 兼容 `done`/`completed`）；**Gate 19 实测全绿**：`./scripts/gate19_call_loop.sh` 全部 9 项检查 PASS（级联 Gate 18 8/8 与 Gate 17 6/6，实时 PG17 零跳过零波动），未登录首屏入口 **`20,261 B`**（`<= 80 KB`）、总 JS **`243,355 B (web)`**（`<= 245,000 B`、`0 *.map`），两轮盲审共查杀 7 处真实缺陷（含浏览器 WS 断链、批次状态枚举错配、`api_on_answer` `media_token` 日志泄漏、`DialPool` 空线路租约泄漏、`call.completed` 摘要越界包裹、批次急停错误处理及 UUIDv7 测试前缀 65.5s 碰撞），终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 12.1 八大反孤岛收口闭环（2026 音色底座真金库直连、零伪音频与 Gate 18 8 项终审）
 1. **真金库逐通多引擎直连与 `minimax_cloud` 云级联保真（`internal/speech/{router,rt_cascade,voice_resolve,cascade_hub_test}.go`, `cmd/voxd/media_ws.go`）**：
    - `TenantSpeechRouter.ResolveTTS` 严格限定仅封装 `local_tts`，不再误包非 Cosy 协议；`openCascade` 与 `cmd/voxd/media_ws.go` 逐通调用 `ResolveTTSClients` 并经 `WithTTSClients` 将租户加密金库解析的 `VoxCPM`/`Ming`/`Qwen3`/`MOSS`/`OpenAITTS`/`Cosy`/`MiniMax` 注入 `CascadeDriver.Dial`（自动跟随 `vox_cred_epoch` 热失效）。
    - `VoiceResolveInput` 增加 `CloudTTSReady` 与 `OnPrem` 门控：云端级联下保留 `minimax_cloud` 并经 `BorrowSecret` 实时调用 `/v1/t2a_v2` 输出 8kHz 下行；`onprem` 或 `VOX_NET_MODE=onprem` 下 `0` 次公网请求并 `<100ms` 切换本地 `VoxCPM2`/`Ming`。

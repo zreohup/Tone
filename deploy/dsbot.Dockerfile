@@ -115,6 +115,7 @@ COPY --from=builder /usr/local/bin/dsh /usr/local/bin/dsh
 COPY --from=builder /opt/dsh-template /opt/dsh-template
 COPY --from=builder /opt/vox-pkg/docker.patch.yml /opt/vox/docker.patch.yml
 COPY packs/default/skills/voice-studio/SKILL.md /opt/dsh-template/skills/voice-studio/SKILL.md
+COPY packs/default/skills/call-ops/SKILL.md /opt/dsh-template/skills/call-ops/SKILL.md
 
 RUN <<'EOF'
 set -eu
@@ -123,7 +124,16 @@ const fs = require("fs");
 const path = require("path");
 
 const dshHome = (process.env.DSH_HOME || "/data").trim() || "/data";
-const skillPath = path.join(dshHome, "skills", "voice-studio", "SKILL.md");
+const builtinSkills = [
+  {
+    name: "voice-studio",
+    fallbackDescription: "政企热线音色选配、一句话捏声、盲水印试听与号码路由绑定的标准协作技能。",
+  },
+  {
+    name: "call-ops",
+    fallbackDescription: "政企电话挂机回流处置、批量与定时回访编排及在途通话干预接管的标准协同技能。",
+  },
+];
 const botDir = path.join(dshHome, "bot");
 const statePath = path.join(botDir, "state.json");
 
@@ -155,24 +165,27 @@ const items = state.capabilities.items;
 const now = Date.now();
 let changed = false;
 
-if (!Object.hasOwn(items, "voice-studio") && fs.existsSync(skillPath)) {
-  const content = fs.readFileSync(skillPath, "utf8").trim();
-  if (content.length > 0) {
-    let description = "政企热线音色选配、一句话捏声、盲水印试听与号码路由绑定的标准协作技能。";
-    const match = content.match(/^---[\s\S]*?^description:\s*(.+)$/m);
-    if (match && match[1] && match[1].trim()) {
-      description = match[1].trim().replace(/^["']|["']$/g, "");
+for (const skill of builtinSkills) {
+  const skillPath = path.join(dshHome, "skills", skill.name, "SKILL.md");
+  if (!Object.hasOwn(items, skill.name) && fs.existsSync(skillPath)) {
+    const content = fs.readFileSync(skillPath, "utf8").trim();
+    if (content.length > 0) {
+      let description = skill.fallbackDescription;
+      const match = content.match(/^---[\s\S]*?^description:\s*(.+)$/m);
+      if (match && match[1] && match[1].trim()) {
+        description = match[1].trim().replace(/^["']|["']$/g, "");
+      }
+      items[skill.name] = {
+        name: skill.name,
+        kind: "skill",
+        description: description.slice(0, 2000),
+        content,
+        createdBy: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      changed = true;
     }
-    items["voice-studio"] = {
-      name: "voice-studio",
-      kind: "skill",
-      description: description.slice(0, 2000),
-      content,
-      createdBy: null,
-      createdAt: now,
-      updatedAt: now,
-    };
-    changed = true;
   }
 }
 
@@ -220,6 +233,10 @@ fi
 if [ ! -f /data/skills/voice-studio/SKILL.md ] && [ -f /opt/dsh-template/skills/voice-studio/SKILL.md ]; then
   mkdir -p /data/skills/voice-studio
   cp /opt/dsh-template/skills/voice-studio/SKILL.md /data/skills/voice-studio/SKILL.md
+fi
+if [ ! -f /data/skills/call-ops/SKILL.md ] && [ -f /opt/dsh-template/skills/call-ops/SKILL.md ]; then
+  mkdir -p /data/skills/call-ops
+  cp /opt/dsh-template/skills/call-ops/SKILL.md /data/skills/call-ops/SKILL.md
 fi
 node /opt/vox/init-caps.js
 HOST="${DSH_HOST:-$(hostname -i 2>/dev/null | awk '{print $1}')}"

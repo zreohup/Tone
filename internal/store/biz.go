@@ -795,68 +795,26 @@ func (s *Store) ListRoutesRich(ctx context.Context, tenantID string) ([]Route, e
 	return list, err
 }
 
-// EnsureEntryByPhone matches an existing contact by normalized phone or auto-creates one for unknown inbound callers.
+// EnsureEntryByPhone matches an existing contact by normalized phone or auto-creates one with an ent_<uuidv7> ID.
+// When fallbackName is empty, "来电客户", or "外呼客户", it formats "<prefix>-<last4>".
 func (s *Store) EnsureEntryByPhone(ctx context.Context, tenantID, phone, fallbackName string) (Entry, bool, error) {
-	rawPhone := strings.TrimSpace(phone)
-	digits := normalizePhoneDigits(rawPhone)
-	if digits == "" {
-		digits = rawPhone
-	}
-	if digits == "" {
-		return Entry{}, false, fmt.Errorf("%w: phone is required", ErrInvalidArgument)
-	}
-
 	var (
 		out     Entry
 		created bool
 	)
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		tid := strings.TrimSpace(tenantID)
-		var attrsRaw string
-		qErr := tx.QueryRow(ctx, `
-			SELECT tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, timezone, gate_mode, COALESCE(voice_id, ''), created_at, updated_at
-			FROM entries
-			WHERE tenant_id = $1 AND (phone = $2 OR phone = $3)
-			ORDER BY updated_at DESC
-			LIMIT 1
-		`, tid, digits, rawPhone).Scan(
-			&out.TenantID, &out.ID, &out.ExtID, &out.Name, &out.Phone,
-			&out.Region, &out.Tags, &attrsRaw, &out.OptOut, &out.Timezone, &out.GateMode, &out.VoiceID, &out.CreatedAt, &out.UpdatedAt,
-		)
-		if qErr == nil {
-			out.Attrs = json.RawMessage(attrsRaw)
-			return nil
-		}
-		if !errors.Is(qErr, pgx.ErrNoRows) {
-			return fmt.Errorf("lookup entry by phone: %w", qErr)
-		}
-
-		name := strings.TrimSpace(fallbackName)
-		if name == "" {
-			tail := digits
-			if len(tail) > 4 {
-				tail = tail[len(tail)-4:]
+		fb := strings.TrimSpace(fallbackName)
+		preferredName := fb
+		prefix := "来电客户"
+		if fb == "" || fb == "来电客户" || fb == "外呼客户" {
+			preferredName = ""
+			if fb != "" {
+				prefix = fb
 			}
-			name = "来电客户-" + tail
 		}
-		newID := "ent_" + NewUUIDv7()
-		iErr := tx.QueryRow(ctx, `
-			INSERT INTO entries (
-				tenant_id, id, ext_id, name, phone, region, tags, attrs, opt_out, timezone, gate_mode
-			) VALUES (
-				$1, $2, '', $3, $4, '', 'inbound_auto', '{}'::jsonb, false, 'Asia/Shanghai', 'open'
-			)
-			RETURNING tenant_id, id, ext_id, name, phone, region, tags, attrs::text, opt_out, timezone, gate_mode, COALESCE(voice_id, ''), created_at, updated_at
-		`, tid, newID, name, digits).Scan(
-			&out.TenantID, &out.ID, &out.ExtID, &out.Name, &out.Phone,
-			&out.Region, &out.Tags, &attrsRaw, &out.OptOut, &out.Timezone, &out.GateMode, &out.VoiceID, &out.CreatedAt, &out.UpdatedAt,
-		)
-		if iErr != nil {
-			return fmt.Errorf("auto-create entry by phone: %w", iErr)
-		}
-		out.Attrs = json.RawMessage(attrsRaw)
-		created = true
-		return nil
+		var eErr error
+		out, created, eErr = ensureEntryTx(ctx, tx, tenantID, "", phone, preferredName, prefix)
+		return eErr
 	})
 	return out, created, err
 }
@@ -1759,11 +1717,44 @@ type batchMetaItem struct {
 	RouteID   string    `json:"route_id,omitempty"`
 	TrunkID   string    `json:"trunk_id,omitempty"`
 	CreatedBy string    `json:"created_by,omitempty"`
+	Status    string    `json:"status,omitempty"`
 	CreatedAt time.Time `json:"created_at"`
 }
 
-// CreateBatch creates a real outbound call batch backed by queued rows in public.calls
-// and stores batch metadata inside tenants.meta['batches'] within the same RLS transaction.
+type batchOutboxTarget struct {
+	CallID    string            `json:"call_id"`
+	EntryID   string            `json:"entry_id"`
+	BriefID   string            `json:"brief_id,omitempty"`
+	Phone     string            `json:"phone"`
+	Name      string            `json:"name,omitempty"`
+	Variables map[string]string `json:"variables,omitempty"`
+}
+
+func mergeBatchVars(base, override map[string]string) map[string]string {
+	if len(base) == 0 && len(override) == 0 {
+		return nil
+	}
+	merged := make(map[string]string, len(base)+len(override))
+	for k, v := range base {
+		ks := strings.TrimSpace(k)
+		if ks != "" {
+			merged[ks] = strings.TrimSpace(v)
+		}
+	}
+	for k, v := range override {
+		ks := strings.TrimSpace(k)
+		if ks != "" {
+			merged[ks] = strings.TrimSpace(v)
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
+// CreateBatch atomically ensures customer entries, inserts queued outbound calls,
+// enqueues the call_queue outbox event with pg_notify, and saves batch metadata in one RLS transaction.
 func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate) (Batch, error) {
 	name := strings.TrimSpace(in.Name)
 	if name == "" {
@@ -1805,26 +1796,47 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 			}
 		}
 
-		var createdCalls int64
+		var (
+			createdCalls  int64
+			skippedOptOut int64
+			outboxTargets = make([]batchOutboxTarget, 0, len(in.Targets))
+		)
 		for _, tgt := range in.Targets {
 			phone := strings.TrimSpace(tgt.Phone)
-			if phone == "" {
+			if normalizePhoneDigits(phone) == "" {
 				continue
 			}
-			entryID := strings.TrimSpace(tgt.EntryID)
-			if entryID != "" {
-				var ok bool
-				if eErr := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM entries WHERE tenant_id = $1 AND id = $2)`, tid, entryID).Scan(&ok); eErr != nil || !ok {
-					entryID = ""
+			ent, _, eErr := ensureEntryTx(ctx, tx, tid, tgt.EntryID, phone, tgt.Name, "外呼客户")
+			if eErr != nil {
+				return fmt.Errorf("ensure entry for %s: %w", phone, eErr)
+			}
+			if ent.OptOut {
+				skippedOptOut++
+				continue
+			}
+
+			custName := strings.TrimSpace(tgt.Name)
+			if custName == "" {
+				custName = ent.Name
+			}
+			mergedVars := mergeBatchVars(in.Variables, tgt.Variables)
+
+			callID := NewUUIDv7()
+			metaObj := map[string]any{
+				"batch_id":      batchID,
+				"batch_name":    name,
+				"batch_src":     source,
+				"target_name":   custName,
+				"customer_name": custName,
+				"brief_id":      strings.TrimSpace(tgt.BriefID),
+			}
+			if len(mergedVars) > 0 {
+				metaObj["variables"] = mergedVars
+				if reason := strings.TrimSpace(mergedVars["callback_reason"]); reason != "" {
+					metaObj["callback_reason"] = reason
 				}
 			}
-			callID := NewUUIDv7()
-			metaBytes, mErr := json.Marshal(map[string]any{
-				"batch_name":  name,
-				"batch_src":   source,
-				"target_name": tgt.Name,
-				"brief_id":    tgt.BriefID,
-			})
+			metaBytes, mErr := json.Marshal(metaObj)
 			if mErr != nil {
 				return fmt.Errorf("marshal batch call meta: %w", mErr)
 			}
@@ -1833,19 +1845,61 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 			if _, iErr := tx.Exec(ctx, `
 				INSERT INTO calls (
 					tenant_id, id, batch_id, route_id, trunk_id, entry_id,
-					direction, caller, callee, status, resolution, meta, wm_tag32, gate_state
+					direction, caller, callee, status, resolution, attempt_no, meta, wm_tag32, gate_state
 				) VALUES (
 					$1, $2, $3, $4, $5, $6,
-					'outbound', $7, $8, 'queued', 'ai_auto', $9::text::jsonb, $10, 'open'
+					'outbound', $7, $8, 'queued', 'ai_auto', 1, $9::text::jsonb, $10, 'open'
 				)
-			`, tid, callID, batchID, nullIfEmpty(routeID), nullIfEmpty(trunkID), nullIfEmpty(entryID),
+			`, tid, callID, batchID, nullIfEmpty(routeID), nullIfEmpty(trunkID), ent.ID,
 				caller, phone, string(metaBytes), wmTag); iErr != nil {
 				return fmt.Errorf("insert batch call for %s: %w", phone, iErr)
 			}
+			outboxTargets = append(outboxTargets, batchOutboxTarget{
+				CallID:    callID,
+				EntryID:   ent.ID,
+				BriefID:   strings.TrimSpace(tgt.BriefID),
+				Phone:     phone,
+				Name:      custName,
+				Variables: mergedVars,
+			})
 			createdCalls++
 		}
 		if createdCalls == 0 {
+			if skippedOptOut > 0 {
+				return fmt.Errorf("%w: all batch targets are opted out", ErrInvalidArgument)
+			}
 			return fmt.Errorf("%w: no valid target phone numbers in batch", ErrInvalidArgument)
+		}
+
+		routePattern := routeID
+		if routePattern == "" {
+			routePattern = trunkID
+		}
+		dedupKey := "batch_q:" + batchID
+		outboxPayload, oErr := json.Marshal(map[string]any{
+			"route_pattern":   routePattern,
+			"idempotency_key": dedupKey,
+			"batch_id":        batchID,
+			"route_id":        routeID,
+			"trunk_id":        trunkID,
+			"targets":         outboxTargets,
+		})
+		if oErr != nil {
+			return fmt.Errorf("marshal batch outbox payload: %w", oErr)
+		}
+		if _, obErr := tx.Exec(ctx, `
+			INSERT INTO outbox (
+				tenant_id, topic, group_id, dedup_key, payload, status, next_at
+			) VALUES (
+				$1, 'call_queue', '', $2, $3::text::jsonb, 'pending', NOW()
+			)
+			ON CONFLICT (tenant_id, dedup_key) DO UPDATE SET
+				updated_at = outbox.updated_at
+		`, tid, dedupKey, string(outboxPayload)); obErr != nil {
+			return fmt.Errorf("enqueue batch call_queue outbox: %w", obErr)
+		}
+		if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", OutboxNotifyChannel, tid); nErr != nil {
+			return fmt.Errorf("notify batch outbox: %w", nErr)
 		}
 
 		var metaRaw string
@@ -1874,6 +1928,7 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 			RouteID:   routeID,
 			TrunkID:   trunkID,
 			CreatedBy: strings.TrimSpace(in.CreatedBy),
+			Status:    "queued",
 			CreatedAt: now,
 		}}, batches...)
 		if len(batches) > 200 {
@@ -1891,15 +1946,17 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 		}
 
 		out = Batch{
-			ID:          batchID,
-			Name:        name,
-			Source:      source,
-			RouteID:     routeID,
-			TrunkID:     trunkID,
-			CreatedBy:   strings.TrimSpace(in.CreatedBy),
-			CreatedAt:   now,
-			TotalCount:  createdCalls,
-			QueuedCount: createdCalls,
+			ID:            batchID,
+			Name:          name,
+			Source:        source,
+			RouteID:       routeID,
+			TrunkID:       trunkID,
+			CreatedBy:     strings.TrimSpace(in.CreatedBy),
+			Status:        "queued",
+			CreatedAt:     now,
+			TotalCount:    createdCalls,
+			QueuedCount:   createdCalls,
+			SkippedOptOut: skippedOptOut,
 		}
 		return nil
 	})
@@ -1949,6 +2006,7 @@ func (s *Store) ListBatches(ctx context.Context, tenantID string, limit int) ([]
 							RouteID:   it.RouteID,
 							TrunkID:   it.TrunkID,
 							CreatedBy: it.CreatedBy,
+							Status:    it.Status,
 							CreatedAt: it.CreatedAt,
 						}
 					}

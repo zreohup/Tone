@@ -8,7 +8,16 @@ import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { BriefItem, GateState, RecordFieldItem, RouteItem, UtteranceItem, VoiceCallState } from '../../lib/types'
+import type {
+  BriefItem,
+  CallSteeredEvent,
+  CallTransferEvent,
+  GateState,
+  RecordFieldItem,
+  RouteItem,
+  UtteranceItem,
+  VoiceCallState,
+} from '../../lib/types'
 import { createSoftphoneController, type IncomingCallOffer, type SoftphoneController } from '../../rtc/softphone'
 
 interface SchemaDef {
@@ -49,6 +58,70 @@ function extractPhoneSchemaFields(spec: unknown): Array<{ key: string; label: st
     out.push({ key, label, needEvidence })
   }
   return out
+}
+
+function unwrapEventRecord(raw: unknown): Record<string, unknown> | null {
+  let obj: unknown = raw
+  if (typeof obj === 'string') {
+    try {
+      obj = JSON.parse(obj) as unknown
+    } catch {
+      return null
+    }
+  }
+  if (!obj || typeof obj !== 'object') return null
+  const rec = obj as Record<string, unknown>
+  if (rec.payload && typeof rec.payload === 'object') {
+    return rec.payload as Record<string, unknown>
+  }
+  return rec
+}
+
+function parseSteeredEvent(raw: unknown): CallSteeredEvent | null {
+  const rec = unwrapEventRecord(raw)
+  if (!rec) return null
+  const directive = String(rec.directive ?? '').trim()
+  if (!directive) return null
+  return {
+    call_id: String(rec.call_id ?? rec.callId ?? '').trim(),
+    directive,
+    speak_now: Boolean(rec.speak_now ?? rec.speakNow),
+    server_ts: typeof rec.server_ts === 'number' ? rec.server_ts : undefined,
+  }
+}
+
+function parseTransferEvent(raw: unknown): CallTransferEvent | null {
+  const rec = unwrapEventRecord(raw)
+  if (!rec) return null
+  const callId = String(rec.call_id ?? rec.callId ?? '').trim()
+  const reason = String(rec.reason ?? '').trim()
+  const summary = String(rec.summary ?? '').trim()
+  if (!callId && !reason && !summary) return null
+  return {
+    call_id: callId,
+    mode: String(rec.mode ?? 'seat').trim() || 'seat',
+    target: String(rec.target ?? '').trim() || undefined,
+    reason: reason || '协同助手已申请人工接管当前通话',
+    summary: summary || undefined,
+    caller: String(rec.caller ?? rec.phone ?? '').trim() || undefined,
+    customer_name: String(rec.customer_name ?? rec.customerName ?? '').trim() || undefined,
+    server_ts: typeof rec.server_ts === 'number' ? rec.server_ts : undefined,
+  }
+}
+
+function transferModeLabel(mode?: string): string {
+  return mode === 'duty_phone' ? '值班专线外溢' : '转接人工专席'
+}
+
+function briefRiskLabel(risk?: BriefItem['risk']): string {
+  switch (risk) {
+    case 'critical':
+      return '紧急'
+    case 'high':
+      return '重点'
+    default:
+      return '常规'
+  }
 }
 
 const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string; pillClass: string }> = {
@@ -112,6 +185,9 @@ export function PhonePage() {
   const [briefs, setBriefs] = useState<BriefItem[]>([])
   const [selectedBriefId, setSelectedBriefId] = useState<string>('')
   const [loadError, setLoadError] = useState<string>('')
+  const [steerNotice, setSteerNotice] = useState<CallSteeredEvent | null>(null)
+  const [transferCard, setTransferCard] = useState<CallTransferEvent | null>(null)
+  const [acceptingTransfer, setAcceptingTransfer] = useState(false)
 
   useEffect(() => {
     const ctrl = createSoftphoneController(
@@ -136,6 +212,48 @@ export function PhonePage() {
       void ctrl.unregister().catch(() => {})
     }
   }, [setSeatState, setCallState, notify])
+
+  useEffect(() => {
+    const onSteered = (raw: unknown) => {
+      const ev = parseSteeredEvent(raw)
+      if (!ev) return
+      setSteerNotice(ev)
+      notify('实时话术指引', ev.directive, 'info')
+    }
+    const onTransfer = (raw: unknown) => {
+      const ev = parseTransferEvent(raw)
+      if (!ev) return
+      setTransferCard(ev)
+      setVoiceCallState('takeover')
+      notify('协同转人工交接', ev.reason, 'info')
+    }
+
+    const cleanups: Array<() => void> = []
+    const onEvt = typeof window !== 'undefined' ? window.runtime?.EventsOn : undefined
+    if (onEvt) {
+      const offSteer = onEvt('call.steered', onSteered)
+      const offTransfer = onEvt('call.transfer', onTransfer)
+      if (offSteer) cleanups.push(offSteer)
+      if (offTransfer) cleanups.push(offTransfer)
+    }
+
+    if (typeof window !== 'undefined') {
+      const handleSteerDom = (e: Event) => onSteered((e as CustomEvent).detail)
+      const handleTransferDom = (e: Event) => onTransfer((e as CustomEvent).detail)
+      for (const evtName of ['call.steered', 'vox:call.steered']) {
+        window.addEventListener(evtName, handleSteerDom)
+        cleanups.push(() => window.removeEventListener(evtName, handleSteerDom))
+      }
+      for (const evtName of ['call.transfer', 'vox:call.transfer']) {
+        window.addEventListener(evtName, handleTransferDom)
+        cleanups.push(() => window.removeEventListener(evtName, handleTransferDom))
+      }
+    }
+
+    return () => {
+      for (const fn of cleanups) fn()
+    }
+  }, [notify, setVoiceCallState])
 
   useEffect(() => {
     let cancelled = false
@@ -358,6 +476,28 @@ export function PhonePage() {
       notify('简报领单并已发起回拨', `正在连接 ${brief.entryLabel}`, 'success')
     } catch (err) {
       notify('领单失败', formatUserError(err, '该回访单可能已被其他专席认领'), 'error')
+    }
+  }
+
+  const acceptTransferHandoff = async () => {
+    if (!transferCard || acceptingTransfer) return
+    setAcceptingTransfer(true)
+    try {
+      if (incomingCall && !incomingCall.autoAnswered) {
+        await softphoneRef.current?.answerIncoming()
+        setIncomingCall(null)
+      }
+      if (transferCard.call_id) {
+        await apiFetch('POST', `/api/v1/calls/${encodeURIComponent(transferCard.call_id)}/claim`, {}, true)
+      }
+      setCallState('IN_CALL')
+      setVoiceCallState('takeover')
+      setTransferCard(null)
+      notify('已接管当前通话', transferCard.customer_name || transferCard.caller || '已切入人工专席会话', 'success')
+    } catch (err) {
+      notify('接管通话失败', formatUserError(err, '当前通话已结束或已被其他专席接管'), 'error')
+    } finally {
+      setAcceptingTransfer(false)
     }
   }
 
@@ -598,6 +738,72 @@ export function PhonePage() {
           </div>
         </div>
 
+        {transferCard && (
+          <div
+            data-testid="call-transfer-card"
+            className="space-y-2 rounded-xl border border-amber-400/50 bg-amber-500/15 p-3 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-amber-200">协同转人工交接摘要</span>
+              <span className="rounded-full border border-amber-300/40 bg-amber-500/20 px-2 py-0.5 text-[10px] font-medium text-amber-100">
+                {transferModeLabel(transferCard.mode)}
+              </span>
+            </div>
+            <div className="space-y-1 text-slate-100">
+              <div>
+                来电客户：
+                <span className="font-medium text-white">
+                  {transferCard.customer_name || transferCard.caller || '当前在途来电'}
+                </span>
+                {transferCard.target ? <span className="ml-2 text-slate-300">目标席位：{transferCard.target}</span> : null}
+              </div>
+              <div>转接原因：{transferCard.reason}</div>
+              {transferCard.summary && <div className="text-slate-200">通话摘要：{transferCard.summary}</div>}
+            </div>
+            <div className="flex items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={acceptingTransfer}
+                onClick={() => void acceptTransferHandoff()}
+                className="rounded-lg bg-emerald-600 px-3 py-1.5 font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+              >
+                {acceptingTransfer ? '正在接管' : '立即接管通话'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTransferCard(null)}
+                className="rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+              >
+                收起
+              </button>
+            </div>
+          </div>
+        )}
+
+        {steerNotice && (
+          <div
+            data-testid="call-steer-banner"
+            className="flex items-start justify-between gap-3 rounded-xl border border-sky-400/45 bg-sky-500/15 p-3 text-xs"
+          >
+            <div className="space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="font-semibold text-sky-200">实时话术指引</span>
+                <span className="rounded-full border border-sky-300/35 bg-sky-500/20 px-2 py-0.5 text-[10px] text-sky-100">
+                  {steerNotice.speak_now ? '立即播报' : '下轮生效'}
+                </span>
+              </div>
+              <div className="text-slate-100">{steerNotice.directive}</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setSteerNotice(null)}
+              className="shrink-0 rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.12]"
+            >
+              知道了
+            </button>
+          </div>
+        )}
+
         <GlassCard live={isCallActive} blur={2} tint={0.45} className="h-32 rounded-2xl p-3">
           <div className="flex items-center justify-between text-[11px] text-slate-300">
             <span className="text-sky-300">己方语音轨</span>
@@ -809,9 +1015,16 @@ export function PhonePage() {
                       }`}
                     />
                     <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between font-medium text-white">
-                        <span>{b.entryLabel}</span>
-                        <span className="text-[11px] text-slate-400">{b.claimedUntil ?? b.risk}</span>
+                      <div className="flex items-center justify-between gap-1.5 font-medium text-white">
+                        <span className="truncate">{b.customer_name || b.entry_name || b.entryLabel || b.phone}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {b.auto_callback && b.status === 'scheduled' && (
+                            <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                              到点自动回拨
+                            </span>
+                          )}
+                          <span className="text-[11px] text-slate-400">{b.claimedUntil ?? briefRiskLabel(b.risk)}</span>
+                        </div>
                       </div>
                       <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
                     </div>

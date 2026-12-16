@@ -18,11 +18,15 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"vox/internal/llm"
+	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/speech"
 	"vox/internal/store"
@@ -624,5 +628,407 @@ func TestTenantSpeechAndLLMRoutersRespectNoGlobalFallback(t *testing.T) {
 	}
 	if _, ttsErr := speechRouter.ResolveTTS(context.Background(), "t_locked", ""); !errors.Is(ttsErr, speech.ErrNoSpeechCreds) {
 		t.Fatalf("expected speech.ErrNoSpeechCreds for TTS, got %v", ttsErr)
+	}
+}
+
+func TestCallContextRenderingKnownVsUnknown(t *testing.T) {
+	t.Run("known_caller_with_callback_reason", func(t *testing.T) {
+		meta := mediaSessionMeta{
+			Direction: "outbound",
+			Caller:    "02188880000",
+			Callee:    "13800138000",
+			EntryID:   "ent_known_1",
+			BatchID:   "bat_001",
+		}
+		ent := &store.Entry{
+			ID:       "ent_known_1",
+			Name:     "张先生",
+			Phone:    "13800138000",
+			Tags:     "VIP,重点客户",
+			Attrs:    json.RawMessage(`{"note":"偏好下午沟通"}`),
+			Timezone: "Asia/Shanghai",
+		}
+		callMeta := json.RawMessage(`{
+			"batch_id": "bat_001",
+			"variables": {
+				"callback_reason": "核实周四下午设备巡检时间",
+				"order_no": "ORD-2026-88"
+			}
+		}`)
+		brief := &store.Brief{
+			LatestNote: "上周已确认初步方案",
+		}
+
+		cc := buildCallContext(meta, ent, callMeta, brief)
+		sp := callSpeechProfile{
+			Greeting:     "{{name}}，您好！本次致电是为了{{callback_reason}}。",
+			SystemPrompt: "你是客服专员，正在联系{{customer_name}}处理{{callback_reason}}（单号{{order_no}}）。",
+			Objective:    "确认巡检时间",
+		}
+		applyCallContext(&sp, cc)
+		sysPrompt := composeCallSystemPrompt(sp)
+
+		if !strings.Contains(sp.Greeting, "张先生") || !strings.Contains(sp.Greeting, "核实周四下午设备巡检时间") {
+			t.Fatalf("expected personalized greeting, got %q", sp.Greeting)
+		}
+		if strings.Contains(sp.Greeting, "{{") || strings.Contains(sp.Greeting, "}}") {
+			t.Fatalf("greeting leaked raw template braces: %q", sp.Greeting)
+		}
+		for _, want := range []string{"张先生", "核实周四下午设备巡检时间", "ORD-2026-88", "上周已确认初步方案", "偏好下午沟通", "当通客户与任务背景"} {
+			if !strings.Contains(sysPrompt, want) {
+				t.Fatalf("expected system prompt to contain %q, got:\n%s", want, sysPrompt)
+			}
+		}
+		if strings.Contains(sysPrompt, "{{") || strings.Contains(sysPrompt, "}}") {
+			t.Fatalf("system prompt leaked raw template braces:\n%s", sysPrompt)
+		}
+	})
+
+	t.Run("unknown_caller_temp_name_never_leaks", func(t *testing.T) {
+		for _, tempName := range []string{"来电客户-1234", "外呼客户-5678", "13800131234", ""} {
+			meta := mediaSessionMeta{
+				Direction: "inbound",
+				Caller:    "13800131234",
+				Callee:    "02188880000",
+			}
+			ent := &store.Entry{
+				ID:    "ent_temp_1",
+				Name:  tempName,
+				Phone: "13800131234",
+			}
+			cc := buildCallContext(meta, ent, nil, nil)
+			sp := callSpeechProfile{
+				Greeting:     "{{name}}，您好！请问有什么可以帮您？",
+				SystemPrompt: "礼貌接待{{customer_name}}并了解诉求{{callback_reason}}。",
+			}
+			applyCallContext(&sp, cc)
+			sysPrompt := composeCallSystemPrompt(sp)
+
+			if !strings.HasPrefix(sp.Greeting, "您好！") {
+				t.Fatalf("tempName=%q expected natural greeting starting with 您好！, got %q", tempName, sp.Greeting)
+			}
+			for _, forbidden := range []string{"来电客户-1234", "外呼客户-5678", "{{", "}}"} {
+				if strings.Contains(sp.Greeting, forbidden) {
+					t.Fatalf("tempName=%q greeting leaked %q: %q", tempName, forbidden, sp.Greeting)
+				}
+				if strings.Contains(sysPrompt, forbidden) {
+					t.Fatalf("tempName=%q system prompt leaked %q:\n%s", tempName, forbidden, sysPrompt)
+				}
+			}
+		}
+	})
+}
+
+type steerTestSession struct {
+	mu       sync.Mutex
+	injected []speech.MemoryTurn
+	spoken   []string
+	events   chan speech.LiveEvent
+	closed   atomic.Bool
+}
+
+func newSteerTestSession() *steerTestSession {
+	return &steerTestSession{events: make(chan speech.LiveEvent, 8)}
+}
+
+func (s *steerTestSession) Kind() string                                     { return speech.DriverLocalCascade }
+func (s *steerTestSession) SendPCM16k(_ []int16) error                       { return nil }
+func (s *steerTestSession) SendPlaybackReceipt(_ speech.PlaybackReceipt) error { return nil }
+func (s *steerTestSession) CancelResponse(_, _ string, _ int64) error        { return nil }
+func (s *steerTestSession) InjectToolResult(_, _ string, _ bool) error       { return nil }
+func (s *steerTestSession) Events() <-chan speech.LiveEvent                  { return s.events }
+func (s *steerTestSession) InjectMemory(turns []speech.MemoryTurn) error {
+	s.mu.Lock()
+	s.injected = append(s.injected, turns...)
+	s.mu.Unlock()
+	return nil
+}
+func (s *steerTestSession) SpeakSoothing(text string) error {
+	s.mu.Lock()
+	s.spoken = append(s.spoken, text)
+	s.mu.Unlock()
+	return nil
+}
+func (s *steerTestSession) Close() error {
+	if s.closed.CompareAndSwap(false, true) {
+		close(s.events)
+	}
+	return nil
+}
+
+func TestSteerCallAndHasActiveCall(t *testing.T) {
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	sess := newSteerTestSession()
+	var (
+		memMu     sync.Mutex
+		warmMem   []speech.MemoryTurn
+		lastNear  atomic.Int64
+	)
+	handle := &liveCallHandle{
+		tenantID:   "tenant_a",
+		callID:     "ext_call_steer_1",
+		dbCallID:   "db_call_steer_1",
+		sess:       sess,
+		lastNearAt: &lastNear,
+		appendMem: func(role, text string) {
+			memMu.Lock()
+			warmMem = append(warmMem, speech.MemoryTurn{Role: role, Text: text})
+			memMu.Unlock()
+		},
+	}
+	srv.activeLive.Store(handle.callID, handle)
+	srv.activeLive.Store(handle.dbCallID, handle)
+
+	if !srv.HasActiveCall("tenant_a", "ext_call_steer_1") {
+		t.Fatalf("expected HasActiveCall true for callID")
+	}
+	if !srv.HasActiveCall("tenant_a", "db_call_steer_1") {
+		t.Fatalf("expected HasActiveCall true for dbCallID")
+	}
+	if srv.HasActiveCall("tenant_b", "ext_call_steer_1") {
+		t.Fatalf("expected HasActiveCall false for cross-tenant lookup")
+	}
+	if srv.HasActiveCall("tenant_a", "missing_call") {
+		t.Fatalf("expected HasActiveCall false for missing call")
+	}
+
+	// Cross-tenant steer must be rejected.
+	if err := srv.SteerCall(context.Background(), "tenant_b", "ext_call_steer_1", "越权指令", false); err == nil {
+		t.Fatalf("expected cross-tenant SteerCall to fail")
+	}
+	// Next-turn memory injection (speakNow=false).
+	if err := srv.SteerCall(context.Background(), "tenant_a", "ext_call_steer_1", "请优先确认客户可接听时间", false); err != nil {
+		t.Fatalf("SteerCall(speakNow=false) failed: %v", err)
+	}
+	sess.mu.Lock()
+	if len(sess.injected) != 1 || sess.injected[0].Role != "system" || !strings.Contains(sess.injected[0].Text, "请优先确认客户可接听时间") {
+		t.Fatalf("unexpected injected memory: %+v", sess.injected)
+	}
+	if len(sess.spoken) != 0 {
+		t.Fatalf("expected no immediate speech when speakNow=false, got %+v", sess.spoken)
+	}
+	sess.mu.Unlock()
+
+	// Immediate speech injection in silence window (speakNow=true) addressed by dbCallID.
+	if err := srv.SteerCall(context.Background(), "tenant_a", "db_call_steer_1", "好的，我马上为您登记明天上午回访", true); err != nil {
+		t.Fatalf("SteerCall(speakNow=true) failed: %v", err)
+	}
+	sess.mu.Lock()
+	if len(sess.spoken) != 1 || sess.spoken[0] != "好的，我马上为您登记明天上午回访" {
+		t.Fatalf("unexpected spoken prompts: %+v", sess.spoken)
+	}
+	sess.mu.Unlock()
+
+	memMu.Lock()
+	if len(warmMem) != 2 {
+		t.Fatalf("expected 2 warm memory turns recorded, got %d", len(warmMem))
+	}
+	memMu.Unlock()
+
+	// After DisconnectAI, both keys are inactive and SteerCall fails.
+	if err := srv.DisconnectAI("ext_call_steer_1"); err != nil {
+		t.Fatalf("DisconnectAI: %v", err)
+	}
+	if srv.HasActiveCall("tenant_a", "ext_call_steer_1") || srv.HasActiveCall("tenant_a", "db_call_steer_1") {
+		t.Fatalf("expected HasActiveCall false after DisconnectAI")
+	}
+	if err := srv.SteerCall(context.Background(), "tenant_a", "db_call_steer_1", "断开后测试", false); err == nil {
+		t.Fatalf("expected SteerCall to fail after DisconnectAI")
+	}
+}
+
+func TestExtractCustomerNameFromEvidence(t *testing.T) {
+	if got := extractCustomerNameFromEvidence(map[string]any{"customer_name": "周女士"}, nil); got != "周女士" {
+		t.Fatalf("expected 周女士, got %q", got)
+	}
+	if got := extractCustomerNameFromEvidence(map[string]any{"姓名": "陈先生"}, nil); got != "陈先生" {
+		t.Fatalf("expected 陈先生, got %q", got)
+	}
+	if got := extractCustomerNameFromEvidence(map[string]any{"name": "来电客户-1234"}, []store.Utterance{
+		{Seq: 1, Channel: 1, Text: "你好，我叫李明，想咨询设备维护"},
+	}); got != "李明" {
+		t.Fatalf("expected 李明 from right-channel utterance fallback, got %q", got)
+	}
+}
+
+func TestFinalizeCallAndExtractEnrichmentPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping PG finalize enrichment test")
+	}
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	t.Cleanup(func() { adminPool.Close() })
+
+	if err := store.Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	const roleName = "vox_media_test_app"
+	const rolePass = "vox_media_test_secret_2026"
+	if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
+		t.Fatalf("store.EnsureAppRole: %v", err)
+	}
+	appCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appCfg.ConnConfig.User = roleName
+	appCfg.ConnConfig.Password = rolePass
+	appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
+	if err != nil {
+		t.Fatalf("open app pool: %v", err)
+	}
+	t.Cleanup(func() { appPool.Close() })
+
+	pg, err := store.New(appPool)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+
+	tid := "t_media_" + store.NewUUIDv7()[24:]
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Media Test Org",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  "grp_media_1",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition:        "onprem",
+		PGStore:        pg,
+		DefaultGroupID: "grp_media_1",
+		Logger:         NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+
+	// Case 1: Stranger inbound call -> temp name upgraded to 李明, spoken callback scheduled, call_completed enqueued.
+	entTemp, _, err := pg.EnsureEntryByPhone(ctx, tid, "13900006789", "来电客户")
+	if err != nil {
+		t.Fatalf("EnsureEntryByPhone: %v", err)
+	}
+	if !strings.HasPrefix(entTemp.Name, "来电客户-") {
+		t.Fatalf("expected temp name, got %q", entTemp.Name)
+	}
+	now := time.Now().UTC()
+	call1, err := pg.UpsertCallTrack(ctx, tid, store.Call{
+		Direction: "inbound",
+		EntryID:   entTemp.ID,
+		Caller:    "13900006789",
+		Callee:    "02188880000",
+		Status:    "active",
+		StartedAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCallTrack: %v", err)
+	}
+	utters1 := []store.Utterance{
+		{TenantID: tid, CallID: call1.ID, Seq: 1, Channel: 0, Text: "您好，请问有什么可以帮您？"},
+		{TenantID: tid, CallID: call1.ID, Seq: 2, Channel: 1, Text: "我叫李明，我现在在开会，明天上午十点再打给我"},
+	}
+	srv.finalizeCallAndExtract(ctx, srv.cfg.Logger, tid, call1.ID, entTemp.ID, mediaSessionMeta{
+		Direction: "inbound",
+		Caller:    "13900006789",
+		Callee:    "02188880000",
+	}, callSpeechProfile{
+		AutoExtract: true,
+		GroupID:     "grp_media_1",
+		Timezone:    "Asia/Shanghai",
+		Context:     speech.CallContext{Direction: "inbound", CustomerID: entTemp.ID, Phone: "13900006789"},
+	}, utters1, callFinalizeMeta{
+		DurationSec: 42,
+		Resolution:  "ai_auto",
+		AITurns:     1,
+		CustTurns:   1,
+	})
+
+	entries, err := pg.FindEntries(ctx, tid, store.EntryQuery{Query: "13900006789", Limit: 5})
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("FindEntries: err=%v len=%d", err, len(entries))
+	}
+	if entries[0].Name != "李明" {
+		t.Fatalf("expected temp entry name upgraded to 李明, got %q", entries[0].Name)
+	}
+
+	briefs, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: call1.ID, Limit: 5})
+	if err != nil || len(briefs) == 0 {
+		t.Fatalf("ListBriefsFiltered: err=%v len=%d", err, len(briefs))
+	}
+	if briefs[0].Status != "scheduled" || !briefs[0].AutoCallback || briefs[0].RemindAt == nil {
+		t.Fatalf("expected scheduled auto_callback brief, got status=%q auto=%v remind=%v", briefs[0].Status, briefs[0].AutoCallback, briefs[0].RemindAt)
+	}
+	if !strings.Contains(briefs[0].LatestNote, "明天上午十点") {
+		t.Fatalf("expected callback reason in brief latest_note, got %q", briefs[0].LatestNote)
+	}
+
+	outboxItems, err := pg.ClaimOutbox(ctx, tid, 10, 30*time.Second)
+	if err != nil {
+		t.Fatalf("ClaimOutbox: %v", err)
+	}
+	var foundCompleted bool
+	for _, item := range outboxItems {
+		if item.Topic == outbox.TopicCallCompleted {
+			var ev outbox.CallCompletedEvent
+			if uErr := json.Unmarshal(item.Payload, &ev); uErr != nil {
+				t.Fatalf("unmarshal CallCompletedEvent: %v", uErr)
+			}
+			if ev.CallID == call1.ID && ev.EntryID == entTemp.ID && ev.BriefID == briefs[0].ID &&
+				ev.CustomerName == "李明" && ev.AutoScheduledAt != "" && strings.Contains(ev.Transcript, "我叫李明") {
+				foundCompleted = true
+			}
+		}
+	}
+	if !foundCompleted {
+		t.Fatalf("expected call_completed outbox event with full structured fields, got %d items", len(outboxItems))
+	}
+
+	// Case 2: Human-entered name must NOT be overwritten.
+	entHuman, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_human_" + store.NewUUIDv7()[24:],
+		Name:  "王总",
+		Phone: "13900009999",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry human: %v", err)
+	}
+	call2, err := pg.UpsertCallTrack(ctx, tid, store.Call{
+		Direction: "inbound",
+		EntryID:   entHuman.ID,
+		Caller:    "13900009999",
+		Callee:    "02188880000",
+		Status:    "active",
+		StartedAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCallTrack 2: %v", err)
+	}
+	srv.finalizeCallAndExtract(ctx, srv.cfg.Logger, tid, call2.ID, entHuman.ID, mediaSessionMeta{
+		Direction: "inbound",
+		Caller:    "13900009999",
+		Callee:    "02188880000",
+	}, callSpeechProfile{
+		AutoExtract: true,
+		GroupID:     "grp_media_1",
+		Context:     speech.CallContext{Direction: "inbound", CustomerID: entHuman.ID, CustomerName: "王总", Phone: "13900009999"},
+	}, []store.Utterance{
+		{TenantID: tid, CallID: call2.ID, Seq: 1, Channel: 1, Text: "我叫李明，请转告王总"},
+	}, callFinalizeMeta{
+		DurationSec: 15,
+		Resolution:  "ai_auto",
+		CustTurns:   1,
+	})
+	entries2, err := pg.FindEntries(ctx, tid, store.EntryQuery{Query: "13900009999", Limit: 5})
+	if err != nil || len(entries2) == 0 {
+		t.Fatalf("FindEntries 2: err=%v len=%d", err, len(entries2))
+	}
+	if entries2[0].Name != "王总" {
+		t.Fatalf("human-entered name must not be overwritten; expected 王总, got %q", entries2[0].Name)
 	}
 }

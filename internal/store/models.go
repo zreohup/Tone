@@ -970,21 +970,23 @@ type BriefFollowupInput struct {
 }
 
 type BatchTarget struct {
-	EntryID string `json:"entry_id,omitempty"`
-	BriefID string `json:"brief_id,omitempty"`
-	Name    string `json:"name,omitempty"`
-	Phone   string `json:"phone"`
+	EntryID   string            `json:"entry_id,omitempty"`
+	BriefID   string            `json:"brief_id,omitempty"`
+	Name      string            `json:"name,omitempty"`
+	Phone     string            `json:"phone"`
+	Variables map[string]string `json:"variables,omitempty"`
 }
 
 type BatchCreate struct {
-	ID        string        `json:"id,omitempty"`
-	Name      string        `json:"name"`
-	Source    string        `json:"source"`
-	RouteID   string        `json:"route_id,omitempty"`
-	TrunkID   string        `json:"trunk_id,omitempty"`
-	Caller    string        `json:"caller,omitempty"`
-	CreatedBy string        `json:"created_by,omitempty"`
-	Targets   []BatchTarget `json:"targets"`
+	ID        string            `json:"id,omitempty"`
+	Name      string            `json:"name"`
+	Source    string            `json:"source"`
+	RouteID   string            `json:"route_id,omitempty"`
+	TrunkID   string            `json:"trunk_id,omitempty"`
+	Caller    string            `json:"caller,omitempty"`
+	CreatedBy string            `json:"created_by,omitempty"`
+	Variables map[string]string `json:"variables,omitempty"`
+	Targets   []BatchTarget     `json:"targets"`
 }
 
 type Batch struct {
@@ -994,6 +996,7 @@ type Batch struct {
 	RouteID       string    `json:"route_id,omitempty"`
 	TrunkID       string    `json:"trunk_id,omitempty"`
 	CreatedBy     string    `json:"created_by,omitempty"`
+	Status        string    `json:"status,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
 	TotalCount    int64     `json:"total_count"`
 	QueuedCount   int64     `json:"queued_count"`
@@ -1001,4 +1004,5 @@ type Batch struct {
 	AnsweredCount int64     `json:"answered_count"`
 	FailedCount   int64     `json:"failed_count"`
 	RecordCount   int64     `json:"record_count"`
+	SkippedOptOut int64     `json:"skipped_opt_out,omitempty"`
 }

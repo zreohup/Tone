@@ -329,34 +329,86 @@ func (a *pgStore) PushAlert(ctx context.Context, tenantID string, in mcp.PushAle
 }
 
 func (a *pgStore) QueueCalls(ctx context.Context, tenantID string, in mcp.QueueCallsInput) (mcp.QueueCallsOutput, error) {
-	raw, err := json.Marshal(in)
-	if err != nil {
-		return mcp.QueueCallsOutput{}, err
-	}
 	dedup := strings.TrimSpace(in.IdempotencyKey)
 	if dedup == "" {
 		dedup = fmt.Sprintf("calls:%s:%d", sanitizeCode(in.RoutePattern), recordIDSeq.Add(1))
 	}
-	for idx, tgt := range in.Targets {
-		callID := fmt.Sprintf("%s_%d", dedup, idx+1)
-		var metaBytes []byte
+	batchID := "bat_" + store.NewUUIDv7()
+	queuedTargets := make([]callQueueTargetRecord, 0, len(in.Targets))
+	for _, tgt := range in.Targets {
+		phone := strings.TrimSpace(tgt.Phone)
+		if phone == "" {
+			continue
+		}
+		nameHint := firstNonEmpty(stringifyAny(tgt.Variables["name"]), stringifyAny(tgt.Variables["customer_name"]))
+		fallbackName := nameHint
+		if fallbackName == "" {
+			fallbackName = "外呼客户"
+		}
+		ent, _, eErr := a.pg.EnsureEntryByPhone(ctx, tenantID, phone, fallbackName)
+		if eErr != nil {
+			return mcp.QueueCallsOutput{}, eErr
+		}
+		if ent.OptOut {
+			continue
+		}
+
+		callID := store.NewUUIDv7()
+		if cidRaw := stringifyAny(tgt.Variables["call_id"]); cidRaw != "" {
+			callID = cidRaw
+		}
+		metaObj := map[string]any{
+			"batch_id":      batchID,
+			"customer_name": ent.Name,
+		}
 		if len(tgt.Variables) > 0 {
-			mBytes, mErr := json.Marshal(tgt.Variables)
-			if mErr != nil {
-				return mcp.QueueCallsOutput{}, mErr
+			metaObj["variables"] = tgt.Variables
+			if reason := stringifyAny(tgt.Variables["callback_reason"]); reason != "" {
+				metaObj["callback_reason"] = reason
 			}
-			metaBytes = mBytes
+			if briefID := stringifyAny(tgt.Variables["brief_id"]); briefID != "" {
+				metaObj["brief_id"] = briefID
+			}
+		}
+		metaBytes, mErr := json.Marshal(metaObj)
+		if mErr != nil {
+			return mcp.QueueCallsOutput{}, mErr
 		}
 		if _, cErr := a.pg.CreateCall(ctx, tenantID, store.Call{
 			ID:        callID,
+			BatchID:   batchID,
+			EntryID:   ent.ID,
 			Direction: "outbound",
-			Caller:    in.RoutePattern,
-			Callee:    tgt.Phone,
+			Caller:    firstNonEmpty(in.RoutePattern, "outbound_pool"),
+			Callee:    phone,
 			Status:    "queued",
 			Meta:      metaBytes,
 		}); cErr != nil {
 			return mcp.QueueCallsOutput{}, cErr
 		}
+		queuedTargets = append(queuedTargets, callQueueTargetRecord{
+			CallID:    callID,
+			EntryID:   ent.ID,
+			BriefID:   stringifyAny(tgt.Variables["brief_id"]),
+			Name:      ent.Name,
+			Phone:     phone,
+			Variables: tgt.Variables,
+		})
+	}
+	if len(queuedTargets) == 0 {
+		return mcp.QueueCallsOutput{
+			BatchOutboxID: "",
+			QueuedCount:   0,
+		}, nil
+	}
+	raw, err := json.Marshal(callQueuePayload{
+		RoutePattern:   in.RoutePattern,
+		IdempotencyKey: dedup,
+		BatchID:        batchID,
+		Targets:        queuedTargets,
+	})
+	if err != nil {
+		return mcp.QueueCallsOutput{}, err
 	}
 	ob, err := a.pg.EnqueueOutbox(ctx, tenantID, store.OutboxItem{
 		Topic:    outbox.TopicCallQueue,
@@ -368,7 +420,7 @@ func (a *pgStore) QueueCalls(ctx context.Context, tenantID string, in mcp.QueueC
 	}
 	return mcp.QueueCallsOutput{
 		BatchOutboxID: strconv.FormatInt(ob.ID, 10),
-		QueuedCount:   len(in.Targets),
+		QueuedCount:   len(queuedTargets),
 	}, nil
 }
 

@@ -317,6 +317,7 @@ type Config struct {
 	Edition           string
 	Backend           Backend
 	VoiceHub          VoiceHub
+	CallHub           CallHub
 	HybridKB          *kb.HybridRetriever
 	TenantHeader      string
 	BearerToken       string
@@ -355,6 +356,7 @@ type Gateway struct {
 
 	voiceHubMu    sync.RWMutex
 	voiceHub      VoiceHub
+	callHub       CallHub
 	localServer   *mcp.Server
 	tenantServers sync.Map // map[string]*mcp.Server
 	streamHandler *mcp.StreamableHTTPHandler
@@ -421,9 +423,10 @@ func NewGateway(cfg Config) (*Gateway, error) {
 		sandboxes:         make(map[string]SandboxBinding),
 		approvals:         make(map[string]*PendingApproval),
 		voiceHub:          cfg.VoiceHub,
+		callHub:           cfg.CallHub,
 	}
 
-	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil, cfg.CallHub != nil)
 	g.streamHandler = mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server {
 			tid := g.readTenant(r.Context(), "")
@@ -438,8 +441,9 @@ func NewGateway(cfg Config) (*Gateway, error) {
 			}
 			g.voiceHubMu.RLock()
 			hasVH := g.voiceHub != nil
+			hasCH := g.callHub != nil
 			g.voiceHubMu.RUnlock()
-			created := g.buildMCPServer(tid, hasVH)
+			created := g.buildMCPServer(tid, hasVH, hasCH)
 			actual, _ := g.tenantServers.LoadOrStore(tid, created)
 			return actual.(*mcp.Server)
 		},
@@ -461,14 +465,30 @@ func NewGateway(cfg Config) (*Gateway, error) {
 }
 
 // SetVoiceHub attaches an optional VoiceHub exposing list_voices, create_voice, and preview_voice.
-// Passing nil restores the core 10-tool surface.
+// Passing nil removes the voice tools while preserving any other attached hubs.
 func (g *Gateway) SetVoiceHub(h VoiceHub) {
 	if g == nil {
 		return
 	}
 	g.voiceHubMu.Lock()
 	g.voiceHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, h != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil)
+	g.tenantServers.Range(func(key, _ any) bool {
+		g.tenantServers.Delete(key)
+		return true
+	})
+	g.voiceHubMu.Unlock()
+}
+
+// SetCallHub attaches an optional CallHub exposing list_briefs, update_brief, get_call, steer_call, and transfer_call.
+// Passing nil removes the call loop tools while preserving any other attached hubs.
+func (g *Gateway) SetCallHub(h CallHub) {
+	if g == nil {
+		return
+	}
+	g.voiceHubMu.Lock()
+	g.callHub = h
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -796,7 +816,7 @@ func isBatchSMS(in SendSMSInput) bool {
 	return false
 }
 
-func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub bool) *mcp.Server {
+func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "vox-mcp",
 		Version: "3.0.0",
@@ -993,6 +1013,9 @@ func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub bool) *mcp.Ser
 	if withVoiceHub {
 		g.registerVoiceTools(srv, boundTenant)
 	}
+	if withCallHub {
+		g.registerCallTools(srv, boundTenant)
+	}
 
 	return srv
 }
@@ -1167,6 +1190,41 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 			return "", fmt.Errorf("mcp: decode preview_voice: %w", err)
 		}
 		return marshalOut(g.execPreviewVoice(ctx, tid, in))
+
+	case "list_briefs":
+		var in ListBriefsInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode list_briefs: %w", err)
+		}
+		return marshalOut(g.execListBriefs(ctx, tid, in))
+
+	case "update_brief":
+		var in UpdateBriefInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode update_brief: %w", err)
+		}
+		return marshalOut(g.execUpdateBrief(ctx, tid, in))
+
+	case "get_call":
+		var in GetCallInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode get_call: %w", err)
+		}
+		return marshalOut(g.execGetCall(ctx, tid, in))
+
+	case "steer_call":
+		var in SteerCallInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode steer_call: %w", err)
+		}
+		return marshalOut(g.execSteerCall(ctx, tid, in))
+
+	case "transfer_call":
+		var in TransferCallInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode transfer_call: %w", err)
+		}
+		return marshalOut(g.execTransferCall(ctx, tid, in))
 
 	default:
 		return "", fmt.Errorf("mcp: unknown tool %q", toolName)

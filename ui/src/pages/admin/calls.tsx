@@ -9,7 +9,14 @@ import { formatUserError } from '../../err/biz-err'
 import type { TrackSoloMode } from '../../lib/audio-player'
 import { apiFetch, downloadWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { AuditItem, CallItem, RouteItem, SchemaFieldSpec } from '../../lib/types'
+import type {
+  AuditItem,
+  BatchAbortResponse,
+  BatchCreateResponse,
+  CallItem,
+  RouteItem,
+  SchemaFieldSpec,
+} from '../../lib/types'
 
 interface CallStatsSummary {
   total_calls?: number
@@ -38,15 +45,23 @@ interface BatchRecord {
   name: string
   status?: string
   route_id?: string
+  callback_reason?: string
   total_count?: number
   queued_count?: number
   dialing_count?: number
   answered_count?: number
   failed_count?: number
+  unanswered_count?: number
+  canceled_count?: number
   record_count?: number
+  skipped_opt_out?: number
   total?: number
   queued?: number
+  dialing?: number
+  done?: number
   connected?: number
+  failed?: number
+  canceled?: number
   confirmed?: number
 }
 
@@ -117,6 +132,10 @@ export function parseSchemaSpecFields(spec: unknown): SchemaFieldSpec[] {
 interface RecordLedgerRow {
   id: string
   call_id: string
+  entry_id?: string
+  customer_name?: string
+  entry_name?: string
+  phone?: string
   schema_id?: string
   status: string
   intent: string
@@ -134,6 +153,9 @@ interface BriefNoteItem {
 interface BriefTimelineRow {
   id: string
   call_id?: string
+  entry_id?: string
+  customer_name?: string
+  entry_name?: string
   title?: string
   phone?: string
   status?: string
@@ -142,6 +164,54 @@ interface BriefTimelineRow {
   remind_at?: string
   auto_callback?: boolean
   notes_log?: BriefNoteItem[]
+}
+
+function isTempCustomerName(name?: string): boolean {
+  const s = (name ?? '').trim()
+  if (!s) return true
+  return s.startsWith('来电客户-') || s.startsWith('外呼客户-')
+}
+
+function normalizePhoneDigits(phone?: string): string {
+  return (phone ?? '').replace(/\D+/g, '')
+}
+
+function resolveDisplayCustomer(opts: {
+  name?: string
+  entryName?: string
+  entryId?: string
+  phone?: string
+  callId?: string
+  entryById: Map<string, EntryRow>
+  entryByPhone: Map<string, EntryRow>
+  callById: Map<string, CallItem>
+}): { primary: string; phone: string } {
+  const call = opts.callId ? opts.callById.get(opts.callId) : undefined
+  const entryFromId = opts.entryId
+    ? opts.entryById.get(opts.entryId)
+    : call?.entryId || call?.entry_id
+      ? opts.entryById.get(call.entryId || call.entry_id || '')
+      : undefined
+  const callPhone = call ? (call.direction === 'inbound' ? call.caller : call.callee) : ''
+  const phone = (opts.phone || entryFromId?.phone || callPhone || '').trim()
+  const entryFromPhone = phone ? opts.entryByPhone.get(normalizePhoneDigits(phone)) : undefined
+
+  const candidates = [
+    opts.name,
+    opts.entryName,
+    entryFromId?.name,
+    call?.customerName,
+    call?.customer_name,
+    call?.entryName,
+    call?.entry_name,
+    entryFromPhone?.name,
+  ]
+  for (const cand of candidates) {
+    if (cand && !isTempCustomerName(cand)) {
+      return { primary: cand.trim(), phone }
+    }
+  }
+  return { primary: phone || '未登记号码', phone }
 }
 
 function intentLabel(intent?: string): string {
@@ -198,6 +268,7 @@ export function CallsPage() {
   const [batchRouteId, setBatchRouteId] = useState('')
   const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs'>('manual')
   const [batchNumbers, setBatchNumbers] = useState('')
+  const [batchReason, setBatchReason] = useState('')
 
   // Customer entries CRUD + CSV import inputs
   const [editingEntryId, setEditingEntryId] = useState('')
@@ -301,6 +372,17 @@ export function CallsPage() {
     void loadAll()
   }, [loadAll])
 
+  const entryById = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries])
+  const entryByPhone = useMemo(() => {
+    const map = new Map<string, EntryRow>()
+    for (const e of entries) {
+      const digits = normalizePhoneDigits(e.phone)
+      if (digits) map.set(digits, e)
+    }
+    return map
+  }, [entries])
+  const callById = useMemo(() => new Map(calls.map((c) => [c.id, c])), [calls])
+
   const selectedCall = useMemo(
     () => calls.find((c) => c.id === selectedCallId) ?? calls[0] ?? null,
     [calls, selectedCallId],
@@ -383,7 +465,8 @@ export function CallsPage() {
         .split(/[\s,;]+/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const res = await apiFetch<{ batch_id?: string; queued?: number; total_count?: number }>(
+      const reasonText = batchReason.trim()
+      const res = await apiFetch<BatchCreateResponse>(
         'POST',
         '/api/v1/batches',
         {
@@ -392,12 +475,21 @@ export function CallsPage() {
           source: batchSource,
           targets,
           numbers_text: batchNumbers,
+          callback_reason: reasonText || undefined,
+          variables: reasonText ? { callback_reason: reasonText } : undefined,
         },
         true,
       )
       setBatchName('')
       setBatchNumbers('')
-      notify('外呼批次已创建', `入队 ${res.total_count ?? res.queued ?? targets.length} 条目标号码`, 'success')
+      setBatchReason('')
+      const skippedCount = res.skipped_opt_out ?? 0
+      const queuedCount = res.total_count ?? res.queued_count ?? res.queued ?? targets.length
+      notify(
+        '外呼批次已创建',
+        `入队 ${queuedCount} 条目标号码${skippedCount > 0 ? `，已自动跳过退订客户 ${skippedCount} 人` : ''}`,
+        'success',
+      )
       await loadAll()
     } catch (err) {
       notify('批次创建失败', formatUserError(err, '请核对外呼路由状态、目标号码或名单来源'), 'error')
@@ -652,60 +744,115 @@ export function CallsPage() {
               className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
             />
           </Field>
+          <Field className="flex flex-col gap-1 md:col-span-12">
+            <FieldLabel className="text-slate-300">回访事由与背景说明</FieldLabel>
+            <input
+              aria-label="回访事由与背景说明"
+              value={batchReason}
+              onChange={(e) => setBatchReason(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
         </div>
 
         {batches.length === 0 ? (
           <div className="text-slate-400">暂无运行中的外呼批次</div>
         ) : (
-          batches.map((b) => (
-            <div key={b.id} className="space-y-2 border-t border-white/10 pt-2">
-              <div className="flex items-center justify-between">
-                <div className="font-semibold text-white">
-                  {b.name} · 状态：{b.status === 'aborted' ? '已急停' : b.status === 'completed' ? '已完成' : '运行中'}
-                </div>
-                <button
-                  type="button"
-                  onClick={() =>
-                    openModal({
-                      kind: 'confirm_slide',
-                      title: `急停外呼批次 ${b.name}`,
-                      description: '确认后立即停止该批次全部新发起的外呼呼叫。',
-                      confirmLabel: '向右滑动确认全批次急停',
-                      danger: true,
-                      onConfirm: async () => {
-                        try {
-                          await apiFetch('POST', `/api/v1/batches/${encodeURIComponent(b.id)}/abort`, {}, true)
-                          setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
-                          notify('外呼批次已急停', '已停止全部新发起的外呼任务', 'success')
-                        } catch (err) {
-                          notify('急停操作失败', formatUserError(err, '无法停止该外呼批次'), 'error')
-                          throw err
-                        }
-                      },
-                    })
-                  }
-                  className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white"
-                >
-                  全批次急停
-                </button>
-              </div>
-              <div className="grid grid-cols-6 gap-2 text-center">
-                {[
-                  ['目标总数', b.total_count ?? b.total ?? 0],
-                  ['待拨队列', b.queued_count ?? b.queued ?? 0],
-                  ['正在呼叫', b.dialing_count ?? 0],
-                  ['已接通', b.answered_count ?? b.connected ?? 0],
-                  ['呼叫失败', b.failed_count ?? 0],
-                  ['提取线索', b.record_count ?? b.confirmed ?? 0],
-                ].map(([lbl, cnt]) => (
-                  <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
-                    <div className="text-slate-400">{lbl}</div>
-                    <div className="mt-0.5 tabular-nums text-sm font-semibold text-white">{cnt}</div>
+          batches.map((b) => {
+            const skippedOptOut = b.skipped_opt_out ?? 0
+            const queuedCnt = b.queued_count ?? b.queued ?? 0
+            const answeredCnt = b.answered_count ?? b.done ?? b.connected ?? 0
+            const failedCnt = b.failed_count ?? b.failed ?? b.unanswered_count ?? 0
+            const canceledCnt = b.canceled_count ?? b.canceled ?? 0
+            const dialingCnt = b.dialing_count ?? b.dialing ?? 0
+            return (
+              <div key={b.id} className="space-y-2 border-t border-white/10 pt-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-semibold text-white">
+                      {b.name} · 状态：{b.status === 'aborted' ? '已急停' : b.status === 'completed' || b.status === 'done' ? '已完成' : '运行中'}
+                    </span>
+                    {dialingCnt > 0 && (
+                      <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-200">
+                        正在呼叫 {dialingCnt} 通
+                      </span>
+                    )}
+                    {skippedOptOut > 0 && (
+                      <span
+                        data-testid={`batch-optout-hint-${b.id}`}
+                        className="rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-200"
+                      >
+                        已自动跳过退订客户 {skippedOptOut} 人
+                      </span>
+                    )}
                   </div>
-                ))}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      openModal({
+                        kind: 'confirm_slide',
+                        title: `急停外呼批次 ${b.name}`,
+                        description: '确认后立即停止该批次全部新发起的外呼呼叫。',
+                        confirmLabel: '向右滑动确认全批次急停',
+                        danger: true,
+                        onConfirm: async () => {
+                          try {
+                            const abortRes = await apiFetch<BatchAbortResponse>(
+                              'POST',
+                              `/api/v1/batches/${encodeURIComponent(b.id)}/abort`,
+                              {},
+                              true,
+                            )
+                            setBatches((prev) =>
+                              prev.map((x) => {
+                                if (x.id !== b.id) return x
+                                const nextCanceled =
+                                  abortRes.canceled_count ?? (x.canceled_count ?? x.canceled ?? 0) + (x.queued_count ?? x.queued ?? 0)
+                                return {
+                                  ...x,
+                                  status: 'aborted',
+                                  queued: 0,
+                                  queued_count: 0,
+                                  canceled: nextCanceled,
+                                  canceled_count: nextCanceled,
+                                }
+                              }),
+                            )
+                            notify('外呼批次已急停', '已停止全部新发起的外呼任务', 'success')
+                            await loadAll()
+                          } catch (err) {
+                            notify('急停操作失败', formatUserError(err, '无法停止该外呼批次'), 'error')
+                            throw err
+                          }
+                        },
+                      })
+                    }
+                    className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white"
+                  >
+                    全批次急停
+                  </button>
+                </div>
+                {b.callback_reason && (
+                  <div className="text-[11px] text-slate-300">回访事由：{b.callback_reason}</div>
+                )}
+                <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-6">
+                  {[
+                    ['目标总数', b.total_count ?? b.total ?? 0],
+                    ['待拨队列', queuedCnt],
+                    ['已接通', answeredCnt],
+                    ['未接通', failedCnt],
+                    ['已取消', canceledCnt],
+                    ['提取线索', b.record_count ?? b.confirmed ?? 0],
+                  ].map(([lbl, cnt]) => (
+                    <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
+                      <div className="text-slate-400">{lbl}</div>
+                      <div className="mt-0.5 tabular-nums text-sm font-semibold text-white">{cnt}</div>
+                    </div>
+                  ))}
+                </div>
               </div>
-            </div>
-          ))
+            )
+          })
         )}
       </section>
 
@@ -885,6 +1032,7 @@ export function CallsPage() {
           <table className="w-full text-left">
             <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
               <tr className="h-9">
+                <th className="px-3">客户</th>
                 <th className="px-3">记录编号</th>
                 <th className="px-3">关联通话</th>
                 <th className="px-3">意向等级</th>
@@ -895,13 +1043,23 @@ export function CallsPage() {
             <tbody className="divide-y divide-white/5">
               {recordsList.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
                     暂无跨通话提取线索
                   </td>
                 </tr>
               ) : (
                 recordsList.map((r) => {
                   const entriesPairs = r.data ? Object.entries(r.data).filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '') : []
+                  const customer = resolveDisplayCustomer({
+                    name: r.customer_name,
+                    entryName: r.entry_name,
+                    entryId: r.entry_id,
+                    phone: r.phone,
+                    callId: r.call_id,
+                    entryById,
+                    entryByPhone,
+                    callById,
+                  })
                   return (
                     <tr
                       key={r.id}
@@ -913,6 +1071,12 @@ export function CallsPage() {
                       }}
                       className="cursor-pointer hover:bg-white/[0.03]"
                     >
+                      <td className="px-3 py-2">
+                        <div className="font-medium text-white">{customer.primary}</div>
+                        {customer.phone && customer.primary !== customer.phone && (
+                          <div className="font-mono text-[11px] text-slate-400">{customer.phone}</div>
+                        )}
+                      </td>
                       <td className="px-3 py-2 font-mono text-sky-300">{r.id}</td>
                       <td className="px-3 py-2 font-mono text-slate-300">{r.call_id || '—'}</td>
                       <td className="px-3 py-2 text-amber-300">{intentLabel(r.intent)}</td>
@@ -1133,27 +1297,54 @@ export function CallsPage() {
                 暂无待跟进回访单
               </div>
             ) : (
-              briefsList.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => setSelectedBriefId(b.id)}
-                  className={`w-full rounded-xl border p-3 text-left ${
-                    selectedBrief?.id === b.id
-                      ? 'border-sky-400/50 bg-sky-500/10'
-                      : 'border-white/10 bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-medium text-white">
-                    <span>{b.title || b.phone || b.id}</span>
-                    <span className="text-[11px] text-amber-300">{briefStatusLabel(b.status)}</span>
-                  </div>
-                  <div className="mt-1 truncate text-slate-300">{b.latest_note || '暂无跟进备注'}</div>
-                  {b.remind_at && (
-                    <div className="mt-1 font-mono text-[11px] text-sky-300">预约提醒：{b.remind_at}</div>
-                  )}
-                </button>
-              ))
+              briefsList.map((b) => {
+                const customer = resolveDisplayCustomer({
+                  name: b.customer_name,
+                  entryName: b.entry_name || b.title,
+                  entryId: b.entry_id,
+                  phone: b.phone,
+                  callId: b.call_id,
+                  entryById,
+                  entryByPhone,
+                  callById,
+                })
+                const showAutoCallback = Boolean(b.auto_callback) && b.status === 'scheduled'
+                return (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => setSelectedBriefId(b.id)}
+                    className={`w-full rounded-xl border p-3 text-left ${
+                      selectedBrief?.id === b.id
+                        ? 'border-sky-400/50 bg-sky-500/10'
+                        : 'border-white/10 bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 font-medium text-white">
+                      <span className="truncate">
+                        {customer.primary}
+                        {customer.phone && customer.primary !== customer.phone ? (
+                          <span className="ml-1.5 font-mono text-[11px] font-normal text-slate-400">
+                            {customer.phone}
+                          </span>
+                        ) : null}
+                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {showAutoCallback && (
+                          <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                            到点自动回拨
+                          </span>
+                        )}
+                        <span className="text-[11px] text-amber-300">{briefStatusLabel(b.status)}</span>
+                      </div>
+                    </div>
+                    <div className="mt-1 truncate text-slate-300">{b.latest_note || '暂无跟进备注'}</div>
+                    {b.remind_at && (
+                      <div className="mt-1 font-mono text-[11px] text-sky-300">预约提醒：{b.remind_at}</div>
+                    )}
+                  </button>
+                )
+              })
             )}
           </section>
 
