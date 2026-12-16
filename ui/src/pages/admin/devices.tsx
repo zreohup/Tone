@@ -1,42 +1,57 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { DeviceItem } from '../../lib/types'
 
-const INITIAL_DEVICES: DeviceItem[] = [
-  {
-    id: 'dev_01',
-    kind: 'physical',
-    label: 'A区-01号工位',
-    fpPrefix: 'FP-8A2C-91F0',
-    status: 'active',
-    activeUserLogin: 'agent01',
-    lastIp: '10.20.4.18',
-    lastSeenAt: '2026-12-15 09:29:00',
-  },
-  {
-    id: 'dev_02',
-    kind: 'vdi_ephemeral',
-    label: 'VDI母盘浮动槽-07',
-    fpPrefix: 'VDI-44E1-09A2',
-    slotKey: 'slot-vdi-07',
-    status: 'active',
-    activeUserLogin: 'sup01',
-    lastIp: '10.88.2.41',
-    lastSeenAt: '2026-12-15 09:28:12',
-  },
-]
-
 export function DevicesPage() {
-  const { navigate, openModal, notify } = useVoxStore()
-  const [devices, setDevices] = useState<DeviceItem[]>(INITIAL_DEVICES)
+  const { navigate, openModal, notify } = useAppStore()
+  const [devices, setDevices] = useState<DeviceItem[]>([])
+  const [maxDevices, setMaxDevices] = useState(64)
+  const [onlineSeats, setOnlineSeats] = useState(0)
+  const [maxSeats, setMaxSeats] = useState(20)
   const [kindFilter, setKindFilter] = useState('all')
   const [query, setQuery] = useState('')
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_DEVICES[0].id)
+  const [selectedId, setSelectedId] = useState<string>('')
   const [activationCode, setActivationCode] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const res = await apiFetch<{
+          items?: DeviceItem[]
+          devices?: DeviceItem[]
+          max_devices?: number
+          online_seats?: number
+          max_seats?: number
+        }>('GET', '/api/v1/devices/status', undefined, true)
+        if (cancelled) return
+        const list = res.items ?? res.devices ?? []
+        setDevices(list)
+        if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
+        if (typeof res.max_devices === 'number') setMaxDevices(res.max_devices)
+        if (typeof res.online_seats === 'number') setOnlineSeats(res.online_seats)
+        if (typeof res.max_seats === 'number') setMaxSeats(res.max_seats)
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '设备列表加载失败')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const filtered = useMemo(() => {
     return devices.filter(
@@ -52,7 +67,7 @@ export function DevicesPage() {
 
   const issueActivation = async () => {
     try {
-      const res = await callVoxApi<{ code6: string; ttl_sec: number }>(
+      const res = await apiFetch<{ code6: string; ttl_sec: number }>(
         'POST',
         '/api/v1/devices/activation-code',
         {},
@@ -123,10 +138,10 @@ export function DevicesPage() {
       <div className="flex items-center justify-between rounded-xl border border-white/10 bg-[#0d1424] px-4 py-2.5 text-xs">
         <div className="tabular-nums text-slate-200">
           设备池水位：物理机 <strong className="text-sky-300">{physicalCount}</strong> + VDI 槽{' '}
-          <strong className="text-amber-300">{vdiCount}</strong> / 总上限 <strong>64</strong>
+          <strong className="text-amber-300">{vdiCount}</strong> / 总上限 <strong>{maxDevices}</strong>
         </div>
         <div className="tabular-nums text-slate-300">
-          当前并发在线：<strong className="text-emerald-300">2</strong> / 席位上限 <strong>20</strong>
+          当前并发在线：<strong className="text-emerald-300">{onlineSeats}</strong> / 席位上限 <strong>{maxSeats}</strong>
           {activationCode && (
             <span className="ml-4 rounded bg-sky-500/20 px-2 py-0.5 font-mono text-sky-200">
               一次性激活码：{activationCode}
@@ -149,33 +164,41 @@ export function DevicesPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filtered.map((d) => (
-                <tr
-                  key={d.id}
-                  onClick={() => setSelectedId(d.id)}
-                  className={`h-9 cursor-pointer ${
-                    selected?.id === d.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <td className="px-3 text-white">{d.label}</td>
-                  <td className="px-3 text-slate-300">{d.kind}</td>
-                  <td className="px-3 font-mono text-sky-300">{d.fpPrefix}</td>
-                  <td className="px-3 text-slate-200">{d.activeUserLogin ?? '空闲'}</td>
-                  <td className="px-3 font-mono text-slate-400">{d.lastIp}</td>
-                  <td className="px-3">
-                    <span className={d.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
-                      {d.status}
-                    </span>
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                    {loading ? '正在加载终端台账...' : loadError || '暂无已入池终端'}
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filtered.map((d) => (
+                  <tr
+                    key={d.id}
+                    onClick={() => setSelectedId(d.id)}
+                    className={`h-9 cursor-pointer ${
+                      selected?.id === d.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <td className="px-3 text-white">{d.label}</td>
+                    <td className="px-3 text-slate-300">{d.kind}</td>
+                    <td className="px-3 font-mono text-sky-300">{d.fpPrefix}</td>
+                    <td className="px-3 text-slate-200">{d.activeUserLogin ?? '空闲'}</td>
+                    <td className="px-3 font-mono text-slate-400">{d.lastIp}</td>
+                    <td className="px-3">
+                      <span className={d.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
+                        {d.status}
+                      </span>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </section>
 
         <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <h2 className="font-semibold text-white">终端详情与远程吊销</h2>
-          {selected && (
+          {selected ? (
             <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
               <div>标签：{selected.label}</div>
               <div>指纹：{selected.fpPrefix}</div>
@@ -188,12 +211,12 @@ export function DevicesPage() {
                     openModal({
                       kind: 'confirm_slide',
                       title: `吊销终端 ${selected.label}`,
-                      description: '吊销后 50ms 内踢断该设备 WSS 与 SIP 注册并释放 1 个授权名额。',
+                      description: '吊销后立即断开该设备 WSS 与 SIP 注册并释放 1 个授权名额。',
                       confirmLabel: '向右滑动确认一键吊销',
                       danger: true,
                       onConfirm: async () => {
                         try {
-                          await callVoxApi('POST', `/api/v1/devices/${selected.id}/revoke`, {}, true)
+                          await apiFetch('POST', `/api/v1/devices/${selected.id}/revoke`, {}, true)
                           setDevices((prev) =>
                             prev.map((item) =>
                               item.id === selected.id ? { ...item, status: 'revoked', activeUserLogin: undefined } : item,
@@ -212,6 +235,10 @@ export function DevicesPage() {
                   一键吊销终端
                 </button>
               </div>
+            </div>
+          ) : (
+            <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+              选中左侧终端后可查看硬件指纹与吊销操作
             </div>
           )}
         </aside>

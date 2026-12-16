@@ -19,8 +19,12 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-//go:embed wails.json
-var embedCfg embed.FS
+//go:embed all:assets
+var embedAssets embed.FS
+
+func embeddedAssetsFS() (fs.FS, error) {
+	return fs.Sub(embedAssets, "assets")
+}
 
 type wailsWindowCtrl struct {
 	mu     sync.RWMutex
@@ -115,9 +119,9 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 		ctrl.Quit()
 	})
 
-	assetsSub, err := fs.Sub(embedCfg, ".")
+	assetsSub, err := embeddedAssetsFS()
 	if err != nil {
-		assetsSub = embedCfg
+		return err
 	}
 
 	return wails.Run(&options.App{

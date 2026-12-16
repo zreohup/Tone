@@ -39,6 +39,7 @@ type BridgeConfig struct {
 	Signer       KeySigner
 	HTTPClient   *http.Client
 	BaseURL      string
+	CASHA256     string
 }
 
 // LoginInput represents credentials submitted from the P1 UI (never storing tokens in WebView).
@@ -91,6 +92,13 @@ type APIResp struct {
 	Headers map[string]string `json:"headers,omitempty"`
 }
 
+// DevicePubKeyView exposes the device P-256 SPKI DER public key and SHA-256 fingerprint for enrollment.
+type DevicePubKeyView struct {
+	PubDERB64   string `json:"pub_der_b64"`
+	FPSHA256Hex string `json:"fp_sha256_hex"`
+	Kind        string `json:"kind"`
+}
+
 type sealedDraft struct {
 	userID    string
 	nonce     []byte
@@ -106,6 +114,7 @@ type Bridge struct {
 	idle           *IdleMonitor
 	httpClient     *http.Client
 	baseURL        string
+	caSHA256       string
 	meta           MetaView
 	accessToken    string
 	refreshToken   string
@@ -113,6 +122,8 @@ type Bridge struct {
 	deviceID       string
 	deviceKind     string
 	activeConnID   string
+	wsReadyCh      chan struct{}
+	wsSess         *wsSession
 	unlockFailures int
 	draftKey       []byte
 	drafts         map[string]*sealedDraft
@@ -149,7 +160,7 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 	client := cfg.HTTPClient
 	if client == nil {
 		var err error
-		client, err = BuildPinnedHTTPClient("", defaultRequestTimeout)
+		client, err = BuildPinnedHTTPClient(cfg.CASHA256, defaultRequestTimeout)
 		if err != nil {
 			return nil, err
 		}
@@ -166,9 +177,11 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 		cfg:        cfg,
 		signer:     signer,
 		win:        win,
-		httpClient: client,
-		baseURL:    strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
-		draftKey:   draftKey,
+		httpClient:    client,
+		baseURL:       strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
+		caSHA256:      strings.TrimSpace(cfg.CASHA256),
+		wsReadyCh:     make(chan struct{}),
+		draftKey:      draftKey,
 		drafts:     make(map[string]*sealedDraft),
 		streamKeys: make(map[string][]byte),
 		vdiSealRaw:    sealRaw,
@@ -226,8 +239,8 @@ func (b *Bridge) handleIdleLock(reason string) {
 	win.EmitEvent("auth.away_locked", reason)
 }
 
-// DiscoverAndMeta executes the 4-level discovery chain and caches pinned client + meta.
-func (b *Bridge) DiscoverAndMeta(manualInput string) (MetaView, error) {
+// Discover executes the 4-level discovery chain and caches pinned client + meta.
+func (b *Bridge) Discover(manualInput string) (MetaView, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	meta, client, err := DiscoverEndpoint(ctx, manualInput, b.cfg.DiscoverOpts)
@@ -242,6 +255,29 @@ func (b *Bridge) DiscoverAndMeta(manualInput string) (MetaView, error) {
 	}
 	b.mu.Unlock()
 	return meta, nil
+}
+
+// GetDevicePubKey returns the hardware or locked-memory P-256 SPKI DER public key (base64) and SHA-256 fingerprint.
+func (b *Bridge) GetDevicePubKey() (DevicePubKeyView, error) {
+	b.mu.RLock()
+	signer := b.signer
+	b.mu.RUnlock()
+	if signer == nil {
+		return DevicePubKeyView{}, errors.New("device key signer unavailable")
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		return DevicePubKeyView{}, err
+	}
+	fp, err := signer.FingerprintSHA256()
+	if err != nil {
+		return DevicePubKeyView{}, err
+	}
+	return DevicePubKeyView{
+		PubDERB64:   base64.StdEncoding.EncodeToString(pubDER),
+		FPSHA256Hex: fp,
+		Kind:        signer.Kind(),
+	}, nil
 }
 
 // BindVDI performs POST /api/v1/devices/vdi-bind for ephemeral VDI workstations.
@@ -421,8 +457,11 @@ func (b *Bridge) SignIn(req LoginInput) (SessionView, error) {
 		b.deviceKind = signer.Kind()
 	}
 	b.unlockFailures = 0
+	b.activeConnID = ""
+	b.wsReadyCh = make(chan struct{})
 	b.mu.Unlock()
 	b.idle.ResetUnlocked()
+	b.startWSLoop()
 
 	return SessionView{
 		Authenticated: true,
@@ -787,12 +826,14 @@ func (b *Bridge) ZeroizeDrafts() {
 
 // ClearSession wipes tokens, conn_id, drafts, and stream keys from Go memory.
 func (b *Bridge) ClearSession() {
+	b.stopWSLoop()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.zeroizeDraftsLocked()
 	b.accessToken = ""
 	b.refreshToken = ""
 	b.activeConnID = ""
+	b.wsReadyCh = make(chan struct{})
 	b.sessionUser = SessionUser{}
 	b.deviceID = ""
 	b.unlockFailures = 0
@@ -850,8 +891,8 @@ func (b *Bridge) UnlockSession(req UnlockInput) (UnlockView, error) {
 	return UnlockView{Unlocked: false}, fmt.Errorf("unlock rejected (attempt %d/%d)", failures, maxUnlockFailures)
 }
 
-// PopEmergencyTop raises and pins the desktop window above fullscreen external software in <35ms.
-func (b *Bridge) PopEmergencyTop(enable bool) error {
+// SetUrgentTop raises and pins the desktop window above fullscreen external software in <35ms.
+func (b *Bridge) SetUrgentTop(enable bool) error {
 	b.mu.RLock()
 	win := b.win
 	b.mu.RUnlock()
@@ -871,10 +912,27 @@ func (b *Bridge) SetCallState(state string) {
 	b.idle.SetCallState(state)
 }
 
+func (b *Bridge) emitEvent(name string, data ...any) {
+	b.mu.RLock()
+	win := b.win
+	b.mu.RUnlock()
+	if win != nil {
+		win.EmitEvent(name, data...)
+	}
+}
+
 // SetConnID stores the live WSS conn_id received from ws.ready.
 func (b *Bridge) SetConnID(connID string) {
+	cid := strings.TrimSpace(connID)
 	b.mu.Lock()
-	b.activeConnID = strings.TrimSpace(connID)
+	b.activeConnID = cid
+	if cid != "" && b.wsReadyCh != nil {
+		select {
+		case <-b.wsReadyCh:
+		default:
+			close(b.wsReadyCh)
+		}
+	}
 	b.mu.Unlock()
 }
 
@@ -890,14 +948,19 @@ func (b *Bridge) HandleWSEvent(frameJSON string) error {
 	switch frame.Type {
 	case "ws.ready":
 		b.SetConnID(frame.ConnID)
+		b.emitEvent("ws.ready", frameJSON)
 	case "guard.alert":
-		if err := b.PopEmergencyTop(true); err != nil {
+		if err := b.SetUrgentTop(true); err != nil {
 			return err
 		}
-		b.win.EmitEvent("guard.alert", frameJSON)
+		b.emitEvent("guard.alert", frameJSON)
 	case "session.superseded":
 		b.ClearSession()
-		b.win.EmitEvent("session.superseded", frameJSON)
+		b.emitEvent("session.superseded", frameJSON)
+	default:
+		if strings.TrimSpace(frame.Type) != "" {
+			b.emitEvent(frame.Type, frameJSON)
+		}
 	}
 	return nil
 }

@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_DB: vox
-      POSTGRES_USER: vox_migrator
+      POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/pg_pass
     volumes:
       - pg_data:/var/lib/postgresql/data
@@ -12,7 +12,7 @@ services:
     networks:
       - airgap_core
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U vox_migrator -d vox"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d vox"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -46,6 +46,11 @@ services:
       - airgap_core
 
   vox-runner:
+    build:
+      context: ../..
+      dockerfile: deploy/voxd.Dockerfile
+      args:
+        EDITION: onprem
     image: vox/voxd:latest
     restart: unless-stopped
     environment:
@@ -59,6 +64,11 @@ services:
       - airgap_core
 
   voxd:
+    build:
+      context: ../..
+      dockerfile: deploy/voxd.Dockerfile
+      args:
+        EDITION: onprem
     image: vox/voxd:latest
     restart: unless-stopped
     depends_on:
@@ -106,6 +116,7 @@ services:
       - "8443:8443"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ${VOX_WEB_DIST:-../../ui/dist}:/usr/share/nginx/html:ro
       - /var/lib/vox/tls:/etc/nginx/tls:ro
     networks:
       - lan_edge

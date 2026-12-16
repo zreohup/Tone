@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"vox/internal/auth"
+	"vox/internal/seal"
 	"vox/internal/seed"
 	"vox/internal/store"
 )
@@ -30,8 +33,12 @@ func runCLI(args []string, stdout io.Writer) error {
 		return cliResetAdmin(args[1:], stdout)
 	case "bootstrap":
 		return cliBootstrap(args[1:], stdout)
+	case "lic-issue":
+		return cliLicIssue(args[1:], stdout)
+	case "onnx-seal":
+		return cliONNXSeal(args[1:], stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal)", args[0])
 	}
 }
 
@@ -221,5 +228,162 @@ func cliBootstrap(args []string, stdout io.Writer) error {
 		return fmt.Errorf("remove bootstrap token: %w", rmErr)
 	}
 	_, err = fmt.Fprintf(stdout, "bootstrapped local org_admin=%s\n", *login)
+	return err
+}
+
+func cliLicIssue(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("lic-issue", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	privHex := fs.String("priv", "", "Ed25519 private key hex (64-byte full key or 32-byte seed)")
+	anchorsPath := fs.String("anchors", "", "path to host anchors JSON from voxd fingerprint")
+	profile := fs.String("profile", "baremetal", "anchor profile (baremetal or virtualized)")
+	orgName := fs.String("org", "Local Org", "organization name")
+	tenantID := fs.String("tenant", "local", "tenant id")
+	licID := fs.String("lic-id", "", "license serial id")
+	tag16 := fs.Uint("tag16", 1, "16-bit tenant tag")
+	days := fs.Int("days", 365, "license validity in days")
+	maxDevices := fs.Int("max-devices", 20, "maximum bound devices")
+	maxSeats := fs.Int("max-seats", 10, "maximum concurrent seats")
+	maxLines := fs.Int("max-lines", 30, "maximum concurrent lines")
+	vdiSlots := fs.Int("vdi-slots", 0, "maximum VDI live slots")
+	packsCSV := fs.String("packs", "default", "comma-separated authorized pack codes")
+	masterHex := fs.String("master-key", "", "optional 32-byte hex M_asset (random if omitted)")
+	outPath := fs.String("out", "vox.lic", "output .lic file path")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *tag16 > 65535 {
+		return fmt.Errorf("tag16 %d exceeds uint16", *tag16)
+	}
+
+	rawPriv, err := hex.DecodeString(strings.TrimSpace(*privHex))
+	if err != nil {
+		return fmt.Errorf("decode --priv hex: %w", err)
+	}
+	var privKey ed25519.PrivateKey
+	switch len(rawPriv) {
+	case ed25519.PrivateKeySize:
+		privKey = ed25519.PrivateKey(rawPriv)
+	case ed25519.SeedSize:
+		privKey = ed25519.NewKeyFromSeed(rawPriv)
+	default:
+		return fmt.Errorf("--priv must be 32-byte seed or 64-byte Ed25519 private key hex")
+	}
+	defer auth.ClearBytes(rawPriv)
+	defer auth.ClearBytes(privKey)
+
+	var anchors auth.HostAnchors
+	if strings.TrimSpace(*anchorsPath) != "" {
+		rawAnchors, readErr := os.ReadFile(*anchorsPath)
+		if readErr != nil {
+			return fmt.Errorf("read anchors file: %w", readErr)
+		}
+		if uErr := json.Unmarshal(rawAnchors, &anchors); uErr != nil {
+			return fmt.Errorf("parse anchors json: %w", uErr)
+		}
+	} else {
+		anchors = auth.CollectHostAnchors(*profile)
+	}
+
+	var mAsset []byte
+	if strings.TrimSpace(*masterHex) != "" {
+		dec, dErr := hex.DecodeString(strings.TrimSpace(*masterHex))
+		if dErr != nil || len(dec) != 32 {
+			return fmt.Errorf("--master-key must be 64 hex chars (32 bytes)")
+		}
+		mAsset = dec
+	} else {
+		mAsset = make([]byte, 32)
+		if _, rErr := rand.Read(mAsset); rErr != nil {
+			return fmt.Errorf("generate M_asset: %w", rErr)
+		}
+	}
+	defer auth.ClearBytes(mAsset)
+
+	now := time.Now().UTC()
+	serial := strings.TrimSpace(*licID)
+	if serial == "" {
+		serial = fmt.Sprintf("LIC-%d", now.Unix())
+	}
+	var packs []string
+	for _, p := range strings.Split(*packsCSV, ",") {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			packs = append(packs, trimmed)
+		}
+	}
+	if len(packs) == 0 {
+		packs = []string{"default"}
+	}
+
+	claims := auth.LicClaims{
+		Edition:    "onprem",
+		IssuedAt:   now.Unix(),
+		ExpiresAt:  now.Add(time.Duration(*days) * 24 * time.Hour).Unix(),
+		GraceDays:  auth.LicGraceDays,
+		LicID:      serial,
+		MaxDevices: *maxDevices,
+		MaxLines:   *maxLines,
+		MaxSeats:   *maxSeats,
+		OrgName:    *orgName,
+		Packs:      packs,
+		Profile:    *profile,
+		Tag16:      int(*tag16),
+		TenantID:   *tenantID,
+		VDISlots:   *vdiSlots,
+		Ver:        3,
+	}
+
+	blob, err := auth.SealLicense(privKey, claims, anchors, mAsset)
+	if err != nil {
+		return fmt.Errorf("seal license: %w", err)
+	}
+	if err := os.WriteFile(*outPath, blob, 0o600); err != nil {
+		return fmt.Errorf("write license: %w", err)
+	}
+	pubKey := privKey.Public().(ed25519.PublicKey)
+	enc := json.NewEncoder(stdout)
+	enc.SetIndent("", "  ")
+	return enc.Encode(map[string]any{
+		"lic_id":     serial,
+		"out":        *outPath,
+		"profile":    *profile,
+		"tag16":      *tag16,
+		"expires_at": claims.ExpiresAt,
+		"pubkey_hex": hex.EncodeToString(pubKey),
+	})
+}
+
+func cliONNXSeal(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("onnx-seal", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	inPath := fs.String("in", "", "input plaintext .onnx model path")
+	outPath := fs.String("out", "", "output encrypted .onnx.enc path")
+	keyHex := fs.String("key", "", "32-byte hex K_ONNX encryption key")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if strings.TrimSpace(*inPath) == "" || strings.TrimSpace(*outPath) == "" {
+		return fmt.Errorf("--in and --out are required")
+	}
+	rawKey, err := hex.DecodeString(strings.TrimSpace(*keyHex))
+	if err != nil || len(rawKey) != seal.ONNXKeySize {
+		return fmt.Errorf("--key must be 64 hex chars (32 bytes)")
+	}
+	defer auth.ClearBytes(rawKey)
+
+	plain, err := os.ReadFile(*inPath)
+	if err != nil {
+		return fmt.Errorf("read onnx input: %w", err)
+	}
+	defer auth.ClearBytes(plain)
+
+	encBlob, err := seal.EncryptONNX(rawKey, plain)
+	if err != nil {
+		return fmt.Errorf("encrypt onnx: %w", err)
+	}
+	if err := os.WriteFile(*outPath, encBlob, 0o600); err != nil {
+		return fmt.Errorf("write encrypted onnx: %w", err)
+	}
+	_, err = fmt.Fprintf(stdout, "sealed %s -> %s (%d bytes)\n", *inPath, *outPath, len(encBlob))
 	return err
 }

@@ -185,7 +185,7 @@ export function GlassEnvProvider({
   return <GlassEnvContext.Provider value={value}>{children}</GlassEnvContext.Provider>
 }
 
-export interface VoxSwitchProps {
+export interface SwitchFieldProps {
   label: string
   checked?: boolean
   defaultChecked?: boolean
@@ -194,14 +194,14 @@ export interface VoxSwitchProps {
   className?: string
 }
 
-export function VoxSwitch({
+export function SwitchField({
   label,
   checked,
   defaultChecked = false,
   onCheckedChange,
   disabled = false,
   className = '',
-}: VoxSwitchProps) {
+}: SwitchFieldProps) {
   const { fallbackActive } = useGlassEnv()
   const [inner, setInner] = useState(defaultChecked)
   const isOn = checked !== undefined ? checked : inner
@@ -254,7 +254,7 @@ export function VoxSwitch({
   )
 }
 
-export interface VoxCheckboxProps {
+export interface CheckboxFieldProps {
   label: string
   checked?: boolean
   defaultChecked?: boolean
@@ -263,14 +263,14 @@ export interface VoxCheckboxProps {
   className?: string
 }
 
-export function VoxCheckbox({
+export function CheckboxField({
   label,
   checked,
   defaultChecked = false,
   onCheckedChange,
   disabled = false,
   className = '',
-}: VoxCheckboxProps) {
+}: CheckboxFieldProps) {
   const { fallbackActive } = useGlassEnv()
   const [inner, setInner] = useState(defaultChecked)
   const isOn = checked !== undefined ? checked : inner
@@ -311,7 +311,7 @@ export function VoxCheckbox({
   )
 }
 
-export interface VoxSliderProps {
+export interface SliderFieldProps {
   label: string
   value?: number
   defaultValue?: number
@@ -323,7 +323,7 @@ export interface VoxSliderProps {
   className?: string
 }
 
-export function VoxSlider({
+export function SliderField({
   label,
   value,
   defaultValue = 50,
@@ -333,7 +333,7 @@ export function VoxSlider({
   onValueChange,
   disabled = false,
   className = '',
-}: VoxSliderProps) {
+}: SliderFieldProps) {
   const { fallbackActive } = useGlassEnv()
   const [inner, setInner] = useState(defaultValue)
   const current = value !== undefined ? value : inner

@@ -1,63 +1,54 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useMemo, useState } from 'react'
-import { VoxSwitch } from '../../components/controls-gate'
+import { useEffect, useMemo, useState } from 'react'
+import { SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { UserItem, UserRole } from '../../lib/types'
 
-const INITIAL_USERS: UserItem[] = [
-  {
-    id: 'usr_01',
-    login: 'admin01',
-    displayName: '陈明',
-    dept: '信息技术部',
-    role: 'org_admin',
-    status: 'active',
-    mfaBound: true,
-    mustChangePwd: false,
-    allowedRooms: ['room-ops', 'room-qa'],
-    lastLoginAt: '2026-12-15 09:00:12',
-  },
-  {
-    id: 'usr_02',
-    login: 'sup01',
-    displayName: '林雪',
-    dept: '一线服务组',
-    role: 'supervisor',
-    status: 'active',
-    mfaBound: true,
-    mustChangePwd: false,
-    allowedRooms: ['room-ops', 'room-qa'],
-    lastLoginAt: '2026-12-15 09:12:40',
-  },
-  {
-    id: 'usr_03',
-    login: 'agent01',
-    displayName: '王涛',
-    dept: '一线服务组',
-    role: 'agent',
-    status: 'active',
-    mfaBound: true,
-    mustChangePwd: false,
-    allowedRooms: ['room-ops'],
-    activeCallId: '0193c9a0-1000-7000-8000-000000000001',
-    lastLoginAt: '2026-12-15 09:18:05',
-  },
-]
-
 export function UsersPage() {
-  const { navigate, openModal, notify } = useVoxStore()
-  const [users, setUsers] = useState<UserItem[]>(INITIAL_USERS)
+  const { navigate, openModal, notify } = useAppStore()
+  const [users, setUsers] = useState<UserItem[]>([])
   const [deptFilter, setDeptFilter] = useState('all')
   const [query, setQuery] = useState('')
   const [autoSync, setAutoSync] = useState(true)
-  const [selectedId, setSelectedId] = useState<string>(INITIAL_USERS[2].id)
+  const [selectedId, setSelectedId] = useState<string>('')
   const [newLogin, setNewLogin] = useState('')
   const [newName, setNewName] = useState('')
   const [newRole, setNewRole] = useState<UserRole>('agent')
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+
+  const loadUsers = async () => {
+    setLoading(true)
+    setLoadError('')
+    try {
+      const res = await apiFetch<{ items?: UserItem[]; users?: UserItem[] }>('GET', '/api/v1/users', undefined, true)
+      const list = res.items ?? res.users ?? []
+      setUsers(list)
+      if (list.length > 0) {
+        setSelectedId((prev) => prev || list[0].id)
+      }
+    } catch (err) {
+      setLoadError(err instanceof Error ? err.message : '成员列表加载失败')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => {
+    void loadUsers()
+  }, [])
+
+  const depts = useMemo(() => {
+    const set = new Set<string>()
+    for (const u of users) {
+      if (u.dept) set.add(u.dept)
+    }
+    return ['all', ...Array.from(set)]
+  }, [users])
 
   const filtered = useMemo(() => {
     return users.filter(
@@ -72,7 +63,7 @@ export function UsersPage() {
   const createOrSyncMember = async () => {
     try {
       if (newLogin.trim() && newName.trim()) {
-        const createdRes = await callVoxApi<{ id?: string }>(
+        const createdRes = await apiFetch<{ id?: string }>(
           'POST',
           '/api/v1/users',
           {
@@ -97,41 +88,42 @@ export function UsersPage() {
           lastLoginAt: '未登录',
         }
         setUsers((prev) => [created, ...prev])
+        setSelectedId(created.id)
         setNewLogin('')
         setNewName('')
         notify('成员已创建', '初始随机口令 24h 有效，首次登录强制改密', 'success')
         return
       }
-      await callVoxApi('GET', '/api/v1/users', undefined, true)
+      await loadUsers()
       notify('组织目录同步完成', '已校验成员在职状态并联动座席权限', 'success')
     } catch (err) {
       notify('成员操作失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
   }
 
-  const requestFreeze = (user: UserItem) => {
+  const requestDisable = (user: UserItem) => {
     const activeAdmins = users.filter((u) => u.role === 'org_admin' && u.status === 'active')
     if (user.role === 'org_admin' && activeAdmins.length <= 1) {
-      notify('操作被安全策略拦截', 'last_org_admin_protected：不能冻结最后一个有效管理员', 'error')
+      notify('操作被安全策略拦截', 'last_org_admin_protected：不能停用最后一个有效管理员', 'error')
       return
     }
     openModal({
       kind: 'confirm_slide',
-      title: `离职秒冻成员 ${user.displayName}`,
+      title: `停用账号 ${user.displayName}`,
       description: user.activeCallId
-        ? '该坐席当前正在通话中，可于挂机后立即踢出或涉密违纪立即强拆并 50ms 内抹除 SIP 注册。'
-        : '确认后立即递增 auth_ver、回收并发席位并在 50ms 内下发 WSS 断连与 ul.rm。',
-      confirmLabel: '向右滑动确认秒级冻结',
+        ? '该坐席当前正在通话中，可于挂机后立即踢出或涉密违纪立即强拆并清除 SIP 注册。'
+        : '确认后立即递增 auth_ver、回收并发席位并下发 WSS 断连与 SIP 注销。',
+      confirmLabel: '向右滑动确认停用账号',
       danger: true,
       onConfirm: async () => {
         try {
-          await callVoxApi('PATCH', '/api/v1/users', { id: user.id, status: 'disabled' }, true)
+          await apiFetch('PATCH', '/api/v1/users', { id: user.id, status: 'disabled' }, true)
           setUsers((prev) =>
             prev.map((item) => (item.id === user.id ? { ...item, status: 'disabled' } : item)),
           )
-          notify('成员已冻结清退', `${user.login} 会话与软电话已实时注销`, 'success')
+          notify('账号已停用', `${user.login} 会话与软电话已注销`, 'success')
         } catch (err) {
-          notify('成员冻结失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+          notify('停用账号失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
           throw err
         }
       },
@@ -173,11 +165,7 @@ export function UsersPage() {
             label="部门筛选"
             value={deptFilter}
             onValueChange={(v) => setDeptFilter(v ?? 'all')}
-            options={[
-              { value: 'all', label: '全部部门' },
-              { value: '信息技术部', label: '信息技术部' },
-              { value: '一线服务组', label: '一线服务组' },
-            ]}
+            options={depts.map((d) => ({ value: d, label: d === 'all' ? '全部部门' : d }))}
             className="w-44"
           />
 
@@ -198,7 +186,7 @@ export function UsersPage() {
       <div className="grid grid-cols-12 gap-4">
         <aside className="col-span-2 rounded-2xl border border-white/10 bg-[#0d1424] p-3 text-xs">
           <div className="mb-2 font-semibold text-slate-300">组织部门树</div>
-          {['all', '信息技术部', '一线服务组'].map((d) => (
+          {depts.map((d) => (
             <button
               key={d}
               type="button"
@@ -211,7 +199,7 @@ export function UsersPage() {
             </button>
           ))}
           <div className="mt-4 border-t border-white/10 pt-3">
-            <VoxSwitch label="自动同步目录" checked={autoSync} onCheckedChange={setAutoSync} />
+            <SwitchField label="自动同步目录" checked={autoSync} onCheckedChange={setAutoSync} />
           </div>
         </aside>
 
@@ -227,36 +215,44 @@ export function UsersPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filtered.map((u) => (
-                <tr
-                  key={u.id}
-                  onClick={() => setSelectedId(u.id)}
-                  className={`h-9 cursor-pointer ${
-                    selected?.id === u.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
-                  }`}
-                >
-                  <td className="px-3 font-mono text-slate-200">{u.login}</td>
-                  <td className="px-3 text-white">{u.displayName}</td>
-                  <td className="px-3 text-slate-300">{u.role}</td>
-                  <td className="px-3">
-                    <span className={u.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
-                      {u.status === 'active' ? '在职' : '已冻结'}
-                    </span>
-                  </td>
-                  <td className="px-3">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        requestFreeze(u)
-                      }}
-                      className="text-rose-300 hover:underline"
-                    >
-                      离职冻结
-                    </button>
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                    {loading ? '正在加载成员列表...' : loadError || '暂无成员记录'}
                   </td>
                 </tr>
-              ))}
+              ) : (
+                filtered.map((u) => (
+                  <tr
+                    key={u.id}
+                    onClick={() => setSelectedId(u.id)}
+                    className={`h-9 cursor-pointer ${
+                      selected?.id === u.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                    }`}
+                  >
+                    <td className="px-3 font-mono text-slate-200">{u.login}</td>
+                    <td className="px-3 text-white">{u.displayName}</td>
+                    <td className="px-3 text-slate-300">{u.role}</td>
+                    <td className="px-3">
+                      <span className={u.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
+                        {u.status === 'active' ? '在职' : '已停用'}
+                      </span>
+                    </td>
+                    <td className="px-3">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          requestDisable(u)
+                        }}
+                        className="text-rose-300 hover:underline"
+                      >
+                        停用账号
+                      </button>
+                    </td>
+                  </tr>
+                ))
+              )}
             </tbody>
           </table>
         </section>
@@ -272,7 +268,7 @@ export function UsersPage() {
                   type="button"
                   onClick={async () => {
                     try {
-                      await callVoxApi(
+                      await apiFetch(
                         'PATCH',
                         '/api/v1/users',
                         { id: selected.id, must_change_pwd: true },

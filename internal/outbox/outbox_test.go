@@ -518,3 +518,66 @@ func TestUntrustedTranscriptEnvelopeAndRunnerSingleflightAndSettleLease(t *testi
 		t.Fatalf("transcript event missing untrusted_transcript envelope: %+v", gotBody)
 	}
 }
+
+type chanNotifyListener struct {
+	ch chan string
+}
+
+func (l *chanNotifyListener) ListenOutbox(ctx context.Context, onNotify func(payload string)) error {
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case payload := <-l.ch:
+			if onNotify != nil {
+				onNotify(payload)
+			}
+		}
+	}
+}
+
+func TestRelayNotifyListenerWakesImmediately(t *testing.T) {
+	st := &memOutboxStore{
+		failures: make(map[string]time.Time),
+		doneCh:   make(chan struct{}),
+	}
+	listener := &chanNotifyListener{ch: make(chan string, 1)}
+	delivered := make(chan string, 1)
+
+	relay, err := NewRelay(RelayConfig{
+		Store:        st,
+		Listener:     listener,
+		PollInterval: 30 * time.Second, // long fallback poll so wakeup MUST come from NotifyListener
+		SMSHandler: func(_ context.Context, rec Record) error {
+			delivered <- rec.ID
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewRelay: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() { _ = relay.Run(ctx) }()
+
+	st.mu.Lock()
+	st.pending = append(st.pending, Record{
+		ID:       "ob-notify-1",
+		TenantID: "local",
+		Topic:    TopicSMS,
+		Payload:  json.RawMessage(`{"phone":"13800138000"}`),
+	})
+	st.mu.Unlock()
+
+	listener.ch <- "local"
+
+	select {
+	case id := <-delivered:
+		if id != "ob-notify-1" {
+			t.Fatalf("delivered id = %q, want ob-notify-1", id)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for PG NotifyListener wakeup")
+	}
+}

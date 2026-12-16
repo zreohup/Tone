@@ -9,13 +9,13 @@ import {
   GlassDialogTitle,
 } from './liquid-glass/glass-dialog'
 import { GlassSlideToConfirm } from './liquid-glass/glass-slide'
-import { callVoxApi, setEmergencyTopWindow } from '../lib/bridge'
-import { useVoxStore } from '../lib/store'
+import { apiFetch, formatYuan, getDevicePubKey, setUrgentTopWindow } from '../lib/bridge'
+import { useAppStore } from '../lib/store'
 import { claimRedlineCall } from '../rtc/offhook'
 
 // Global single top modal slot (caps modal WebGL2 overhead at +2 contexts)
-export function AlertModalSlot() {
-  const { topModal, closeModal, session, notify, setCallState } = useVoxStore()
+export function ModalHost() {
+  const { topModal, closeModal, session, notify, setCallState } = useAppStore()
   const [code, setCode] = useState('')
   const [note, setNote] = useState('')
   const [loginInput, setLoginInput] = useState('')
@@ -67,8 +67,8 @@ export function AlertModalSlot() {
               onConfirm={async () => {
                 await claimRedlineCall(alert.callId)
                 setCallState('IN_CALL')
-                await setEmergencyTopWindow(false)
-                notify('红线急单接管成功', `已接入通话 ${alert.callId}`, 'success')
+                await setUrgentTopWindow(false)
+                notify('紧急来电接管成功', `已接入通话 ${alert.callId}`, 'success')
                 closeModal()
               }}
             >
@@ -97,7 +97,7 @@ export function AlertModalSlot() {
               <div>工具名称：<span className="font-mono text-sky-300">{item.toolName}</span></div>
               <div>目标数量：<span className="tabular-nums font-semibold text-white">{item.targetCount}</span></div>
               <div>外显路由：<span className="text-slate-200">{item.routeLabel}</span></div>
-              <div>预估微元：<span className="tabular-nums text-amber-300">{item.estimatedMicros}</span></div>
+              <div>预估费用：<span className="tabular-nums text-amber-300">{formatYuan(item.estimatedMicros)}</span></div>
             </div>
             <p className="text-slate-300">{item.summary}</p>
             {!canApprove && (
@@ -114,7 +114,7 @@ export function AlertModalSlot() {
               pendingLabel="签发执行中"
               successLabel="已批准执行"
               onConfirm={async () => {
-                await callVoxApi('POST', `/api/v1/mcp/approvals/${item.id}/confirm`, {}, true)
+                await apiFetch('POST', `/api/v1/mcp/approvals/${item.id}/confirm`, {}, true)
                 notify('高危 MCP 动作已批准', `${item.toolName} 已推入执行队列`, 'success')
                 closeModal()
               }}
@@ -150,7 +150,7 @@ export function AlertModalSlot() {
               pendingLabel="写入审计中"
               successLabel="已解锁详情"
               onConfirm={async () => {
-                await callVoxApi(
+                await apiFetch(
                   'POST',
                   `/api/v1/calls/${encodeURIComponent(topModal.callId)}/unlock-gate`,
                   { utterance_seq: topModal.utteranceSeq },
@@ -240,16 +240,17 @@ export function AlertModalSlot() {
               type="button"
               onClick={async () => {
                 try {
-                  await callVoxApi(
+                  const keyInfo = await getDevicePubKey()
+                  await apiFetch(
                     'POST',
                     '/api/v1/devices/enroll',
                     {
                       mode: 'code6',
                       code6: code.trim(),
-                      slot_key: `slot-${topModal.fpPrefix}`,
+                      slot_key: `slot-${keyInfo.fp_sha256_hex.slice(0, 12) || topModal.fpPrefix}`,
                       label: note.trim(),
-                      pub_der_b64: 'cHViX2tleQ==',
-                      fp_sha256_hex: '0000000000000000000000000000000000000000000000000000000000000000',
+                      pub_der_b64: keyInfo.pub_der_b64,
+                      fp_sha256_hex: keyInfo.fp_sha256_hex,
                     },
                     true,
                   )
@@ -293,7 +294,7 @@ export function AlertModalSlot() {
             type="button"
             onClick={async () => {
               try {
-                await callVoxApi(
+                await apiFetch(
                   'POST',
                   '/api/v1/auth/reset-request',
                   { tenant_code: 'local', login: loginInput.trim(), reason: 'emergency_reset' },

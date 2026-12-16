@@ -3,6 +3,8 @@ bin/
 web/dist/
 ui/dist/
 cmd/voxapp/build/
+cmd/voxapp/assets/*
+!cmd/voxapp/assets/.gitkeep
 deploy/.work/
 /ds-bot/
 ds-bot/dist/

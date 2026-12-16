@@ -1,14 +1,14 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useState } from 'react'
-import { VoxCheckbox } from '../../components/controls-gate'
+import { CheckboxField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ApiError, isDesktopTarget, signInSession } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { ApiError, getDevicePubKey, isDesktopTarget, signInSession } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 
 export function LoginPage() {
-  const { meta, setSession, navigate, openModal, notify } = useVoxStore()
+  const { meta, setSession, navigate, openModal, notify } = useAppStore()
   const [tenantCode, setTenantCode] = useState(meta?.tenantCode ?? 'local')
   const [login, setLogin] = useState('')
   const [password, setPassword] = useState('')
@@ -41,7 +41,10 @@ export function LoginPage() {
           return
         }
         if (err.code === 'device_enrollment_required' || err.code === 'device_not_enrolled' || err.code === 'device_quota_exceeded') {
-          openModal({ kind: 'enroll', fpPrefix: 'FP-8A2C-91F0' })
+          const fpPrefix = await getDevicePubKey()
+            .then((k) => k.fp_sha256_hex.slice(0, 12).toUpperCase())
+            .catch(() => 'PENDING')
+          openModal({ kind: 'enroll', fpPrefix })
           return
         }
         setErrMsg(err.message)
@@ -127,7 +130,7 @@ export function LoginPage() {
           </Field>
 
           <div className="flex items-center justify-between pt-1">
-            <VoxCheckbox
+            <CheckboxField
               label="信任本机硬件密钥"
               checked={trustDevice}
               onCheckedChange={setTrustDevice}

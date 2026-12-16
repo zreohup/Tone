@@ -34,6 +34,7 @@ find . \
   -o -path './web/dist' \
   -o -path './ui/dist' \
   -o -path './cmd/voxapp/build' \
+  -o -path './cmd/voxapp/assets' \
   -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
@@ -48,6 +49,7 @@ find . \
   -o -path './web/dist' \
   -o -path './ui/dist' \
   -o -path './cmd/voxapp/build' \
+  -o -path './cmd/voxapp/assets' \
   -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
@@ -185,6 +187,9 @@ done < "$TMP_DIR/onprem_files"
 # ==============================================================================
 SLOP_WORD_RE='(^|[^[:alnum:]_])(TODO|FIXME|HACK)([^[:alnum:]_]|$)|mock|stub|dummy|placeholder'
 SLEEP_ERR_NIL_RE='(^|[^[:alnum:]_])time\.Sleep[[:space:]]*\(|(^|[^[:alnum:]_])_[[:space:]]*=[[:space:]]*err([^[:alnum:]_]|$)|\{[[:space:]]*return[[:space:]]+nil[[:space:]]*;?[[:space:]]*\}'
+DEAI_CODE_RE='Default[A-Z][A-Za-z]*Gate|UnifiedStore|INITIAL_(USERS|CALLS|BATCHES|AUDITS|BRIEFS|UTTERANCES|TENANTS|DEVICES|TRUNKS|ROUTES)'
+DEAI_ADAPTER_RE='Adapter'
+UI_JARGON_RE='状态舱|保护幕布|折射窗|波形仪|叛徒追踪|可用微元|冻结微元|预估微元|秒跳|秒冻'
 
 while IFS= read -r f; do
   [ -n "$f" ] || continue
@@ -200,6 +205,22 @@ while IFS= read -r f; do
   if hits="$(grep -nHIE "$SLEEP_ERR_NIL_RE" "$f" 2>/dev/null)"; then
     report_fail "Gate-4(SleepOrEmptyReturnOrIgnoredErr)" "$hits"
   fi
+
+  case "$f" in
+    *.go|*.ts|*.tsx|*.js|*.jsx)
+      if hits="$(grep -nHE "$DEAI_CODE_RE" "$f" 2>/dev/null)"; then
+        report_fail "Gate-4(DeAICodePattern)" "$hits"
+      fi
+      case "$f" in
+        ./ui/src/components/liquid-glass/*) ;;
+        *)
+          if hits="$(grep -nHE "$DEAI_ADAPTER_RE" "$f" 2>/dev/null)"; then
+            report_fail "Gate-4(DeAIAdapterBanned)" "$hits"
+          fi
+          ;;
+      esac
+      ;;
+  esac
 
   case "$f" in
     *.go)
@@ -323,6 +344,9 @@ if [ -d "./ui/src" ]; then
   fi
   if hits="$(find ./ui/src -path './ui/src/components/liquid-glass' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' \) -print0 | xargs -0 grep -nHE "from ['\"]three['\"]" 2>/dev/null)"; then
     report_fail "Gate-4(WebGLThreeImportBanned)" "$hits"
+  fi
+  if hits="$(find ./ui/src -path './ui/src/components/liquid-glass' -prune -o -path './ui/src/tests' -prune -o -type f \( -name '*.ts' -o -name '*.tsx' \) -print0 | xargs -0 grep -nHE "$UI_JARGON_RE" 2>/dev/null)"; then
+    report_fail "Gate-4(UiJargonBanned)" "$hits"
   fi
 fi
 

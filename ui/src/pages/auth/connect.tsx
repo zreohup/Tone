@@ -4,10 +4,10 @@ import { GlassActionButton } from '../../components/liquid-glass/glass-action-bu
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
 import { ApiError, discoverMeta } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { useAppStore } from '../../lib/store'
 
 export function ConnectPage() {
-  const { meta, setMeta, navigate, notify } = useVoxStore()
+  const { meta, setMeta, navigate, notify } = useAppStore()
   const [serverAddr, setServerAddr] = useState(meta?.serverUrl ?? 'https://127.0.0.1:8080')
   const [spaceCode, setSpaceCode] = useState('')
   const [errMsg, setErrMsg] = useState('')

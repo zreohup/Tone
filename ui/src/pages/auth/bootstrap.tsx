@@ -3,12 +3,11 @@ import { useState } from 'react'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
-import type { SessionView } from '../../lib/types'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 
 export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }) {
-  const { session, setSession, navigate, notify } = useVoxStore()
+  const { session, setSession, navigate, notify } = useAppStore()
   const [token, setToken] = useState('')
   const [licContent, setLicContent] = useState('')
   const [adminLogin, setAdminLogin] = useState('orgadmin')
@@ -53,7 +52,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
           setErrMsg('请输入宿主机 bootstrap.token 引导令牌')
           return
         }
-        await callVoxApi<{ bootstrapped: boolean; tenant_id: string }>(
+        await apiFetch<{ bootstrapped: boolean; tenant_id: string }>(
           'POST',
           '/api/v1/auth/bootstrap',
           {
@@ -72,7 +71,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
         return
       }
 
-      await callVoxApi<{ password_changed: boolean }>(
+      await apiFetch<{ password_changed: boolean }>(
         'POST',
         '/api/v1/auth/password/change',
         {

@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { isDesktopTarget } from '../lib/bridge'
-import { useVoxStore, type AppRoute } from '../lib/store'
+import { useAppStore, type AppRoute } from '../lib/store'
 import { useGlassEnv } from './controls-gate'
 import { GlassBadge } from './liquid-glass/glass-badge'
 import { GlassTabs } from './liquid-glass/glass-tabs'
@@ -22,7 +22,7 @@ const OPS_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
 ]
 
 export function AppShell({ children }: { children: ReactNode }) {
-  const { session, route, navigate, seatState, triggerLock, switchShiftLogout } = useVoxStore()
+  const { session, route, navigate, seatState, triggerLock, switchShiftLogout } = useAppStore()
   const { fallbackActive } = useGlassEnv()
 
   if (!session) {

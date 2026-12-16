@@ -17,7 +17,83 @@ func (p *Portal) buildProxyHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/chat/completions", p.requireSandboxAuth(p.handleProxyChatCompletions))
 	mux.HandleFunc("/weknora/", p.requireSandboxAuth(p.handleProxyWeKnora))
+	mux.HandleFunc("/internal/sandbox/register", p.handleSandboxRegister)
+	mux.HandleFunc("/internal/sandbox/revoke", p.handleSandboxRevoke)
 	return p.requestIDMiddleware(mux)
+}
+
+type sandboxRegistrar interface {
+	Register(b SandboxBinding)
+	Revoke(ctx context.Context, token, tenantID string)
+}
+
+func (p *Portal) handleSandboxRegister(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if isValidCIDRMatch(clientIPFromRequest(r), p.sandboxNets) {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "sandbox network cannot register tokens")
+		return
+	}
+	var req struct {
+		Token      string `json:"token"`
+		TenantID   string `json:"tenant_id"`
+		ExpectedIP string `json:"expected_ip"`
+		PackCode   string `json:"pack_code"`
+		KBSpaceID  int64  `json:"kb_space_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid register payload")
+		return
+	}
+	if !strings.HasPrefix(strings.TrimSpace(req.Token), "vst_") || strings.TrimSpace(req.TenantID) == "" || strings.TrimSpace(req.ExpectedIP) == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "token (vst_*), tenant_id, and expected_ip required")
+		return
+	}
+	reg, ok := p.sandbox.(sandboxRegistrar)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "sandbox registrar unavailable")
+		return
+	}
+	reg.Register(SandboxBinding{
+		Token:      strings.TrimSpace(req.Token),
+		TenantID:   strings.TrimSpace(req.TenantID),
+		ExpectedIP: strings.TrimSpace(req.ExpectedIP),
+		PackCode:   nonEmptyOr(req.PackCode, "default"),
+		KBSpaceID:  req.KBSpaceID,
+	})
+	writeJSON(w, http.StatusOK, map[string]any{"registered": true, "tenant_id": strings.TrimSpace(req.TenantID)})
+}
+
+func (p *Portal) handleSandboxRevoke(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if isValidCIDRMatch(clientIPFromRequest(r), p.sandboxNets) {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "sandbox network cannot revoke tokens")
+		return
+	}
+	var req struct {
+		Token    string `json:"token"`
+		TenantID string `json:"tenant_id"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&req); err != nil {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid revoke payload")
+		return
+	}
+	if strings.TrimSpace(req.Token) == "" && strings.TrimSpace(req.TenantID) == "" {
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "token or tenant_id required")
+		return
+	}
+	reg, ok := p.sandbox.(sandboxRegistrar)
+	if !ok {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "sandbox registrar unavailable")
+		return
+	}
+	reg.Revoke(r.Context(), strings.TrimSpace(req.Token), strings.TrimSpace(req.TenantID))
+	writeJSON(w, http.StatusOK, map[string]any{"revoked": true})
 }
 
 func (p *Portal) requireSandboxAuth(fn func(http.ResponseWriter, *http.Request, SandboxBinding)) http.HandlerFunc {

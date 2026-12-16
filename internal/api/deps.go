@@ -356,7 +356,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Auth != nil {
 		p.auth = cfg.Auth
 	} else {
-		ag := NewDefaultAuthGate(cfg.JWTSigningPriv, cfg.TOTPEncKey, kv, nowFn)
+		ag := NewTokenAuth(cfg.JWTSigningPriv, cfg.TOTPEncKey, kv, nowFn)
 		ag.store = cfg.Store
 		ag.webAuthnVerifier = cfg.WebAuthnVerifier
 		p.auth = ag
@@ -364,17 +364,19 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Seats != nil {
 		p.seats = cfg.Seats
 	} else {
-		p.seats = NewDefaultSeatGate(kv, nowFn)
+		ss := NewSeatStore(kv, nowFn)
+		ss.SetPromotedHandler(p.hub.EmitSeatPromoted)
+		p.seats = ss
 	}
 	if cfg.StreamGuard != nil {
 		p.streamGuard = cfg.StreamGuard
 	} else {
-		p.streamGuard = NewDefaultStreamGuard(kv, nowFn)
+		p.streamGuard = NewStreamLimiter(kv, nowFn)
 	}
 	if cfg.Licenses != nil {
 		p.licenses = cfg.Licenses
 	} else {
-		p.licenses = &defaultLicenseGate{
+		p.licenses = &licenseVerifier{
 			store:  cfg.Store,
 			pubKey: cfg.LicensePubKey,
 			nowFn:  nowFn,
@@ -383,12 +385,12 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Billing != nil {
 		p.billing = cfg.Billing
 	} else {
-		p.billing = &defaultBillingGate{store: cfg.Store}
+		p.billing = &billingStore{store: cfg.Store}
 	}
 	if cfg.Media != nil {
 		p.media = cfg.Media
 	} else {
-		p.media = &defaultMediaBridge{
+		p.media = &sipMediaBridge{
 			sipSecret:      cfg.SIPSecret,
 			sipDomain:      nonEmptyOr(cfg.SIPDomain, "vox.internal"),
 			sipWSURL:       nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
@@ -401,12 +403,14 @@ func NewPortal(cfg Config) (*Portal, error) {
 	if cfg.Seal != nil {
 		p.seal = cfg.Seal
 	} else {
-		p.seal = &defaultSealVerifier{}
+		p.seal = &manifestSealVerifier{}
 	}
 	if cfg.Sandbox != nil {
 		p.sandbox = cfg.Sandbox
 	} else {
-		p.sandbox = NewDefaultSandboxGate(cfg.LLM, cfg.Store)
+		sb := NewSandboxAuth(cfg.LLM, cfg.Store)
+		sb.SetKV(kv)
+		p.sandbox = sb
 	}
 
 	p.mainMux = p.buildMainHandler()
@@ -436,9 +440,9 @@ func nonEmptyOr(v, fallback string) string {
 	return fallback
 }
 
-// --- DefaultAuthGate ---
+// --- TokenAuth ---
 
-type DefaultAuthGate struct {
+type TokenAuth struct {
 	priv             ed25519.PrivateKey
 	pub              ed25519.PublicKey
 	totpKey          []byte
@@ -448,13 +452,13 @@ type DefaultAuthGate struct {
 	nowFn            func() time.Time
 }
 
-// NewDefaultAuthGate creates a production Ed25519 + Argon2id + P-256 X-Vox-PoP AuthGate.
-func NewDefaultAuthGate(priv ed25519.PrivateKey, totpKey []byte, kv KVStore, nowFn func() time.Time) *DefaultAuthGate {
+// NewTokenAuth creates a production Ed25519 + Argon2id + P-256 X-Vox-PoP AuthGate.
+func NewTokenAuth(priv ed25519.PrivateKey, totpKey []byte, kv KVStore, nowFn func() time.Time) *TokenAuth {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
 	pub, _ := priv.Public().(ed25519.PublicKey)
-	return &DefaultAuthGate{
+	return &TokenAuth{
 		priv:    priv,
 		pub:     pub,
 		totpKey: totpKey,
@@ -463,7 +467,7 @@ func NewDefaultAuthGate(priv ed25519.PrivateKey, totpKey []byte, kv KVStore, now
 	}
 }
 
-func (a *DefaultAuthGate) IssueTokens(_ context.Context, cand store.AuthCandidate, dev store.Device, jkt, scope string) (TokenPair, error) {
+func (a *TokenAuth) IssueTokens(_ context.Context, cand store.AuthCandidate, dev store.Device, jkt, scope string) (TokenPair, error) {
 	now := a.nowFn().UTC().Unix()
 	ttl := int64(900)
 	if scope == "pwd_reset_only" {
@@ -505,7 +509,7 @@ func (a *DefaultAuthGate) IssueTokens(_ context.Context, cand store.AuthCandidat
 	}, nil
 }
 
-func (a *DefaultAuthGate) VerifyJWT(_ context.Context, token string) (*Claims, error) {
+func (a *TokenAuth) VerifyJWT(_ context.Context, token string) (*Claims, error) {
 	parts := strings.Split(strings.TrimSpace(token), ".")
 	if len(parts) != 3 {
 		return nil, errors.New("invalid jwt format")
@@ -539,7 +543,7 @@ func (a *DefaultAuthGate) VerifyJWT(_ context.Context, token string) (*Claims, e
 	return &c, nil
 }
 
-func (a *DefaultAuthGate) HashPassword(password string) (string, error) {
+func (a *TokenAuth) HashPassword(password string) (string, error) {
 	if len(password) == 0 {
 		return "", errors.New("empty password")
 	}
@@ -553,7 +557,7 @@ func (a *DefaultAuthGate) HashPassword(password string) (string, error) {
 		base64.RawStdEncoding.EncodeToString(sum)), nil
 }
 
-func (a *DefaultAuthGate) VerifyPassword(password, encoded string) bool {
+func (a *TokenAuth) VerifyPassword(password, encoded string) bool {
 	parts := strings.Split(encoded, "$")
 	if len(parts) != 6 || parts[1] != "argon2id" {
 		return false
@@ -575,7 +579,7 @@ func (a *DefaultAuthGate) VerifyPassword(password, encoded string) bool {
 	return subtle.ConstantTimeCompare(got, want) == 1
 }
 
-func (a *DefaultAuthGate) EncryptTOTP(secret string) ([]byte, error) {
+func (a *TokenAuth) EncryptTOTP(secret string) ([]byte, error) {
 	block, err := aes.NewCipher(a.totpKey)
 	if err != nil {
 		return nil, err
@@ -591,7 +595,7 @@ func (a *DefaultAuthGate) EncryptTOTP(secret string) ([]byte, error) {
 	return gcm.Seal(nonce, nonce, []byte(strings.TrimSpace(secret)), nil), nil
 }
 
-func (a *DefaultAuthGate) decryptTOTP(enc []byte) (string, error) {
+func (a *TokenAuth) decryptTOTP(enc []byte) (string, error) {
 	if len(enc) == 0 {
 		return "", nil
 	}
@@ -614,7 +618,7 @@ func (a *DefaultAuthGate) decryptTOTP(enc []byte) (string, error) {
 	return string(plain), nil
 }
 
-func (a *DefaultAuthGate) VerifyTOTP(secretEnc []byte, code string) bool {
+func (a *TokenAuth) VerifyTOTP(secretEnc []byte, code string) bool {
 	if len(secretEnc) == 0 {
 		return false
 	}
@@ -658,7 +662,7 @@ func computeHOTP(key []byte, counter uint64) string {
 	return fmt.Sprintf("%06d", bin%1000000)
 }
 
-func (a *DefaultAuthGate) VerifyStepUp(ctx context.Context, tenantID, userID, headerVal string) (string, bool) {
+func (a *TokenAuth) VerifyStepUp(ctx context.Context, tenantID, userID, headerVal string) (string, bool) {
 	trimmed := strings.TrimSpace(headerVal)
 	if trimmed == "" {
 		return "", false
@@ -709,7 +713,7 @@ func (a *DefaultAuthGate) VerifyStepUp(ctx context.Context, tenantID, userID, he
 	}
 }
 
-func (a *DefaultAuthGate) VerifyChallengeSig(pubDER []byte, challenge, sigB64 string) error {
+func (a *TokenAuth) VerifyChallengeSig(pubDER []byte, challenge, sigB64 string) error {
 	pubAny, err := x509.ParsePKIXPublicKey(pubDER)
 	if err != nil {
 		return err
@@ -776,7 +780,7 @@ func CanonicalPoPString(method, pathWithQuery string, tsMS int64, nonce, connID 
 		hex.EncodeToString(bodySum[:])
 }
 
-func (a *DefaultAuthGate) CheckPoP(ctx context.Context, r *http.Request, claims *Claims, dev store.Device, body []byte, activeConnID string, allowBootstrap bool) error {
+func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claims, dev store.Device, body []byte, activeConnID string, allowBootstrap bool) error {
 	hdr := strings.TrimSpace(r.Header.Get("X-Vox-PoP"))
 	if hdr == "" {
 		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "missing X-Vox-PoP header"}
@@ -857,35 +861,164 @@ func (a *DefaultAuthGate) CheckPoP(ctx context.Context, r *http.Request, claims 
 	return nil
 }
 
-// --- DefaultSeatGate ---
+// --- SeatStore ---
 
-type DefaultSeatGate struct {
-	kv    KVStore
-	nowFn func() time.Time
-	mu    sync.Mutex
+const luaAcquireOrRenewSeat = `
+local seatKey = KEYS[1]
+local waitKey = KEYS[2]
+local uid = ARGV[1]
+local did = ARGV[2]
+local cid = ARGV[3]
+local nowMS = tonumber(ARGV[4])
+local expMS = tonumber(ARGV[5])
+local maxSeats = tonumber(ARGV[6])
+local target = uid .. ':' .. did .. ':' .. cid
+local userPrefix = uid .. ':'
+
+redis.call('ZREMRANGEBYSCORE', seatKey, '-inf', nowMS - 1)
+
+local members = redis.call('ZRANGE', seatKey, 0, -1)
+local alreadyIn = false
+local evictedDid = ''
+local evictedCid = ''
+for _, m in ipairs(members) do
+	if string.sub(m, 1, #userPrefix) == userPrefix then
+		if m == target then
+			alreadyIn = true
+		else
+			redis.call('ZREM', seatKey, m)
+			local rest = string.sub(m, #userPrefix + 1)
+			local sep = string.find(rest, ':', 1, true)
+			if sep then
+				evictedDid = string.sub(rest, 1, sep - 1)
+				evictedCid = string.sub(rest, sep + 1)
+			end
+		end
+	end
+end
+
+local waitMembers = redis.call('ZRANGE', waitKey, 0, -1)
+for _, wm in ipairs(waitMembers) do
+	if string.sub(wm, 1, #userPrefix) == userPrefix then
+		redis.call('ZREM', waitKey, wm)
+	end
+end
+
+if alreadyIn then
+	redis.call('ZADD', seatKey, expMS, target)
+	return {'active_ready', evictedDid, evictedCid}
+end
+
+local cnt = redis.call('ZCARD', seatKey)
+if cnt < maxSeats then
+	redis.call('ZADD', seatKey, expMS, target)
+	return {'active_ready', evictedDid, evictedCid}
+end
+
+redis.call('ZADD', waitKey, nowMS, target)
+return {'standby_queued', evictedDid, evictedCid}
+`
+
+const luaReleaseSeatAndPromote = `
+local seatKey = KEYS[1]
+local waitKey = KEYS[2]
+local prefix = ARGV[1]
+local nowMS = tonumber(ARGV[2])
+local expMS = tonumber(ARGV[3])
+
+redis.call('ZREMRANGEBYSCORE', seatKey, '-inf', nowMS - 1)
+
+local members = redis.call('ZRANGE', seatKey, 0, -1)
+local removed = 0
+for _, m in ipairs(members) do
+	if string.sub(m, 1, #prefix) == prefix then
+		redis.call('ZREM', seatKey, m)
+		removed = removed + 1
+	end
+end
+
+local waitMembers = redis.call('ZRANGE', waitKey, 0, -1)
+for _, wm in ipairs(waitMembers) do
+	if string.sub(wm, 1, #prefix) == prefix then
+		redis.call('ZREM', waitKey, wm)
+	end
+end
+
+local promoted = {}
+for i = 1, removed do
+	local nextList = redis.call('ZRANGE', waitKey, 0, 0)
+	if #nextList == 0 then
+		break
+	end
+	local cand = nextList[1]
+	redis.call('ZREM', waitKey, cand)
+	redis.call('ZADD', seatKey, expMS, cand)
+	table.insert(promoted, cand)
+end
+return promoted
+`
+
+type SeatStore struct {
+	kv         KVStore
+	nowFn      func() time.Time
+	onPromoted func(tenantID, userID, deviceID string)
+	mu         sync.Mutex // used only when kv is in-memory MemKV without Lua support
 }
 
-func NewDefaultSeatGate(kv KVStore, nowFn func() time.Time) *DefaultSeatGate {
+func NewSeatStore(kv KVStore, nowFn func() time.Time) *SeatStore {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &DefaultSeatGate{kv: kv, nowFn: nowFn}
+	return &SeatStore{kv: kv, nowFn: nowFn}
 }
 
-func (g *DefaultSeatGate) AcquireOrRenewSeat(ctx context.Context, tenantID, userID, deviceID, connID string, maxSeats int) (SeatResult, error) {
+// SetPromotedHandler registers the callback invoked when a standby waiter is auto-promoted.
+func (g *SeatStore) SetPromotedHandler(fn func(tenantID, userID, deviceID string)) {
+	g.onPromoted = fn
+}
+
+func (g *SeatStore) useRedisLua() bool {
+	_, ok := g.kv.(*RedisClient)
+	return ok
+}
+
+func (g *SeatStore) AcquireOrRenewSeat(ctx context.Context, tenantID, userID, deviceID, connID string, maxSeats int) (SeatResult, error) {
 	if maxSeats <= 0 {
 		maxSeats = 5
 	}
-	nowMS := float64(g.nowFn().UTC().UnixMilli())
+	nowMS := g.nowFn().UTC().UnixMilli()
 	expMS := nowMS + 45000
 	seatKey := "vox:seats:" + tenantID
 	waitKey := "vox:seat_wait:" + tenantID
+
+	if g.useRedisLua() {
+		raw, err := g.kv.Eval(ctx, luaAcquireOrRenewSeat, []string{seatKey, waitKey},
+			userID, deviceID, connID, nowMS, expMS, maxSeats)
+		if err != nil {
+			return SeatResult{}, err
+		}
+		arr, ok := raw.([]any)
+		if !ok || len(arr) < 3 {
+			return SeatResult{}, errors.New("seat lua: unexpected reply")
+		}
+		state, _ := arr[0].(string)
+		evDid, _ := arr[1].(string)
+		evCid, _ := arr[2].(string)
+		return SeatResult{
+			SeatState:       state,
+			EvictedDeviceID: evDid,
+			EvictedConnID:   evCid,
+		}, nil
+	}
+
 	member := userID + ":" + deviceID + ":" + connID
+	nowF := float64(nowMS)
+	expF := float64(expMS)
 
 	g.mu.Lock()
 	defer g.mu.Unlock()
 
-	if err := g.kv.ZRemRangeByScore(ctx, seatKey, -1e18, nowMS-1); err != nil {
+	if err := g.kv.ZRemRangeByScore(ctx, seatKey, -1e18, nowF-1); err != nil {
 		return SeatResult{}, err
 	}
 	members, err := g.kv.ZRangeWithScores(ctx, seatKey)
@@ -909,8 +1042,15 @@ func (g *DefaultSeatGate) AcquireOrRenewSeat(ctx context.Context, tenantID, user
 			}
 		}
 	}
+	if waitMembers, wErr := g.kv.ZRangeWithScores(ctx, waitKey); wErr == nil {
+		for _, wm := range waitMembers {
+			if strings.HasPrefix(wm.Member, userID+":") {
+				_ = g.kv.ZRem(ctx, waitKey, wm.Member)
+			}
+		}
+	}
 	if alreadyIn {
-		if err := g.kv.ZAdd(ctx, seatKey, member, expMS); err != nil {
+		if err := g.kv.ZAdd(ctx, seatKey, member, expF); err != nil {
 			return SeatResult{}, err
 		}
 		res.SeatState = "active_ready"
@@ -921,56 +1061,107 @@ func (g *DefaultSeatGate) AcquireOrRenewSeat(ctx context.Context, tenantID, user
 		return SeatResult{}, err
 	}
 	if int(cnt) < maxSeats {
-		if err := g.kv.ZAdd(ctx, seatKey, member, expMS); err != nil {
+		if err := g.kv.ZAdd(ctx, seatKey, member, expF); err != nil {
 			return SeatResult{}, err
 		}
 		res.SeatState = "active_ready"
 		return res, nil
 	}
-	_ = g.kv.ZAdd(ctx, waitKey, member, nowMS)
+	_ = g.kv.ZAdd(ctx, waitKey, member, nowF)
 	res.SeatState = "standby_queued"
 	return res, nil
 }
 
-func (g *DefaultSeatGate) ReleaseSeat(ctx context.Context, tenantID, userID, deviceID string) error {
+func (g *SeatStore) ReleaseSeat(ctx context.Context, tenantID, userID, deviceID string) error {
 	seatKey := "vox:seats:" + tenantID
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	members, err := g.kv.ZRangeWithScores(ctx, seatKey)
-	if err != nil {
-		return err
-	}
+	waitKey := "vox:seat_wait:" + tenantID
 	prefix := userID + ":"
 	if deviceID != "" {
 		prefix = userID + ":" + deviceID + ":"
 	}
-	for _, m := range members {
-		if strings.HasPrefix(m.Member, prefix) {
-			if err := g.kv.ZRem(ctx, seatKey, m.Member); err != nil {
-				return err
+	nowMS := g.nowFn().UTC().UnixMilli()
+	expMS := nowMS + 45000
+
+	var promoted []string
+	if g.useRedisLua() {
+		raw, err := g.kv.Eval(ctx, luaReleaseSeatAndPromote, []string{seatKey, waitKey}, prefix, nowMS, expMS)
+		if err != nil {
+			return err
+		}
+		if arr, ok := raw.([]any); ok {
+			for _, item := range arr {
+				if s, sOK := item.(string); sOK && s != "" {
+					promoted = append(promoted, s)
+				}
+			}
+		}
+	} else {
+		g.mu.Lock()
+		_ = g.kv.ZRemRangeByScore(ctx, seatKey, -1e18, float64(nowMS-1))
+		members, err := g.kv.ZRangeWithScores(ctx, seatKey)
+		if err != nil {
+			g.mu.Unlock()
+			return err
+		}
+		removed := 0
+		for _, m := range members {
+			if strings.HasPrefix(m.Member, prefix) {
+				if rErr := g.kv.ZRem(ctx, seatKey, m.Member); rErr != nil {
+					g.mu.Unlock()
+					return rErr
+				}
+				removed++
+			}
+		}
+		if waitMembers, wErr := g.kv.ZRangeWithScores(ctx, waitKey); wErr == nil {
+			for _, wm := range waitMembers {
+				if strings.HasPrefix(wm.Member, prefix) {
+					_ = g.kv.ZRem(ctx, waitKey, wm.Member)
+				}
+			}
+		}
+		for i := 0; i < removed; i++ {
+			waitMembers, wErr := g.kv.ZRangeWithScores(ctx, waitKey)
+			if wErr != nil || len(waitMembers) == 0 {
+				break
+			}
+			cand := waitMembers[0].Member
+			_ = g.kv.ZRem(ctx, waitKey, cand)
+			if aErr := g.kv.ZAdd(ctx, seatKey, cand, float64(expMS)); aErr == nil {
+				promoted = append(promoted, cand)
+			}
+		}
+		g.mu.Unlock()
+	}
+
+	if g.onPromoted != nil {
+		for _, cand := range promoted {
+			parts := strings.SplitN(cand, ":", 3)
+			if len(parts) >= 2 {
+				g.onPromoted(tenantID, parts[0], parts[1])
 			}
 		}
 	}
 	return nil
 }
 
-func (g *DefaultSeatGate) IsSlotLive(ctx context.Context, tenantID, slotKey string) (bool, error) {
+func (g *SeatStore) IsSlotLive(ctx context.Context, tenantID, slotKey string) (bool, error) {
 	_, ok, err := g.kv.Get(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey)
 	return ok, err
 }
 
-func (g *DefaultSeatGate) MarkSlotHeartbeat(ctx context.Context, tenantID, slotKey string) error {
+func (g *SeatStore) MarkSlotHeartbeat(ctx context.Context, tenantID, slotKey string) error {
 	return g.kv.Set(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey, "1", 90*time.Second)
 }
 
-func (g *DefaultSeatGate) ClaimCall(ctx context.Context, callID, userID string, ttl time.Duration) (bool, error) {
+func (g *SeatStore) ClaimCall(ctx context.Context, callID, userID string, ttl time.Duration) (bool, error) {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
 	return g.kv.SetNX(ctx, "vox:claim:"+callID, userID, ttl)
 }
 
-func (g *DefaultSeatGate) SetUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string, ttl time.Duration) error {
+func (g *SeatStore) SetUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string, ttl time.Duration) error {
 	if ttl <= 0 {
 		ttl = 12 * time.Hour
 	}
@@ -983,7 +1174,7 @@ func (g *DefaultSeatGate) SetUnlockPIN(ctx context.Context, tenantID, deviceID, 
 	return g.kv.Set(ctx, fmt.Sprintf("vox:unlock:%s:%s:%s", tenantID, deviceID, userID), encoded, ttl)
 }
 
-func (g *DefaultSeatGate) VerifyUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string) (bool, error) {
+func (g *SeatStore) VerifyUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string) (bool, error) {
 	raw, ok, err := g.kv.Get(ctx, fmt.Sprintf("vox:unlock:%s:%s:%s", tenantID, deviceID, userID))
 	if err != nil || !ok {
 		return false, err
@@ -1004,7 +1195,114 @@ func (g *DefaultSeatGate) VerifyUnlockPIN(ctx context.Context, tenantID, deviceI
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 
-// --- DefaultStreamGuard (4D Anti-Scraping Guardrail) ---
+// --- StreamLimiter (4D Anti-Scraping Guardrail) ---
+
+const luaAuthorizeStreamChunk = `
+local frozenKey = KEYS[1]
+local sniffKey = KEYS[2]
+local ringKey = KEYS[3]
+local metaKey = KEYS[4]
+local evictedKey = KEYS[5]
+
+local callID = ARGV[1]
+local durSec = tonumber(ARGV[2])
+local chunkIdx = tonumber(ARGV[3])
+local candKeyHex = ARGV[4]
+local maxStreams = tonumber(ARGV[5])
+local ttlMS = tonumber(ARGV[6])
+local sniffWinMS = tonumber(ARGV[7])
+local freezeMS = tonumber(ARGV[8])
+
+local function hasChunk(csv, idxStr)
+	for tok in string.gmatch(csv, '[^,]+') do
+		if tok == idxStr then
+			return true
+		end
+	end
+	return false
+end
+
+local function countChunks(csv)
+	local n = 0
+	for _ in string.gmatch(csv, '[^,]+') do
+		n = n + 1
+	end
+	return n
+end
+
+local existing = redis.call('HGET', metaKey, callID)
+if existing then
+	local p1 = string.find(existing, '|', 1, true)
+	local p2 = string.find(existing, '|', p1 + 1, true)
+	local keyHex = string.sub(existing, 1, p1 - 1)
+	local storedDur = string.sub(existing, p1 + 1, p2 - 1)
+	local chunksCsv = string.sub(existing, p2 + 1)
+	local idxStr = tostring(chunkIdx)
+	if not hasChunk(chunksCsv, idxStr) then
+		if chunksCsv == '' then
+			chunksCsv = idxStr
+		else
+			chunksCsv = chunksCsv .. ',' .. idxStr
+		end
+		redis.call('HSET', metaKey, callID, keyHex .. '|' .. storedDur .. '|' .. chunksCsv)
+	end
+	redis.call('PEXPIRE', ringKey, ttlMS)
+	redis.call('PEXPIRE', metaKey, ttlMS)
+	redis.call('PEXPIRE', evictedKey, ttlMS)
+	return {'OK', keyHex}
+end
+
+if chunkIdx > 0 and redis.call('SISMEMBER', evictedKey, callID) == 1 then
+	return {'EVICTED', ''}
+end
+if chunkIdx == 0 then
+	redis.call('SREM', evictedKey, callID)
+end
+
+while redis.call('LLEN', ringKey) >= maxStreams do
+	local evCall = redis.call('LPOP', ringKey)
+	if not evCall then
+		break
+	end
+	local evMeta = redis.call('HGET', metaKey, evCall)
+	redis.call('HDEL', metaKey, evCall)
+	redis.call('SADD', evictedKey, evCall)
+	if evMeta then
+		local p1 = string.find(evMeta, '|', 1, true)
+		local p2 = string.find(evMeta, '|', p1 + 1, true)
+		local evDur = tonumber(string.sub(evMeta, p1 + 1, p2 - 1)) or 0
+		local evChunks = string.sub(evMeta, p2 + 1)
+		local fetchedSec = countChunks(evChunks) * 2
+		if evDur >= 20 and fetchedSec < 10 and (fetchedSec / evDur) < 0.30 then
+			local sniffs = redis.call('INCR', sniffKey)
+			if redis.call('PTTL', sniffKey) < 0 then
+				redis.call('PEXPIRE', sniffKey, sniffWinMS)
+			end
+			if sniffs >= 15 then
+				redis.call('SET', frozenKey, '1', 'PX', freezeMS)
+				redis.call('PEXPIRE', ringKey, ttlMS)
+				redis.call('PEXPIRE', metaKey, ttlMS)
+				redis.call('PEXPIRE', evictedKey, ttlMS)
+				return {'FROZEN', ''}
+			end
+		end
+	end
+end
+
+redis.call('RPUSH', ringKey, callID)
+redis.call('HSET', metaKey, callID, candKeyHex .. '|' .. tostring(durSec) .. '|' .. tostring(chunkIdx))
+redis.call('PEXPIRE', ringKey, ttlMS)
+redis.call('PEXPIRE', metaKey, ttlMS)
+redis.call('PEXPIRE', evictedKey, ttlMS)
+return {'OK', candKeyHex}
+`
+
+const luaEvictStreamCall = `
+redis.call('LREM', KEYS[1], 0, ARGV[1])
+redis.call('HDEL', KEYS[2], ARGV[1])
+redis.call('SADD', KEYS[3], ARGV[1])
+return 1
+`
 
 type streamSlot struct {
 	callID   string
@@ -1014,19 +1312,19 @@ type streamSlot struct {
 	sniffCnt bool
 }
 
-type DefaultStreamGuard struct {
+type StreamLimiter struct {
 	kv      KVStore
 	nowFn   func() time.Time
-	mu      sync.Mutex
+	mu      sync.Mutex               // used only when kv is in-memory MemKV without Lua support
 	rings   map[string][]*streamSlot // key: connID
 	evicted map[string]bool          // key: connID|callID
 }
 
-func NewDefaultStreamGuard(kv KVStore, nowFn func() time.Time) *DefaultStreamGuard {
+func NewStreamLimiter(kv KVStore, nowFn func() time.Time) *StreamLimiter {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &DefaultStreamGuard{
+	return &StreamLimiter{
 		kv:      kv,
 		nowFn:   nowFn,
 		rings:   make(map[string][]*streamSlot),
@@ -1034,7 +1332,12 @@ func NewDefaultStreamGuard(kv KVStore, nowFn func() time.Time) *DefaultStreamGua
 	}
 }
 
-func (s *DefaultStreamGuard) AuthorizeChunk(ctx context.Context, tenantID, userID, connID, callID string, durationSec, chunkIdx int, wailsFocused bool) ([]byte, error) {
+func (s *StreamLimiter) useRedisLua() bool {
+	_, ok := s.kv.(*RedisClient)
+	return ok
+}
+
+func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, connID, callID string, durationSec, chunkIdx int, wailsFocused bool) ([]byte, error) {
 	if frozen, ok, err := s.kv.Get(ctx, "vox:afrozen:"+tenantID+":"+userID); err == nil && ok && frozen == "1" {
 		return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "audio stream session frozen"}
 	}
@@ -1061,6 +1364,53 @@ func (s *DefaultStreamGuard) AuthorizeChunk(ctx context.Context, tenantID, userI
 		c24h, cErr2 := s.kv.SAddWithWindow(ctx, "vox:acalls24h:"+tenantID+":"+userID, callID, 24*time.Hour)
 		if cErr2 == nil && c24h > 300 {
 			return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "24h call stream quota exceeded"}
+		}
+	}
+
+	if s.useRedisLua() {
+		candKey := make([]byte, 32)
+		if _, rErr := rand.Read(candKey); rErr != nil {
+			return nil, rErr
+		}
+		keys := []string{
+			"vox:afrozen:" + tenantID + ":" + userID,
+			"vox:asniff:" + tenantID + ":" + userID,
+			"vox:sring:" + connID,
+			"vox:smeta:" + connID,
+			"vox:sevicted:" + connID,
+		}
+		raw, evalErr := s.kv.Eval(ctx, luaAuthorizeStreamChunk, keys,
+			callID,
+			durationSec,
+			chunkIdx,
+			hex.EncodeToString(candKey),
+			DefaultMaxStreamSlots,
+			int64((2 * time.Hour).Milliseconds()),
+			int64((15 * time.Minute).Milliseconds()),
+			int64((30 * time.Minute).Milliseconds()),
+		)
+		if evalErr != nil {
+			return nil, evalErr
+		}
+		arr, ok := raw.([]any)
+		if !ok || len(arr) < 2 {
+			return nil, errors.New("stream lua: unexpected reply")
+		}
+		status, _ := arr[0].(string)
+		keyHex, _ := arr[1].(string)
+		switch status {
+		case "OK":
+			decoded, dErr := hex.DecodeString(keyHex)
+			if dErr != nil || len(decoded) != 32 {
+				return nil, errors.New("stream lua: malformed stream key")
+			}
+			return decoded, nil
+		case "EVICTED":
+			return nil, &StreamError{Status: http.StatusForbidden, Code: ErrCodeStreamKeyEvicted, Message: "stream key evicted by MaxStreams=2 limit"}
+		case "FROZEN":
+			return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "truncation sniff threshold exceeded; step-up required"}
+		default:
+			return nil, fmt.Errorf("stream lua: unknown status %q", status)
 		}
 	}
 
@@ -1121,8 +1471,16 @@ func (s *DefaultStreamGuard) AuthorizeChunk(ctx context.Context, tenantID, userI
 	return copied, nil
 }
 
-// IsCallEvicted reports whether a previously opened call stream on connID was evicted.
-func (s *DefaultStreamGuard) EvictCall(_ context.Context, connID, callID string) {
+// EvictCall removes an active call stream on connID and marks it evicted.
+func (s *StreamLimiter) EvictCall(ctx context.Context, connID, callID string) {
+	if s.useRedisLua() {
+		_, _ = s.kv.Eval(ctx, luaEvictStreamCall, []string{
+			"vox:sring:" + connID,
+			"vox:smeta:" + connID,
+			"vox:sevicted:" + connID,
+		}, callID)
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ring := s.rings[connID]
@@ -1130,6 +1488,7 @@ func (s *DefaultStreamGuard) EvictCall(_ context.Context, connID, callID string)
 	for _, sl := range ring {
 		if sl.callID == callID {
 			clear(sl.key)
+			s.evicted[connID+"|"+callID] = true
 			continue
 		}
 		out = append(out, sl)
@@ -1137,7 +1496,7 @@ func (s *DefaultStreamGuard) EvictCall(_ context.Context, connID, callID string)
 	s.rings[connID] = out
 }
 
-func (s *DefaultStreamGuard) RecordStepUpResult(ctx context.Context, tenantID, userID, _ string, passed bool) error {
+func (s *StreamLimiter) RecordStepUpResult(ctx context.Context, tenantID, userID, _ string, passed bool) error {
 	failKey := "vox:astepfail:" + tenantID + ":" + userID
 	if passed {
 		return s.kv.Del(ctx, failKey, "vox:afrozen:"+tenantID+":"+userID)
@@ -1152,9 +1511,9 @@ func (s *DefaultStreamGuard) RecordStepUpResult(ctx context.Context, tenantID, u
 	return nil
 }
 
-// --- DefaultLicenseGate / BillingGate / MediaBridge / SealVerifier / SandboxGate ---
+// --- licenseVerifier / billingStore / sipMediaBridge / manifestSealVerifier / SandboxAuth ---
 
-type defaultLicenseGate struct {
+type licenseVerifier struct {
 	store  *store.Store
 	pubKey ed25519.PublicKey
 	nowFn  func() time.Time
@@ -1233,7 +1592,7 @@ func canonicalJSONValue(v any) ([]byte, error) {
 	}
 }
 
-func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, error) {
+func (l *licenseVerifier) Parse(tenantID, licBase64 string) (store.License, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(licBase64))
 	if err != nil {
 		raw, err = base64.RawURLEncoding.DecodeString(strings.TrimSpace(licBase64))
@@ -1342,7 +1701,7 @@ func (l *defaultLicenseGate) Parse(tenantID, licBase64 string) (store.License, e
 	}, nil
 }
 
-func (l *defaultLicenseGate) ParseAndActivate(ctx context.Context, tenantID, licBase64 string) (store.License, error) {
+func (l *licenseVerifier) ParseAndActivate(ctx context.Context, tenantID, licBase64 string) (store.License, error) {
 	lic, err := l.Parse(tenantID, licBase64)
 	if err != nil {
 		return store.License{}, err
@@ -1353,7 +1712,7 @@ func (l *defaultLicenseGate) ParseAndActivate(ctx context.Context, tenantID, lic
 	return lic, nil
 }
 
-func (l *defaultLicenseGate) IsOutboundRestricted(ctx context.Context, tenantID string) (bool, error) {
+func (l *licenseVerifier) IsOutboundRestricted(ctx context.Context, tenantID string) (bool, error) {
 	if l.store == nil {
 		return false, nil
 	}
@@ -1367,32 +1726,32 @@ func (l *defaultLicenseGate) IsOutboundRestricted(ctx context.Context, tenantID 
 	return lic.Status == "restricted" || lic.ClockSkew, nil
 }
 
-func (l *defaultLicenseGate) SyncClock(ctx context.Context, tenantID string, wallNow time.Time, monoDeltaMS int64) (store.ClockSyncResult, error) {
+func (l *licenseVerifier) SyncClock(ctx context.Context, tenantID string, wallNow time.Time, monoDeltaMS int64) (store.ClockSyncResult, error) {
 	if l.store == nil {
 		return store.ClockSyncResult{Status: "active", MaxSeenAt: wallNow}, nil
 	}
 	return l.store.SyncLicenseClock(ctx, tenantID, wallNow, monoDeltaMS)
 }
 
-type defaultBillingGate struct {
+type billingStore struct {
 	store *store.Store
 }
 
-func (b *defaultBillingGate) AcquireCallLease(ctx context.Context, tenantID, callID string, micros int64, emergency bool) (store.LeaseReceipt, error) {
+func (b *billingStore) AcquireCallLease(ctx context.Context, tenantID, callID string, micros int64, emergency bool) (store.LeaseReceipt, error) {
 	if b.store == nil {
 		return store.LeaseReceipt{TenantID: tenantID, CallID: callID, ReservedMicros: micros}, nil
 	}
 	return b.store.AcquireCallLease(ctx, tenantID, callID, micros, emergency)
 }
 
-func (b *defaultBillingGate) SettleCallLease(ctx context.Context, tenantID, callID string, micros int64) error {
+func (b *billingStore) SettleCallLease(ctx context.Context, tenantID, callID string, micros int64) error {
 	if b.store == nil {
 		return nil
 	}
 	return b.store.SettleCallLease(ctx, tenantID, callID, micros)
 }
 
-type defaultMediaBridge struct {
+type sipMediaBridge struct {
 	sipSecret      []byte
 	sipDomain      string
 	sipWSURL       string
@@ -1402,14 +1761,14 @@ type defaultMediaBridge struct {
 	nowFn          func() time.Time
 }
 
-func (m *defaultMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserID string) error {
+func (m *sipMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserID string) error {
 	if strings.TrimSpace(callID) == "" || strings.TrimSpace(agentUserID) == "" {
 		return errors.New("api: call_id and agent user_id required to bridge")
 	}
 	return nil
 }
 
-func (m *defaultMediaBridge) callKamailioRPC(ctx context.Context, method string, params []any, id int) error {
+func (m *sipMediaBridge) callKamailioRPC(ctx context.Context, method string, params []any, id int) error {
 	payload, err := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
 		"method":  method,
@@ -1445,7 +1804,7 @@ func (m *defaultMediaBridge) callKamailioRPC(ctx context.Context, method string,
 	return nil
 }
 
-func (m *defaultMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceID string) error {
+func (m *sipMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceID string) error {
 	if strings.TrimSpace(userID) == "" || strings.TrimSpace(deviceID) == "" {
 		return errors.New("api: user_id and device_id required for ul.rm")
 	}
@@ -1461,12 +1820,12 @@ func (m *defaultMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceI
 	return m.callKamailioRPC(callCtx, "dlg.end_dlg", []any{userID, deviceID}, 2)
 }
 
-func (m *defaultMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceID string, ttl time.Duration) (RTCCreds, error) {
+func (m *sipMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceID string, ttl time.Duration) (RTCCreds, error) {
 	if ttl <= 0 {
 		ttl = 90 * time.Second
 	}
 	exp := m.nowFn().UTC().Add(ttl).Unix()
-	eUser := fmt.Sprintf("%d:%s:%s", exp, userID, deviceID)
+	eUser := fmt.Sprintf("%d:%s_%s", exp, userID, deviceID)
 	mac := hmac.New(sha1.New, m.sipSecret)
 	mac.Write([]byte(eUser))
 	ePass := base64.StdEncoding.EncodeToString(mac.Sum(nil))
@@ -1484,9 +1843,9 @@ func (m *defaultMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceI
 	}, nil
 }
 
-type defaultSealVerifier struct{}
+type manifestSealVerifier struct{}
 
-func (v *defaultSealVerifier) VerifyRecording(_ context.Context, _ string, wavBytes []byte, manifest json.RawMessage) (SealVerifyResult, error) {
+func (v *manifestSealVerifier) VerifyRecording(_ context.Context, _ string, wavBytes []byte, manifest json.RawMessage) (SealVerifyResult, error) {
 	if len(wavBytes) == 0 && len(manifest) == 0 {
 		return SealVerifyResult{Valid: false, Reason: "empty evidence payload"}, nil
 	}
@@ -1516,17 +1875,18 @@ func (v *defaultSealVerifier) VerifyRecording(_ context.Context, _ string, wavBy
 	}, nil
 }
 
-// DefaultSandboxGate implements SandboxGate with dynamic vst_ bindings and ephemeral pack prompt injection.
-type DefaultSandboxGate struct {
+// SandboxAuth implements SandboxGate with dynamic vst_ bindings and ephemeral pack prompt injection.
+type SandboxAuth struct {
 	mu       sync.RWMutex
 	bindings map[string]SandboxBinding
 	prompts  map[string][]byte // key: tenantID + "|" + packCode
 	llmSrc   llm.Source
 	store    *store.Store
+	kv       KVStore
 }
 
-func NewDefaultSandboxGate(llmSrc llm.Source, st *store.Store) *DefaultSandboxGate {
-	return &DefaultSandboxGate{
+func NewSandboxAuth(llmSrc llm.Source, st *store.Store) *SandboxAuth {
+	return &SandboxAuth{
 		bindings: make(map[string]SandboxBinding),
 		prompts:  make(map[string][]byte),
 		llmSrc:   llmSrc,
@@ -1534,13 +1894,47 @@ func NewDefaultSandboxGate(llmSrc llm.Source, st *store.Store) *DefaultSandboxGa
 	}
 }
 
-func (s *DefaultSandboxGate) Register(b SandboxBinding) {
+func (s *SandboxAuth) SetKV(kv KVStore) {
 	s.mu.Lock()
-	s.bindings[b.Token] = b
+	s.kv = kv
 	s.mu.Unlock()
 }
 
-func (s *DefaultSandboxGate) SetPackPrompt(tenantID, packCode string, prompt []byte) {
+func (s *SandboxAuth) Register(b SandboxBinding) {
+	s.mu.Lock()
+	s.bindings[b.Token] = b
+	kv := s.kv
+	s.mu.Unlock()
+	if kv != nil && strings.HasPrefix(b.Token, "vst_") {
+		if raw, err := json.Marshal(b); err == nil {
+			_ = kv.Set(context.Background(), "vox:vst:"+b.Token, string(raw), 24*time.Hour)
+		}
+	}
+}
+
+// Revoke invalidates a dynamic sandbox token (or all tokens for tenantID if token is empty).
+func (s *SandboxAuth) Revoke(ctx context.Context, token, tenantID string) {
+	var toDel []string
+	s.mu.Lock()
+	if token != "" {
+		delete(s.bindings, token)
+		toDel = append(toDel, "vox:vst:"+token)
+	} else if tenantID != "" {
+		for tok, b := range s.bindings {
+			if b.TenantID == tenantID {
+				delete(s.bindings, tok)
+				toDel = append(toDel, "vox:vst:"+tok)
+			}
+		}
+	}
+	kv := s.kv
+	s.mu.Unlock()
+	if kv != nil && len(toDel) > 0 {
+		_ = kv.Del(ctx, toDel...)
+	}
+}
+
+func (s *SandboxAuth) SetPackPrompt(tenantID, packCode string, prompt []byte) {
 	copied := make([]byte, len(prompt))
 	copy(copied, prompt)
 	s.mu.Lock()
@@ -1548,18 +1942,28 @@ func (s *DefaultSandboxGate) SetPackPrompt(tenantID, packCode string, prompt []b
 	s.mu.Unlock()
 }
 
-func (s *DefaultSandboxGate) LookupByToken(_ context.Context, token string) (SandboxBinding, bool) {
+func (s *SandboxAuth) LookupByToken(ctx context.Context, token string) (SandboxBinding, bool) {
 	s.mu.RLock()
-	defer s.mu.RUnlock()
 	for k, v := range s.bindings {
 		if subtle.ConstantTimeCompare([]byte(token), []byte(k)) == 1 {
+			s.mu.RUnlock()
 			return v, true
+		}
+	}
+	kv := s.kv
+	s.mu.RUnlock()
+	if kv != nil && strings.HasPrefix(token, "vst_") {
+		if raw, ok, err := kv.Get(ctx, "vox:vst:"+token); err == nil && ok && raw != "" {
+			var b SandboxBinding
+			if uErr := json.Unmarshal([]byte(raw), &b); uErr == nil && subtle.ConstantTimeCompare([]byte(token), []byte(b.Token)) == 1 {
+				return b, true
+			}
 		}
 	}
 	return SandboxBinding{}, false
 }
 
-func (s *DefaultSandboxGate) DecryptPackPrompt(_ context.Context, tenantID, packCode string) ([]byte, error) {
+func (s *SandboxAuth) DecryptPackPrompt(_ context.Context, tenantID, packCode string) ([]byte, error) {
 	if packCode == "" {
 		packCode = "default"
 	}
@@ -1577,7 +1981,7 @@ func (s *DefaultSandboxGate) DecryptPackPrompt(_ context.Context, tenantID, pack
 	return buf, nil
 }
 
-func (s *DefaultSandboxGate) ForwardChat(ctx context.Context, _ string, prompt []byte, body []byte, w http.ResponseWriter, _ *http.Request) error {
+func (s *SandboxAuth) ForwardChat(ctx context.Context, _ string, prompt []byte, body []byte, w http.ResponseWriter, _ *http.Request) error {
 	if s.llmSrc == nil {
 		return errors.New("api: llm source not configured")
 	}

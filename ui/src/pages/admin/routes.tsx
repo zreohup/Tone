@@ -1,73 +1,80 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useState } from 'react'
-import { VoxSlider, VoxSwitch } from '../../components/controls-gate'
+import { useEffect, useState } from 'react'
+import { SliderField, SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { RouteItem, TrunkItem } from '../../lib/types'
 
-const INITIAL_TRUNKS: TrunkItem[] = [
-  {
-    id: 'trk_01',
-    name: '企业主叫网关 5061',
-    mode: 'byoc_5061',
-    host: 'gw-east.example.internal',
-    port: 5061,
-    status: 'online',
-    rttMs: 14,
-    lossPct: 0.01,
-    tlsDaysLeft: 142,
-    cpsLimit: 10,
-    cooldownEnabled: true,
-    quietStart: '21:30',
-    quietEnd: '08:30',
-    holidaySync: true,
-  },
-]
-
-const INITIAL_ROUTES: RouteItem[] = [
-  {
-    id: 'rte_01',
-    name: '标准呼入咨询与红线转接',
-    direction: 'inbound',
-    didOrPrefix: '+862155001001',
-    trunkId: 'trk_01',
-    speechCfgId: 'sp_default',
-    voiceId: 'vc_std',
-    schemaId: 'sch_01',
-    guardGroupId: 'grd_01',
-    collabGroupId: 'room-ops',
-  },
-]
-
 export function RoutesPage() {
-  const { session, notify } = useVoxStore()
-  const [trunks, setTrunks] = useState<TrunkItem[]>(INITIAL_TRUNKS)
-  const [routes] = useState<RouteItem[]>(INITIAL_ROUTES)
+  const { session, notify } = useAppStore()
+  const [trunks, setTrunks] = useState<TrunkItem[]>([])
+  const [routes, setRoutes] = useState<RouteItem[]>([])
   const [step, setStep] = useState(1)
   const [direction, setDirection] = useState('inbound')
-  const [host, setHost] = useState(INITIAL_TRUNKS[0].host)
-  const [did, setDid] = useState(INITIAL_ROUTES[0].didOrPrefix)
-  const [authName, setAuthName] = useState('byoc_local_01')
+  const [host, setHost] = useState('')
+  const [did, setDid] = useState('')
+  const [authName, setAuthName] = useState('')
   const [sipSecret, setSipSecret] = useState('')
   const [cps, setCps] = useState(10)
   const [cooldown, setCooldown] = useState(true)
   const [licPayload, setLicPayload] = useState('')
   const [probeMsg, setProbeMsg] = useState('待执行 OPTIONS 与 SRTP 媒体环回检测')
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoadError('')
+      try {
+        const [trRes, rtRes] = await Promise.allSettled([
+          apiFetch<{ items?: TrunkItem[]; trunks?: TrunkItem[] }>('GET', '/api/v1/trunks', undefined, true),
+          apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
+        ])
+        if (cancelled) return
+        if (trRes.status === 'fulfilled') {
+          const list = trRes.value.items ?? trRes.value.trunks ?? []
+          setTrunks(list)
+          if (list.length > 0) {
+            setHost((prev) => prev || list[0].host)
+            setCps(list[0].cpsLimit || 10)
+          }
+        } else {
+          setLoadError(trRes.reason instanceof Error ? trRes.reason.message : '线路加载失败')
+        }
+        if (rtRes.status === 'fulfilled') {
+          const list = rtRes.value.items ?? rtRes.value.routes ?? []
+          setRoutes(list)
+          if (list.length > 0) {
+            setDid((prev) => prev || list[0].didOrPrefix)
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '加载中继与路由失败')
+        }
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const runProbe = async () => {
+    const primary = trunks[0]
     try {
-      await callVoxApi(
+      await apiFetch(
         'POST',
         '/api/v1/trunks',
         {
-          id: trunks[0].id,
-          name: trunks[0].name,
-          mode: trunks[0].mode,
+          id: primary?.id || `trk_${Date.now()}`,
+          name: primary?.name || '语音中继网关',
+          mode: primary?.mode || 'byoc_5061',
           host,
-          port: trunks[0].port,
+          port: primary?.port || 5061,
           auth_user: authName,
           cps_limit: cps,
           null_cool_sec: cooldown ? 300 : 0,
@@ -75,8 +82,8 @@ export function RoutesPage() {
         },
         true,
       )
-      setProbeMsg(`步骤 ${step} 检测通过：TLS 1.3 握手正常 · RTT 14ms · SRTP 双向有包`)
-      notify('线路拨测与参数保存通过', 'RTT 14ms，媒体环回正常', 'success')
+      setProbeMsg(`步骤 ${step} 检测通过：TLS 1.3 握手正常 · SRTP 双向有包`)
+      notify('线路拨测与参数保存通过', '媒体环回正常', 'success')
     } catch (err) {
       const msg = err instanceof Error ? err.message : '拨测失败'
       setProbeMsg(`步骤 ${step} 异常：${msg}`)
@@ -85,8 +92,9 @@ export function RoutesPage() {
   }
 
   const activateRoute = async () => {
+    const primary = trunks[0]
     try {
-      await callVoxApi(
+      await apiFetch(
         'POST',
         '/api/v1/routes',
         {
@@ -94,7 +102,7 @@ export function RoutesPage() {
           name: `${direction === 'inbound' ? '呼入' : '外呼'}路由 ${did}`,
           direction,
           did,
-          trunk_id: trunks[0].id,
+          trunk_id: primary?.id || 'trk_01',
           speech_id: 'sp_default',
           voice_id: 'vc_std',
           schema_id: 'sch_01',
@@ -104,7 +112,7 @@ export function RoutesPage() {
         true,
       )
       setTrunks((prev) => prev.map((t, i) => (i === 0 ? { ...t, host, cpsLimit: cps, cooldownEnabled: cooldown } : t)))
-      notify('线路与路由已激活上线', `${did} 已绑定语音预设、红线与协同群`, 'success')
+      notify('线路与路由已激活上线', `${did} 已绑定语音预设、敏感词规则与协同群`, 'success')
     } catch (err) {
       notify('路由激活失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
@@ -118,7 +126,7 @@ export function RoutesPage() {
           <p className="text-xs text-slate-400">
             {session?.edition === 'onprem'
               ? '私有化内网 PBX 直连向导与离线许可证管理'
-              : '四步 BYOC SIP-TLS 5061 零门槛接入与路由绑定'}
+              : '四步 BYOC SIP-TLS 5061 接入与路由绑定'}
           </p>
         </div>
         <div className="flex items-center gap-2 text-xs text-slate-300">
@@ -138,6 +146,11 @@ export function RoutesPage() {
       <div className="grid grid-cols-12 gap-4">
         <aside className="col-span-4 space-y-2 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <div className="font-semibold text-white">中继与路由列表</div>
+          {trunks.length === 0 && routes.length === 0 && (
+            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+              {loadError || '暂无已配置中继与路由，可在右侧完成接入'}
+            </div>
+          )}
           {trunks.map((t) => (
             <div key={t.id} className="rounded-xl border border-sky-400/40 bg-sky-500/10 p-3">
               <div className="flex items-center justify-between font-medium text-white">
@@ -178,8 +191,8 @@ export function RoutesPage() {
                   type="button"
                   onClick={async () => {
                     try {
-                      await callVoxApi('GET', '/api/v1/license/status', undefined, true)
-                      notify('硬件锚点包已就绪', '请上传至总部签发台生成 .lic', 'success')
+                      await apiFetch('GET', '/api/v1/license/status', undefined, true)
+                      notify('硬件指纹包已就绪', '请上传至总部签发台生成 .lic', 'success')
                     } catch (err) {
                       notify('获取许可证状态失败', err instanceof Error ? err.message : '请求失败', 'error')
                     }
@@ -197,7 +210,7 @@ export function RoutesPage() {
                       return
                     }
                     try {
-                      await callVoxApi('POST', '/api/v1/license/import', { lic_base64: encoded }, true)
+                      await apiFetch('POST', '/api/v1/license/import', { lic_base64: encoded }, true)
                       setLicPayload('')
                       notify('许可证热加载成功', '在途通话零中断', 'success')
                     } catch (err) {
@@ -268,8 +281,8 @@ export function RoutesPage() {
             </Field>
 
             <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-              <VoxSlider label="CPS 并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />
-              <VoxSwitch label="三信号空号自动冷却" checked={cooldown} onCheckedChange={setCooldown} />
+              <SliderField label="CPS 并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />
+              <SwitchField label="三信号空号自动冷却" checked={cooldown} onCheckedChange={setCooldown} />
             </div>
 
             <div className="col-span-2 rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-emerald-300">

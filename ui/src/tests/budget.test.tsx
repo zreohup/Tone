@@ -1,11 +1,11 @@
 import { cleanup, render } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
-import { AlertModalSlot } from '../components/alert-modal'
+import { ModalHost } from '../components/alert-modal'
 import { GlassEnvProvider } from '../components/controls-gate'
 import { LockScreen } from '../components/lock-screen'
 import { AppShell } from '../components/shell'
-import { VoxStoreProvider } from '../lib/store'
+import { AppStoreProvider } from '../lib/store'
 import { BootstrapPage } from '../pages/auth/bootstrap'
 import { ConnectPage } from '../pages/auth/connect'
 import { LoginPage } from '../pages/auth/login'
@@ -57,10 +57,10 @@ describe('11-screen + L-Lock WebGL2 budget <= 10', () => {
     it(`${s.name} stays within resident (${s.maxResident}) and peak (<= 10) WebGL2 budget`, () => {
       const { container } = render(
         <GlassEnvProvider initialLite={false}>
-          <VoxStoreProvider>
+          <AppStoreProvider>
             {s.shellContexts > 0 ? <AppShell>{s.node}</AppShell> : s.node}
-            <AlertModalSlot />
-          </VoxStoreProvider>
+            <ModalHost />
+          </AppStoreProvider>
         </GlassEnvProvider>,
       )
 

@@ -103,6 +103,34 @@ func (s *Store) Ping(ctx context.Context) error {
 	return s.pool.Ping(ctx)
 }
 
+// ListenOutbox subscribes to PostgreSQL LISTEN/NOTIFY on OutboxNotifyChannel until ctx is canceled.
+func (s *Store) ListenOutbox(ctx context.Context, onNotify func(payload string)) error {
+	if s == nil || s.pool == nil {
+		return fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
+	}
+	conn, err := s.pool.Acquire(ctx)
+	if err != nil {
+		return fmt.Errorf("acquire listen conn: %w", err)
+	}
+	defer conn.Release()
+
+	if _, err := conn.Exec(ctx, "LISTEN "+OutboxNotifyChannel); err != nil {
+		return fmt.Errorf("listen %s: %w", OutboxNotifyChannel, err)
+	}
+	for {
+		notif, waitErr := conn.Conn().WaitForNotification(ctx)
+		if waitErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return fmt.Errorf("wait outbox notification: %w", waitErr)
+		}
+		if onNotify != nil && notif != nil {
+			onNotify(notif.Payload)
+		}
+	}
+}
+
 // WithTx executes fn inside a database transaction pinned to tenantID via
 // PostgreSQL session-local configuration app.tenant_id.
 func (s *Store) WithTx(ctx context.Context, tenantID string, fn func(pgx.Tx) error) error {

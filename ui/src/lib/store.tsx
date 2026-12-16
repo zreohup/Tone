@@ -11,12 +11,12 @@ import {
 import { toast } from '../components/liquid-glass/glass-toast'
 import { StereoRingPlayer } from './audio-player'
 import {
-  callVoxApi,
+  apiFetch,
   clearMemoryDrafts,
   getWailsBridge,
   isDesktopTarget,
   popDraftFromHost,
-  setEmergencyTopWindow,
+  setUrgentTopWindow,
   stashDraftToHost,
 } from './bridge'
 import type {
@@ -97,10 +97,10 @@ interface StoreContextValue {
 
 const StoreContext = createContext<StoreContextValue | null>(null)
 
-export function useVoxStore(): StoreContextValue {
+export function useAppStore(): StoreContextValue {
   const ctx = useContext(StoreContext)
   if (!ctx) {
-    throw new Error('useVoxStore must be used inside VoxStoreProvider')
+    throw new Error('useAppStore must be used inside AppStoreProvider')
   }
   return ctx
 }
@@ -115,7 +115,7 @@ export function defaultRouteForSession(s: SessionView): AppRoute {
   return '/workspace/phone'
 }
 
-export function VoxStoreProvider({ children }: { children: ReactNode }) {
+export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [meta, setMeta] = useState<MetaView | null>({
     serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8080',
     tenantCode: 'local',
@@ -189,7 +189,7 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
   const closeModal = useCallback(() => {
     setTopModal((current) => {
       if (current?.kind === 'redline') {
-        void setEmergencyTopWindow(false)
+        void setUrgentTopWindow(false)
       }
       return null
     })
@@ -210,7 +210,7 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     setLocked(true)
     setSeatState('away_locked')
     try {
-      await callVoxApi('POST', '/api/v1/rtc/presence', { state: 'away_locked' }, true)
+      await apiFetch('POST', '/api/v1/rtc/presence', { state: 'away_locked' }, true)
     } catch {
       // local lock stays enforced even if offline
     }
@@ -221,7 +221,7 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
       const bridge = getWailsBridge()
       const res = bridge?.UnlockSession
         ? await bridge.UnlockSession({ credential_kind: credentialKind, secret })
-        : await callVoxApi<{ unlocked: boolean; seat_state: SeatState }>(
+        : await apiFetch<{ unlocked: boolean; seat_state: SeatState }>(
             'POST',
             '/api/v1/auth/unlock',
             { credential_kind: credentialKind, secret },
@@ -251,7 +251,7 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
       if (bridge?.SwitchAccount) {
         await bridge.SwitchAccount()
       } else {
-        await callVoxApi('POST', '/api/v1/auth/logout', {}, true)
+        await apiFetch('POST', '/api/v1/auth/logout', {}, true)
       }
     } catch {
       // proceed to login screen
@@ -282,13 +282,78 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     const offSuperseded = onEvt('vox:superseded', () => {
       void switchShiftLogout()
     })
+    const offWsReady = onEvt('ws.ready', () => {
+      setWsConnected(true)
+    })
+    const offGuardAlert = onEvt('guard.alert', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const payload = (frame as { payload?: GuardAlertEvent })?.payload ?? (frame as GuardAlertEvent)
+        if (payload?.callId) {
+          void setUrgentTopWindow(true)
+          setTopModal({ kind: 'redline', alert: payload })
+        }
+      } catch {
+        // ignore malformed frame
+      }
+    })
+    const offGuardClaimed = onEvt('guard.claimed', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const payload = (frame as { payload?: { callId: string; claimedBy: string } })?.payload
+        if (payload?.callId) {
+          setTopModal((cur) => {
+            if (cur?.kind === 'redline' && cur.alert.callId === payload.callId) {
+              void setUrgentTopWindow(false)
+              return null
+            }
+            return cur
+          })
+          notify('紧急来电已接管', `接管专席 ${payload.claimedBy}`)
+        }
+      } catch {
+        // ignore
+      }
+    })
+    const offUtterance = onEvt('call.utterance', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const payload = (frame as { payload?: UtteranceItem })?.payload
+        if (payload?.callId) appendUtterance(payload)
+      } catch {
+        // ignore
+      }
+    })
+    const offLevel = onEvt('call.level', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const payload = (frame as { payload?: { ch0: number; ch1: number } })?.payload
+        if (payload) setAudioLevels({ ch0: payload.ch0, ch1: payload.ch1 })
+      } catch {
+        // ignore
+      }
+    })
+    const offSeatPromoted = onEvt('seat.promoted', () => {
+      setSeatState('active_ready')
+      notify('并发席位已转正', '当前工位已进入在线示闲状态', 'success')
+    })
+    const offSessionSuperseded = onEvt('session.superseded', () => {
+      void switchShiftLogout()
+    })
     return () => {
       offLock?.()
       offAway?.()
       offReset?.()
       offSuperseded?.()
+      offWsReady?.()
+      offGuardAlert?.()
+      offGuardClaimed?.()
+      offUtterance?.()
+      offLevel?.()
+      offSeatPromoted?.()
+      offSessionSuperseded?.()
     }
-  }, [triggerLock, switchShiftLogout])
+  }, [triggerLock, switchShiftLogout, appendUtterance, notify])
 
   // Web fallback 180s non-call idle lock timer (frozen whenever RINGING or IN_CALL)
   useEffect(() => {
@@ -319,19 +384,19 @@ export function VoxStoreProvider({ children }: { children: ReactNode }) {
     const onMessage = (msg: WsMessage) => {
       switch (msg.type) {
         case 'guard.alert': {
-          void setEmergencyTopWindow(true)
+          void setUrgentTopWindow(true)
           setTopModal({ kind: 'redline', alert: msg.payload })
           break
         }
         case 'guard.claimed': {
           setTopModal((cur) => {
             if (cur?.kind === 'redline' && cur.alert.callId === msg.payload.callId) {
-              void setEmergencyTopWindow(false)
+              void setUrgentTopWindow(false)
               return null
             }
             return cur
           })
-          notify('红线急单已接管', `接管专席 ${msg.payload.claimedBy}`)
+          notify('紧急来电已接管', `接管专席 ${msg.payload.claimedBy}`)
           break
         }
         case 'call.utterance': {

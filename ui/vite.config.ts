@@ -70,13 +70,14 @@ export const SOFTPHONE_AVAILABLE = false;
 export function createSoftphoneController() {
   return {
     available: false,
-    getSession: () => ({ registered: false, activeTarget: '', muted: false, held: false, dtmfHistory: [] }),
+    getSession: () => ({ registered: false, activeTarget: '', muted: false, held: false, gain: 72, dtmfHistory: [] }),
     register: async () => ({ seatState: 'offline', expiresInSec: 0 }),
     unregister: async () => {},
     dial: async () => {},
     hangup: async () => {},
     toggleMute: () => false,
     toggleHold: () => false,
+    setGain: () => {},
     sendDtmf: () => {},
     subscribeDevices: () => () => {},
   };
@@ -116,6 +117,23 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     minify: 'esbuild',
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/')
+          if (norm.includes('/node_modules/react/') || norm.includes('/node_modules/react-dom/') || norm.includes('/node_modules/scheduler/')) {
+            return 'vendor-react'
+          }
+          if (norm.includes('/node_modules/@ui-sdk/')) {
+            return 'vendor-uisdk'
+          }
+          if (norm.includes('/src/components/liquid-glass/')) {
+            return 'liquid-glass'
+          }
+          return undefined
+        },
+      },
+    },
   },
   plugins: [voxTargetAndBridgePlugin(), tailwindcss(), react()],
 })

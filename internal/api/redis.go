@@ -34,6 +34,12 @@ type KVStore interface {
 	Eval(ctx context.Context, script string, keys []string, args ...any) (any, error)
 }
 
+// PubSubBroker provides cross-instance Redis Pub/Sub fanout for multi-replica pods.
+type PubSubBroker interface {
+	Publish(ctx context.Context, channel, payload string) error
+	Subscribe(ctx context.Context, channel string, onMessage func(payload string)) error
+}
+
 // ZMember holds a sorted-set member and score.
 type ZMember struct {
 	Member string
@@ -55,6 +61,8 @@ type MemKV struct {
 	sets  map[string]map[string]time.Time
 	zsets map[string]map[string]float64
 	lists map[string][]string
+	subs  map[string]map[int]chan string
+	subID int
 }
 
 // NewMemKV constructs an in-memory KVStore.
@@ -68,6 +76,7 @@ func NewMemKV(nowFn func() time.Time) *MemKV {
 		sets:  make(map[string]map[string]time.Time),
 		zsets: make(map[string]map[string]float64),
 		lists: make(map[string][]string),
+		subs:  make(map[string]map[int]chan string),
 	}
 }
 
@@ -260,6 +269,53 @@ func (m *MemKV) LPop(_ context.Context, key string) (string, bool, error) {
 
 func (m *MemKV) Eval(_ context.Context, _ string, _ []string, _ ...any) (any, error) {
 	return nil, errors.New("memkv: lua eval requires real redis")
+}
+
+// Publish fans out payload to all in-memory subscribers on channel.
+func (m *MemKV) Publish(_ context.Context, channel, payload string) error {
+	m.mu.Lock()
+	chans := make([]chan string, 0, len(m.subs[channel]))
+	for _, ch := range m.subs[channel] {
+		chans = append(chans, ch)
+	}
+	m.mu.Unlock()
+	for _, ch := range chans {
+		select {
+		case ch <- payload:
+		default:
+		}
+	}
+	return nil
+}
+
+// Subscribe delivers messages published to channel until ctx is canceled.
+func (m *MemKV) Subscribe(ctx context.Context, channel string, onMessage func(payload string)) error {
+	ch := make(chan string, 128)
+	m.mu.Lock()
+	if m.subs[channel] == nil {
+		m.subs[channel] = make(map[int]chan string)
+	}
+	m.subID++
+	id := m.subID
+	m.subs[channel][id] = ch
+	m.mu.Unlock()
+
+	defer func() {
+		m.mu.Lock()
+		delete(m.subs[channel], id)
+		m.mu.Unlock()
+	}()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case msg := <-ch:
+			if onMessage != nil {
+				onMessage(msg)
+			}
+		}
+	}
 }
 
 // RedisClient is a minimal zero-dependency RESP2 client for Redis TCP connections.
@@ -596,4 +652,86 @@ func (c *RedisClient) Eval(ctx context.Context, script string, keys []string, ar
 		cmd = append(cmd, fmt.Sprint(a))
 	}
 	return c.do(ctx, cmd...)
+}
+
+// Publish sends payload to a Redis Pub/Sub channel.
+func (c *RedisClient) Publish(ctx context.Context, channel, payload string) error {
+	_, err := c.do(ctx, "PUBLISH", channel, payload)
+	return err
+}
+
+// Subscribe opens a dedicated RESP2 connection, subscribes to channel, and invokes onMessage
+// for each published message until ctx is canceled.
+func (c *RedisClient) Subscribe(ctx context.Context, channel string, onMessage func(payload string)) error {
+	dialer := &net.Dialer{Timeout: c.timeout}
+	conn, err := dialer.DialContext(ctx, "tcp", c.addr)
+	if err != nil {
+		return err
+	}
+	stopClose := context.AfterFunc(ctx, func() {
+		_ = conn.Close()
+	})
+	defer func() {
+		stopClose()
+		_ = conn.Close()
+	}()
+
+	br := bufio.NewReaderSize(conn, 16*1024)
+	writeCmd := func(args ...string) error {
+		var sb strings.Builder
+		sb.WriteByte('*')
+		sb.WriteString(strconv.Itoa(len(args)))
+		sb.WriteString("\r\n")
+		for _, a := range args {
+			sb.WriteByte('$')
+			sb.WriteString(strconv.Itoa(len(a)))
+			sb.WriteString("\r\n")
+			sb.WriteString(a)
+			sb.WriteString("\r\n")
+		}
+		_, wErr := io.WriteString(conn, sb.String())
+		return wErr
+	}
+
+	if c.password != "" {
+		if wErr := writeCmd("AUTH", c.password); wErr != nil {
+			return wErr
+		}
+		if _, rErr := readRESP(br); rErr != nil {
+			return rErr
+		}
+	}
+	if c.db > 0 {
+		if wErr := writeCmd("SELECT", strconv.Itoa(c.db)); wErr != nil {
+			return wErr
+		}
+		if _, rErr := readRESP(br); rErr != nil {
+			return rErr
+		}
+	}
+	if wErr := writeCmd("SUBSCRIBE", channel); wErr != nil {
+		return wErr
+	}
+
+	for {
+		val, rErr := readRESP(br)
+		if rErr != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			return rErr
+		}
+		arr, ok := val.([]any)
+		if !ok || len(arr) < 3 {
+			continue
+		}
+		kind, _ := arr[0].(string)
+		if kind != "message" {
+			continue
+		}
+		payload, _ := arr[2].(string)
+		if onMessage != nil {
+			onMessage(payload)
+		}
+	}
 }

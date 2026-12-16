@@ -1,27 +1,37 @@
-import { AlertModalSlot } from './components/alert-modal'
+import { lazy, Suspense } from 'react'
+import { ModalHost } from './components/alert-modal'
 import { GlassEnvProvider } from './components/controls-gate'
 import { GlassToaster } from './components/liquid-glass/glass-toast'
 import { LockScreen } from './components/lock-screen'
 import { AppShell } from './components/shell'
 import { isDesktopTarget } from './lib/bridge'
-import { useVoxStore, VoxStoreProvider } from './lib/store'
-import { BootstrapPage } from './pages/auth/bootstrap'
-import { ConnectPage } from './pages/auth/connect'
-import { LoginPage } from './pages/auth/login'
-import { CallsPage } from './pages/admin/calls'
-import { DevicesPage } from './pages/admin/devices'
-import { RoutesPage } from './pages/admin/routes'
-import { SchemasPage } from './pages/admin/schemas'
-import { SpeechPage } from './pages/admin/speech'
-import { UsersPage } from './pages/admin/users'
-import { LicensesPage } from './pages/ops/licenses'
-import { TenantsPage } from './pages/ops/tenants'
-import { TrunksPage } from './pages/ops/trunks'
-import { CollabPage } from './pages/work/collab'
-import { PhonePage } from './pages/work/phone'
+import { AppStoreProvider, useAppStore } from './lib/store'
+
+const ConnectPage = lazy(() => import('./pages/auth/connect').then((m) => ({ default: m.ConnectPage })))
+const LoginPage = lazy(() => import('./pages/auth/login').then((m) => ({ default: m.LoginPage })))
+const BootstrapPage = lazy(() => import('./pages/auth/bootstrap').then((m) => ({ default: m.BootstrapPage })))
+const PhonePage = lazy(() => import('./pages/work/phone').then((m) => ({ default: m.PhonePage })))
+const CollabPage = lazy(() => import('./pages/work/collab').then((m) => ({ default: m.CollabPage })))
+const UsersPage = lazy(() => import('./pages/admin/users').then((m) => ({ default: m.UsersPage })))
+const DevicesPage = lazy(() => import('./pages/admin/devices').then((m) => ({ default: m.DevicesPage })))
+const RoutesPage = lazy(() => import('./pages/admin/routes').then((m) => ({ default: m.RoutesPage })))
+const SpeechPage = lazy(() => import('./pages/admin/speech').then((m) => ({ default: m.SpeechPage })))
+const SchemasPage = lazy(() => import('./pages/admin/schemas').then((m) => ({ default: m.SchemasPage })))
+const CallsPage = lazy(() => import('./pages/admin/calls').then((m) => ({ default: m.CallsPage })))
+const TenantsPage = lazy(() => import('./pages/ops/tenants').then((m) => ({ default: m.TenantsPage })))
+const TrunksPage = lazy(() => import('./pages/ops/trunks').then((m) => ({ default: m.TrunksPage })))
+const LicensesPage = lazy(() => import('./pages/ops/licenses').then((m) => ({ default: m.LicensesPage })))
+
+function PageFallback() {
+  return (
+    <div className="flex min-h-[40vh] items-center justify-center text-xs text-slate-400">
+      页面加载中...
+    </div>
+  )
+}
 
 function VoxRouter() {
-  const { route, session, locked } = useVoxStore()
+  const { route, session, locked } = useAppStore()
 
   // L-Lock unmounts all business DOM while preserving root audio/WS lifecycle in provider
   if (locked && session) {
@@ -29,13 +39,25 @@ function VoxRouter() {
   }
 
   if (!session) {
-    if (route === '/login') return <LoginPage />
-    if (route === '/bootstrap') return <BootstrapPage mode="bootstrap" />
-    return <ConnectPage />
+    return (
+      <Suspense fallback={<PageFallback />}>
+        {route === '/login' ? (
+          <LoginPage />
+        ) : route === '/bootstrap' ? (
+          <BootstrapPage mode="bootstrap" />
+        ) : (
+          <ConnectPage />
+        )}
+      </Suspense>
+    )
   }
 
   if (route === '/force-password' || session.scope === 'pwd_reset_only' || session.mustChangePwd) {
-    return <BootstrapPage mode="force-password" />
+    return (
+      <Suspense fallback={<PageFallback />}>
+        <BootstrapPage mode="force-password" />
+      </Suspense>
+    )
   }
 
   const renderPage = () => {
@@ -69,8 +91,8 @@ function VoxRouter() {
 
   return (
     <AppShell>
-      {renderPage()}
-      <AlertModalSlot />
+      <Suspense fallback={<PageFallback />}>{renderPage()}</Suspense>
+      <ModalHost />
     </AppShell>
   )
 }
@@ -78,10 +100,10 @@ function VoxRouter() {
 export function App() {
   return (
     <GlassEnvProvider>
-      <VoxStoreProvider>
+      <AppStoreProvider>
         <VoxRouter />
         <GlassToaster maxVisible={1} gather={false} />
-      </VoxStoreProvider>
+      </AppStoreProvider>
     </GlassEnvProvider>
   )
 }

@@ -18,7 +18,20 @@ import (
 	"time"
 )
 
-const wsGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+const (
+	wsGUID          = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+	wsFanoutChannel = "vox:ws:fanout"
+)
+
+type wsFanoutMsg struct {
+	Origin   string         `json:"origin"`
+	Kind     string         `json:"kind"` // "broadcast" | "evict"
+	TenantID string         `json:"tenant_id"`
+	UserID   string         `json:"user_id,omitempty"`
+	DeviceID string         `json:"device_id,omitempty"`
+	Reason   string         `json:"reason,omitempty"`
+	Payload  map[string]any `json:"payload,omitempty"`
+}
 
 // GuardAlertPayload carries the <35ms red-line alert payload for WSS broadcast.
 type GuardAlertPayload struct {
@@ -67,27 +80,112 @@ func (c *wsClient) close() {
 
 // WSHub manages active :8080/api/v1/ws connections, <35ms alert fanout, and <50ms session eviction.
 type WSHub struct {
-	kv    KVStore
-	nowFn func() time.Time
+	kv         KVStore
+	pubsub     PubSubBroker
+	instanceID string
+	nowFn      func() time.Time
+	cancel     context.CancelFunc
+	closeOnce  sync.Once
 
-	mu      sync.RWMutex
-	byConn  map[string]*wsClient
-	byDev   map[string]string            // uid|did -> connID
-	byTen   map[string]map[string]struct{} // tid -> set of connID
+	mu     sync.RWMutex
+	byConn map[string]*wsClient
+	byDev  map[string]string              // uid|did -> connID
+	byTen  map[string]map[string]struct{} // tid -> set of connID
 }
 
-// NewWSHub constructs a WebSocket hub backed by KVStore for 5s passive reconnect grace.
+// NewWSHub constructs a WebSocket hub backed by KVStore for 5s passive reconnect grace
+// and Redis Pub/Sub cross-instance fanout when kv implements PubSubBroker.
 func NewWSHub(kv KVStore, nowFn func() time.Time) *WSHub {
 	if nowFn == nil {
 		nowFn = time.Now
 	}
-	return &WSHub{
-		kv:     kv,
-		nowFn:  nowFn,
-		byConn: make(map[string]*wsClient),
-		byDev:  make(map[string]string),
-		byTen:  make(map[string]map[string]struct{}),
+	ctx, cancel := context.WithCancel(context.Background())
+	h := &WSHub{
+		kv:         kv,
+		instanceID: newConnID(),
+		nowFn:      nowFn,
+		cancel:     cancel,
+		byConn:     make(map[string]*wsClient),
+		byDev:      make(map[string]string),
+		byTen:      make(map[string]map[string]struct{}),
 	}
+	if broker, ok := kv.(PubSubBroker); ok && broker != nil {
+		h.pubsub = broker
+		go h.runPubSub(ctx, broker)
+	}
+	return h
+}
+
+// Close stops background Pub/Sub fanout subscriptions cleanly.
+func (h *WSHub) Close() {
+	h.closeOnce.Do(func() {
+		if h.cancel != nil {
+			h.cancel()
+		}
+	})
+}
+
+func (h *WSHub) runPubSub(ctx context.Context, broker PubSubBroker) {
+	backoff := 50 * time.Millisecond
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := broker.Subscribe(ctx, wsFanoutChannel, h.handlePubSubMessage)
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			timer := time.NewTimer(backoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
+			if backoff < 2*time.Second {
+				backoff *= 2
+			}
+		} else {
+			backoff = 50 * time.Millisecond
+		}
+	}
+}
+
+func (h *WSHub) handlePubSubMessage(raw string) {
+	var msg wsFanoutMsg
+	if err := json.Unmarshal([]byte(raw), &msg); err != nil {
+		return
+	}
+	if msg.Origin == "" || msg.Origin == h.instanceID {
+		return
+	}
+	switch msg.Kind {
+	case "broadcast":
+		if msg.TenantID != "" && msg.Payload != nil {
+			h.broadcastTenant(msg.TenantID, msg.Payload)
+		}
+	case "evict":
+		if msg.TenantID != "" {
+			h.evictLocal(context.Background(), msg.TenantID, msg.UserID, msg.DeviceID, msg.Reason)
+		}
+	}
+}
+
+func (h *WSHub) publishFanout(msg wsFanoutMsg) {
+	if h.pubsub == nil {
+		return
+	}
+	msg.Origin = h.instanceID
+	raw, err := json.Marshal(msg)
+	if err != nil {
+		return
+	}
+	go func(payload string) {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		_ = h.pubsub.Publish(ctx, wsFanoutChannel, payload)
+	}(string(raw))
 }
 
 // ActiveConnID returns the currently active WSS conn_id for (userID, deviceID), if any.
@@ -162,15 +260,27 @@ func (h *WSHub) unregisterPassive(c *wsClient) {
 	c.close()
 }
 
-// EvictDevice immediately invalidates any active WSS and 5s grace window (<50ms) and sends session.superseded.
+// EvictDevice immediately invalidates any active WSS and 5s grace window (<50ms),
+// sends session.superseded locally, and fans out the eviction command across replicas via Pub/Sub.
 func (h *WSHub) EvictDevice(ctx context.Context, tenantID, userID, deviceID, reason string) {
+	h.evictLocal(ctx, tenantID, userID, deviceID, reason)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "evict",
+		TenantID: tenantID,
+		UserID:   userID,
+		DeviceID: deviceID,
+		Reason:   reason,
+	})
+}
+
+func (h *WSHub) evictLocal(ctx context.Context, tenantID, userID, deviceID, reason string) {
 	h.mu.Lock()
 	var targets []*wsClient
 	for _, c := range h.byConn {
 		if c.tenantID != tenantID {
 			continue
 		}
-		if (userID != "" && c.userID == userID) || (deviceID != "" && c.deviceID == deviceID) {
+		if (userID != "" && c.userID == userID) || (deviceID != "" && c.deviceID == deviceID) || (userID == "" && deviceID == "") {
 			targets = append(targets, c)
 		}
 	}
@@ -234,12 +344,12 @@ func (h *WSHub) broadcastTenant(tenantID string, v any) {
 	}
 }
 
-// EmitGuardAlert pushes guard.alert across tenant sessions in <35ms.
+// EmitGuardAlert pushes guard.alert across tenant sessions in <35ms and fans out via Pub/Sub.
 func (h *WSHub) EmitGuardAlert(tenantID string, alert GuardAlertPayload) {
 	if alert.RecentRightUtterances == nil {
 		alert.RecentRightUtterances = []string{}
 	}
-	h.broadcastTenant(tenantID, map[string]any{
+	payload := map[string]any{
 		"type":                    "guard.alert",
 		"call_id":                 alert.CallID,
 		"matched_code":            alert.MatchedCode,
@@ -247,15 +357,27 @@ func (h *WSHub) EmitGuardAlert(tenantID string, alert GuardAlertPayload) {
 		"brief":                   alert.Brief,
 		"recent_right_utterances": alert.RecentRightUtterances,
 		"server_ts":               h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
 	})
 }
 
 func (h *WSHub) EmitGuardClaimed(tenantID, callID, claimedBy string) {
-	h.broadcastTenant(tenantID, map[string]any{
+	payload := map[string]any{
 		"type":       "guard.claimed",
 		"call_id":    callID,
 		"claimed_by": claimedBy,
 		"server_ts":  h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
 	})
 }
 
@@ -280,19 +402,31 @@ func (h *WSHub) EmitCallLevel(tenantID, callID string, level float64) {
 }
 
 func (h *WSHub) EmitSeatPromoted(tenantID, userID, deviceID string) {
-	h.broadcastTenant(tenantID, map[string]any{
+	payload := map[string]any{
 		"type":      "seat.promoted",
 		"user_id":   userID,
 		"device_id": deviceID,
 		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
 	})
 }
 
 func (h *WSHub) EmitDeviceApproved(tenantID, deviceID string) {
-	h.broadcastTenant(tenantID, map[string]any{
+	payload := map[string]any{
 		"type":      "device.approved",
 		"device_id": deviceID,
 		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
 	})
 }
 

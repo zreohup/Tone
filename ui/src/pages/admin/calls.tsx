@@ -1,89 +1,76 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { VoxSlider } from '../../components/controls-gate'
+import { SliderField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import type { TrackSoloMode } from '../../lib/audio-player'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { AuditItem, BatchItem, CallItem } from '../../lib/types'
 
-const INITIAL_BATCHES: BatchItem[] = [
-  {
-    id: 'bat_01',
-    name: '十二月服务确认外呼批次',
-    status: 'running',
-    concurrency: 12,
-    total: 500,
-    queued: 140,
-    earlyMediaProbe: 35,
-    connected: 280,
-    confirmed: 215,
-    escalated: 14,
-    filteredDuplicates: 18,
-    filteredOptOut: 9,
-    filteredQuiet: 11,
-  },
-]
-
-const INITIAL_CALLS: CallItem[] = [
-  {
-    id: '0193c9a0-1000-7000-8000-000000000001',
-    tenantId: 'local',
-    direction: 'outbound',
-    caller: '+862155001001',
-    callee: '+8613800138831',
-    durationSec: 48,
-    status: 'ended',
-    sealStatus: 'verified',
-    watermarkPayload: 'ver=2 | tag16=0x1A2B | wm32=0x90F12C3D',
-    gateState: 'verified',
-    utterances: [
-      { callId: '0193c9a0-1000-7000-8000-000000000001', seq: 1, channel: 0, speaker: 'AI', text: '请问是否确认周五十点半办理？', startMs: 1200, endMs: 4200 },
-      { callId: '0193c9a0-1000-7000-8000-000000000001', seq: 2, channel: 1, speaker: '客户', text: '确认周五十点半过去。', startMs: 12400, endMs: 16200, guardHit: 'G-URGENT-01' },
-    ],
-    records: [
-      { key: 'slot_time', label: '确认预约时段', value: '周五 10:30', utteranceSeq: 2, channel: 1, startMs: 12400, endMs: 16200, needEvidence: true },
-      { key: 'intent', label: '服务确认意向', value: '明确确认', utteranceSeq: 2, channel: 1, startMs: 12400, endMs: 16200, needEvidence: true },
-    ],
-  },
-]
-
-const INITIAL_AUDITS: AuditItem[] = [
-  {
-    id: '0193c9a0-2000-7000-8000-000000000091',
-    seq: 1091,
-    actor: 'sup01',
-    role: 'supervisor',
-    action: 'mcp.confirm',
-    target: 'queue_calls',
-    authFactor: 'x_vox_pop',
-    summary: '批准 120 路改期通知队列',
-    rowHash: 'sha256:41f0b8a2...9e11',
-    createdAt: '2026-12-15 09:22:14',
-  },
-]
-
 export function CallsPage() {
-  const { player, openModal, notify } = useVoxStore()
-  const [batches, setBatches] = useState<BatchItem[]>(INITIAL_BATCHES)
-  const [calls] = useState<CallItem[]>(INITIAL_CALLS)
-  const [selectedCallId, setSelectedCallId] = useState(INITIAL_CALLS[0].id)
+  const { player, openModal, notify } = useAppStore()
+  const [batches, setBatches] = useState<BatchItem[]>([])
+  const [calls, setCalls] = useState<CallItem[]>([])
+  const [audits, setAudits] = useState<AuditItem[]>([])
+  const [selectedCallId, setSelectedCallId] = useState('')
   const [viewMode, setViewMode] = useState<'qa' | 'audits'>('qa')
   const [query, setQuery] = useState('')
   const [solo, setSolo] = useState<TrackSoloMode>('both')
   const [posMs, setPosMs] = useState(0)
   const [playing, setPlaying] = useState(false)
   const [sealReport, setSealReport] = useState<string>('vox.seal.v2 校验就绪')
+  const [loadError, setLoadError] = useState('')
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
 
+  useEffect(() => {
+    player.setOnTick((ms) => setPosMs(ms))
+    return () => player.setOnTick(undefined)
+  }, [player])
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoadError('')
+      try {
+        const [batRes, callRes, audRes] = await Promise.allSettled([
+          apiFetch<{ items?: BatchItem[]; batches?: BatchItem[] }>('GET', '/api/v1/batches', undefined, true),
+          apiFetch<{ items?: CallItem[]; calls?: CallItem[] }>('GET', '/api/v1/calls', undefined, true),
+          apiFetch<{ items?: AuditItem[]; audits?: AuditItem[] }>('GET', '/api/v1/audits', undefined, true),
+        ])
+        if (cancelled) return
+        if (batRes.status === 'fulfilled') {
+          setBatches(batRes.value.items ?? batRes.value.batches ?? [])
+        }
+        if (callRes.status === 'fulfilled') {
+          const list = callRes.value.items ?? callRes.value.calls ?? []
+          setCalls(list)
+          if (list.length > 0) setSelectedCallId((prev) => prev || list[0].id)
+        } else {
+          setLoadError(callRes.reason instanceof Error ? callRes.reason.message : '话单列表加载失败')
+        }
+        if (audRes.status === 'fulfilled') {
+          setAudits(audRes.value.items ?? audRes.value.audits ?? [])
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '加载外呼与质检数据失败')
+        }
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   const selectedCall = useMemo(
-    () => calls.find((c) => c.id === selectedCallId) ?? calls[0],
+    () => calls.find((c) => c.id === selectedCallId) ?? calls[0] ?? null,
     [calls, selectedCallId],
   )
 
-  const durationMs = Math.max(1000, selectedCall.durationSec * 1000)
+  const durationMs = Math.max(1000, (selectedCall?.durationSec ?? 1) * 1000)
 
   // Draw lightweight 2D canvas dual-track waveform (0 WebGL2 contexts)
   useEffect(() => {
@@ -97,28 +84,25 @@ export function CallsPage() {
     ctx.fillStyle = '#070b14'
     ctx.fillRect(0, 0, w, h)
 
-    // Ch0 cyan upper track
     ctx.strokeStyle = solo === 'ch1' ? 'rgba(56,189,248,0.2)' : '#38bdf8'
     ctx.lineWidth = 1.5
     ctx.beginPath()
     for (let x = 0; x < w; x += 4) {
-      const amp = 10 + Math.abs(Math.sin(x * 0.08)) * 16
+      const amp = selectedCall ? 10 + Math.abs(Math.sin(x * 0.08)) * 16 : 2
       ctx.moveTo(x, h * 0.28 - amp)
       ctx.lineTo(x, h * 0.28 + amp)
     }
     ctx.stroke()
 
-    // Ch1 amber lower track
     ctx.strokeStyle = solo === 'ch0' ? 'rgba(245,158,11,0.2)' : '#f59e0b'
     ctx.beginPath()
     for (let x = 0; x < w; x += 4) {
-      const amp = 8 + Math.abs(Math.cos(x * 0.11)) * 18
+      const amp = selectedCall ? 8 + Math.abs(Math.cos(x * 0.11)) * 18 : 2
       ctx.moveTo(x, h * 0.72 - amp)
       ctx.lineTo(x, h * 0.72 + amp)
     }
     ctx.stroke()
 
-    // Playhead cursor
     const cursorX = Math.round((posMs / durationMs) * w)
     ctx.strokeStyle = '#f43f5e'
     ctx.lineWidth = 2
@@ -126,7 +110,7 @@ export function CallsPage() {
     ctx.moveTo(cursorX, 0)
     ctx.lineTo(cursorX, h)
     ctx.stroke()
-  }, [posMs, durationMs, solo])
+  }, [posMs, durationMs, solo, selectedCall])
 
   const jumpToFieldEvidence = (startMs?: number, endMs?: number) => {
     if (startMs === undefined || endMs === undefined) return
@@ -139,6 +123,7 @@ export function CallsPage() {
   }
 
   const togglePlay = async () => {
+    if (!selectedCall) return
     if (playing) {
       player.pause()
       setPlaying(false)
@@ -150,13 +135,13 @@ export function CallsPage() {
 
   const startBatch = async () => {
     try {
-      await callVoxApi(
+      await apiFetch(
         'POST',
         '/api/v1/batches',
-        { route_id: 'rte_01', targets: ['+8613800138831'] },
+        { route_id: 'rte_01', targets: [] },
         true,
       )
-      notify('外呼批次已创建', '已完成五重名单清洗：剔除退订、重复号与静默时段', 'success')
+      notify('外呼批次已创建', '已完成名单清洗：剔除退订、重复号与静默时段', 'success')
     } catch (err) {
       notify('批次创建失败', err instanceof Error ? err.message : '请核对合规签名或余额', 'error')
     }
@@ -218,62 +203,65 @@ export function CallsPage() {
         </div>
       </div>
 
-      {/* Flat CSS batch funnel (0 WebGL) */}
       <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-        {batches.map((b) => (
-          <div key={b.id} className="space-y-2">
-            <div className="flex items-center justify-between">
-              <div className="font-semibold text-white">
-                {b.name} · 清洗剔除：重复 {b.filteredDuplicates} / 退订 {b.filteredOptOut} / 静默 {b.filteredQuiet}
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  openModal({
-                    kind: 'confirm_slide',
-                    title: `急停外呼批次 ${b.name}`,
-                    description: '确认后 500ms 内停止全部新出局 INVITE 呼叫。',
-                    confirmLabel: '向右滑动确认全批次急停',
-                    danger: true,
-                    onConfirm: async () => {
-                      setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
-                      notify('外呼批次已急停', '已停止全部新出局 INVITE 呼叫', 'success')
-                    },
-                  })
-                }
-                className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white"
-              >
-                全批次急停
-              </button>
-            </div>
-            <div className="grid grid-cols-6 gap-2 text-center">
-              {[
-                ['总数', b.total],
-                ['待呼', b.queued],
-                ['早媒探测', b.earlyMediaProbe],
-                ['接通对话', b.connected],
-                ['右声道确认', b.confirmed],
-                ['转人工或回拨', b.escalated],
-              ].map(([lbl, cnt]) => (
-                <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
-                  <div className="text-slate-400">{lbl}</div>
-                  <div className="mt-0.5 tabular-nums text-sm font-semibold text-white">{cnt}</div>
+        {batches.length === 0 ? (
+          <div className="text-slate-400">暂无运行中的外呼批次</div>
+        ) : (
+          batches.map((b) => (
+            <div key={b.id} className="space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="font-semibold text-white">
+                  {b.name} · 清洗剔除：重复 {b.filteredDuplicates} · 退订 {b.filteredOptOut} · 静默 {b.filteredQuiet}
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() =>
+                    openModal({
+                      kind: 'confirm_slide',
+                      title: `急停外呼批次 ${b.name}`,
+                      description: '确认后立即停止全部新出局 INVITE 呼叫。',
+                      confirmLabel: '向右滑动确认全批次急停',
+                      danger: true,
+                      onConfirm: async () => {
+                        await apiFetch('POST', `/api/v1/batches/${b.id}/abort`, {}, true)
+                        setBatches((prev) => prev.map((x) => (x.id === b.id ? { ...x, status: 'aborted' } : x)))
+                        notify('外呼批次已急停', '已停止全部新出局 INVITE 呼叫', 'success')
+                      },
+                    })
+                  }
+                  className="rounded-lg bg-rose-600 px-3 py-1 font-medium text-white"
+                >
+                  全批次急停
+                </button>
+              </div>
+              <div className="grid grid-cols-6 gap-2 text-center">
+                {[
+                  ['总数', b.total],
+                  ['待呼', b.queued],
+                  ['早媒探测', b.earlyMediaProbe],
+                  ['接通对话', b.connected],
+                  ['右声道确认', b.confirmed],
+                  ['转人工或回拨', b.escalated],
+                ].map(([lbl, cnt]) => (
+                  <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
+                    <div className="text-slate-400">{lbl}</div>
+                    <div className="mt-0.5 tabular-nums text-sm font-semibold text-white">{cnt}</div>
+                  </div>
+                ))}
+              </div>
             </div>
-          </div>
-        ))}
+          ))
+        )}
       </section>
 
       {viewMode === 'qa' ? (
         <div className="grid grid-cols-12 gap-4">
-          {/* 2D Canvas waveform + 384KB WebAudio splitter */}
           <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
             <div className="flex items-center justify-between text-xs">
               <span className="font-semibold text-white">
-                双轨 2D 独立波形仪（{selectedCall.callee}）
+                通话波形{selectedCall ? `（${selectedCall.callee}）` : ''}
               </span>
-              <span className="font-mono text-emerald-300">{selectedCall.watermarkPayload}</span>
+              <span className="font-mono text-emerald-300">{selectedCall?.watermarkPayload ?? '未选中通话'}</span>
             </div>
 
             <canvas
@@ -284,8 +272,8 @@ export function CallsPage() {
               className="h-30 w-full rounded-xl border border-white/10"
             />
 
-            <VoxSlider
-              label="20ms 帧级时间轴与并发调速"
+            <SliderField
+              label="播放进度"
               value={posMs}
               min={0}
               max={durationMs}
@@ -316,19 +304,21 @@ export function CallsPage() {
                 </GlassButtonGroupItem>
                 <GlassButtonGroupItem
                   onClick={() => {
-                    const guardUtt = selectedCall.utterances.find((u) => u.guardHit)
+                    const guardUtt = selectedCall?.utterances.find((u) => u.guardHit)
                     if (guardUtt) jumpToFieldEvidence(guardUtt.startMs, guardUtt.endMs)
                   }}
                 >
-                  跳至红线帧
+                  跳至敏感词帧
                 </GlassButtonGroupItem>
               </GlassButtonGroup>
 
               <button
                 type="button"
+                disabled={!selectedCall}
                 onClick={async () => {
+                  if (!selectedCall) return
                   try {
-                    const res = await callVoxApi<{ valid: boolean; reason?: string }>(
+                    const res = await apiFetch<{ valid: boolean; reason?: string }>(
                       'POST',
                       '/api/v1/seal/verify',
                       { wav_b64: '', manifest: { call_id: selectedCall.id } },
@@ -348,7 +338,7 @@ export function CallsPage() {
                     notify('验真请求失败', err instanceof Error ? err.message : '请求失败', 'error')
                   }
                 }}
-                className="h-9 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 text-xs text-emerald-200"
+                className="h-9 rounded-full border border-emerald-400/40 bg-emerald-500/15 px-3 text-xs text-emerald-200 disabled:opacity-40"
               >
                 司法验真
               </button>
@@ -356,13 +346,14 @@ export function CallsPage() {
             <div className="text-[11px] text-slate-400">{sealReport}</div>
           </section>
 
-          {/* Clickable records fields jumping to channel=1 [startMs, endMs] */}
           <section className="col-span-5 space-y-2.5 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
             <div className="flex items-center justify-between">
-              <h2 className="font-semibold text-white">点字段秒跳客户右声道原声</h2>
+              <h2 className="font-semibold text-white">采集记录与原声定位</h2>
               <button
                 type="button"
-                onClick={() =>
+                disabled={!selectedCall}
+                onClick={() => {
+                  if (!selectedCall) return
                   openModal({
                     kind: 'confirm_slide',
                     title: '导出司法存证包',
@@ -370,7 +361,7 @@ export function CallsPage() {
                     confirmLabel: '向右滑动复核导出',
                     onConfirm: async () => {
                       try {
-                        await callVoxApi('GET', `/api/v1/calls/${selectedCall.id}/export-evidence`, undefined, true)
+                        await apiFetch('GET', `/api/v1/calls/${selectedCall.id}/export-evidence`, undefined, true)
                         notify('存证包已导出', '已记入高敏审计台账', 'success')
                       } catch (err) {
                         notify('存证导出失败', err instanceof Error ? err.message : '权限不足', 'error')
@@ -378,29 +369,35 @@ export function CallsPage() {
                       }
                     },
                   })
-                }
-                className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-slate-200 hover:bg-white/[0.1]"
+                }}
+                className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-slate-200 hover:bg-white/[0.1] disabled:opacity-40"
               >
                 导出存证
               </button>
             </div>
 
-            {selectedCall.records.map((rec) => (
-              <button
-                key={rec.key}
-                type="button"
-                onClick={() => jumpToFieldEvidence(rec.startMs, rec.endMs)}
-                className="flex w-full items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-left hover:bg-amber-500/20"
-              >
-                <div>
-                  <div className="text-slate-300">{rec.label}</div>
-                  <div className="mt-0.5 text-sm font-semibold text-white">{rec.value}</div>
-                </div>
-                <span className="tabular-nums font-mono text-[11px] text-amber-300">
-                  Ch1 [{rec.startMs}ms, {rec.endMs}ms]
-                </span>
-              </button>
-            ))}
+            {!selectedCall || selectedCall.records.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+                {loadError || '暂无可选话单或采集记录'}
+              </div>
+            ) : (
+              selectedCall.records.map((rec) => (
+                <button
+                  key={rec.key}
+                  type="button"
+                  onClick={() => jumpToFieldEvidence(rec.startMs, rec.endMs)}
+                  className="flex w-full items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-left hover:bg-amber-500/20"
+                >
+                  <div>
+                    <div className="text-slate-300">{rec.label}</div>
+                    <div className="mt-0.5 text-sm font-semibold text-white">{rec.value}</div>
+                  </div>
+                  <span className="tabular-nums font-mono text-[11px] text-amber-300">
+                    Ch1 [{rec.startMs}ms, {rec.endMs}ms]
+                  </span>
+                </button>
+              ))
+            )}
           </section>
         </div>
       ) : (
@@ -417,16 +414,26 @@ export function CallsPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {INITIAL_AUDITS.filter((a) => !query || a.summary.includes(query) || a.actor.includes(query)).map((a) => (
-                <tr key={a.id} className="h-9">
-                  <td className="px-3 tabular-nums text-slate-400">{a.seq}</td>
-                  <td className="px-3 text-white">{a.actor}</td>
-                  <td className="px-3 font-mono text-sky-300">{a.action}</td>
-                  <td className="px-3 text-emerald-300">{a.authFactor}</td>
-                  <td className="px-3 text-slate-200">{a.summary}</td>
-                  <td className="px-3 font-mono text-slate-400">{a.rowHash}</td>
+              {audits.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                    暂无审计日志记录
+                  </td>
                 </tr>
-              ))}
+              ) : (
+                audits
+                  .filter((a) => !query || a.summary.includes(query) || a.actor.includes(query))
+                  .map((a) => (
+                    <tr key={a.id} className="h-9">
+                      <td className="px-3 tabular-nums text-slate-400">{a.seq}</td>
+                      <td className="px-3 text-white">{a.actor}</td>
+                      <td className="px-3 font-mono text-sky-300">{a.action}</td>
+                      <td className="px-3 text-emerald-300">{a.authFactor}</td>
+                      <td className="px-3 text-slate-200">{a.summary}</td>
+                      <td className="px-3 font-mono text-slate-400">{a.rowHash}</td>
+                    </tr>
+                  ))
+              )}
             </tbody>
           </table>
         </section>

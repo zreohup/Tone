@@ -12,7 +12,7 @@ LDFLAGS_ONPREM := $(LDFLAGS_BASE) -X main.defaultEdition=onprem
 LDFLAGS_CLOUD := $(LDFLAGS_BASE) -X main.defaultEdition=cloud
 HARDEN_PKGS ?= vox/internal/auth,vox/internal/seed
 
-.PHONY: all lint vet test build build-onprem build-cloud build-hardened clean
+.PHONY: all lint vet test build build-onprem build-cloud build-desktop build-hardened ui-desktop ui-web clean
 
 all: lint vet test build
 
@@ -37,6 +37,21 @@ build-cloud:
 	EDITION=cloud $(GO) build -trimpath -ldflags "$(LDFLAGS_CLOUD)" -o $(BIN_DIR)/ $(GO_PKGS)
 	@cp -f $(BIN_DIR)/voxd $(BIN_DIR)/voxd-cloud
 
+ui-desktop:
+	VITE_TARGET=desktop npm --prefix ui run build
+	@mkdir -p cmd/voxapp/assets
+	@find cmd/voxapp/assets -mindepth 1 ! -name '.gitkeep' -delete
+	@cp -R ui/dist/. cmd/voxapp/assets/
+	@find cmd/voxapp/assets -type f -name '*.map' -delete
+
+ui-web:
+	VITE_TARGET=web npm --prefix ui run build
+	@find ui/dist -type f -name '*.map' -delete
+
+build-desktop: ui-desktop
+	@mkdir -p $(BIN_DIR)
+	$(GO) build -tags wails -trimpath -ldflags "$(LDFLAGS_BASE)" -o $(BIN_DIR)/voxapp ./cmd/voxapp
+
 build-hardened:
 	@mkdir -p $(BIN_DIR)
 	GOGARBLE="$(HARDEN_PKGS)" EDITION=onprem $(GARBLE) -literals -seed="$(RELEASE_SEED)" build -trimpath -ldflags "$(LDFLAGS_ONPREM)" -o $(BIN_DIR)/voxd-onprem-hardened $(VOXD_PKG)
@@ -44,3 +59,4 @@ build-hardened:
 
 clean:
 	rm -rf $(BIN_DIR) ui/dist cmd/voxapp/build deploy/.work
+	@find cmd/voxapp/assets -mindepth 1 ! -name '.gitkeep' -delete 2>/dev/null || true

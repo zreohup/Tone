@@ -6,10 +6,12 @@ import (
 	"crypto/rand"
 	"encoding/binary"
 	"errors"
+	"log/slog"
 	"math"
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"vox/internal/audio"
@@ -408,4 +410,40 @@ func TestONNXEncryptedInMemoryAndVoiceprintAndVAD(t *testing.T) {
 
 	// Verify 4-byte LE float encoding sanity.
 	_ = binary.LittleEndian.Uint32(rawEmb[:4])
+}
+
+func TestInferencePoolORTHealthDegradedWarning(t *testing.T) {
+	var key [32]byte
+	if _, err := rand.Read(key[:]); err != nil {
+		t.Fatalf("rand: %v", err)
+	}
+	enc, err := EncryptONNX(key[:], []byte("not-a-real-onnx-model"))
+	if err != nil {
+		t.Fatalf("EncryptONNX: %v", err)
+	}
+
+	var logBuf bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn}))
+	pool, err := NewInferencePool(PoolConfig{
+		ORTLibPath:  "/nonexistent/libonnxruntime.so",
+		ONNXKey32:   key[:],
+		VADModelEnc: enc,
+		Logger:      logger,
+	})
+	if err != nil {
+		t.Fatalf("NewInferencePool: %v", err)
+	}
+	defer pool.Close()
+
+	if pool.UsingNativeORT() {
+		t.Fatal("expected UsingNativeORT=false when ORT library fails to load")
+	}
+	h := pool.ORTHealth()
+	if h.Status != "degraded" || h.VADLoaded || h.Warning == "" {
+		t.Fatalf("expected explicit degraded ORTHealth with warning, got %+v", h)
+	}
+	if !strings.Contains(logBuf.String(), "onnx runtime load failed") {
+		t.Fatalf("expected structured warning log, got %s", logBuf.String())
+	}
+	pool.ResetVADState()
 }

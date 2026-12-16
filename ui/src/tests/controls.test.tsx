@@ -2,12 +2,12 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
+  CheckboxField,
   GlassEnvProvider,
   probeWebGL2Hardware,
+  SliderField,
+  SwitchField,
   useGlassEnv,
-  VoxCheckbox,
-  VoxSlider,
-  VoxSwitch,
 } from '../components/controls-gate'
 import { RING_BUFFER_BYTES, StereoRingPlayer } from '../lib/audio-player'
 
@@ -30,17 +30,17 @@ function StatefulFormProbe() {
         value={text}
         onChange={(e) => setText(e.target.value)}
       />
-      <VoxSwitch
+      <SwitchField
         label="轻量视图"
         checked={liteMode}
         onCheckedChange={setLiteMode}
       />
-      <VoxCheckbox
+      <CheckboxField
         label="授权确认"
         checked={checked}
         onCheckedChange={setChecked}
       />
-      <VoxSlider
+      <SliderField
         label="耳麦增益"
         value={sliderVal}
         onValueChange={setSliderVal}

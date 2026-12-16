@@ -466,7 +466,7 @@ func TestIdleMonitorCallFreezeAndEmergencyPopLatency(t *testing.T) {
 	}
 	elapsed := time.Since(start)
 	if elapsed > 35*time.Millisecond {
-		t.Fatalf("PopEmergencyTop exceeded 35ms budget: %v", elapsed)
+		t.Fatalf("SetUrgentTop exceeded 35ms budget: %v", elapsed)
 	}
 	vis, min, top, _, _, _ := tray.Snapshot()
 	if !vis || min || !top {
@@ -544,5 +544,269 @@ func TestVDIEphemeralBindAndSlotBusy(t *testing.T) {
 	slotBusy = true
 	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "v1", PasswordOrSSOCode: "p"}); err == nil || !strings.Contains(err.Error(), "vdi_slot_busy") {
 		t.Fatalf("expected vdi_slot_busy conflict, got %v", err)
+	}
+}
+
+func writeTestServerWSFrame(w io.Writer, opcode byte, payload []byte) error {
+	var hdr [10]byte
+	hdr[0] = 0x80 | (opcode & 0x0F)
+	n := len(payload)
+	hdrLen := 2
+	switch {
+	case n <= 125:
+		hdr[1] = byte(n)
+	case n <= 65535:
+		hdr[1] = 126
+		binary.BigEndian.PutUint16(hdr[2:4], uint16(n))
+		hdrLen = 4
+	default:
+		hdr[1] = 127
+		binary.BigEndian.PutUint64(hdr[2:10], uint64(n))
+		hdrLen = 10
+	}
+	if _, err := w.Write(hdr[:hdrLen]); err != nil {
+		return err
+	}
+	if n > 0 {
+		if _, err := w.Write(payload); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func TestGetDevicePubKeyAndDiscover(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/meta" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"edition":"onprem","min_client_ver":"3.0.0","brand":{"name":"Vox","logo_url":""},"vdi_enabled":false}`))
+	}))
+	defer srv.Close()
+
+	leafSum := sha256.Sum256(srv.Certificate().Raw)
+	goodPin := hex.EncodeToString(leafSum[:])
+	epPath := filepath.Join(t.TempDir(), "endpoint.json")
+	cfgBytes, _ := json.Marshal(EndpointConfig{URL: srv.URL, TenantCode: "local", CASHA256: goodPin})
+	if err := os.WriteFile(epPath, cfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:       signer,
+		DiscoverOpts: DiscoverOpts{EndpointFile: epPath, DisableMDNS: true},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	pubView, err := bridge.GetDevicePubKey()
+	if err != nil {
+		t.Fatalf("GetDevicePubKey failed: %v", err)
+	}
+	der, err := base64.StdEncoding.DecodeString(pubView.PubDERB64)
+	if err != nil || len(der) == 0 {
+		t.Fatalf("invalid pub_der_b64: %v", err)
+	}
+	pubAny, err := x509.ParsePKIXPublicKey(der)
+	if err != nil {
+		t.Fatalf("parse PKIX pubkey: %v", err)
+	}
+	if _, ok := pubAny.(*ecdsa.PublicKey); !ok {
+		t.Fatalf("expected *ecdsa.PublicKey, got %T", pubAny)
+	}
+	wantSum := sha256.Sum256(der)
+	if pubView.FPSHA256Hex != hex.EncodeToString(wantSum[:]) {
+		t.Fatalf("fingerprint mismatch: got %s", pubView.FPSHA256Hex)
+	}
+	if pubView.Kind != "physical" {
+		t.Fatalf("expected kind physical, got %q", pubView.Kind)
+	}
+
+	meta, err := bridge.Discover("")
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+	if meta.Endpoint != srv.URL || !meta.PinnedCA {
+		t.Fatalf("unexpected Discover meta: %+v", meta)
+	}
+}
+
+func TestWSSReconnectPinningReadyAndGuardAlert(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	wsConnNum := 0
+	var gotBotCID string
+	dropFirstCh := make(chan struct{})
+	alertSentCh := make(chan struct{}, 1)
+
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"access_token":"wss_jwt_token","refresh_token":"wss_rt","expires_in":900,"user":{"id":"u1","tenant_id":"local","role":"agent","login":"a1"},"device":{"id":"d1","kind":"physical"}}`))
+		case "/api/bot":
+			verifyPoPHeader(t, pubDER, r, []byte(`{"ping":1}`), "ws_live_001")
+			mu.Lock()
+			gotBotCID = "ws_live_001"
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		case "/api/v1/ws":
+			if r.Header.Get("Authorization") != "Bearer wss_jwt_token" {
+				http.Error(w, "unauthorized", http.StatusUnauthorized)
+				return
+			}
+			verifyPoPHeader(t, pubDER, r, nil, "BOOTSTRAP")
+			wsKey := r.Header.Get("Sec-WebSocket-Key")
+			if wsKey == "" {
+				http.Error(w, "missing key", http.StatusBadRequest)
+				return
+			}
+			hj, ok := w.(http.Hijacker)
+			if !ok {
+				http.Error(w, "no hijack", http.StatusInternalServerError)
+				return
+			}
+			conn, rw, hErr := hj.Hijack()
+			if hErr != nil {
+				return
+			}
+			defer conn.Close()
+			accept := computeWSClientAccept(wsKey)
+			_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+			_ = rw.Flush()
+
+			mu.Lock()
+			wsConnNum++
+			num := wsConnNum
+			mu.Unlock()
+
+			if num == 1 {
+				_ = writeTestServerWSFrame(conn, 0x1, []byte(`{"type":"ws.ready","conn_id":"ws_live_001"}`))
+				<-dropFirstCh
+				_ = writeTestServerWSFrame(conn, 0x1, []byte(`{"type":"guard.alert","call_id":"call_red_1"}`))
+				select {
+				case alertSentCh <- struct{}{}:
+				default:
+				}
+				_ = writeTestServerWSFrame(conn, 0x8, nil)
+				return
+			}
+			_ = writeTestServerWSFrame(conn, 0x1, []byte(`{"type":"ws.ready","conn_id":"ws_live_002"}`))
+			buf := make([]byte, 64)
+			_, _ = conn.Read(buf)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	leafSum := sha256.Sum256(srv.Certificate().Raw)
+	goodPin := hex.EncodeToString(leafSum[:])
+
+	tray := NewTrayState()
+	tray.Hide()
+	tray.mu.Lock()
+	tray.minimised = true
+	tray.mu.Unlock()
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:   signer,
+		Window:   tray,
+		BaseURL:  srv.URL,
+		CASHA256: goodPin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"}); err != nil {
+		t.Fatalf("SignIn failed: %v", err)
+	}
+
+	waitCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	cid, err := bridge.WaitWSReady(waitCtx)
+	if err != nil || cid != "ws_live_001" {
+		t.Fatalf("expected ws_live_001 from ws.ready, got cid=%q err=%v", cid, err)
+	}
+
+	resp, err := bridge.CallAPI(http.MethodPost, "/api/bot", `{"ping":1}`, true)
+	if err != nil || resp.Status != 200 {
+		t.Fatalf("CallAPI with live conn_id failed: status=%d err=%v", resp.Status, err)
+	}
+	mu.Lock()
+	botCID := gotBotCID
+	mu.Unlock()
+	if botCID != "ws_live_001" {
+		t.Fatalf("expected /api/bot to verify ws_live_001, got %q", botCID)
+	}
+
+	// Trigger guard.alert and server-side drop -> verify SetUrgentTop(true), EventsEmit, and reconnect to ws_live_002.
+	close(dropFirstCh)
+	<-alertSentCh
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if bridge.ActiveConnID() == "ws_live_002" {
+			break
+		}
+		timer := time.NewTimer(20 * time.Millisecond)
+		<-timer.C
+	}
+	if got := bridge.ActiveConnID(); got != "ws_live_002" {
+		t.Fatalf("expected WSS reconnect to update ActiveConnID to ws_live_002, got %q", got)
+	}
+
+	vis, min, top, _, _, _ := tray.Snapshot()
+	if !vis || min || !top {
+		t.Fatalf("expected guard.alert to call SetUrgentTop(true), got vis=%v min=%v top=%v", vis, min, top)
+	}
+	tray.mu.Lock()
+	eventsCopy := append([]string(nil), tray.events...)
+	tray.mu.Unlock()
+	foundAlert := false
+	for _, ev := range eventsCopy {
+		if ev == "guard.alert" {
+			foundAlert = true
+			break
+		}
+	}
+	if !foundAlert {
+		t.Fatalf("expected guard.alert event emitted via Wails EventsEmit, got %v", eventsCopy)
+	}
+
+	// Verify bad CA pin is rejected on WSS dial.
+	badPin := "00" + goodPin[2:]
+	if badPin == goodPin {
+		badPin = "ff" + goodPin[2:]
+	}
+	badBridge, err := NewBridge(BridgeConfig{
+		Signer:   signer,
+		BaseURL:  srv.URL,
+		CASHA256: badPin,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer badBridge.Close()
+	badSess := &wsSession{cancel: func() {}}
+	_, pinErr := badBridge.runWSOnce(context.Background(), badSess, srv.URL, "wss_jwt_token", signer, badBridge.httpClient, badPin)
+	if pinErr == nil || !strings.Contains(pinErr.Error(), "tls_pin_mismatch") {
+		t.Fatalf("expected tls_pin_mismatch on WSS dial with wrong pin, got %v", pinErr)
 	}
 }

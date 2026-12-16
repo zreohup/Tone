@@ -14,6 +14,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+const OutboxNotifyChannel = "vox_outbox"
+
 var outboxSeq atomic.Uint64
 
 func nullIfEmpty(v string) *string {
@@ -873,6 +875,9 @@ func (s *Store) PutSchedule(ctx context.Context, tenantID string, in Schedule) (
 			`, tid, dedupKey, string(payloadBytes)).Scan(&out.OutboxID); oErr != nil {
 				return fmt.Errorf("enqueue schedule.closed outbox: %w", oErr)
 			}
+			if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", OutboxNotifyChannel, tid); nErr != nil {
+				return fmt.Errorf("notify schedule.closed outbox: %w", nErr)
+			}
 		}
 		return nil
 	})
@@ -1239,6 +1244,9 @@ func (s *Store) EnqueueOutbox(ctx context.Context, tenantID string, in OutboxIte
 			return fmt.Errorf("enqueue outbox: %w", qErr)
 		}
 		out.Payload = json.RawMessage(payloadRaw)
+		if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", OutboxNotifyChannel, out.TenantID); nErr != nil {
+			return fmt.Errorf("notify outbox: %w", nErr)
+		}
 		return nil
 	})
 	return out, err

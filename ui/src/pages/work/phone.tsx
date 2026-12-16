@@ -1,71 +1,14 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useGlassEnv, VoxSlider, VoxSwitch } from '../../components/controls-gate'
+import { SliderField, SwitchField, useGlassEnv } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassCard } from '../../components/liquid-glass/glass-card'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { BriefItem, GateState, RecordFieldItem, UtteranceItem } from '../../lib/types'
 import { createSoftphoneController, type SoftphoneController } from '../../rtc/softphone'
-
-const INITIAL_UTTERANCES: UtteranceItem[] = [
-  {
-    callId: '0193c9a0-1000-7000-8000-000000000001',
-    seq: 1,
-    channel: 0,
-    speaker: 'AI 语音专席',
-    text: '您好，这里是机构客户服务专线，请问需要确认哪一项预约安排？',
-    startMs: 800,
-    endMs: 4200,
-  },
-  {
-    callId: '0193c9a0-1000-7000-8000-000000000001',
-    seq: 2,
-    channel: 1,
-    speaker: '客户原声',
-    text: '我确认改到本周五上午十点半的窗口办理，手机号尾号 8831。',
-    startMs: 4600,
-    endMs: 8900,
-  },
-]
-
-const INITIAL_RECORDS: RecordFieldItem[] = [
-  { key: 'slot_time', label: '确认预约时段', value: '周五 10:30', needEvidence: true, utteranceSeq: 2, channel: 1, startMs: 4600, endMs: 8900 },
-  { key: 'contact_tail', label: '核对尾号', value: '8831', needEvidence: true },
-]
-
-const INITIAL_BRIEFS: BriefItem[] = [
-  {
-    id: 'brief-1',
-    callId: '0193c9a0-1000-7000-8000-000000000001',
-    entryId: 'ent-101',
-    entryLabel: '张先生 · 服务回访',
-    phone: '+8613800138831',
-    risk: 'critical',
-    summary: '声纹首次未达阈值且对方要求人工复核改约详情，需 5 分钟内领单回拨确认。',
-    utteranceSeq: 2,
-    startMs: 4600,
-    endMs: 8900,
-    resolved: false,
-    createdAt: '2026-12-15 09:20:00',
-  },
-  {
-    id: 'brief-2',
-    callId: '0193c9a0-1000-7000-8000-000000000002',
-    entryId: 'ent-102',
-    entryLabel: '李女士 · 时段变更',
-    phone: '+8613900139022',
-    risk: 'high',
-    summary: '排期关闭自动通知后对方提出改至下周一上午。',
-    utteranceSeq: 1,
-    startMs: 1200,
-    endMs: 5400,
-    resolved: false,
-    createdAt: '2026-12-15 09:15:00',
-  },
-]
 
 export function PhonePage() {
   const {
@@ -80,7 +23,7 @@ export function PhonePage() {
     draftText,
     setDraftText,
     setActiveBriefId,
-  } = useVoxStore()
+  } = useAppStore()
   const { liteMode, setLiteMode } = useGlassEnv()
 
   const softphoneRef = useRef<SoftphoneController | null>(null)
@@ -92,10 +35,11 @@ export function PhonePage() {
   const [rightTab, setRightTab] = useState<'records' | 'briefs'>('records')
   const [gateState, setGateState] = useState<GateState>('locked')
   const [protectedMeta, setProtectedMeta] = useState<string>('')
-  const [records, setRecords] = useState<RecordFieldItem[]>(INITIAL_RECORDS)
-  const [activeFieldKey, setActiveFieldKey] = useState<string>('contact_tail')
-  const [briefs, setBriefs] = useState<BriefItem[]>(INITIAL_BRIEFS)
-  const [selectedBriefId, setSelectedBriefId] = useState<string>(INITIAL_BRIEFS[0].id)
+  const [records, setRecords] = useState<RecordFieldItem[]>([])
+  const [activeFieldKey, setActiveFieldKey] = useState<string>('')
+  const [briefs, setBriefs] = useState<BriefItem[]>([])
+  const [selectedBriefId, setSelectedBriefId] = useState<string>('')
+  const [loadError, setLoadError] = useState<string>('')
 
   useEffect(() => {
     const ctrl = createSoftphoneController(
@@ -110,13 +54,62 @@ export function PhonePage() {
     })
     return () => {
       unsub()
-      void ctrl.unregister().catch((err) => {
-        notify('下线状态同步提示', err instanceof Error ? err.message : '连接已断开', 'info')
-      })
+      void ctrl.unregister().catch(() => {})
     }
   }, [setSeatState, notify])
 
-  const utterances = liveUtterances.length > 0 ? liveUtterances : INITIAL_UTTERANCES
+  useEffect(() => {
+    let cancelled = false
+    const loadData = async () => {
+      try {
+        setLoadError('')
+        const [briefRes, schemaRes] = await Promise.allSettled([
+          apiFetch<{ items?: BriefItem[]; briefs?: BriefItem[] }>('GET', '/api/v1/briefs', undefined, true),
+          apiFetch<{ items?: Array<{ spec?: Array<{ key: string; label: string; needEvidence?: boolean }> }> }>(
+            'GET',
+            '/api/v1/schemas',
+            undefined,
+            true,
+          ),
+        ])
+        if (cancelled) return
+        if (briefRes.status === 'fulfilled') {
+          const list = briefRes.value.items ?? briefRes.value.briefs ?? []
+          setBriefs(list)
+          if (list.length > 0) {
+            setSelectedBriefId((prev) => prev || list[0].id)
+          }
+        } else {
+          setLoadError(briefRes.reason instanceof Error ? briefRes.reason.message : '加载待办简报失败')
+        }
+        if (schemaRes.status === 'fulfilled') {
+          const spec = schemaRes.value.items?.[0]?.spec ?? []
+          if (Array.isArray(spec) && spec.length > 0) {
+            setRecords(
+              spec.map((f) => ({
+                key: f.key,
+                label: f.label,
+                value: '',
+                needEvidence: f.needEvidence ?? true,
+              })),
+            )
+            setActiveFieldKey(spec[0].key)
+          }
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '初始化数据加载失败')
+        }
+      }
+    }
+    void loadData()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const utterances = liveUtterances
+  const activeCallId = utterances[0]?.callId ?? briefs.find((b) => b.id === selectedBriefId)?.callId ?? ''
   const isCallActive = callState === 'IN_CALL' || callState === 'RINGING'
 
   const ch0Path = useMemo(() => {
@@ -150,6 +143,7 @@ export function PhonePage() {
       notify('证据绑定受限', '右声道证据锁仅允许绑定 channel=1 客户原声', 'error')
       return
     }
+    if (!activeFieldKey) return
     setRecords((prev) =>
       prev.map((f) =>
         f.key === activeFieldKey
@@ -161,6 +155,10 @@ export function PhonePage() {
   }
 
   const saveRecordAction = async () => {
+    if (!activeCallId) {
+      notify('暂无关联通话', '请在接入通话或选中简报后再提交采集记录', 'error')
+      return
+    }
     const missing = records.find((r) => r.needEvidence && r.channel !== 1)
     if (missing) {
       notify('缺少客户右声道证据', `请先点选右侧字幕中的客户原声为「${missing.label}」绑定证据锚点`, 'error')
@@ -170,16 +168,16 @@ export function PhonePage() {
     const matchedUtt = utterances.find((u) => u.seq === primary?.utteranceSeq) ?? utterances.find((u) => u.channel === 1)
     const payload = Object.fromEntries(records.map((r) => [r.key, r.value]))
     try {
-      await callVoxApi(
+      await apiFetch(
         'POST',
-        `/api/v1/calls/${INITIAL_UTTERANCES[0].callId}/record`,
+        `/api/v1/calls/${encodeURIComponent(activeCallId)}/record`,
         {
           schema_id: 'sch_01',
           schema_code: 'default_confirm',
           payload,
           data: payload,
           channel: 1,
-          utterance_seq: matchedUtt?.seq ?? primary?.utteranceSeq ?? 2,
+          utterance_seq: matchedUtt?.seq ?? primary?.utteranceSeq ?? 1,
           start_ms: matchedUtt?.startMs ?? primary?.startMs ?? 0,
           end_ms: matchedUtt?.endMs ?? primary?.endMs ?? 0,
           quote: matchedUtt?.text ?? '',
@@ -204,7 +202,7 @@ export function PhonePage() {
     if (!brief) return
     setActiveBriefId(brief.id)
     try {
-      await callVoxApi('POST', `/api/v1/briefs/${brief.id}/claim`, {}, true)
+      await apiFetch('POST', `/api/v1/briefs/${brief.id}/claim`, {}, true)
       await softphoneRef.current?.dial(brief.phone)
       setCallState('IN_CALL')
       setBriefs((prev) =>
@@ -222,10 +220,9 @@ export function PhonePage() {
 
   return (
     <div data-testid="page-p2" className="grid grid-cols-12 gap-4">
-      {/* Left pane: Softphone status cabin & controls */}
       <section className="col-span-3 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="flex items-center justify-between">
-          <h1 className="text-sm font-semibold text-white">软电话状态舱</h1>
+          <h1 className="text-sm font-semibold text-white">通话控制</h1>
           <span className="text-[11px] text-slate-400">
             {seatState === 'standby_queued' ? '满席候补中' : '90s 动态续期'}
           </span>
@@ -305,8 +302,17 @@ export function PhonePage() {
         </GlassButtonGroup>
 
         <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-3">
-          <VoxSlider label="耳麦增益" value={gain} min={0} max={100} onValueChange={setGain} />
-          <VoxSwitch label="轻量视图" checked={liteMode} onCheckedChange={setLiteMode} />
+          <SliderField
+            label="耳麦增益"
+            value={gain}
+            min={0}
+            max={100}
+            onValueChange={(v) => {
+              setGain(v)
+              softphoneRef.current?.setGain(v)
+            }}
+          />
+          <SwitchField label="轻量视图" checked={liteMode} onCheckedChange={setLiteMode} />
           <div className="text-[11px] text-slate-400">
             耳麦通道：{headsets[0]}
           </div>
@@ -314,27 +320,28 @@ export function PhonePage() {
 
         <button
           type="button"
-          onClick={() =>
+          disabled={!activeCallId}
+          onClick={() => {
+            if (!activeCallId) return
             openModal({
               kind: 'redline',
               alert: {
-                callId: INITIAL_UTTERANCES[0].callId,
-                caller: '+8613800138831',
-                entryLabel: '重点服务对象',
+                callId: activeCallId,
+                caller: activeBrief?.phone ?? dialQuery,
+                entryLabel: activeBrief?.entryLabel ?? '重点来电',
                 keyword: '立即人工处理',
                 guardCode: 'G-URGENT-01',
                 recentUtterances: utterances,
                 receivedAtMs: Date.now(),
               },
             })
-          }
-          className="rounded-xl border border-rose-500/30 bg-rose-500/10 py-2 text-xs text-rose-200 hover:bg-rose-500/20"
+          }}
+          className="rounded-xl border border-rose-500/30 bg-rose-500/10 py-2 text-xs text-rose-200 hover:bg-rose-500/20 disabled:opacity-40"
         >
-          演练红线强置顶弹屏
+          紧急来电转接
         </button>
       </section>
 
-      {/* Center pane: 128px GlassCard live dual-track SVG waveform + utterances */}
       <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-semibold text-white">通话实时声波与双轨字幕</h2>
@@ -355,58 +362,64 @@ export function PhonePage() {
         </GlassCard>
 
         <div className="flex-1 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/60 p-3">
-          {utterances.map((u) => (
-            <button
-              key={`${u.callId}-${u.seq}`}
-              type="button"
-              onClick={() => bindEvidenceFromUtterance(u)}
-              className={`w-full rounded-xl border p-2.5 text-left text-xs transition-colors ${
-                u.channel === 1
-                  ? 'border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20'
-                  : 'border-white/10 bg-white/[0.03]'
-              }`}
-            >
-              <div className="mb-1 flex items-center justify-between text-[11px]">
-                <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-sky-300'}>
-                  #{u.seq} {u.speaker}（channel={u.channel}）
-                </span>
-                <span className="tabular-nums text-slate-400">
-                  {u.startMs}ms - {u.endMs}ms
-                </span>
-              </div>
-              <div className="text-slate-100">{u.text}</div>
-            </button>
-          ))}
+          {utterances.length === 0 ? (
+            <div className="flex h-full items-center justify-center text-xs text-slate-400">
+              等待实时通话接入后自动呈现双轨字幕
+            </div>
+          ) : (
+            utterances.map((u) => (
+              <button
+                key={`${u.callId}-${u.seq}`}
+                type="button"
+                onClick={() => bindEvidenceFromUtterance(u)}
+                className={`w-full rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                  u.channel === 1
+                    ? 'border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20'
+                    : 'border-white/10 bg-white/[0.03]'
+                }`}
+              >
+                <div className="mb-1 flex items-center justify-between text-[11px]">
+                  <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-sky-300'}>
+                    #{u.seq} {u.speaker}（channel={u.channel}）
+                  </span>
+                  <span className="tabular-nums text-slate-400">
+                    {u.startMs}ms - {u.endMs}ms
+                  </span>
+                </div>
+                <div className="text-slate-100">{u.text}</div>
+              </button>
+            ))
+          )}
         </div>
       </section>
 
-      {/* Right pane: Voiceprint gate + dynamic record evidence + briefs callback */}
       <section className="col-span-4 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-xs">
           <span>
             声纹门锁：
             <strong className={gateState === 'locked' ? 'ml-1 text-amber-300' : 'ml-1 text-emerald-300'}>
               {gateState === 'locked'
-                ? '锁定待 10s 声纹核验'
+                ? '锁定待声纹核验'
                 : gateState === 'verified'
-                  ? '声纹已核验 0.86'
+                  ? '声纹已核验'
                   : '人工核身已解锁'}
             </strong>
           </span>
-          {gateState === 'locked' && (
+          {gateState === 'locked' && activeCallId && (
             <button
               type="button"
-              onClick={() =>
+              onClick={() => {
+                const lastCustomerUtt = [...utterances].reverse().find((u) => u.channel === 1)
                 openModal({
                   kind: 'voice_unlock',
-                  callId: INITIAL_UTTERANCES[0].callId,
-                  utteranceSeq: 2,
+                  callId: activeCallId,
+                  utteranceSeq: lastCustomerUtt?.seq ?? 1,
                   onUnlocked: () => {
                     setGateState('manual_unlocked')
-                    setProtectedMeta('已解锁受保护档案摘要：VIP 优先级 A，历史工单 #4092')
+                    setProtectedMeta('已完成人工辅助核身，受保护详情已解锁')
                   },
                 })
-              }
+              }}
               className="rounded-full bg-amber-600 px-2.5 py-1 text-[11px] font-medium text-white"
             >
               人工核身解锁
@@ -444,36 +457,42 @@ export function PhonePage() {
         {rightTab === 'records' ? (
           <div className="flex flex-1 flex-col justify-between gap-3">
             <div className="space-y-2.5">
-              {records.map((rec) => (
-                <div
-                  key={rec.key}
-                  onClick={() => setActiveFieldKey(rec.key)}
-                  className={`rounded-xl border p-3 text-xs ${
-                    activeFieldKey === rec.key
-                      ? 'border-sky-400/60 bg-sky-500/10'
-                      : 'border-white/10 bg-white/[0.03]'
-                  }`}
-                >
-                  <div className="mb-1.5 flex items-center justify-between">
-                    <span className="font-medium text-slate-200">{rec.label}</span>
-                    <span className={rec.channel === 1 ? 'text-emerald-300' : 'text-amber-300'}>
-                      {rec.channel === 1 ? `右声道 #${rec.utteranceSeq}` : '点击左侧客户语句绑定证据'}
-                    </span>
-                  </div>
-                  <input
-                    aria-label={rec.label}
-                    value={rec.value}
-                    onChange={(e) =>
-                      setRecords((prev) =>
-                        prev.map((item) =>
-                          item.key === rec.key ? { ...item, value: e.target.value } : item,
-                        ),
-                      )
-                    }
-                    className="h-9 w-full rounded-lg border border-white/10 bg-slate-950/80 px-2.5 text-xs text-white outline-none focus:border-sky-400"
-                  />
+              {records.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-slate-400">
+                  暂无待填采集字段，可先在「表单与排期」中发布采集表单
                 </div>
-              ))}
+              ) : (
+                records.map((rec) => (
+                  <div
+                    key={rec.key}
+                    onClick={() => setActiveFieldKey(rec.key)}
+                    className={`rounded-xl border p-3 text-xs ${
+                      activeFieldKey === rec.key
+                        ? 'border-sky-400/60 bg-sky-500/10'
+                        : 'border-white/10 bg-white/[0.03]'
+                    }`}
+                  >
+                    <div className="mb-1.5 flex items-center justify-between">
+                      <span className="font-medium text-slate-200">{rec.label}</span>
+                      <span className={rec.channel === 1 ? 'text-emerald-300' : 'text-amber-300'}>
+                        {rec.channel === 1 ? `右声道 #${rec.utteranceSeq}` : '点击左侧客户语句绑定证据'}
+                      </span>
+                    </div>
+                    <input
+                      aria-label={rec.label}
+                      value={rec.value}
+                      onChange={(e) =>
+                        setRecords((prev) =>
+                          prev.map((item) =>
+                            item.key === rec.key ? { ...item, value: e.target.value } : item,
+                          ),
+                        )
+                      }
+                      className="h-9 w-full rounded-lg border border-white/10 bg-slate-950/80 px-2.5 text-xs text-white outline-none focus:border-sky-400"
+                    />
+                  </div>
+                ))
+              )}
             </div>
 
             <div className="flex justify-end">
@@ -493,38 +512,44 @@ export function PhonePage() {
         ) : (
           <div className="flex flex-1 flex-col justify-between gap-3">
             <div className="space-y-2 overflow-y-auto">
-              {briefs.map((b) => (
-                <button
-                  key={b.id}
-                  type="button"
-                  onClick={() => {
-                    setSelectedBriefId(b.id)
-                    setActiveBriefId(b.id)
-                  }}
-                  className={`flex w-full gap-2.5 rounded-xl border p-2.5 text-left text-xs ${
-                    selectedBriefId === b.id
-                      ? 'border-sky-400/60 bg-sky-500/10'
-                      : 'border-white/10 bg-white/[0.03]'
-                  }`}
-                >
-                  <span
-                    className={`w-1 shrink-0 rounded-full ${
-                      b.risk === 'critical'
-                        ? 'bg-rose-500'
-                        : b.risk === 'high'
-                          ? 'bg-amber-400'
-                          : 'bg-sky-400'
+              {briefs.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-slate-400">
+                  {loadError || '当前暂无待回拨的风险简报'}
+                </div>
+              ) : (
+                briefs.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedBriefId(b.id)
+                      setActiveBriefId(b.id)
+                    }}
+                    className={`flex w-full gap-2.5 rounded-xl border p-2.5 text-left text-xs ${
+                      selectedBriefId === b.id
+                        ? 'border-sky-400/60 bg-sky-500/10'
+                        : 'border-white/10 bg-white/[0.03]'
                     }`}
-                  />
-                  <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-center justify-between font-medium text-white">
-                      <span>{b.entryLabel}</span>
-                      <span className="text-[11px] text-slate-400">{b.claimedUntil ?? b.risk}</span>
+                  >
+                    <span
+                      className={`w-1 shrink-0 rounded-full ${
+                        b.risk === 'critical'
+                          ? 'bg-rose-500'
+                          : b.risk === 'high'
+                            ? 'bg-amber-400'
+                            : 'bg-sky-400'
+                      }`}
+                    />
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex items-center justify-between font-medium text-white">
+                        <span>{b.entryLabel}</span>
+                        <span className="text-[11px] text-slate-400">{b.claimedUntil ?? b.risk}</span>
+                      </div>
+                      <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
                     </div>
-                    <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
-                  </div>
-                </button>
-              ))}
+                  </button>
+                ))
+              )}
             </div>
 
             <Field className="flex flex-col gap-1">
@@ -542,10 +567,11 @@ export function PhonePage() {
             <div className="flex items-center justify-between gap-2">
               <button
                 type="button"
+                disabled={!activeBrief}
                 onClick={async () => {
                   if (!activeBrief) return
                   try {
-                    await callVoxApi('POST', `/api/v1/briefs/${activeBrief.id}/resolve`, { note: draftText }, true)
+                    await apiFetch('POST', `/api/v1/briefs/${activeBrief.id}/resolve`, { note: draftText }, true)
                     setBriefs((prev) =>
                       prev.map((item) => (item.id === activeBrief.id ? { ...item, resolved: true } : item)),
                     )
@@ -555,7 +581,7 @@ export function PhonePage() {
                     notify('归档办结失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
                   }
                 }}
-                className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1]"
+                className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1] disabled:opacity-40"
               >
                 归档办结
               </button>

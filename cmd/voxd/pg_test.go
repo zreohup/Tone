@@ -95,7 +95,7 @@ func TestLivePostgresMCPAndPacksEndToEnd(t *testing.T) {
 		}
 	}
 
-	adapter := NewPGStoreAdapter(pgStore, nil, "cloud")
+	adapter := newPGStore(pgStore, nil, "cloud")
 
 	// 1. Dynamically discover and seed every pack under packs/* into real PostgreSQL under RLS
 	loader, err := seed.NewLoader(adapter)

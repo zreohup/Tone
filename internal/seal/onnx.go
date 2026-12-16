@@ -6,12 +6,15 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unicode"
+	"unsafe"
 
 	"golang.org/x/crypto/chacha20poly1305"
 )
@@ -24,6 +27,8 @@ const (
 	VADContextSamples   = 32
 	VADNewSamples       = 256
 	VADWindowSamples    = VADContextSamples + VADNewSamples // 288 samples @ 16kHz
+	VADStateFloats      = 2 * 1 * 128                       // Silero VAD v5 state tensor [2, 1, 128]
+	VADSampleRate16k    = int64(16000)
 	VADHangoverMS       = 320
 	VADBargeInMS        = 160
 	VADFrameMS          = 16 // 256 / 16000 = 16ms
@@ -84,16 +89,29 @@ func DecryptONNX(key32 []byte, encBlob []byte) ([]byte, error) {
 	return plain, nil
 }
 
+// ORTHealth exposes the live runtime status of native ONNX Runtime sessions.
+type ORTHealth struct {
+	Status      string `json:"status"` // "online" or "degraded"
+	VADLoaded   bool   `json:"vad_loaded"`
+	VoiceLoaded bool   `json:"voice_loaded"`
+	LibPath     string `json:"lib_path,omitempty"`
+	Warning     string `json:"warning,omitempty"`
+}
+
 // PoolConfig configures the 4-worker LockOSThread inference pool.
 type PoolConfig struct {
-	ORTLibPath    string
-	ONNXKey32     []byte
-	VADModelEnc   []byte
-	VoiceModelEnc []byte
-	VADInputName  string
-	VADOutputName string
-	EmbInputName  string
-	EmbOutputName string
+	ORTLibPath       string
+	ONNXKey32        []byte
+	VADModelEnc      []byte
+	VoiceModelEnc    []byte
+	VADInputName     string
+	VADStateInName   string
+	VADSRInName      string
+	VADOutputName    string
+	VADStateOutName  string
+	EmbInputName     string
+	EmbOutputName    string
+	Logger           *slog.Logger
 }
 
 type inferKind uint8
@@ -121,40 +139,70 @@ type inferResult struct {
 // directly from memory via CreateSessionFromArray with zero /tmp disk writes and immediate plaintext zeroing.
 // When native libonnxruntime is unavailable, deterministic pure-Go DSP inference serves as the active backend.
 type InferencePool struct {
-	vadSess   *ortSession
-	embSess   *ortSession
-	jobs      chan inferJob
-	quit      chan struct{}
-	wg        sync.WaitGroup
-	closeOnce sync.Once
-	closed    atomic.Bool
-	ortActive atomic.Bool
+	vadSess         *ortSession
+	embSess         *ortSession
+	vadInName       string
+	vadStateInName  string
+	vadSRInName     string
+	vadOutName      string
+	vadStateOutName string
+	embInName       string
+	embOutName      string
+	vadStateMu      sync.Mutex
+	vadState        [VADStateFloats]float32
+	logger          *slog.Logger
+	health          ORTHealth
+	jobs            chan inferJob
+	quit            chan struct{}
+	wg              sync.WaitGroup
+	closeOnce       sync.Once
+	closed          atomic.Bool
+	ortActive       atomic.Bool
 }
 
 // NewInferencePool initializes encrypted ONNX sessions (if configured) and starts 4 LockOSThread workers.
 func NewInferencePool(cfg PoolConfig) (*InferencePool, error) {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	p := &InferencePool{
+		vadInName:       firstNonEmptyStr(cfg.VADInputName, "input"),
+		vadStateInName:  firstNonEmptyStr(cfg.VADStateInName, "state"),
+		vadSRInName:     firstNonEmptyStr(cfg.VADSRInName, "sr"),
+		vadOutName:      firstNonEmptyStr(cfg.VADOutputName, "output"),
+		vadStateOutName: firstNonEmptyStr(cfg.VADStateOutName, "stateN"),
+		embInName:       firstNonEmptyStr(cfg.EmbInputName, "input"),
+		embOutName:      firstNonEmptyStr(cfg.EmbOutputName, "output"),
+		logger:          logger,
+		health: ORTHealth{
+			Status:  "degraded",
+			LibPath: strings.TrimSpace(cfg.ORTLibPath),
+		},
 		jobs: make(chan inferJob, 64),
 		quit: make(chan struct{}),
 	}
+
+	var warnings []string
 
 	if len(cfg.VADModelEnc) > 0 {
 		plain, err := DecryptONNX(cfg.ONNXKey32, cfg.VADModelEnc)
 		if err != nil {
 			return nil, fmt.Errorf("decrypt vad model: %w", err)
 		}
-		if cfg.ORTLibPath != "" {
-			inName := cfg.VADInputName
-			if inName == "" {
-				inName = "input"
-			}
-			outName := cfg.VADOutputName
-			if outName == "" {
-				outName = "output"
-			}
-			sess, sErr := newORTMemorySession(cfg.ORTLibPath, plain, 1, inName, outName)
-			if sErr == nil {
+		if strings.TrimSpace(cfg.ORTLibPath) == "" {
+			msg := "vad model provided without ORTLibPath; falling back to DSP VAD"
+			warnings = append(warnings, msg)
+			logger.Warn("onnx runtime unavailable", slog.String("model", "vad"), slog.String("reason", msg))
+		} else {
+			sess, sErr := newORTMemorySession(cfg.ORTLibPath, plain, 1)
+			if sErr != nil {
+				msg := "vad ort load failed: " + sErr.Error()
+				warnings = append(warnings, msg)
+				logger.Warn("onnx runtime load failed; falling back to DSP", slog.String("model", "vad"), slog.String("lib", cfg.ORTLibPath), slog.Any("err", sErr))
+			} else {
 				p.vadSess = sess
+				p.health.VADLoaded = true
 				p.ortActive.Store(true)
 			}
 		}
@@ -169,22 +217,34 @@ func NewInferencePool(cfg PoolConfig) (*InferencePool, error) {
 			}
 			return nil, fmt.Errorf("decrypt voice model: %w", err)
 		}
-		if cfg.ORTLibPath != "" {
-			inName := cfg.EmbInputName
-			if inName == "" {
-				inName = "input"
-			}
-			outName := cfg.EmbOutputName
-			if outName == "" {
-				outName = "output"
-			}
-			sess, sErr := newORTMemorySession(cfg.ORTLibPath, plain, 1, inName, outName)
-			if sErr == nil {
+		if strings.TrimSpace(cfg.ORTLibPath) == "" {
+			msg := "voice model provided without ORTLibPath; falling back to DSP embedding"
+			warnings = append(warnings, msg)
+			logger.Warn("onnx runtime unavailable", slog.String("model", "voice"), slog.String("reason", msg))
+		} else {
+			sess, sErr := newORTMemorySession(cfg.ORTLibPath, plain, 1)
+			if sErr != nil {
+				msg := "voice ort load failed: " + sErr.Error()
+				warnings = append(warnings, msg)
+				logger.Warn("onnx runtime load failed; falling back to DSP", slog.String("model", "voice"), slog.String("lib", cfg.ORTLibPath), slog.Any("err", sErr))
+			} else {
 				p.embSess = sess
+				p.health.VoiceLoaded = true
 				p.ortActive.Store(true)
 			}
 		}
 		clear(plain)
+	}
+
+	if p.ortActive.Load() {
+		p.health.Status = "online"
+	} else if len(warnings) == 0 {
+		msg := "no native onnx models loaded; running pure-Go DSP backend"
+		warnings = append(warnings, msg)
+		logger.Warn("onnx runtime degraded", slog.String("reason", msg))
+	}
+	if len(warnings) > 0 {
+		p.health.Warning = strings.Join(warnings, "; ")
 	}
 
 	for w := 0; w < ONNXWorkerCount; w++ {
@@ -194,9 +254,34 @@ func NewInferencePool(cfg PoolConfig) (*InferencePool, error) {
 	return p, nil
 }
 
+func firstNonEmptyStr(val, fallback string) string {
+	if s := strings.TrimSpace(val); s != "" {
+		return s
+	}
+	return fallback
+}
+
 // UsingNativeORT reports whether at least one native ONNX Runtime session is active via CreateSessionFromArray.
 func (p *InferencePool) UsingNativeORT() bool {
 	return p != nil && p.ortActive.Load()
+}
+
+// ORTHealth returns the explicit health state and degradation reason of native ONNX Runtime sessions.
+func (p *InferencePool) ORTHealth() ORTHealth {
+	if p == nil {
+		return ORTHealth{Status: "degraded", Warning: "inference pool not initialized"}
+	}
+	return p.health
+}
+
+// ResetVADState zeroes the recurrent Silero VAD v5 hidden state tensor [2, 1, 128].
+func (p *InferencePool) ResetVADState() {
+	if p == nil {
+		return
+	}
+	p.vadStateMu.Lock()
+	clear(p.vadState[:])
+	p.vadStateMu.Unlock()
 }
 
 func (p *InferencePool) worker() {
@@ -298,10 +383,59 @@ func (p *InferencePool) ExtractEmbedding8k(ctx context.Context, pcm8k []int16) (
 
 func (p *InferencePool) evalVAD288(win []float32) (float32, error) {
 	if p.vadSess != nil {
-		out := make([]float32, 1)
-		shape := []int64{1, int64(len(win))}
-		if err := p.vadSess.runFloat32(win, shape, out); err == nil {
-			prob := out[0]
+		p.vadStateMu.Lock()
+		stateIn := p.vadState
+		p.vadStateMu.Unlock()
+
+		sr := [1]int64{VADSampleRate16k}
+		outProb := [1]float32{}
+		var stateOut [VADStateFloats]float32
+
+		err := p.vadSess.runTensors(
+			[]ortTensorIn{
+				{
+					Name:     p.vadInName,
+					ElemType: ortElemTypeFloat32,
+					Data:     unsafe.Pointer(&win[0]),
+					ByteLen:  len(win) * 4,
+					Shape:    []int64{1, int64(len(win))},
+				},
+				{
+					Name:     p.vadStateInName,
+					ElemType: ortElemTypeFloat32,
+					Data:     unsafe.Pointer(&stateIn[0]),
+					ByteLen:  len(stateIn) * 4,
+					Shape:    []int64{2, 1, 128},
+				},
+				{
+					Name:     p.vadSRInName,
+					ElemType: ortElemTypeInt64,
+					Data:     unsafe.Pointer(&sr[0]),
+					ByteLen:  8,
+					Shape:    []int64{1},
+				},
+			},
+			[]ortTensorOut{
+				{
+					Name:    p.vadOutName,
+					Data:    unsafe.Pointer(&outProb[0]),
+					ByteLen: 4,
+				},
+				{
+					Name:    p.vadStateOutName,
+					Data:    unsafe.Pointer(&stateOut[0]),
+					ByteLen: len(stateOut) * 4,
+				},
+			},
+		)
+		runtime.KeepAlive(win)
+		runtime.KeepAlive(stateIn)
+		runtime.KeepAlive(sr)
+		if err == nil {
+			p.vadStateMu.Lock()
+			p.vadState = stateOut
+			p.vadStateMu.Unlock()
+			prob := outProb[0]
 			if prob < 0 {
 				prob = 0
 			} else if prob > 1 {
@@ -309,6 +443,7 @@ func (p *InferencePool) evalVAD288(win []float32) (float32, error) {
 			}
 			return prob, nil
 		}
+		p.logger.Warn("ort vad inference error; falling back to dsp", slog.Any("err", err))
 	}
 	return dspVADProbability(win), nil
 }
@@ -321,11 +456,13 @@ func (p *InferencePool) evalEmbed8k(pcm8k []int16) ([EmbeddingDim]float32, error
 		}
 		out := make([]float32, EmbeddingDim)
 		shape := []int64{1, int64(len(floats))}
-		if err := p.embSess.runFloat32(floats, shape, out); err == nil {
+		if err := p.embSess.runFloat32(p.embInName, floats, shape, p.embOutName, out); err == nil {
 			var emb [EmbeddingDim]float32
 			copy(emb[:], out)
 			normalizeL2(&emb)
 			return emb, nil
+		} else {
+			p.logger.Warn("ort voice embedding error; falling back to dsp", slog.Any("err", err))
 		}
 	}
 	return dspEmbedding192(pcm8k), nil

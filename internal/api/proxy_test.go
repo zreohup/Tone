@@ -42,7 +42,7 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 	llmStub := &stubProxyLLM{
 		replyText: "Hello from DeepSeek and Qwen via DS-Bot DSH runtime.",
 	}
-	sbGate := NewDefaultSandboxGate(llmStub, nil)
+	sbGate := NewSandboxAuth(llmStub, nil)
 	sbGate.Register(SandboxBinding{
 		Token:      "vst_org_delta_secret24bytes",
 		TenantID:   "org_delta",
@@ -118,5 +118,74 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 	}
 	if gotSpaceHeader != "7788" {
 		t.Fatalf("got X-KB-Space-ID = %q, want 7788", gotSpaceHeader)
+	}
+
+	// 4. Dynamic /internal/sandbox/register and /internal/sandbox/revoke on :18080 (blocking /29 sandbox CIDR).
+	reqRegBlocked := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
+	reqRegBlocked.RemoteAddr = "10.240.3.9:40000"
+	rrRegBlocked := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrRegBlocked, reqRegBlocked)
+	if rrRegBlocked.Code != http.StatusForbidden {
+		t.Fatalf("sandbox CIDR self-register status=%d, want 403", rrRegBlocked.Code)
+	}
+
+	reqReg := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
+	reqReg.RemoteAddr = "172.18.0.5:40000"
+	rrReg := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrReg, reqReg)
+	if rrReg.Code != http.StatusOK {
+		t.Fatalf("register status=%d body=%s", rrReg.Code, rrReg.Body.String())
+	}
+
+	reqDyn := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"ping"}]}`))
+	reqDyn.RemoteAddr = "10.240.3.9:40001"
+	reqDyn.Header.Set("Authorization", "Bearer vst_org_x_1111")
+	rrDyn := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrDyn, reqDyn)
+	if rrDyn.Code != http.StatusOK {
+		t.Fatalf("dynamic vst chat status=%d body=%s", rrDyn.Code, rrDyn.Body.String())
+	}
+
+	reqRev := httptest.NewRequest(http.MethodPost, "/internal/sandbox/revoke", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x"}`))
+	reqRev.RemoteAddr = "172.18.0.5:40002"
+	rrRev := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrRev, reqRev)
+	if rrRev.Code != http.StatusOK {
+		t.Fatalf("revoke status=%d body=%s", rrRev.Code, rrRev.Body.String())
+	}
+
+	reqAfterRev := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"messages":[{"role":"user","content":"ping"}]}`))
+	reqAfterRev.RemoteAddr = "10.240.3.9:40003"
+	reqAfterRev.Header.Set("Authorization", "Bearer vst_org_x_1111")
+	rrAfterRev := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrAfterRev, reqAfterRev)
+	if rrAfterRev.Code != http.StatusUnauthorized {
+		t.Fatalf("revoked vst chat status=%d, want 401", rrAfterRev.Code)
+	}
+}
+
+func TestIssueRTCCredsTwoPartFormat(t *testing.T) {
+	now := time.Unix(1700000000, 0).UTC()
+	p, err := NewPortal(Config{
+		Edition:   EditionCloud,
+		SIPSecret: []byte("test-sip-secret"),
+		SIPDomain: "vox.cloud",
+		Now:       func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	creds, err := p.media.IssueRTCCreds(context.Background(), "t1", "u42", "d99", 90*time.Second)
+	if err != nil {
+		t.Fatalf("IssueRTCCreds: %v", err)
+	}
+	wantUser := "1700000090:u42_d99"
+	if creds.EphemeralUser != wantUser {
+		t.Fatalf("EphemeralUser = %q, want %q", creds.EphemeralUser, wantUser)
+	}
+	if strings.Count(creds.EphemeralUser, ":") != 1 {
+		t.Fatalf("expected two-part exp:uid_did username, got %q", creds.EphemeralUser)
 	}
 }

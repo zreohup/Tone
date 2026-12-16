@@ -14,13 +14,20 @@ export interface WailsUnlockInput {
   secret: string
 }
 
+export interface DevicePubKeyInfo {
+  pub_der_b64: string
+  fp_sha256_hex: string
+  kind: string
+}
+
 export interface WailsBridge {
-  DiscoverAndMeta: (manualInput: string) => Promise<Record<string, unknown>>
+  Discover: (manualInput: string) => Promise<Record<string, unknown>>
   SignIn: (req: WailsSignInInput) => Promise<Record<string, unknown>>
   UnlockSession?: (req: WailsUnlockInput) => Promise<{ unlocked: boolean; seat_state: SeatState; wiped?: boolean }>
   SwitchAccount?: () => Promise<void>
   SetCallState?: (state: string) => void
   SetWindowFocused?: (focused: boolean) => void
+  GetDevicePubKey?: () => Promise<DevicePubKeyInfo>
   CallAPI: (
     method: string,
     path: string,
@@ -37,7 +44,7 @@ export interface WailsBridge {
   FetchAudioChunk: (callId: string, chunkIdx: number) => Promise<number[] | Uint8Array>
   StashLockDraft: (briefId: string, text: string) => Promise<void>
   PopLockDraft: (briefId: string) => Promise<string>
-  PopEmergencyTop: (enable: boolean) => Promise<void>
+  SetUrgentTop: (enable: boolean) => Promise<void>
 }
 
 declare global {
@@ -74,6 +81,11 @@ export function getWailsBridge(): WailsBridge | null {
 
 export function isDesktopTarget(): boolean {
   return typeof __VOX_TARGET__ !== 'undefined' && __VOX_TARGET__ === 'desktop'
+}
+
+export function formatYuan(micros: number): string {
+  const safe = Number.isFinite(micros) ? micros : 0
+  return `¥ ${(safe / 1_000_000).toFixed(2)}`
 }
 
 export function parseApiErrorPayload(raw: string, status: number): { code: string; message: string } {
@@ -157,7 +169,7 @@ function normalizeSession(raw: Record<string, unknown>): SessionView {
 export async function discoverMeta(manualInput: string): Promise<MetaView> {
   const bridge = getWailsBridge()
   if (bridge) {
-    const raw = await bridge.DiscoverAndMeta(manualInput)
+    const raw = await bridge.Discover(manualInput)
     return normalizeMeta(raw, manualInput)
   }
   const base = manualInput.trim() || ''
@@ -170,6 +182,33 @@ export async function discoverMeta(manualInput: string): Promise<MetaView> {
   }
   const parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {}
   return normalizeMeta(parsed, base || (typeof window !== 'undefined' ? window.location.origin : ''))
+}
+
+export async function getDevicePubKey(): Promise<DevicePubKeyInfo> {
+  const bridge = getWailsBridge()
+  if (bridge?.GetDevicePubKey) {
+    return bridge.GetDevicePubKey()
+  }
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const kp = await crypto.subtle.generateKey(
+      { name: 'ECDSA', namedCurve: 'P-256' },
+      true,
+      ['sign', 'verify'],
+    )
+    const spki = new Uint8Array(await crypto.subtle.exportKey('spki', kp.publicKey))
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', spki))
+    let bin = ''
+    for (let i = 0; i < spki.length; i += 1) bin += String.fromCharCode(spki[i])
+    const fpHex = Array.from(digest)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+    return {
+      pub_der_b64: btoa(bin),
+      fp_sha256_hex: fpHex,
+      kind: 'physical',
+    }
+  }
+  throw new ApiError(400, 'desktop_client_required', '无法读取本机硬件 P-256 公钥，请在桌面客户端中完成准入')
 }
 
 export async function signInSession(input: {
@@ -218,7 +257,7 @@ export async function signInSession(input: {
   return normalizeSession(parsed)
 }
 
-export async function callVoxApi<T>(
+export async function apiFetch<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
   path: string,
   body?: unknown,
@@ -312,9 +351,9 @@ export function clearMemoryDrafts(): void {
   memoryDrafts.clear()
 }
 
-export async function setEmergencyTopWindow(enable: boolean): Promise<void> {
+export async function setUrgentTopWindow(enable: boolean): Promise<void> {
   const bridge = getWailsBridge()
   if (bridge) {
-    await bridge.PopEmergencyTop(enable)
+    await bridge.SetUrgentTop(enable)
   }
 }

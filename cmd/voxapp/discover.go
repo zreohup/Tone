@@ -35,7 +35,7 @@ type BrandMeta struct {
 	LogoURL string `json:"logo_url"`
 }
 
-// MetaView is returned to the WebView frontend by Bridge.DiscoverAndMeta.
+// MetaView is returned to the WebView frontend by Bridge.Discover.
 type MetaView struct {
 	Endpoint     string    `json:"endpoint"`
 	Source       string    `json:"source"`
@@ -158,8 +158,7 @@ func DecodeOnpremShortCode(code string) (string, error) {
 	}
 }
 
-// BuildPinnedHTTPClient creates an HTTP client enforcing Root/Leaf CA SHA-256 pinning when caSHA256Hex is non-empty.
-func BuildPinnedHTTPClient(caSHA256Hex string, timeout time.Duration) (*http.Client, error) {
+func buildPinnedTLSConfig(caSHA256Hex string) (*tls.Config, error) {
 	pin := strings.ToLower(strings.TrimSpace(caSHA256Hex))
 	if pin != "" {
 		if _, err := hex.DecodeString(pin); err != nil || len(pin) != 64 {
@@ -181,6 +180,15 @@ func BuildPinnedHTTPClient(caSHA256Hex string, timeout time.Duration) (*http.Cli
 			}
 			return fmt.Errorf("tls_pin_mismatch: peer certificate sha256 does not match %s", pin)
 		}
+	}
+	return tlsCfg, nil
+}
+
+// BuildPinnedHTTPClient creates an HTTP client enforcing Root/Leaf CA SHA-256 pinning when caSHA256Hex is non-empty.
+func BuildPinnedHTTPClient(caSHA256Hex string, timeout time.Duration) (*http.Client, error) {
+	tlsCfg, err := buildPinnedTLSConfig(caSHA256Hex)
+	if err != nil {
+		return nil, err
 	}
 	tr := &http.Transport{
 		TLSClientConfig:     tlsCfg,

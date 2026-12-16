@@ -1,82 +1,85 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useState } from 'react'
-import { VoxCheckbox, VoxSlider, VoxSwitch } from '../../components/controls-gate'
+import { useEffect, useState } from 'react'
+import { CheckboxField, SliderField, SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassDateReel } from '../../components/liquid-glass/glass-date-reel'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { KbDocItem, ScheduleSlot, SchemaFieldSpec } from '../../lib/types'
 
-const INITIAL_SLOTS: ScheduleSlot[] = [
-  {
-    id: 'sch_01',
-    resourceId: 'res_01',
-    resourceName: '一号服务窗口',
-    date: '2026-12-16',
-    slotLabel: '09:00-11:30',
-    status: 'OPEN',
-    sourceRank: 2,
-    quotaUsed: 8,
-    quotaTotal: 12,
-    locked: false,
-    affectedCount: 8,
-  },
-  {
-    id: 'sch_02',
-    resourceId: 'res_02',
-    resourceName: '二号专席资源',
-    date: '2026-12-16',
-    slotLabel: '14:00-17:00',
-    status: 'CLOSED',
-    sourceRank: 3,
-    quotaUsed: 0,
-    quotaTotal: 10,
-    locked: true,
-    closedAt: '2026-12-15 09:20:00',
-    affectedCount: 5,
-  },
-]
-
-const INITIAL_FIELDS: SchemaFieldSpec[] = [
-  { key: 'confirm_slot', label: '确认预约时段', dataType: 'datetime', required: true, needEvidence: true },
-  { key: 'contact_phone', label: '核实联系号码', dataType: 'text', required: true, needEvidence: true },
-]
-
-const INITIAL_DOCS: KbDocItem[] = [
-  { id: 'doc_1', title: '机构服务改约与静默合规指南.pdf', status: 'indexed', chunks: 42, updatedAt: '2026-12-15' },
-]
-
 export function SchemasPage() {
-  const { openModal, notify } = useVoxStore()
+  const { openModal, notify } = useAppStore()
   const [section, setSection] = useState<'schedule' | 'schema' | 'kb'>('schedule')
-  const [slots, setSlots] = useState<ScheduleSlot[]>(INITIAL_SLOTS)
-  const [resourceFilter, setResourceFilter] = useState('res_01')
+  const [slots, setSlots] = useState<ScheduleSlot[]>([])
+  const [resources, setResources] = useState<Array<{ id: string; name: string }>>([])
+  const [resourceFilter, setResourceFilter] = useState('all')
   const [dateVal, setDateVal] = useState('2026-12-16')
   const [lockEdit, setLockEdit] = useState(true)
   const [holidaySync, setHolidaySync] = useState(true)
-  const [fields, setFields] = useState<SchemaFieldSpec[]>(INITIAL_FIELDS)
+  const [fields, setFields] = useState<SchemaFieldSpec[]>([])
+  const [docs, setDocs] = useState<KbDocItem[]>([])
   const [newKey, setNewKey] = useState('')
   const [newLabel, setNewLabel] = useState('')
   const [newEvidence, setNewEvidence] = useState(true)
-  const [kbQuery, setKbQuery] = useState('跨零点静默外呼怎么处理')
+  const [kbQuery, setKbQuery] = useState('')
   const [kbThreshold, setKbThreshold] = useState(75)
-  const [kbHits, setKbHits] = useState<Array<{ text: string; score: number; latencyMs: number }>>([
-    { text: '普通批量外呼命中被叫归属地 21:30-08:30 静默窗时自动顺延。', score: 0.91, latencyMs: 18 },
-  ])
+  const [kbHits, setKbHits] = useState<Array<{ text: string; score: number; latencyMs: number }>>([])
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoadError('')
+      try {
+        const [schRes, formRes, resList, docRes] = await Promise.allSettled([
+          apiFetch<{ items?: ScheduleSlot[]; schedules?: ScheduleSlot[] }>('GET', '/api/v1/schedules', undefined, true),
+          apiFetch<{ items?: Array<{ spec?: SchemaFieldSpec[] }> }>('GET', '/api/v1/schemas', undefined, true),
+          apiFetch<{ items?: Array<{ id: string; name: string }> }>('GET', '/api/v1/resources', undefined, true),
+          apiFetch<{ items?: KbDocItem[]; docs?: KbDocItem[] }>('GET', '/api/v1/kb/docs', undefined, true),
+        ])
+        if (cancelled) return
+        if (schRes.status === 'fulfilled') {
+          setSlots(schRes.value.items ?? schRes.value.schedules ?? [])
+        } else {
+          setLoadError(schRes.reason instanceof Error ? schRes.reason.message : '排班数据加载失败')
+        }
+        if (formRes.status === 'fulfilled') {
+          const spec = formRes.value.items?.[0]?.spec
+          if (Array.isArray(spec)) setFields(spec)
+        }
+        if (resList.status === 'fulfilled') {
+          setResources(resList.value.items ?? [])
+        }
+        if (docRes.status === 'fulfilled') {
+          setDocs(docRes.value.items ?? docRes.value.docs ?? [])
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '加载表单与排班配置失败')
+        }
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
+  const visibleSlots = slots.filter((s) => resourceFilter === 'all' || s.resourceId === resourceFilter)
 
   const toggleSlotStatus = (slot: ScheduleSlot) => {
     if (slot.status === 'OPEN') {
       openModal({
         kind: 'confirm_slide',
         title: `关闭排期 ${slot.resourceName} (${slot.slotLabel})`,
-        description: `预计影响 ${slot.affectedCount} 位已预约对象；确认后置 source_rank=3 锁死并通知协同群，3 分钟内支持防抖撤回。`,
+        description: `预计影响 ${slot.affectedCount} 位已预约对象；确认后由主管锁定并通知协同群，3 分钟内支持撤回关闭。`,
         confirmLabel: '向右滑动确认关闭排期',
         danger: true,
         onConfirm: async () => {
           try {
-            await callVoxApi(
+            await apiFetch(
               'POST',
               '/api/v1/schedules',
               {
@@ -108,7 +111,7 @@ export function SchemasPage() {
       })
       return
     }
-    void callVoxApi(
+    void apiFetch(
       'POST',
       '/api/v1/schedules',
       {
@@ -128,7 +131,7 @@ export function SchemasPage() {
         setSlots((prev) =>
           prev.map((s) => (s.id === slot.id ? { ...s, status: 'OPEN', sourceRank: 3, locked: false } : s)),
         )
-        notify('3 分钟防抖撤回成功', '已恢复开放并取消未拨 queued 任务', 'success')
+        notify('撤回关闭成功', '已恢复开放并取消未拨 queued 任务', 'success')
       })
       .catch((err) => {
         notify('排期撤回失败', err instanceof Error ? err.message : '可能受优先级锁保护', 'error')
@@ -141,7 +144,7 @@ export function SchemasPage() {
         const next = newKey.trim() && newLabel.trim()
           ? [...fields, { key: newKey.trim(), label: newLabel.trim(), dataType: 'text' as const, required: true, needEvidence: newEvidence }]
           : fields
-        await callVoxApi(
+        await apiFetch(
           'POST',
           '/api/v1/schemas',
           {
@@ -159,11 +162,11 @@ export function SchemasPage() {
         return
       }
       if (section === 'kb') {
-        const res = await callVoxApi<{ kb_space_id: number }>('GET', '/api/v1/kb/spaces', undefined, true)
+        const res = await apiFetch<{ kb_space_id: number }>('GET', '/api/v1/kb/spaces', undefined, true)
         notify('知识库空间已同步', `租户隔离空间 ID ${res.kb_space_id}`, 'success')
         return
       }
-      await callVoxApi(
+      await apiFetch(
         'POST',
         '/api/v1/trunks',
         {
@@ -174,7 +177,7 @@ export function SchemasPage() {
         },
         true,
       )
-      notify('排期锁与静默日历已保存', '离线 tzdata 时区规则已同步', 'success')
+      notify('排班锁与静默日历已保存', '离线 tzdata 时区规则已同步', 'success')
     } catch (err) {
       notify('保存配置失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
     }
@@ -184,13 +187,13 @@ export function SchemasPage() {
     <div data-testid="page-p4-4" className="space-y-4">
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <h1 className="text-base font-semibold text-white">动态表单与排期锁矩阵</h1>
+          <h1 className="text-base font-semibold text-white">排班与采集表单</h1>
           <div className="flex gap-1.5 text-xs">
             {(
               [
-                ['schedule', '排期锁与静默窗'],
+                ['schedule', '排班与静默窗'],
                 ['schema', '采集表单编排'],
-                ['kb', '知识库 60ms 调试'],
+                ['kb', '知识库检索测试'],
               ] as const
             ).map(([k, lbl]) => (
               <button
@@ -210,10 +213,10 @@ export function SchemasPage() {
         <GlassSelect
           label="资源筛选"
           value={resourceFilter}
-          onValueChange={(v) => setResourceFilter(v ?? 'res_01')}
+          onValueChange={(v) => setResourceFilter(v ?? 'all')}
           options={[
-            { value: 'res_01', label: '一号服务窗口' },
-            { value: 'res_02', label: '二号专席资源' },
+            { value: 'all', label: '全部资源' },
+            ...resources.map((r) => ({ value: r.id, label: r.name })),
           ]}
           className="w-48"
         />
@@ -222,35 +225,41 @@ export function SchemasPage() {
       {section === 'schedule' && (
         <div className="grid grid-cols-12 gap-4">
           <section className="col-span-8 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
-            <div className="grid grid-cols-2 gap-3">
-              {slots.map((s) => (
-                <div
-                  key={s.id}
-                  className={`rounded-xl border p-3.5 text-xs ${
-                    s.status === 'CLOSED'
-                      ? 'border-rose-500/40 bg-rose-500/10'
-                      : 'border-emerald-500/30 bg-emerald-500/10'
-                  }`}
-                >
-                  <div className="flex items-center justify-between font-semibold text-white">
-                    <span>{s.resourceName} · {s.slotLabel}</span>
-                    <span className="rounded bg-white/10 px-2 py-0.5 text-[11px]">
-                      {s.sourceRank === 3 ? '人工锁 rank=3' : s.sourceRank === 2 ? '同步 rank=2' : '默认 rank=1'}
-                    </span>
+            {visibleSlots.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-xs text-slate-400">
+                {loadError || '当前日期暂无排班时段'}
+              </div>
+            ) : (
+              <div className="grid grid-cols-2 gap-3">
+                {visibleSlots.map((s) => (
+                  <div
+                    key={s.id}
+                    className={`rounded-xl border p-3.5 text-xs ${
+                      s.status === 'CLOSED'
+                        ? 'border-rose-500/40 bg-rose-500/10'
+                        : 'border-emerald-500/30 bg-emerald-500/10'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between font-semibold text-white">
+                      <span>{s.resourceName} · {s.slotLabel}</span>
+                      <span className="rounded bg-white/10 px-2 py-0.5 text-[11px]">
+                        {s.sourceRank === 3 ? '主管锁定' : s.sourceRank === 2 ? '同步排班' : '默认排班'}
+                      </span>
+                    </div>
+                    <div className="mt-2 flex items-center justify-between text-slate-300">
+                      <span>余号 {s.quotaUsed} / {s.quotaTotal}</span>
+                      <button
+                        type="button"
+                        onClick={() => toggleSlotStatus(s)}
+                        className="rounded-lg bg-white/10 px-2.5 py-1 text-white hover:bg-white/20"
+                      >
+                        {s.status === 'OPEN' ? '紧急关闭排期' : '撤回关闭'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="mt-2 flex items-center justify-between text-slate-300">
-                    <span>余号 {s.quotaUsed} / {s.quotaTotal}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleSlotStatus(s)}
-                      className="rounded-lg bg-white/10 px-2.5 py-1 text-white hover:bg-white/20"
-                    >
-                      {s.status === 'OPEN' ? '紧急关闭排期' : '3m 防抖撤回'}
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
+                ))}
+              </div>
+            )}
           </section>
 
           <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
@@ -261,8 +270,8 @@ export function SchemasPage() {
               value={dateVal}
               onValueChange={(v) => v && setDateVal(v)}
             />
-            <VoxSwitch label="锁定期禁止同步回刷" checked={lockEdit} onCheckedChange={setLockEdit} />
-            <VoxSwitch label="法定节假日自动静默" checked={holidaySync} onCheckedChange={setHolidaySync} />
+            <SwitchField label="锁定期禁止同步回刷" checked={lockEdit} onCheckedChange={setLockEdit} />
+            <SwitchField label="法定节假日自动静默" checked={holidaySync} onCheckedChange={setHolidaySync} />
           </aside>
         </div>
       )}
@@ -280,14 +289,22 @@ export function SchemasPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {fields.map((f) => (
-                  <tr key={f.key} className="h-9">
-                    <td className="px-3 font-mono text-sky-300">{f.key}</td>
-                    <td className="px-3 text-white">{f.label}</td>
-                    <td className="px-3 text-slate-300">{f.dataType}</td>
-                    <td className="px-3 text-emerald-300">{f.needEvidence ? '强制 channel=1' : '可选'}</td>
+                {fields.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="px-3 py-6 text-center text-slate-400">
+                      暂无已发布采集字段，可在右侧添加并发布
+                    </td>
                   </tr>
-                ))}
+                ) : (
+                  fields.map((f) => (
+                    <tr key={f.key} className="h-9">
+                      <td className="px-3 font-mono text-sky-300">{f.key}</td>
+                      <td className="px-3 text-white">{f.label}</td>
+                      <td className="px-3 text-slate-300">{f.dataType}</td>
+                      <td className="px-3 text-emerald-300">{f.needEvidence ? '强制 channel=1' : '可选'}</td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </section>
@@ -311,7 +328,7 @@ export function SchemasPage() {
                 className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
               />
             </Field>
-            <VoxCheckbox label="强制右声道证据锁" checked={newEvidence} onCheckedChange={setNewEvidence} />
+            <CheckboxField label="强制右声道证据锁" checked={newEvidence} onCheckedChange={setNewEvidence} />
           </aside>
         </div>
       )}
@@ -320,34 +337,46 @@ export function SchemasPage() {
         <div className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
           <div className="col-span-5 space-y-2">
             <div className="font-semibold text-white">空间规则文档列表</div>
-            {INITIAL_DOCS.map((d) => (
-              <div key={d.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-                <div className="text-white">{d.title}</div>
-                <div className="mt-1 text-slate-400">切片 {d.chunks} · 状态 {d.status}</div>
+            {docs.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+                暂无已索引知识库文档
               </div>
-            ))}
+            ) : (
+              docs.map((d) => (
+                <div key={d.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
+                  <div className="text-white">{d.title}</div>
+                  <div className="mt-1 text-slate-400">切片 {d.chunks} · 状态 {d.status}</div>
+                </div>
+              ))
+            )}
           </div>
 
           <div className="col-span-7 space-y-3">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">60ms 快路径模拟提问</FieldLabel>
+              <FieldLabel className="text-slate-300">测试问题</FieldLabel>
               <input
-                aria-label="60ms 快路径模拟提问"
+                aria-label="测试问题"
                 value={kbQuery}
                 onChange={(e) => setKbQuery(e.target.value)}
                 className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
               />
             </Field>
-            <VoxSlider label="混合检索相似度阈值" value={kbThreshold} min={30} max={95} onValueChange={setKbThreshold} />
+            <SliderField label="混合检索相似度阈值" value={kbThreshold} min={30} max={95} onValueChange={setKbThreshold} />
             <div className="space-y-1.5">
-              {kbHits.map((h, i) => (
-                <div key={i} className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-100">
-                  <div>{h.text}</div>
-                  <div className="mt-1 font-mono text-[11px] text-emerald-300">
-                    得分 {h.score} · 耗时 {h.latencyMs}ms（60ms Fail-Open 预算内）
-                  </div>
+              {kbHits.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+                  输入测试问题后点击下方「检索」查看召回片段
                 </div>
-              ))}
+              ) : (
+                kbHits.map((h, i) => (
+                  <div key={i} className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-100">
+                    <div>{h.text}</div>
+                    <div className="mt-1 font-mono text-[11px] text-emerald-300">
+                      得分 {h.score} · 耗时 {h.latencyMs}ms
+                    </div>
+                  </div>
+                ))
+              )}
             </div>
           </div>
         </div>
@@ -357,8 +386,9 @@ export function SchemasPage() {
         <GlassButtonGroup size="md">
           <GlassButtonGroupItem
             onClick={async () => {
+              if (!kbQuery.trim()) return
               try {
-                const res = await callVoxApi<{
+                const res = await apiFetch<{
                   hits?: Array<{ content?: string; score?: number; latency_ms?: number }>
                 }>('POST', '/api/v1/kb/search', { query: kbQuery }, true)
                 const hits = (res.hits ?? []).map((h) => ({
@@ -369,14 +399,14 @@ export function SchemasPage() {
                 setKbHits(
                   hits.length > 0
                     ? hits
-                    : [{ text: `「${kbQuery}」未命中扩展切片（已启用 60ms Fail-Open 保护）`, score: 0, latencyMs: 12 }],
+                    : [{ text: `「${kbQuery}」未命中扩展切片`, score: 0, latencyMs: 12 }],
                 )
               } catch (err) {
                 notify('知识库检索失败', err instanceof Error ? err.message : '请求失败', 'error')
               }
             }}
           >
-            实测 60ms 召回
+            检索
           </GlassButtonGroupItem>
           <GlassButtonGroupItem onClick={() => setSection('schedule')}>排期视图</GlassButtonGroupItem>
         </GlassButtonGroup>

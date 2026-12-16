@@ -5,8 +5,10 @@ import { supported } from '../dsbot-bridge/empty-map'
 import { StaticAvatar } from '../dsbot-bridge/static-avatar'
 import { WidgetView } from '../dsbot-bridge/widget-card'
 import {
-  callVoxApi,
+  apiFetch,
   fetchDecryptedAudioChunk,
+  formatYuan,
+  getDevicePubKey,
   getWailsBridge,
   parseApiErrorPayload,
   signInSession,
@@ -54,7 +56,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
 
     let capturedReq: unknown = null
     const mainBridge = {
-      DiscoverAndMeta: async () => ({}),
+      Discover: async () => ({}),
       SignIn: async (req: unknown) => {
         capturedReq = req
         return {
@@ -65,6 +67,11 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
           seat_state: 'active_ready',
         }
       },
+      GetDevicePubKey: async () => ({
+        pub_der_b64: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest',
+        fp_sha256_hex: 'a'.repeat(64),
+        kind: 'physical',
+      }),
       CallAPI: async () => ({ status: 200, body: '{}' }),
       CallAPIWithHeaders: async (
         _m: string,
@@ -82,7 +89,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
       FetchAudioChunk: async () => new Uint8Array([1, 2, 3]),
       StashLockDraft: async () => {},
       PopLockDraft: async () => '',
-      PopEmergencyTop: async () => {},
+      SetUrgentTop: async () => {},
     }
     const focusHistory: boolean[] = []
     const g = globalThis as unknown as { window?: { go?: Record<string, unknown> } }
@@ -95,7 +102,11 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
     }
     try {
       expect(getWailsBridge()).toBe(mainBridge)
-      const stepResp = await callVoxApi<{ needPoP: boolean; extraHeaders: Record<string, string> }>(
+      expect(formatYuan(52_000_000)).toBe('¥ 52.00')
+      const pubKey = await getDevicePubKey()
+      expect(pubKey.pub_der_b64).toBe('MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest')
+      expect(pubKey.fp_sha256_hex).toBe('a'.repeat(64))
+      const stepResp = await apiFetch<{ needPoP: boolean; extraHeaders: Record<string, string> }>(
         'POST',
         '/api/v1/license/import',
         { lic_base64: 'abc' },

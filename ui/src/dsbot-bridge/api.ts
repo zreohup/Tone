@@ -1,4 +1,4 @@
-import { callVoxApi } from '../lib/bridge'
+import { apiFetch } from '../lib/bridge'
 
 interface BotEnvelope<T = unknown> {
   ok: boolean
@@ -11,7 +11,7 @@ export async function call<T = unknown>(
   payload?: unknown,
   _signal?: AbortSignal,
 ): Promise<T> {
-  const res = await callVoxApi<BotEnvelope<T> | T>(
+  const res = await apiFetch<BotEnvelope<T> | T>(
     'POST',
     '/api/bot',
     { endpoint, payload: payload ?? null },

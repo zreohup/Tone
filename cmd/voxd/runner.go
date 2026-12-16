@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -38,8 +40,10 @@ type RunnerConfig struct {
 	DockerSocket string
 	Image        string
 	NetworkName  string
+	ProxyURL     string
 	IdleTimeout  time.Duration
 	DockerClient *http.Client
+	ProxyClient  *http.Client
 }
 
 // RunnerService manages per-tenant /29 ds-bot sandboxes exclusively over a 0600 Unix domain socket.
@@ -47,8 +51,10 @@ type RunnerService struct {
 	cfg          RunnerConfig
 	logger       *slog.Logger
 	dockerClient *http.Client
+	proxyClient  *http.Client
 	mu           sync.Mutex
 	lastActive   map[string]time.Time
+	tokens       map[string]string
 }
 
 // NewRunnerService constructs a hardened RunnerService.
@@ -60,11 +66,21 @@ func NewRunnerService(cfg RunnerConfig, logger *slog.Logger) (*RunnerService, er
 		cfg.DockerSocket = defaultDockerSock
 	}
 	if strings.TrimSpace(cfg.Image) == "" {
+		cfg.Image = strings.TrimSpace(os.Getenv("VOX_SANDBOX_IMAGE"))
+	}
+	if strings.TrimSpace(cfg.Image) == "" {
 		cfg.Image = defaultRunnerImage
+	}
+	if strings.TrimSpace(cfg.NetworkName) == "" {
+		cfg.NetworkName = strings.TrimSpace(os.Getenv("VOX_SANDBOX_NETWORK"))
 	}
 	if strings.TrimSpace(cfg.NetworkName) == "" {
 		cfg.NetworkName = "vox_sandbox"
 	}
+	if strings.TrimSpace(cfg.ProxyURL) == "" {
+		cfg.ProxyURL = strings.TrimSpace(os.Getenv("VOX_SANDBOX_PROXY_URL"))
+	}
+	cfg.ProxyURL = strings.TrimRight(strings.TrimSpace(cfg.ProxyURL), "/")
 	if cfg.IdleTimeout <= 0 {
 		cfg.IdleTimeout = defaultSandboxIdleDur
 	}
@@ -83,11 +99,17 @@ func NewRunnerService(cfg RunnerConfig, logger *slog.Logger) (*RunnerService, er
 			},
 		}
 	}
+	pCli := cfg.ProxyClient
+	if pCli == nil {
+		pCli = &http.Client{Timeout: 5 * time.Second}
+	}
 	return &RunnerService{
 		cfg:          cfg,
 		logger:       logger,
 		dockerClient: dCli,
+		proxyClient:  pCli,
 		lastActive:   make(map[string]time.Time),
+		tokens:       make(map[string]string),
 	}, nil
 }
 
@@ -104,15 +126,34 @@ func SandboxContainerName(tenantID string) (string, error) {
 	return name, nil
 }
 
+func issueSandboxToken(tenantID string) (string, error) {
+	var nonce [16]byte
+	if _, err := rand.Read(nonce[:]); err != nil {
+		return "", err
+	}
+	return "vst_" + strings.ToLower(strings.TrimSpace(tenantID)) + "_" + hex.EncodeToString(nonce[:]), nil
+}
+
 // BuildContainerSpec constructs the zero-trust Docker create payload (no host binds, RO rootfs, CapDrop ALL).
 func (r *RunnerService) BuildContainerSpec(tenantID, containerName string) map[string]any {
+	return r.buildContainerSpecWithToken(tenantID, containerName, "")
+}
+
+func (r *RunnerService) buildContainerSpecWithToken(tenantID, _ string, sandboxToken string) map[string]any {
 	volName := "vox_dsbot_" + strings.ToLower(strings.TrimSpace(tenantID))
+	env := []string{
+		"VOX_TENANT_ID=" + tenantID,
+		"DSH_HOME=/data",
+	}
+	if strings.TrimSpace(sandboxToken) != "" {
+		env = append(env, "VOX_SANDBOX_TOKEN="+strings.TrimSpace(sandboxToken))
+	}
+	if r.cfg.ProxyURL != "" {
+		env = append(env, "VOX_SANDBOX_PROXY_URL="+r.cfg.ProxyURL)
+	}
 	return map[string]any{
 		"Image": r.cfg.Image,
-		"Env": []string{
-			"VOX_TENANT_ID=" + tenantID,
-			"DSH_HOME=/data",
-		},
+		"Env":   env,
 		"HostConfig": map[string]any{
 			"CapDrop":        []string{"ALL"},
 			"SecurityOpt":    []string{"no-new-privileges:true"},
@@ -190,34 +231,72 @@ func (r *RunnerService) handleStatus(w http.ResponseWriter, req *http.Request) {
 	writeRunnerJSON(w, http.StatusOK, st)
 }
 
-// Wake ensures the tenant's hardened sandbox container is created and started.
+// Wake ensures the tenant's hardened sandbox container is created and started,
+// issues a dynamic vst_<tid>_<nonce> token injected into container env, and registers it with :18080 proxy.
 func (r *RunnerService) Wake(ctx context.Context, tenantID string) (outbox.SandboxStatus, error) {
-	name, err := SandboxContainerName(tenantID)
+	cleanTID := strings.ToLower(strings.TrimSpace(tenantID))
+	name, err := SandboxContainerName(cleanTID)
 	if err != nil {
 		return outbox.SandboxStatus{}, err
 	}
-	st, err := r.inspectContainer(ctx, tenantID, name)
+	st, err := r.inspectContainer(ctx, cleanTID, name)
 	if err == nil && st.Ready {
-		r.touch(tenantID)
+		r.mu.Lock()
+		tok := r.tokens[cleanTID]
+		r.mu.Unlock()
+		if tok == "" {
+			newTok, tErr := issueSandboxToken(cleanTID)
+			if tErr != nil {
+				return outbox.SandboxStatus{}, tErr
+			}
+			if regErr := r.registerSandboxProxy(ctx, newTok, cleanTID, st.IP); regErr != nil {
+				return outbox.SandboxStatus{}, fmt.Errorf("register sandbox proxy %s: %w", name, regErr)
+			}
+			r.mu.Lock()
+			r.tokens[cleanTID] = newTok
+			r.mu.Unlock()
+		}
+		r.touch(cleanTID)
 		return st, nil
 	}
-	if err != nil {
-		// Create container cleanly when absent
-		spec := r.BuildContainerSpec(tenantID, name)
-		if cErr := r.dockerJSON(ctx, http.MethodPost, "/containers/create?name="+name, spec, nil); cErr != nil {
-			return outbox.SandboxStatus{}, fmt.Errorf("create sandbox %s: %w", name, cErr)
+
+	token, tErr := issueSandboxToken(cleanTID)
+	if tErr != nil {
+		return outbox.SandboxStatus{}, tErr
+	}
+	if err == nil && !st.Ready {
+		if delErr := r.dockerJSON(ctx, http.MethodDelete, "/containers/"+name, nil, nil); delErr != nil {
+			r.logger.Warn("remove stopped sandbox before recreate failed", slog.String("container", name), slog.Any("err", delErr))
 		}
+	}
+	spec := r.buildContainerSpecWithToken(cleanTID, name, token)
+	if cErr := r.dockerJSON(ctx, http.MethodPost, "/containers/create?name="+name, spec, nil); cErr != nil {
+		return outbox.SandboxStatus{}, fmt.Errorf("create sandbox %s: %w", name, cErr)
 	}
 	if sErr := r.dockerJSON(ctx, http.MethodPost, "/containers/"+name+"/start", nil, nil); sErr != nil {
 		return outbox.SandboxStatus{}, fmt.Errorf("start sandbox %s: %w", name, sErr)
 	}
-	r.touch(tenantID)
-	return r.inspectContainer(ctx, tenantID, name)
+	started, iErr := r.inspectContainer(ctx, cleanTID, name)
+	if iErr != nil {
+		return outbox.SandboxStatus{}, iErr
+	}
+	if regErr := r.registerSandboxProxy(ctx, token, cleanTID, started.IP); regErr != nil {
+		if stopErr := r.dockerJSON(ctx, http.MethodPost, "/containers/"+name+"/stop?t=5", nil, nil); stopErr != nil {
+			r.logger.Warn("rollback stop sandbox failed", slog.String("container", name), slog.Any("err", stopErr))
+		}
+		return outbox.SandboxStatus{}, fmt.Errorf("register sandbox proxy %s: %w", name, regErr)
+	}
+	r.mu.Lock()
+	r.tokens[cleanTID] = token
+	r.mu.Unlock()
+	r.touch(cleanTID)
+	return started, nil
 }
 
-// Sleep stops the tenant's sandbox container cleanly.
+// Sleep stops the tenant's sandbox container cleanly and revokes its dynamic proxy token.
 func (r *RunnerService) Sleep(ctx context.Context, tenantID string) error {
-	name, err := SandboxContainerName(tenantID)
+	cleanTID := strings.ToLower(strings.TrimSpace(tenantID))
+	name, err := SandboxContainerName(cleanTID)
 	if err != nil {
 		return err
 	}
@@ -225,8 +304,63 @@ func (r *RunnerService) Sleep(ctx context.Context, tenantID string) error {
 		return fmt.Errorf("stop sandbox %s: %w", name, err)
 	}
 	r.mu.Lock()
-	delete(r.lastActive, tenantID)
+	tok := r.tokens[cleanTID]
+	delete(r.tokens, cleanTID)
+	delete(r.lastActive, cleanTID)
 	r.mu.Unlock()
+	if revErr := r.revokeSandboxProxy(ctx, tok, cleanTID); revErr != nil {
+		return fmt.Errorf("revoke sandbox proxy %s: %w", name, revErr)
+	}
+	return nil
+}
+
+func (r *RunnerService) registerSandboxProxy(ctx context.Context, token, tenantID, expectedIP string) error {
+	if r.cfg.ProxyURL == "" {
+		return nil
+	}
+	return r.proxyJSON(ctx, "/internal/sandbox/register", map[string]any{
+		"token":       token,
+		"tenant_id":   tenantID,
+		"expected_ip": expectedIP,
+		"pack_code":   "default",
+	})
+}
+
+func (r *RunnerService) revokeSandboxProxy(ctx context.Context, token, tenantID string) error {
+	if r.cfg.ProxyURL == "" {
+		return nil
+	}
+	return r.proxyJSON(ctx, "/internal/sandbox/revoke", map[string]any{
+		"token":     token,
+		"tenant_id": tenantID,
+	})
+}
+
+func (r *RunnerService) proxyJSON(ctx context.Context, path string, body any) error {
+	b, err := json.Marshal(body)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, r.cfg.ProxyURL+path, bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := r.proxyClient.Do(req)
+	if err != nil {
+		return err
+	}
+	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	closeErr := resp.Body.Close()
+	if readErr != nil {
+		return readErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("sandbox proxy http=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
 	return nil
 }
 

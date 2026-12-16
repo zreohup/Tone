@@ -4,21 +4,28 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"vox/internal/api"
+	"vox/internal/audio"
 	"vox/internal/auth"
 	"vox/internal/kb"
 	"vox/internal/llm"
@@ -26,13 +33,17 @@ import (
 	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/seed"
+	"vox/internal/sip"
+	"vox/internal/speech"
 	"vox/internal/store"
 	"vox/internal/tenant"
+	"vox/internal/trunk"
 )
 
 var (
-	version        = "dev"
-	defaultEdition = string(tenant.ModeOnPrem)
+	version                 = "dev"
+	defaultEdition          = string(tenant.ModeOnPrem)
+	defaultTestStoreFactory func(kbCli *kb.Client) RuntimeStore
 )
 
 // EnvLookup resolves an environment variable key.
@@ -54,6 +65,18 @@ type Config struct {
 	MCPAuthToken    string
 	TenantHeader    string
 	PackDir         string
+	VoxPackPath     string
+	LicensePath     string
+	LicenseProfile  string
+	ORTLibPath      string
+	VADModelPath    string
+	VoiceModelPath  string
+	ESLAddr         string
+	ESLPassword     string
+	ASRURL          string
+	TTSURL          string
+	SIPDomain       string
+	SIPWSURL        string
 	WeKnoraURL      string
 	WeKnoraAPIKey   string
 	DSHHome         string
@@ -126,6 +149,10 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 	if packDir == "" {
 		packDir = "packs/default"
 	}
+	licProfile := strings.TrimSpace(lookup("VOX_LIC_PROFILE"))
+	if licProfile == "" {
+		licProfile = "baremetal"
+	}
 	tenantHdr := strings.TrimSpace(lookup("VOX_TENANT_HEADER"))
 	if tenantHdr == "" {
 		tenantHdr = "X-Tenant-ID"
@@ -141,6 +168,14 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 	bootPath := firstNonEmptyEnv(lookup, "VOX_BOOTSTRAP_TOKEN_PATH", "VOX_BOOTSTRAP_TOKEN_FILE")
 	if bootPath == "" {
 		bootPath = api.DefaultBootstrapTokenPath
+	}
+	sipDomain := strings.TrimSpace(lookup("VOX_SIP_DOMAIN"))
+	if sipDomain == "" {
+		sipDomain = "vox.internal"
+	}
+	sipWSURL := strings.TrimSpace(lookup("VOX_SIP_WS_URL"))
+	if sipWSURL == "" {
+		sipWSURL = "wss://127.0.0.1:7443"
 	}
 
 	var licPub ed25519.PublicKey
@@ -168,6 +203,18 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		MCPAuthToken:    strings.TrimSpace(lookup("VOX_MCP_TOKEN")),
 		TenantHeader:    tenantHdr,
 		PackDir:         packDir,
+		VoxPackPath:     strings.TrimSpace(lookup("VOX_PACK_FILE")),
+		LicensePath:     strings.TrimSpace(lookup("VOX_LICENSE_PATH")),
+		LicenseProfile:  licProfile,
+		ORTLibPath:      strings.TrimSpace(lookup("VOX_ORT_LIB_PATH")),
+		VADModelPath:    strings.TrimSpace(lookup("VOX_VAD_MODEL_ENC")),
+		VoiceModelPath:  strings.TrimSpace(lookup("VOX_VOICE_MODEL_ENC")),
+		ESLAddr:         strings.TrimSpace(lookup("VOX_ESL_ADDR")),
+		ESLPassword:     strings.TrimSpace(lookup("VOX_ESL_PASSWORD")),
+		ASRURL:          strings.TrimSpace(lookup("VOX_ASR_URL")),
+		TTSURL:          strings.TrimSpace(lookup("VOX_TTS_URL")),
+		SIPDomain:       sipDomain,
+		SIPWSURL:        sipWSURL,
 		WeKnoraURL:      strings.TrimSpace(lookup("WEKNORA_URL")),
 		WeKnoraAPIKey:   strings.TrimSpace(lookup("WEKNORA_API_KEY")),
 		DSHHome:         strings.TrimSpace(lookup("DSH_HOME")),
@@ -194,8 +241,8 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 	return cfg, nil
 }
 
-// UnifiedStore combines the persistence contracts required by MCP, Outbox Relay, and Seed Loader.
-type UnifiedStore interface {
+// RuntimeStore combines the persistence contracts required by MCP, Outbox Relay, and Seed Loader.
+type RuntimeStore interface {
 	mcp.Backend
 	outbox.Store
 	seed.Store
@@ -204,7 +251,7 @@ type UnifiedStore interface {
 
 // Dependencies allows injecting external store, llm, and tenant context hooks during assembly.
 type Dependencies struct {
-	Store         UnifiedStore
+	Store         RuntimeStore
 	LLM           llm.Source
 	InjectTenant  func(ctx context.Context, tenantID string) context.Context
 	ExtractTenant func(ctx context.Context) (string, bool)
@@ -212,13 +259,14 @@ type Dependencies struct {
 	KV            api.KVStore
 	MediaBridge   api.MediaBridge
 	SealVerifier  api.SealVerifier
+	ESLClient     *sip.ESLClient
 }
 
 // Runtime holds all assembled voxd services across the 4 daemon planes.
 type Runtime struct {
 	Config       Config
 	Logger       *slog.Logger
-	Store        UnifiedStore
+	Store        RuntimeStore
 	PGStore      *store.Store
 	LLM          llm.Source
 	KBClient     *kb.Client
@@ -228,13 +276,20 @@ type Runtime struct {
 	MCPGateway   *mcp.Gateway
 	Portal       *api.Portal
 	Billing      *tenant.Meter
+	Assets       *auth.UnsealedAssets
+	ClockAnchor  auth.MonotonicAnchor
+	InferPool    *seal.InferencePool
+	Media        *voxMediaBridge
+	TrunkRESP    *trunk.RESPClient
+	TrunkGate    *trunk.RedisGate
+	NullMon      *trunk.NullMonitor
 	HTTPServer   *http.Server // :8090 MCP & /healthz
 	PortalServer *http.Server // :8080 main REST/WSS + /api/bot
 	OpsServer    *http.Server // :8081 onprem emergency ops
 	ProxyServer  *http.Server // :18080 sandbox LLM/KB proxy
 }
 
-// Assemble wires store, llm, kb, outbox, seed, billing, seal, auth, api, and mcp according to EDITION=onprem|cloud.
+// Assemble wires store, llm, kb, outbox, seed, billing, seal, auth, sip, speech, audio, trunk, api, and mcp.
 func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Dependencies) (*Runtime, error) {
 	if logger == nil {
 		logger = NewLogger(os.Stdout, slog.LevelInfo)
@@ -253,20 +308,89 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	}
 
 	st := deps.Store
-	var pgStore *store.Store
+	var pgSt *store.Store
 	if st == nil {
 		if cfg.DatabaseURL != "" {
 			opened, openErr := store.Open(ctx, cfg.DatabaseURL)
 			if openErr != nil {
 				return nil, fmt.Errorf("voxd: connect postgres: %w", openErr)
 			}
-			pgStore = opened
-			st = NewPGStoreAdapter(opened, kbCli, cfg.Edition)
+			pgSt = opened
+			st = newPGStore(opened, kbCli, cfg.Edition)
+		} else if defaultTestStoreFactory != nil {
+			st = defaultTestStoreFactory(kbCli)
 		} else {
-			st = newLocalUnifiedStore(kbCli)
+			return nil, errors.New("voxd: DATABASE_URL is required")
 		}
-	} else if adapter, ok := st.(*PGStoreAdapter); ok {
-		pgStore = adapter.PGStore()
+	} else if wrapped, ok := st.(*pgStore); ok {
+		pgSt = wrapped.PGStore()
+	}
+
+	// Ensure current + next monthly partitions immediately on startup.
+	if pgSt != nil {
+		if pErr := pgSt.EnsureMonthlyPartitions(ctx, 2); pErr != nil {
+			logger.Warn("startup ensure monthly partitions failed", slog.Any("err", pErr))
+		}
+	}
+
+	// On onprem startup, unseal .lic via auth.UnsealBootstrap to derive in-memory KPack/KQIM/KONNX.
+	var unsealed *auth.UnsealedAssets
+	if cfg.Edition == string(tenant.ModeOnPrem) && cfg.LicensePath != "" && len(cfg.LicensePubKey) == ed25519.PublicKeySize {
+		licRaw, rErr := os.ReadFile(cfg.LicensePath)
+		if rErr != nil {
+			st.Close()
+			return nil, fmt.Errorf("voxd: read license %s: %w", cfg.LicensePath, rErr)
+		}
+		anchors := auth.CollectHostAnchors(cfg.LicenseProfile)
+		assets, uErr := auth.UnsealBootstrap(cfg.LicensePubKey, licRaw, anchors)
+		if uErr != nil {
+			st.Close()
+			return nil, fmt.Errorf("voxd: unseal license %s: %w", cfg.LicensePath, uErr)
+		}
+		unsealed = &assets
+		logger.Info("onprem license unsealed",
+			slog.String("lic_id", assets.Claims.LicID),
+			slog.String("profile", assets.Claims.Profile),
+			slog.Int("tag16", assets.Claims.Tag16),
+			slog.Int("matched_slot", assets.MatchedSlot),
+		)
+	}
+
+	// Initialize voiceprint + VAD inference pool using derived KONNX when available.
+	var inferPool *seal.InferencePool
+	if unsealed != nil || cfg.ORTLibPath != "" || cfg.VADModelPath != "" || cfg.VoiceModelPath != "" {
+		poolCfg := seal.PoolConfig{
+			ORTLibPath: cfg.ORTLibPath,
+			Logger:     logger,
+		}
+		if unsealed != nil {
+			poolCfg.ONNXKey32 = unsealed.KONNX[:]
+		}
+		if cfg.VADModelPath != "" {
+			if raw, rErr := os.ReadFile(cfg.VADModelPath); rErr == nil {
+				poolCfg.VADModelEnc = raw
+			} else {
+				logger.Warn("read encrypted vad model failed", slog.String("path", cfg.VADModelPath), slog.Any("err", rErr))
+			}
+		}
+		if cfg.VoiceModelPath != "" {
+			if raw, rErr := os.ReadFile(cfg.VoiceModelPath); rErr == nil {
+				poolCfg.VoiceModelEnc = raw
+			} else {
+				logger.Warn("read encrypted voice model failed", slog.String("path", cfg.VoiceModelPath), slog.Any("err", rErr))
+			}
+		}
+		if len(poolCfg.VADModelEnc) > 0 || len(poolCfg.VoiceModelEnc) > 0 || unsealed != nil {
+			pool, pErr := seal.NewInferencePool(poolCfg)
+			if pErr != nil {
+				if unsealed != nil {
+					unsealed.Clear()
+				}
+				st.Close()
+				return nil, fmt.Errorf("voxd: init inference pool: %w", pErr)
+			}
+			inferPool = pool
+		}
 	}
 
 	llmSrc := deps.LLM
@@ -277,6 +401,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 				RequireBalance: true,
 			})
 			if llmErr != nil {
+				if inferPool != nil {
+					inferPool.Close()
+				}
+				if unsealed != nil {
+					unsealed.Clear()
+				}
 				st.Close()
 				return nil, fmt.Errorf("voxd: init cloud platform llm: %w", llmErr)
 			}
@@ -285,6 +415,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 			if info, statErr := os.Stat(cfg.DSHHome); statErr == nil && info.IsDir() {
 				createdDSH, llmErr := llm.NewDSHSource(cfg.DSHHome)
 				if llmErr != nil {
+					if inferPool != nil {
+						inferPool.Close()
+					}
+					if unsealed != nil {
+						unsealed.Clear()
+					}
 					st.Close()
 					return nil, fmt.Errorf("voxd: init dsh llm: %w", llmErr)
 				}
@@ -301,6 +437,12 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 			Token:   cfg.DSBotToken,
 		})
 		if err != nil {
+			if inferPool != nil {
+				inferPool.Close()
+			}
+			if unsealed != nil {
+				unsealed.Clear()
+			}
 			st.Close()
 			return nil, fmt.Errorf("voxd: init ds-bot client: %w", err)
 		}
@@ -312,8 +454,13 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		runnerCli = outbox.NewRunnerClient(cfg.RunnerSock)
 	}
 
+	var notifyListener outbox.NotifyListener
+	if pgSt != nil {
+		notifyListener = pgSt
+	}
 	relay, err := outbox.NewRelay(outbox.RelayConfig{
 		Store:        st,
+		Listener:     notifyListener,
 		BotClient:    botCli,
 		Runner:       runnerCli,
 		PollInterval: 500 * time.Millisecond,
@@ -322,27 +469,79 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		},
 	})
 	if err != nil {
+		if inferPool != nil {
+			inferPool.Close()
+		}
+		if unsealed != nil {
+			unsealed.Clear()
+		}
 		st.Close()
 		return nil, fmt.Errorf("voxd: init outbox relay: %w", err)
 	}
 
-	if !deps.SkipAutoSeed && cfg.PackDir != "" {
-		if _, statErr := os.Stat(cfg.PackDir); statErr == nil {
-			loader, loadInitErr := seed.NewLoader(st)
-			if loadInitErr != nil {
+	// Seed encrypted .voxpack in-memory via KPack if configured, else directory seed.
+	if !deps.SkipAutoSeed {
+		if unsealed != nil && cfg.VoxPackPath != "" {
+			blob, rErr := os.ReadFile(cfg.VoxPackPath)
+			if rErr != nil {
+				if inferPool != nil {
+					inferPool.Close()
+				}
+				unsealed.Clear()
 				st.Close()
-				return nil, fmt.Errorf("voxd: init seed loader: %w", loadInitErr)
+				return nil, fmt.Errorf("voxd: read voxpack %s: %w", cfg.VoxPackPath, rErr)
 			}
-			rep, loadErr := loader.LoadDir(ctx, tenant.LocalID, cfg.PackDir)
-			if loadErr != nil {
+			pack, tag16, uErr := seed.UnsealVoxPack(blob, unsealed.KPack)
+			if uErr != nil {
+				if inferPool != nil {
+					inferPool.Close()
+				}
+				unsealed.Clear()
 				st.Close()
-				return nil, fmt.Errorf("voxd: load pack %s: %w", cfg.PackDir, loadErr)
+				return nil, fmt.Errorf("voxd: unseal voxpack %s: %w", cfg.VoxPackPath, uErr)
 			}
-			logger.Info("industry pack loaded",
-				slog.String("pack", rep.PackCode),
-				slog.String("version", rep.Version),
-				slog.String("digest", rep.Digest),
+			if sErr := applyUnsealedPack(ctx, st, tenant.LocalID, pack); sErr != nil {
+				if inferPool != nil {
+					inferPool.Close()
+				}
+				unsealed.Clear()
+				st.Close()
+				return nil, fmt.Errorf("voxd: seed unsealed voxpack: %w", sErr)
+			}
+			logger.Info("encrypted voxpack unsealed and loaded in memory",
+				slog.String("pack", pack.Code),
+				slog.Uint64("tag16", uint64(tag16)),
 			)
+		} else if cfg.PackDir != "" {
+			if _, statErr := os.Stat(cfg.PackDir); statErr == nil {
+				loader, loadInitErr := seed.NewLoader(st)
+				if loadInitErr != nil {
+					if inferPool != nil {
+						inferPool.Close()
+					}
+					if unsealed != nil {
+						unsealed.Clear()
+					}
+					st.Close()
+					return nil, fmt.Errorf("voxd: init seed loader: %w", loadInitErr)
+				}
+				rep, loadErr := loader.LoadDir(ctx, tenant.LocalID, cfg.PackDir)
+				if loadErr != nil {
+					if inferPool != nil {
+						inferPool.Close()
+					}
+					if unsealed != nil {
+						unsealed.Clear()
+					}
+					st.Close()
+					return nil, fmt.Errorf("voxd: load pack %s: %w", cfg.PackDir, loadErr)
+				}
+				logger.Info("industry pack loaded",
+					slog.String("pack", rep.PackCode),
+					slog.String("version", rep.Version),
+					slog.String("digest", rep.Digest),
+				)
+			}
 		}
 	}
 
@@ -370,14 +569,26 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		ExtractContext: extractFn,
 	})
 	if err != nil {
+		if inferPool != nil {
+			inferPool.Close()
+		}
+		if unsealed != nil {
+			unsealed.Clear()
+		}
 		st.Close()
 		return nil, fmt.Errorf("voxd: init mcp gateway: %w", err)
 	}
 
 	var billing *tenant.Meter
-	if pgStore != nil {
-		billing, err = tenant.NewMeter(tenant.Mode(cfg.Edition), pgStore)
+	if pgSt != nil {
+		billing, err = tenant.NewMeter(tenant.Mode(cfg.Edition), pgSt)
 		if err != nil {
+			if inferPool != nil {
+				inferPool.Close()
+			}
+			if unsealed != nil {
+				unsealed.Clear()
+			}
 			st.Close()
 			return nil, fmt.Errorf("voxd: init billing: %w", err)
 		}
@@ -388,22 +599,86 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		kv = api.NewRedisClient(cfg.RedisAddr, "", 0)
 	}
 
+	// Trunk plane: RedisGate + NullMonitor + startup HealFromStore.
+	var trunkRESP *trunk.RESPClient
+	var trunkGate *trunk.RedisGate
+	if cfg.RedisAddr != "" {
+		trunkRESP = trunk.NewRESPClient(cfg.RedisAddr, "", 0)
+		trunkGate = trunk.NewRedisGate(trunkRESP)
+		if pgSt != nil {
+			if trunks, tErr := pgSt.ListTrunks(ctx, tenant.LocalID); tErr == nil {
+				for _, tr := range trunks {
+					if healed, hErr := trunkGate.HealFromStore(ctx, pgSt, tenant.LocalID, tr.ID, time.Now()); hErr != nil {
+						logger.Warn("trunk redis self-heal failed", slog.String("trunk_id", tr.ID), slog.Any("err", hErr))
+					} else if healed > 0 {
+						logger.Info("trunk redis self-healed active leases", slog.String("trunk_id", tr.ID), slog.Int("healed", healed))
+					}
+				}
+			}
+		}
+	}
+	nullMon := trunk.NewNullMonitor(trunk.NullMonitorConfig{
+		RedisGate: trunkGate,
+		OnCooldown: func(_ context.Context, tenantID, routeID string, until time.Time) error {
+			logger.Warn("outbound route auto-cooldown triggered",
+				slog.String("tenant_id", tenantID),
+				slog.String("route_id", routeID),
+				slog.Time("until", until),
+			)
+			return nil
+		},
+	})
+
+	// Media plane: ESLClient + OverflowBridge + streaming speech Pipeline + stereo audio recording.
+	eslCli := deps.ESLClient
+	if eslCli == nil && cfg.ESLAddr != "" {
+		dialed, dErr := sip.DialESL(ctx, cfg.ESLAddr, cfg.ESLPassword)
+		if dErr != nil {
+			logger.Warn("freeswitch esl dial failed at startup", slog.String("addr", cfg.ESLAddr), slog.Any("err", dErr))
+		} else {
+			eslCli = dialed
+		}
+	}
+
+	mediaBridge := newVoxMediaBridge(voxMediaConfig{
+		ESL:            eslCli,
+		ASRURL:         cfg.ASRURL,
+		TTSURL:         cfg.TTSURL,
+		SIPSecret:      cfg.SIPSecret,
+		SIPDomain:      cfg.SIPDomain,
+		SIPWSURL:       cfg.SIPWSURL,
+		KamailioRPCURL: cfg.KamailioRPCURL,
+		Logger:         logger,
+	})
+
+	portalMedia := deps.MediaBridge
+	if portalMedia == nil {
+		portalMedia = mediaBridge
+	}
+
 	sealVer := deps.SealVerifier
 	if sealVer == nil {
-		sealVer = &sealPortalVerifier{pgStore: pgStore, secret: cfg.SealSecret}
+		wv := &wavVerifier{pgStore: pgSt, secret: cfg.SealSecret}
+		if unsealed != nil {
+			qimCopy := make([]byte, len(unsealed.KQIM))
+			copy(qimCopy, unsealed.KQIM[:])
+			wv.qimKey = qimCopy
+			wv.tenantTag16 = uint16(unsealed.Claims.Tag16)
+		}
+		sealVer = wv
 	}
 
 	var billingGate api.BillingGate
 	if billing != nil {
-		billingGate = &billingPortalAdapter{billing: billing}
+		billingGate = &billingHook{billing: billing}
 	}
 
 	portal, err := api.NewPortal(api.Config{
 		Edition:            cfg.Edition,
-		Store:              pgStore,
+		Store:              pgSt,
 		KV:                 kv,
 		Billing:            billingGate,
-		Media:              deps.MediaBridge,
+		Media:              portalMedia,
 		Seal:               sealVer,
 		MCP:                mcpGW,
 		KB:                 kbCli,
@@ -419,21 +694,40 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		VDISealPubKey:      cfg.VDISealPubKey,
 		LicensePubKey:      cfg.LicensePubKey,
 		SIPSecret:          cfg.SIPSecret,
+		SIPDomain:          cfg.SIPDomain,
+		SIPWSURL:           cfg.SIPWSURL,
 		KamailioRPCURL:     cfg.KamailioRPCURL,
 		AudioBaseDir:       cfg.AudioDir,
 	})
 	if err != nil {
+		if inferPool != nil {
+			inferPool.Close()
+		}
+		if unsealed != nil {
+			unsealed.Clear()
+		}
+		if eslCli != nil {
+			_ = eslCli.Close()
+		}
 		st.Close()
 		return nil, fmt.Errorf("voxd: init portal: %w", err)
 	}
+	mediaBridge.AttachHub(portal.Hub())
 
 	mcpMux := http.NewServeMux()
 	mcpMux.Handle(mcp.MountPath, mcpGW.Handler())
 	mcpMux.Handle(mcp.MountPath+"/", mcpGW.Handler())
 	mcpMux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if _, writeErr := w.Write([]byte(`{"status":"ok","version":"` + version + `"}`)); writeErr != nil {
-			logger.Warn("write healthz failed", slog.Any("err", writeErr))
+		health := map[string]any{
+			"status":  "ok",
+			"version": version,
+		}
+		if inferPool != nil {
+			health["ort"] = inferPool.ORTHealth()
+		}
+		if encErr := json.NewEncoder(w).Encode(health); encErr != nil {
+			logger.Warn("write healthz failed", slog.Any("err", encErr))
 		}
 	})
 
@@ -472,7 +766,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Config:       cfg,
 		Logger:       logger,
 		Store:        st,
-		PGStore:      pgStore,
+		PGStore:      pgSt,
 		LLM:          llmSrc,
 		KBClient:     kbCli,
 		BotClient:    botCli,
@@ -481,6 +775,13 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		MCPGateway:   mcpGW,
 		Portal:       portal,
 		Billing:      billing,
+		Assets:       unsealed,
+		ClockAnchor:  auth.NewMonotonicAnchor(),
+		InferPool:    inferPool,
+		Media:        mediaBridge,
+		TrunkRESP:    trunkRESP,
+		TrunkGate:    trunkGate,
+		NullMon:      nullMon,
 		HTTPServer:   mcpSrv,
 		PortalServer: portalSrv,
 		OpsServer:    opsSrv,
@@ -488,11 +789,66 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	}, nil
 }
 
-// Close releases LLM watchers and database connection pools.
+func applyUnsealedPack(ctx context.Context, st seed.Store, tenantID string, pack *seed.Pack) error {
+	for _, grp := range pack.Groups {
+		if err := st.UpsertGroup(ctx, tenantID, grp); err != nil {
+			return fmt.Errorf("upsert group %s: %w", grp.ID, err)
+		}
+	}
+	if strings.TrimSpace(pack.SpeechCfg.Code) != "" {
+		if err := st.UpsertSpeechCfg(ctx, tenantID, pack.SpeechCfg); err != nil {
+			return fmt.Errorf("upsert speech_cfg %s: %w", pack.SpeechCfg.Code, err)
+		}
+	}
+	for _, sc := range pack.Schemas {
+		if err := st.UpsertSchema(ctx, tenantID, sc); err != nil {
+			return fmt.Errorf("upsert schema %s: %w", sc.Code, err)
+		}
+	}
+	for _, gd := range pack.Guards {
+		if err := st.UpsertGuard(ctx, tenantID, gd); err != nil {
+			return fmt.Errorf("upsert guard %s: %w", gd.Code, err)
+		}
+	}
+	for _, res := range pack.Resources {
+		if err := st.UpsertResource(ctx, tenantID, res); err != nil {
+			return fmt.Errorf("upsert resource %s: %w", res.ID, err)
+		}
+	}
+	for _, sch := range pack.Schedules {
+		if _, err := st.UpsertSchedule(ctx, tenantID, sch); err != nil {
+			return fmt.Errorf("upsert schedule %s: %w", sch.ResourceID, err)
+		}
+	}
+	for _, rt := range pack.Routes {
+		if err := st.UpsertRoute(ctx, tenantID, rt); err != nil {
+			return fmt.Errorf("upsert route %s: %w", rt.Pattern, err)
+		}
+	}
+	return nil
+}
+
+// Close releases LLM watchers, ORT sessions, ESL/Redis connections, derived keys, and database pools.
 func (rt *Runtime) Close() error {
 	var closeErr error
+	if rt.InferPool != nil {
+		rt.InferPool.Close()
+	}
+	if rt.Assets != nil {
+		rt.Assets.Clear()
+	}
+	if rt.Media != nil {
+		if err := rt.Media.Close(); err != nil {
+			closeErr = err
+		}
+	}
+	if rt.TrunkRESP != nil {
+		if err := rt.TrunkRESP.Close(); err != nil && closeErr == nil {
+			closeErr = err
+		}
+	}
 	if rt.LLM != nil {
-		if err := rt.LLM.Close(); err != nil {
+		if err := rt.LLM.Close(); err != nil && closeErr == nil {
 			closeErr = err
 		}
 	}
@@ -503,7 +859,7 @@ func (rt *Runtime) Close() error {
 }
 
 // Run starts all voxd HTTP planes (:8080, :8081 onprem, :8090, :18080), outbox Relay,
-// and the 30s expired lease reaper until ctx is canceled.
+// 30s lease reaper, 6h partition maintainer, and 60s monotonic ClampClock patrol until ctx is canceled.
 func (rt *Runtime) Run(ctx context.Context) error {
 	defer func() {
 		if err := rt.Close(); err != nil {
@@ -521,19 +877,29 @@ func (rt *Runtime) Run(ctx context.Context) error {
 
 	if rt.PGStore != nil {
 		go func() {
-			ticker := time.NewTicker(30 * time.Second)
-			defer ticker.Stop()
+			reapTicker := time.NewTicker(30 * time.Second)
+			partTicker := time.NewTicker(6 * time.Hour)
+			defer reapTicker.Stop()
+			defer partTicker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
 					return
-				case <-ticker.C:
+				case <-reapTicker.C:
 					if _, rErr := rt.PGStore.ReapExpiredLeases(ctx, 90); rErr != nil {
 						rt.Logger.Warn("reap expired call leases failed", slog.Any("err", rErr))
+					}
+				case <-partTicker.C:
+					if pErr := rt.PGStore.EnsureMonthlyPartitions(ctx, 2); pErr != nil {
+						rt.Logger.Warn("periodic ensure monthly partitions failed", slog.Any("err", pErr))
 					}
 				}
 			}
 		}()
+	}
+
+	if rt.Config.Edition == string(tenant.ModeOnPrem) && (rt.Assets != nil || rt.PGStore != nil) {
+		go rt.runClampClockPatrol(ctx)
 	}
 
 	startHTTP := func(label string, srv *http.Server) {
@@ -575,11 +941,53 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	}
 }
 
-func ensureBootstrapToken(ctx context.Context, pgStore *store.Store, tokenPath string, logger *slog.Logger) {
-	if pgStore == nil || strings.TrimSpace(tokenPath) == "" {
+func (rt *Runtime) runClampClockPatrol(ctx context.Context) {
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
+
+	var maxSeen time.Time
+	var expiresAt time.Time
+	if rt.Assets != nil && rt.Assets.Claims.ExpiresAt > 0 {
+		expiresAt = time.Unix(rt.Assets.Claims.ExpiresAt, 0).UTC()
+	}
+
+	patrolOnce := func() {
+		now := time.Now().UTC()
+		monoDelta := rt.ClockAnchor.Elapsed(now)
+		eval := auth.ClampClock(now, maxSeen, expiresAt, nil, monoDelta)
+		if !eval.ClockPoisonRejected && !eval.NextMaxSeenAt.IsZero() {
+			maxSeen = eval.NextMaxSeenAt
+		}
+		if eval.ClockPoisonRejected || eval.ClockRollback || eval.Level != auth.LevelL0Active {
+			rt.Logger.Warn("license clamp clock patrol state",
+				slog.String("level", string(eval.Level)),
+				slog.Bool("poison_rejected", eval.ClockPoisonRejected),
+				slog.Bool("clock_rollback", eval.ClockRollback),
+			)
+		}
+		if rt.PGStore != nil {
+			if _, sErr := rt.PGStore.SyncLicenseClock(ctx, tenant.LocalID, now, monoDelta.Milliseconds()); sErr != nil {
+				rt.Logger.Warn("sync license clock failed", slog.Any("err", sErr))
+			}
+		}
+	}
+
+	patrolOnce()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			patrolOnce()
+		}
+	}
+}
+
+func ensureBootstrapToken(ctx context.Context, pgSt *store.Store, tokenPath string, logger *slog.Logger) {
+	if pgSt == nil || strings.TrimSpace(tokenPath) == "" {
 		return
 	}
-	cnt, err := pgStore.CountUsers(ctx, tenant.LocalID)
+	cnt, err := pgSt.CountUsers(ctx, tenant.LocalID)
 	if err != nil || cnt > 0 {
 		return
 	}
@@ -603,11 +1011,279 @@ func ensureBootstrapToken(ctx context.Context, pgStore *store.Store, tokenPath s
 	logger.Info("generated initial bootstrap.token", slog.String("path", tokenPath))
 }
 
-type billingPortalAdapter struct {
+// voxMediaConfig configures the real FreeSWITCH ESL, speech pipeline, stereo audio, and Kamailio bridge.
+type voxMediaConfig struct {
+	ESL            *sip.ESLClient
+	ASRURL         string
+	TTSURL         string
+	SIPSecret      []byte
+	SIPDomain      string
+	SIPWSURL       string
+	KamailioRPCURL string
+	Logger         *slog.Logger
+}
+
+type voxMediaBridge struct {
+	esl            *sip.ESLClient
+	overflow       *sip.OverflowBridge
+	asr            *speech.AsrServeClient
+	tts            *speech.CosyVoiceClient
+	sipSecret      []byte
+	sipDomain      string
+	sipWSURL       string
+	kamailioRPCURL string
+	rpcClient      *http.Client
+	logger         *slog.Logger
+
+	hubMu sync.RWMutex
+	hub   *api.WSHub
+}
+
+func newVoxMediaBridge(cfg voxMediaConfig) *voxMediaBridge {
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	b := &voxMediaBridge{
+		esl:            cfg.ESL,
+		sipSecret:      cfg.SIPSecret,
+		sipDomain:      cfg.SIPDomain,
+		sipWSURL:       cfg.SIPWSURL,
+		kamailioRPCURL: cfg.KamailioRPCURL,
+		rpcClient:      &http.Client{Timeout: 50 * time.Millisecond},
+		logger:         logger,
+	}
+	if cfg.ASRURL != "" {
+		b.asr = speech.NewAsrServeClient(cfg.ASRURL, "")
+	}
+	if cfg.TTSURL != "" {
+		b.tts = speech.NewCosyVoiceClient(cfg.TTSURL)
+	}
+	if cfg.ESL != nil {
+		b.overflow = &sip.OverflowBridge{
+			ESL: cfg.ESL,
+			OnAlert: func(_ context.Context, alert sip.OverflowAlert) {
+				b.emitWSSAlert(alert.TenantID, api.GuardAlertPayload{
+					CallID:        alert.CallID,
+					MatchedCode:   "overflow_" + alert.Level,
+					MatchedPhrase: alert.Reason,
+					Brief:         alert.DutyPhone,
+				})
+			},
+		}
+	}
+	return b
+}
+
+func (b *voxMediaBridge) AttachHub(hub *api.WSHub) {
+	b.hubMu.Lock()
+	b.hub = hub
+	b.hubMu.Unlock()
+}
+
+func (b *voxMediaBridge) emitWSSAlert(tenantID string, payload api.GuardAlertPayload) {
+	b.hubMu.RLock()
+	h := b.hub
+	b.hubMu.RUnlock()
+	if h != nil {
+		h.EmitGuardAlert(tenantID, payload)
+	}
+}
+
+// HandleRedlineBrake executes <35ms emergency flush: ESL UUIDBreak + WSS guard.alert fanout.
+func (b *voxMediaBridge) HandleRedlineBrake(ctx context.Context, tenantID string, alert speech.GuardAlert) {
+	if b.esl != nil && strings.TrimSpace(alert.CallID) != "" {
+		breakCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+		if err := b.esl.UUIDBreak(breakCtx, alert.CallID); err != nil {
+			b.logger.Warn("esl uuid_break failed on redline", slog.String("call_id", alert.CallID), slog.Any("err", err))
+		}
+		cancel()
+	}
+	b.emitWSSAlert(tenantID, api.GuardAlertPayload{
+		CallID:                alert.CallID,
+		MatchedCode:           alert.Hit.Code,
+		MatchedPhrase:         alert.Hit.Phrase,
+		Brief:                 alert.Hit.Action,
+		RecentRightUtterances: []string{alert.Transcript},
+	})
+}
+
+// NewCallPipeline creates a full-duplex streaming speech Pipeline wired to Pacer and <35ms redline brake.
+func (b *voxMediaBridge) NewCallPipeline(
+	tenantID, callID string,
+	guard *speech.GuardEngine,
+	responder func(ctx context.Context, transcript string) (reply string, kbMS float64, llmMS float64, err error),
+) *speech.Pipeline {
+	pacer := audio.NewPacer(audio.PacerConfig{
+		EmitSilenceOnEmpty: true,
+		SilenceByte:        0xFF,
+		SilenceLen:         audio.FrameSamples20ms,
+	})
+	return speech.NewPipeline(speech.PipelineConfig{
+		CallID:    callID,
+		ASR:       b.asr,
+		TTS:       b.tts,
+		Guard:     guard,
+		Pacer:     pacer,
+		Responder: responder,
+		OnBrake: func(ctx context.Context, alert speech.GuardAlert) {
+			b.HandleRedlineBrake(ctx, tenantID, alert)
+		},
+	})
+}
+
+// MixStereoFrame interleaves Ch0 (AI left) and Ch1 (Customer right) 8kHz PCM16 frames and computes RMS dBFS levels.
+func (b *voxMediaBridge) MixStereoFrame(left8k, right8k []int16) (stereoPCM []byte, leftDB, rightDB float64) {
+	n := len(left8k)
+	if len(right8k) < n {
+		n = len(right8k)
+	}
+	if n == 0 {
+		return nil, -96.0, -96.0
+	}
+	stereo := make([]byte, n*4)
+	var sumL, sumR float64
+	for i := 0; i < n; i++ {
+		l := left8k[i]
+		r := right8k[i]
+		binary.LittleEndian.PutUint16(stereo[i*4:i*4+2], uint16(l))
+		binary.LittleEndian.PutUint16(stereo[i*4+2:i*4+4], uint16(r))
+		fl := float64(l) / 32768.0
+		fr := float64(r) / 32768.0
+		sumL += fl * fl
+		sumR += fr * fr
+	}
+	return stereo, rmsToDBFS(sumL, n), rmsToDBFS(sumR, n)
+}
+
+func rmsToDBFS(sumSq float64, n int) float64 {
+	if n <= 0 || sumSq <= 0 {
+		return -96.0
+	}
+	rms := math.Sqrt(sumSq / float64(n))
+	if rms < 1e-5 {
+		return -96.0
+	}
+	return 20.0 * math.Log10(rms)
+}
+
+// BridgeCall connects a live customer call leg to an agent leg via FreeSWITCH ESL Originate + UUIDBridge.
+func (b *voxMediaBridge) BridgeCall(ctx context.Context, tenantID, callID, agentUserID string) error {
+	cid := strings.TrimSpace(callID)
+	uid := strings.TrimSpace(agentUserID)
+	if cid == "" || uid == "" {
+		return errors.New("voxd: call_id and agent user_id required to bridge")
+	}
+	if b.esl == nil {
+		return errors.New("voxd: freeswitch esl not connected")
+	}
+	if err := b.esl.UUIDBreak(ctx, cid); err != nil {
+		b.logger.Warn("esl uuid_break before bridge failed", slog.String("call_id", cid), slog.Any("err", err))
+	}
+	target := fmt.Sprintf("user/%s@%s", uid, b.sipDomain)
+	vars := map[string]string{
+		"vox_call_id":        cid,
+		"vox_tenant_id":      strings.TrimSpace(tenantID),
+		"ignore_early_media": "true",
+	}
+	legBUUID, err := b.esl.Originate(ctx, vars, target, "&park()")
+	if err != nil {
+		return fmt.Errorf("voxd: originate agent leg: %w", err)
+	}
+	if err := b.esl.UUIDBridge(ctx, cid, legBUUID); err != nil {
+		_ = b.esl.UUIDKill(ctx, legBUUID, "DESTINATION_OUT_OF_ORDER")
+		return fmt.Errorf("voxd: bridge legs: %w", err)
+	}
+	return nil
+}
+
+// OverflowCall bridges an urgent customer leg to external duty phones with DTMF-1 confirmation.
+func (b *voxMediaBridge) OverflowCall(ctx context.Context, req sip.OverflowRequest) (sip.OverflowResult, error) {
+	if b.overflow == nil {
+		return sip.OverflowResult{}, errors.New("voxd: overflow bridge unavailable (esl not connected)")
+	}
+	return b.overflow.BridgeToDutyPhone(ctx, req)
+}
+
+func (b *voxMediaBridge) callKamailioRPC(ctx context.Context, method string, params []any, id int) error {
+	payload, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"method":  method,
+		"params":  params,
+		"id":      id,
+	})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.kamailioRPCURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := b.rpcClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		return fmt.Errorf("kamailio rpc %s failed: status %d", method, resp.StatusCode)
+	}
+	var rpcResp struct {
+		Error any `json:"error"`
+	}
+	if decErr := json.NewDecoder(resp.Body).Decode(&rpcResp); decErr == nil && rpcResp.Error != nil {
+		return fmt.Errorf("kamailio rpc %s error: %v", method, rpcResp.Error)
+	}
+	return nil
+}
+
+func (b *voxMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceID string) error {
+	if strings.TrimSpace(userID) == "" || strings.TrimSpace(deviceID) == "" {
+		return errors.New("voxd: user_id and device_id required for ul.rm")
+	}
+	if strings.TrimSpace(b.kamailioRPCURL) == "" {
+		return nil
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	aor := userID + "@" + b.sipDomain
+	if err := b.callKamailioRPC(callCtx, "ul.rm", []any{"location", aor}, 1); err != nil {
+		return err
+	}
+	return b.callKamailioRPC(callCtx, "dlg.end_dlg", []any{userID, deviceID}, 2)
+}
+
+func (b *voxMediaBridge) IssueRTCCreds(_ context.Context, _, userID, deviceID string, ttl time.Duration) (api.RTCCreds, error) {
+	if ttl <= 0 {
+		ttl = 90 * time.Second
+	}
+	exp := time.Now().UTC().Add(ttl).Unix()
+	eUser := fmt.Sprintf("%d:%s_%s", exp, userID, deviceID)
+	mac := hmac.New(sha1.New, b.sipSecret)
+	mac.Write([]byte(eUser))
+	ePass := base64.StdEncoding.EncodeToString(mac.Sum(nil))
+	return api.RTCCreds{
+		SIPURI:        fmt.Sprintf("sip:%s@%s", userID, b.sipDomain),
+		SIPWSURL:      b.sipWSURL,
+		EphemeralUser: eUser,
+		EphemeralPass: ePass,
+		TTLSec:        int(ttl.Seconds()),
+		TURNServers:   []string{},
+	}, nil
+}
+
+func (b *voxMediaBridge) Close() error {
+	if b.esl != nil {
+		return b.esl.Close()
+	}
+	return nil
+}
+
+type billingHook struct {
 	billing *tenant.Meter
 }
 
-func (b *billingPortalAdapter) AcquireCallLease(ctx context.Context, tenantID, callID string, micros int64, emergency bool) (store.LeaseReceipt, error) {
+func (b *billingHook) AcquireCallLease(ctx context.Context, tenantID, callID string, micros int64, emergency bool) (store.LeaseReceipt, error) {
 	ctxWithTenant := tenant.WithID(ctx, tenantID)
 	res, err := b.billing.AcquireCallLease(ctxWithTenant, tenant.CallBillingInput{
 		CallID:           callID,
@@ -627,17 +1303,19 @@ func (b *billingPortalAdapter) AcquireCallLease(ctx context.Context, tenantID, c
 	}, nil
 }
 
-func (b *billingPortalAdapter) SettleCallLease(ctx context.Context, tenantID, callID string, micros int64) error {
+func (b *billingHook) SettleCallLease(ctx context.Context, tenantID, callID string, micros int64) error {
 	ctxWithTenant := tenant.WithID(ctx, tenantID)
 	return b.billing.SettleCallLease(ctxWithTenant, callID, micros)
 }
 
-type sealPortalVerifier struct {
-	pgStore *store.Store
-	secret  []byte
+type wavVerifier struct {
+	pgStore     *store.Store
+	secret      []byte
+	qimKey      []byte
+	tenantTag16 uint16
 }
 
-func (v *sealPortalVerifier) VerifyRecording(_ context.Context, _ string, wavBytes []byte, manifestRaw json.RawMessage) (api.SealVerifyResult, error) {
+func (v *wavVerifier) VerifyRecording(_ context.Context, _ string, wavBytes []byte, manifestRaw json.RawMessage) (api.SealVerifyResult, error) {
 	if len(wavBytes) == 0 || len(manifestRaw) == 0 {
 		return api.SealVerifyResult{Valid: false, Reason: "missing wav or seal manifest"}, nil
 	}
@@ -651,14 +1329,23 @@ func (v *sealPortalVerifier) VerifyRecording(_ context.Context, _ string, wavByt
 	if err := seal.VerifyWAV(v.secret, wavBytes, env); err != nil {
 		return api.SealVerifyResult{Valid: false, Reason: err.Error()}, nil
 	}
-	return api.SealVerifyResult{
+	res := api.SealVerifyResult{
 		Valid:  true,
 		CallID: env.CallID,
-	}, nil
+	}
+	if len(v.qimKey) > 0 && len(wavBytes) >= 44+seal.FrameBytes1s {
+		pcm := wavBytes[44:]
+		for off := 0; off+seal.FrameBytes1s <= len(pcm); off += seal.FrameBytes1s {
+			ver, tag16, wm32, _, err := seal.ExtractStereoFrameQIM(pcm[off:off+seal.FrameBytes1s], v.qimKey, v.tenantTag16)
+			if err == nil && ver == seal.WatermarkVersion {
+				res.TenantTag16 = tag16
+				res.WMTag32 = wm32
+				break
+			}
+		}
+	}
+	return res, nil
 }
-
-var _ = bytes.Compare
-var _ = auth.RoleOrgAdmin
 
 func main() {
 	if err := hardenProcessDumpable(); err != nil {

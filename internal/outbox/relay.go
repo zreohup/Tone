@@ -54,9 +54,15 @@ type SandboxWaker interface {
 	Wake(ctx context.Context, tenantID string) (SandboxStatus, error)
 }
 
-// RelayConfig configures the asynchronous ticker-driven outbox Relay.
+// NotifyListener subscribes to PostgreSQL LISTEN/NOTIFY wakeups for immediate outbox draining.
+type NotifyListener interface {
+	ListenOutbox(ctx context.Context, onNotify func(payload string)) error
+}
+
+// RelayConfig configures the asynchronous LISTEN/NOTIFY + fallback ticker outbox Relay.
 type RelayConfig struct {
 	Store            Store
+	Listener         NotifyListener
 	BotClient        *DSBotClient
 	Runner           SandboxWaker
 	LeaseSettler     LeaseSettler
@@ -69,9 +75,10 @@ type RelayConfig struct {
 	OnCycleError     func(err error)
 }
 
-// Relay asynchronously drains pending outbox records using a periodic time.Ticker and wake channel.
+// Relay asynchronously drains pending outbox records via PG LISTEN/NOTIFY and a fallback time.Ticker.
 type Relay struct {
 	store        Store
+	listener     NotifyListener
 	botClient    *DSBotClient
 	runner       SandboxWaker
 	leaseSettler LeaseSettler
@@ -110,6 +117,7 @@ func NewRelay(cfg RelayConfig) (*Relay, error) {
 
 	r := &Relay{
 		store:        cfg.Store,
+		listener:     cfg.Listener,
 		botClient:    cfg.BotClient,
 		runner:       cfg.Runner,
 		leaseSettler: cfg.LeaseSettler,
@@ -160,8 +168,11 @@ func (r *Relay) Notify() {
 	}
 }
 
-// Run executes the ticker loop until ctx is canceled.
+// Run executes PG LISTEN/NOTIFY (when configured) alongside the fallback ticker loop until ctx is canceled.
 func (r *Relay) Run(ctx context.Context) error {
+	if r.listener != nil {
+		go r.runListenLoop(ctx)
+	}
 	ticker := time.NewTicker(r.pollInterval)
 	defer ticker.Stop()
 
@@ -181,6 +192,34 @@ func (r *Relay) Run(ctx context.Context) error {
 			if err := r.DrainOnce(ctx); err != nil && r.onCycleErr != nil && ctx.Err() == nil {
 				r.onCycleErr(err)
 			}
+		}
+	}
+}
+
+func (r *Relay) runListenLoop(ctx context.Context) {
+	backoff := r.baseBackoff
+	if backoff <= 0 {
+		backoff = defaultBaseBackoff
+	}
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		err := r.listener.ListenOutbox(ctx, func(_ string) {
+			r.Notify()
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil && r.onCycleErr != nil {
+			r.onCycleErr(err)
+		}
+		retry := time.NewTimer(backoff)
+		select {
+		case <-ctx.Done():
+			retry.Stop()
+			return
+		case <-retry.C:
 		}
 	}
 }

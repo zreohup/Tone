@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -21,37 +20,37 @@ import (
 
 var recordIDSeq atomic.Uint64
 
-// PGStoreAdapter bridges PostgreSQL 17 RLS *store.Store to mcp.Backend, outbox.Store, and seed.Store.
-type PGStoreAdapter struct {
+// pgStore bridges PostgreSQL 17 RLS *store.Store to mcp.Backend, outbox.Store, and seed.Store.
+type pgStore struct {
 	pg      *store.Store
 	kbCli   *kb.Client
 	edition string
 }
 
-// NewPGStoreAdapter creates a PostgreSQL-backed UnifiedStore implementation.
-func NewPGStoreAdapter(pg *store.Store, kbCli *kb.Client, edition string) *PGStoreAdapter {
-	return &PGStoreAdapter{
+// newPGStore creates a PostgreSQL-backed RuntimeStore implementation.
+func newPGStore(pg *store.Store, kbCli *kb.Client, edition string) *pgStore {
+	return &pgStore{
 		pg:      pg,
 		kbCli:   kbCli,
 		edition: edition,
 	}
 }
 
-func (a *PGStoreAdapter) Close() {
+func (a *pgStore) Close() {
 	if a.pg != nil {
 		a.pg.Close()
 	}
 }
 
 // PGStore returns the underlying PostgreSQL RLS *store.Store when configured.
-func (a *PGStoreAdapter) PGStore() *store.Store {
+func (a *pgStore) PGStore() *store.Store {
 	if a == nil {
 		return nil
 	}
 	return a.pg
 }
 
-func (a *PGStoreAdapter) BindRoute(ctx context.Context, tenantID string, in mcp.BindRouteInput) (mcp.BindRouteOutput, error) {
+func (a *pgStore) BindRoute(ctx context.Context, tenantID string, in mcp.BindRouteInput) (mcp.BindRouteOutput, error) {
 	dir := strings.ToLower(strings.TrimSpace(in.Direction))
 	if dir == "" {
 		dir = "inbound"
@@ -79,7 +78,7 @@ func (a *PGStoreAdapter) BindRoute(ctx context.Context, tenantID string, in mcp.
 	return mcp.BindRouteOutput{RouteID: rt.ID, Bound: rt.Enabled}, nil
 }
 
-func (a *PGStoreAdapter) PutSchema(ctx context.Context, tenantID string, in mcp.PutSchemaInput) (mcp.PutSchemaOutput, error) {
+func (a *pgStore) PutSchema(ctx context.Context, tenantID string, in mcp.PutSchemaInput) (mcp.PutSchemaOutput, error) {
 	rawSpec, err := json.Marshal(in.Definition)
 	if err != nil {
 		return mcp.PutSchemaOutput{}, fmt.Errorf("marshal schema definition: %w", err)
@@ -102,7 +101,7 @@ func (a *PGStoreAdapter) PutSchema(ctx context.Context, tenantID string, in mcp.
 	return mcp.PutSchemaOutput{SchemaID: sch.ID, Version: sch.Version}, nil
 }
 
-func (a *PGStoreAdapter) PutGuard(ctx context.Context, tenantID string, in mcp.PutGuardInput) (mcp.PutGuardOutput, error) {
+func (a *pgStore) PutGuard(ctx context.Context, tenantID string, in mcp.PutGuardInput) (mcp.PutGuardOutput, error) {
 	grd, err := a.pg.PutGuard(ctx, tenantID, store.Guard{
 		ID:         in.Code,
 		Code:       in.Code,
@@ -118,7 +117,7 @@ func (a *PGStoreAdapter) PutGuard(ctx context.Context, tenantID string, in mcp.P
 	return mcp.PutGuardOutput{GuardID: grd.ID, KeywordCount: len(grd.Phrases)}, nil
 }
 
-func (a *PGStoreAdapter) FindEntry(ctx context.Context, tenantID string, in mcp.FindEntryInput) (mcp.FindEntryOutput, error) {
+func (a *pgStore) FindEntry(ctx context.Context, tenantID string, in mcp.FindEntryInput) (mcp.FindEntryOutput, error) {
 	if a.kbCli != nil && len(in.KnowledgeBaseIDs) > 0 {
 		hits, err := a.kbCli.Search(ctx, kb.SearchRequest{
 			Query:            in.Query,
@@ -158,7 +157,7 @@ func (a *PGStoreAdapter) FindEntry(ctx context.Context, tenantID string, in mcp.
 	return mcp.FindEntryOutput{Items: items}, nil
 }
 
-func (a *PGStoreAdapter) GetSchedule(ctx context.Context, tenantID string, in mcp.GetScheduleInput) (mcp.GetScheduleOutput, error) {
+func (a *pgStore) GetSchedule(ctx context.Context, tenantID string, in mcp.GetScheduleInput) (mcp.GetScheduleOutput, error) {
 	rows, err := a.pg.GetSchedules(ctx, tenantID, store.ScheduleFilter{
 		ResourceID: in.ResourceID,
 		FromDate:   in.SlotDate,
@@ -185,7 +184,7 @@ func (a *PGStoreAdapter) GetSchedule(ctx context.Context, tenantID string, in mc
 	return mcp.GetScheduleOutput{Slots: slots}, nil
 }
 
-func (a *PGStoreAdapter) PutSchedule(ctx context.Context, tenantID string, in mcp.PutScheduleInput) (mcp.PutScheduleOutput, error) {
+func (a *pgStore) PutSchedule(ctx context.Context, tenantID string, in mcp.PutScheduleInput) (mcp.PutScheduleOutput, error) {
 	rank := in.SourceRank
 	if rank > 3 {
 		rank = 3
@@ -219,7 +218,7 @@ func (a *PGStoreAdapter) PutSchedule(ctx context.Context, tenantID string, in mc
 	return out, nil
 }
 
-func (a *PGStoreAdapter) SaveRecord(ctx context.Context, tenantID string, in mcp.SaveRecordInput) (mcp.SaveRecordOutput, error) {
+func (a *pgStore) SaveRecord(ctx context.Context, tenantID string, in mcp.SaveRecordInput) (mcp.SaveRecordOutput, error) {
 	if in.Channel != mcp.RightEvidenceChannel {
 		return mcp.SaveRecordOutput{}, mcp.ErrRightChannelRequired
 	}
@@ -253,7 +252,7 @@ func (a *PGStoreAdapter) SaveRecord(ctx context.Context, tenantID string, in mcp
 	}, nil
 }
 
-func (a *PGStoreAdapter) SendSMS(ctx context.Context, tenantID string, in mcp.SendSMSInput) (mcp.SendSMSOutput, error) {
+func (a *pgStore) SendSMS(ctx context.Context, tenantID string, in mcp.SendSMSInput) (mcp.SendSMSOutput, error) {
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return mcp.SendSMSOutput{}, err
@@ -273,7 +272,7 @@ func (a *PGStoreAdapter) SendSMS(ctx context.Context, tenantID string, in mcp.Se
 	return mcp.SendSMSOutput{OutboxID: strconv.FormatInt(ob.ID, 10), Status: ob.Status}, nil
 }
 
-func (a *PGStoreAdapter) PushAlert(ctx context.Context, tenantID string, in mcp.PushAlertInput) (mcp.PushAlertOutput, error) {
+func (a *pgStore) PushAlert(ctx context.Context, tenantID string, in mcp.PushAlertInput) (mcp.PushAlertOutput, error) {
 	raw, err := json.Marshal(map[string]any{
 		"group_id": in.GroupID,
 		"severity": in.Severity,
@@ -300,7 +299,7 @@ func (a *PGStoreAdapter) PushAlert(ctx context.Context, tenantID string, in mcp.
 	return mcp.PushAlertOutput{OutboxID: strconv.FormatInt(ob.ID, 10), Status: ob.Status}, nil
 }
 
-func (a *PGStoreAdapter) QueueCalls(ctx context.Context, tenantID string, in mcp.QueueCallsInput) (mcp.QueueCallsOutput, error) {
+func (a *pgStore) QueueCalls(ctx context.Context, tenantID string, in mcp.QueueCallsInput) (mcp.QueueCallsOutput, error) {
 	raw, err := json.Marshal(in)
 	if err != nil {
 		return mcp.QueueCallsOutput{}, err
@@ -344,7 +343,7 @@ func (a *PGStoreAdapter) QueueCalls(ctx context.Context, tenantID string, in mcp
 	}, nil
 }
 
-func (a *PGStoreAdapter) ClaimPendingOutbox(ctx context.Context, limit int) ([]outbox.Record, error) {
+func (a *pgStore) ClaimPendingOutbox(ctx context.Context, limit int) ([]outbox.Record, error) {
 	tid := tenant.LocalID
 	if a.edition == string(tenant.ModeCloud) {
 		if resolved, err := tenant.ResolveID(ctx, tenant.ModeCloud); err == nil && resolved != "" {
@@ -371,7 +370,7 @@ func (a *PGStoreAdapter) ClaimPendingOutbox(ctx context.Context, limit int) ([]o
 	return recs, nil
 }
 
-func (a *PGStoreAdapter) MarkOutboxSent(ctx context.Context, tenantID, outboxID string) error {
+func (a *pgStore) MarkOutboxSent(ctx context.Context, tenantID, outboxID string) error {
 	id, err := strconv.ParseInt(outboxID, 10, 64)
 	if err != nil {
 		return fmt.Errorf("parse outbox id %q: %w", outboxID, err)
@@ -379,7 +378,7 @@ func (a *PGStoreAdapter) MarkOutboxSent(ctx context.Context, tenantID, outboxID 
 	return a.pg.MarkOutboxSent(ctx, tenantID, id)
 }
 
-func (a *PGStoreAdapter) MarkOutboxFailed(ctx context.Context, tenantID, outboxID, reason string, _ time.Time) error {
+func (a *pgStore) MarkOutboxFailed(ctx context.Context, tenantID, outboxID, reason string, _ time.Time) error {
 	id, err := strconv.ParseInt(outboxID, 10, 64)
 	if err != nil {
 		return fmt.Errorf("parse outbox id %q: %w", outboxID, err)
@@ -387,7 +386,7 @@ func (a *PGStoreAdapter) MarkOutboxFailed(ctx context.Context, tenantID, outboxI
 	return a.pg.MarkOutboxFailed(ctx, tenantID, id, reason)
 }
 
-func (a *PGStoreAdapter) UpsertSpeechCfg(ctx context.Context, tenantID string, cfg seed.SpeechCfg) error {
+func (a *pgStore) UpsertSpeechCfg(ctx context.Context, tenantID string, cfg seed.SpeechCfg) error {
 	bargeMS := 160
 	if !cfg.BargeIn {
 		bargeMS = 10000
@@ -408,7 +407,7 @@ func (a *PGStoreAdapter) UpsertSpeechCfg(ctx context.Context, tenantID string, c
 	return err
 }
 
-func (a *PGStoreAdapter) UpsertSchema(ctx context.Context, tenantID string, spec seed.SchemaSpec) error {
+func (a *pgStore) UpsertSchema(ctx context.Context, tenantID string, spec seed.SchemaSpec) error {
 	_, err := a.pg.PutSchema(ctx, tenantID, store.Schema{
 		ID:           spec.Code,
 		Code:         spec.Code,
@@ -420,7 +419,7 @@ func (a *PGStoreAdapter) UpsertSchema(ctx context.Context, tenantID string, spec
 	return err
 }
 
-func (a *PGStoreAdapter) UpsertGuard(ctx context.Context, tenantID string, spec seed.GuardSpec) error {
+func (a *pgStore) UpsertGuard(ctx context.Context, tenantID string, spec seed.GuardSpec) error {
 	_, err := a.pg.PutGuard(ctx, tenantID, store.Guard{
 		ID:         spec.Code,
 		Code:       spec.Code,
@@ -433,7 +432,7 @@ func (a *PGStoreAdapter) UpsertGuard(ctx context.Context, tenantID string, spec 
 	return err
 }
 
-func (a *PGStoreAdapter) UpsertResource(ctx context.Context, tenantID string, spec seed.ResourceSpec) error {
+func (a *pgStore) UpsertResource(ctx context.Context, tenantID string, spec seed.ResourceSpec) error {
 	_, err := a.pg.UpsertResource(ctx, tenantID, store.Resource{
 		ID:       spec.ID,
 		Kind:     spec.Kind,
@@ -445,7 +444,7 @@ func (a *PGStoreAdapter) UpsertResource(ctx context.Context, tenantID string, sp
 	return err
 }
 
-func (a *PGStoreAdapter) UpsertSchedule(ctx context.Context, tenantID string, spec seed.ScheduleSpec) (bool, error) {
+func (a *pgStore) UpsertSchedule(ctx context.Context, tenantID string, spec seed.ScheduleSpec) (bool, error) {
 	rank := spec.SourceRank
 	if rank > 3 {
 		rank = 3
@@ -467,7 +466,7 @@ func (a *PGStoreAdapter) UpsertSchedule(ctx context.Context, tenantID string, sp
 	return true, nil
 }
 
-func (a *PGStoreAdapter) UpsertRoute(ctx context.Context, tenantID string, spec seed.RouteSpec) error {
+func (a *pgStore) UpsertRoute(ctx context.Context, tenantID string, spec seed.RouteSpec) error {
 	dir := strings.ToLower(strings.TrimSpace(spec.Direction))
 	if dir == "" {
 		dir = "inbound"
@@ -488,7 +487,7 @@ func (a *PGStoreAdapter) UpsertRoute(ctx context.Context, tenantID string, spec 
 	return err
 }
 
-func (a *PGStoreAdapter) UpsertGroup(ctx context.Context, tenantID string, spec seed.GroupSpec) error {
+func (a *pgStore) UpsertGroup(ctx context.Context, tenantID string, spec seed.GroupSpec) error {
 	metaBytes, err := json.Marshal(map[string]any{
 		"seed_group_id":   spec.ID,
 		"seed_group_name": spec.Name,
@@ -522,349 +521,4 @@ func sanitizeCode(raw string) string {
 		}
 	}
 	return b.String()
-}
-
-// --- In-memory fallback UnifiedStore for standalone unit assembly when DATABASE_URL is omitted ---
-
-type outboxState struct {
-	rec    outbox.Record
-	status string
-	nextAt time.Time
-}
-
-type localUnifiedStore struct {
-	mu        sync.Mutex
-	seq       int
-	kbCli     *kb.Client
-	speech    map[string]seed.SpeechCfg
-	schemas   map[string]mcp.PutSchemaInput
-	guards    map[string]mcp.PutGuardInput
-	resources map[string]seed.ResourceSpec
-	schedules map[string]mcp.ScheduleSlot
-	routes    map[string]mcp.BindRouteInput
-	groups    map[string]seed.GroupSpec
-	records   map[string]mcp.SaveRecordInput
-	outboxLog []*outboxState
-}
-
-func newLocalUnifiedStore(kbCli *kb.Client) *localUnifiedStore {
-	return &localUnifiedStore{
-		kbCli:     kbCli,
-		speech:    make(map[string]seed.SpeechCfg),
-		schemas:   make(map[string]mcp.PutSchemaInput),
-		guards:    make(map[string]mcp.PutGuardInput),
-		resources: make(map[string]seed.ResourceSpec),
-		schedules: make(map[string]mcp.ScheduleSlot),
-		routes:    make(map[string]mcp.BindRouteInput),
-		groups:    make(map[string]seed.GroupSpec),
-		records:   make(map[string]mcp.SaveRecordInput),
-	}
-}
-
-func (s *localUnifiedStore) Close() {
-	s.mu.Lock()
-	s.outboxLog = nil
-	s.mu.Unlock()
-}
-
-func (s *localUnifiedStore) nextID(prefix string) string {
-	s.seq++
-	return fmt.Sprintf("%s-%d", prefix, s.seq)
-}
-
-func (s *localUnifiedStore) enqueueLocked(tenantID, topic, idem string, payload any) (string, error) {
-	raw, err := json.Marshal(payload)
-	if err != nil {
-		return "", err
-	}
-	id := s.nextID("ob")
-	if idem == "" {
-		idem = id
-	}
-	s.outboxLog = append(s.outboxLog, &outboxState{
-		rec: outbox.Record{
-			ID:             id,
-			TenantID:       tenantID,
-			Topic:          topic,
-			IdempotencyKey: idem,
-			Payload:        raw,
-		},
-		status: "PENDING",
-	})
-	return id, nil
-}
-
-func (s *localUnifiedStore) BindRoute(_ context.Context, tenantID string, in mcp.BindRouteInput) (mcp.BindRouteOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.routes[tenantID+"|"+in.Pattern] = in
-	return mcp.BindRouteOutput{RouteID: s.nextID("rt"), Bound: true}, nil
-}
-
-func (s *localUnifiedStore) PutSchema(_ context.Context, tenantID string, in mcp.PutSchemaInput) (mcp.PutSchemaOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.schemas[tenantID+"|"+in.Code] = in
-	return mcp.PutSchemaOutput{SchemaID: s.nextID("sch"), Version: 1}, nil
-}
-
-func (s *localUnifiedStore) PutGuard(_ context.Context, tenantID string, in mcp.PutGuardInput) (mcp.PutGuardOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.guards[tenantID+"|"+in.Code] = in
-	return mcp.PutGuardOutput{GuardID: s.nextID("grd"), KeywordCount: len(in.Keywords)}, nil
-}
-
-func (s *localUnifiedStore) FindEntry(ctx context.Context, _ string, in mcp.FindEntryInput) (mcp.FindEntryOutput, error) {
-	if s.kbCli != nil && len(in.KnowledgeBaseIDs) > 0 {
-		hits, err := s.kbCli.Search(ctx, kb.SearchRequest{
-			Query:            in.Query,
-			KnowledgeBaseIDs: in.KnowledgeBaseIDs,
-		})
-		if err != nil {
-			return mcp.FindEntryOutput{}, err
-		}
-		items := make([]mcp.EntryItem, 0, len(hits))
-		for _, h := range hits {
-			items = append(items, mcp.EntryItem{
-				ID:      h.ID,
-				Title:   h.KnowledgeTitle,
-				Content: h.Content,
-				Score:   h.Score,
-			})
-		}
-		return mcp.FindEntryOutput{Items: items}, nil
-	}
-	return mcp.FindEntryOutput{Items: []mcp.EntryItem{}}, nil
-}
-
-func (s *localUnifiedStore) GetSchedule(_ context.Context, tenantID string, in mcp.GetScheduleInput) (mcp.GetScheduleOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	prefix := tenantID + "|" + in.ResourceID + "|" + in.SlotDate + "|"
-	var out []mcp.ScheduleSlot
-	for k, v := range s.schedules {
-		if !strings.HasPrefix(k, prefix) {
-			continue
-		}
-		if in.SlotCode != "" && v.SlotCode != in.SlotCode {
-			continue
-		}
-		out = append(out, v)
-	}
-	return mcp.GetScheduleOutput{Slots: out}, nil
-}
-
-func (s *localUnifiedStore) PutSchedule(_ context.Context, tenantID string, in mcp.PutScheduleInput) (mcp.PutScheduleOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := tenantID + "|" + in.ResourceID + "|" + in.SlotDate + "|" + in.SlotCode
-	existing, exists := s.schedules[key]
-	if exists && in.SourceRank < existing.SourceRank {
-		return mcp.PutScheduleOutput{}, mcp.ErrScheduleRankLocked
-	}
-	prev := ""
-	if exists {
-		prev = existing.Status
-	}
-	s.schedules[key] = mcp.ScheduleSlot{
-		ResourceID: in.ResourceID,
-		SlotDate:   in.SlotDate,
-		SlotCode:   in.SlotCode,
-		Status:     in.Status,
-		Capacity:   in.Capacity,
-		SourceRank: in.SourceRank,
-		Reason:     in.Reason,
-	}
-	out := mcp.PutScheduleOutput{
-		ResourceID:     in.ResourceID,
-		SlotDate:       in.SlotDate,
-		SlotCode:       in.SlotCode,
-		PreviousStatus: prev,
-		Status:         in.Status,
-		SourceRank:     in.SourceRank,
-	}
-	if prev == mcp.ScheduleOpen && in.Status == mcp.ScheduleClosed {
-		obID, err := s.enqueueLocked(tenantID, outbox.TopicScheduleClosed, "", map[string]any{
-			"group_id":    in.GroupID,
-			"resource_id": in.ResourceID,
-			"slot_date":   in.SlotDate,
-			"slot_code":   in.SlotCode,
-			"summary":     "schedule transitioned OPEN to CLOSED",
-		})
-		if err != nil {
-			return mcp.PutScheduleOutput{}, err
-		}
-		out.OutboxEnqueued = true
-		out.OutboxID = obID
-	}
-	return out, nil
-}
-
-func (s *localUnifiedStore) SaveRecord(_ context.Context, tenantID string, in mcp.SaveRecordInput) (mcp.SaveRecordOutput, error) {
-	if in.Channel != mcp.RightEvidenceChannel {
-		return mcp.SaveRecordOutput{}, mcp.ErrRightChannelRequired
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id := s.nextID("rec")
-	s.records[tenantID+"|"+id] = in
-	return mcp.SaveRecordOutput{RecordID: id, Channel: in.Channel}, nil
-}
-
-func (s *localUnifiedStore) SendSMS(_ context.Context, tenantID string, in mcp.SendSMSInput) (mcp.SendSMSOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, err := s.enqueueLocked(tenantID, outbox.TopicSMS, in.IdempotencyKey, in)
-	if err != nil {
-		return mcp.SendSMSOutput{}, err
-	}
-	return mcp.SendSMSOutput{OutboxID: id, Status: "PENDING"}, nil
-}
-
-func (s *localUnifiedStore) PushAlert(_ context.Context, tenantID string, in mcp.PushAlertInput) (mcp.PushAlertOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, err := s.enqueueLocked(tenantID, outbox.TopicAlertEvent, in.IdempotencyKey, map[string]any{
-		"group_id": in.GroupID,
-		"summary":  in.Summary,
-		"payload":  in.Detail,
-	})
-	if err != nil {
-		return mcp.PushAlertOutput{}, err
-	}
-	return mcp.PushAlertOutput{OutboxID: id, Status: "PENDING"}, nil
-}
-
-func (s *localUnifiedStore) QueueCalls(_ context.Context, tenantID string, in mcp.QueueCallsInput) (mcp.QueueCallsOutput, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	id, err := s.enqueueLocked(tenantID, outbox.TopicCallQueue, in.IdempotencyKey, in)
-	if err != nil {
-		return mcp.QueueCallsOutput{}, err
-	}
-	return mcp.QueueCallsOutput{BatchOutboxID: id, QueuedCount: len(in.Targets)}, nil
-}
-
-func (s *localUnifiedStore) ClaimPendingOutbox(_ context.Context, limit int) ([]outbox.Record, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := time.Now()
-	var claimed []outbox.Record
-	for _, item := range s.outboxLog {
-		if len(claimed) >= limit {
-			break
-		}
-		if item.status != "PENDING" || (!item.nextAt.IsZero() && now.Before(item.nextAt)) {
-			continue
-		}
-		item.status = "INFLIGHT"
-		claimed = append(claimed, item.rec)
-	}
-	return claimed, nil
-}
-
-func (s *localUnifiedStore) MarkOutboxSent(_ context.Context, tenantID, outboxID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, item := range s.outboxLog {
-		if item.rec.ID == outboxID && item.rec.TenantID == tenantID {
-			item.status = "SENT"
-			return nil
-		}
-	}
-	return store.ErrNotFound
-}
-
-func (s *localUnifiedStore) MarkOutboxFailed(_ context.Context, tenantID, outboxID, _ string, nextAttemptAt time.Time) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, item := range s.outboxLog {
-		if item.rec.ID == outboxID && item.rec.TenantID == tenantID {
-			item.status = "PENDING"
-			item.rec.Attempts++
-			item.nextAt = nextAttemptAt
-			return nil
-		}
-	}
-	return store.ErrNotFound
-}
-
-func (s *localUnifiedStore) UpsertSpeechCfg(_ context.Context, tenantID string, cfg seed.SpeechCfg) error {
-	s.mu.Lock()
-	s.speech[tenantID+"|"+cfg.Code] = cfg
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *localUnifiedStore) UpsertSchema(_ context.Context, tenantID string, spec seed.SchemaSpec) error {
-	s.mu.Lock()
-	s.schemas[tenantID+"|"+spec.Code] = mcp.PutSchemaInput{
-		Code:       spec.Code,
-		Title:      spec.Title,
-		Definition: spec.ParsedDefinition,
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *localUnifiedStore) UpsertGuard(_ context.Context, tenantID string, spec seed.GuardSpec) error {
-	s.mu.Lock()
-	s.guards[tenantID+"|"+spec.Code] = mcp.PutGuardInput{
-		Code:           spec.Code,
-		Action:         spec.Action,
-		Keywords:       spec.Keywords,
-		TransferTarget: spec.TransferTarget,
-		ReplyText:      spec.ReplyText,
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *localUnifiedStore) UpsertResource(_ context.Context, tenantID string, spec seed.ResourceSpec) error {
-	s.mu.Lock()
-	s.resources[tenantID+"|"+spec.ID] = spec
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *localUnifiedStore) UpsertSchedule(_ context.Context, tenantID string, spec seed.ScheduleSpec) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := tenantID + "|" + spec.ResourceID + "|" + spec.SlotDate + "|" + spec.SlotCode
-	existing, exists := s.schedules[key]
-	if exists && existing.SourceRank > spec.SourceRank {
-		return false, nil
-	}
-	s.schedules[key] = mcp.ScheduleSlot{
-		ResourceID: spec.ResourceID,
-		SlotDate:   spec.SlotDate,
-		SlotCode:   spec.SlotCode,
-		Status:     spec.Status,
-		Capacity:   spec.Capacity,
-		SourceRank: spec.SourceRank,
-	}
-	return true, nil
-}
-
-func (s *localUnifiedStore) UpsertRoute(_ context.Context, tenantID string, spec seed.RouteSpec) error {
-	s.mu.Lock()
-	s.routes[tenantID+"|"+spec.Pattern] = mcp.BindRouteInput{
-		Pattern:    spec.Pattern,
-		Direction:  spec.Direction,
-		PresetCode: spec.PresetCode,
-		GuardCode:  spec.GuardCode,
-		SchemaCode: spec.SchemaCode,
-		GroupID:    spec.GroupID,
-		KBIDs:      spec.KBIDs,
-	}
-	s.mu.Unlock()
-	return nil
-}
-
-func (s *localUnifiedStore) UpsertGroup(_ context.Context, tenantID string, spec seed.GroupSpec) error {
-	s.mu.Lock()
-	s.groups[tenantID+"|"+spec.ID] = spec
-	s.mu.Unlock()
-	return nil
 }

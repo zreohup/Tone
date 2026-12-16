@@ -1,42 +1,54 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useMemo, useState } from 'react'
-import { VoxSwitch } from '../../components/controls-gate'
+import { useEffect, useMemo, useState } from 'react'
+import { SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { callVoxApi } from '../../lib/bridge'
-import { useVoxStore } from '../../lib/store'
+import { apiFetch, formatYuan } from '../../lib/bridge'
+import { useAppStore } from '../../lib/store'
 import type { TenantItem } from '../../lib/types'
 
-const INITIAL_TENANTS: TenantItem[] = [
-  {
-    id: 'tnt_0193c9a0',
-    name: '华东政企服务中心',
-    shortCode: 'HD8801',
-    pack: 'default',
-    tier: 'flagship',
-    status: 'active',
-    maxDevices: 64,
-    vdiSlots: 0,
-    maxSeats: 24,
-    maxLines: 40,
-    cpsLimit: 15,
-    balanceMicros: 52_000_000,
-    frozenMicros: 1_200_000,
-    autoLimitOnExpiry: true,
-    certExpiresAt: '2027-12-15',
-  },
-]
-
 export function TenantsPage() {
-  const { openModal, notify } = useVoxStore()
-  const [tenants, setTenants] = useState<TenantItem[]>(INITIAL_TENANTS)
+  const { openModal, notify } = useAppStore()
+  const [tenants, setTenants] = useState<TenantItem[]>([])
   const [subView, setSubView] = useState<'ledger' | 'reviews' | 'audits'>('ledger')
   const [query, setQuery] = useState('')
   const [tierFilter, setTierFilter] = useState('all')
-  const [selectedId, setSelectedId] = useState(INITIAL_TENANTS[0].id)
+  const [selectedId, setSelectedId] = useState('')
   const [topupCny, setTopupCny] = useState('1000')
   const [autoLimit, setAutoLimit] = useState(true)
+  const [loading, setLoading] = useState(false)
+  const [loadError, setLoadError] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    const load = async () => {
+      setLoading(true)
+      setLoadError('')
+      try {
+        const res = await apiFetch<{ items?: TenantItem[]; tenants?: TenantItem[] }>(
+          'GET',
+          '/api/v1/ops/tenants',
+          undefined,
+          true,
+        )
+        if (cancelled) return
+        const list = res.items ?? res.tenants ?? []
+        setTenants(list)
+        if (list.length > 0) setSelectedId((prev) => prev || list[0].id)
+      } catch (err) {
+        if (!cancelled) {
+          setLoadError(err instanceof Error ? err.message : '租户账本加载失败')
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void load()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const filtered = useMemo(() => {
     return tenants.filter(
@@ -53,7 +65,7 @@ export function TenantsPage() {
     const name = `新签约企业-${tenants.length + 1}`
     const tid = `tnt_${Date.now()}`
     try {
-      await callVoxApi(
+      await apiFetch(
         'POST',
         '/internal/v1/tenants/provision',
         {
@@ -85,6 +97,7 @@ export function TenantsPage() {
         certExpiresAt: '2027-06-30',
       }
       setTenants((prev) => [next, ...prev])
+      setSelectedId(next.id)
       notify('租户已实名开户', `已初始化空间与包装密钥（${next.shortCode}）`, 'success')
     } catch (err) {
       notify('企业开户失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
@@ -99,7 +112,7 @@ export function TenantsPage() {
           <div className="flex gap-1.5 text-xs">
             {(
               [
-                ['ledger', '开户与微元账本'],
+                ['ledger', '开户与资金账本'],
                 ['reviews', '公网话术双审'],
                 ['audits', '跨租户脱敏审计'],
               ] as const
@@ -170,44 +183,52 @@ export function TenantsPage() {
                   <th className="px-3">企业名称</th>
                   <th className="px-3">短码</th>
                   <th className="px-3">席位配额</th>
-                  <th className="px-3">可用微元</th>
-                  <th className="px-3">冻结微元</th>
+                  <th className="px-3">可用余额</th>
+                  <th className="px-3">冻结金额</th>
                   <th className="px-3">状态</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5">
-                {filtered.map((t) => (
-                  <tr
-                    key={t.id}
-                    onClick={() => setSelectedId(t.id)}
-                    className={`h-9 cursor-pointer ${
-                      selected?.id === t.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <td className="px-3 text-white">{t.name}</td>
-                    <td className="px-3 font-mono text-sky-300">{t.shortCode}</td>
-                    <td className="px-3 tabular-nums text-slate-300">
-                      M={t.maxDevices} · N={t.maxSeats}
-                    </td>
-                    <td className="px-3 tabular-nums font-mono text-emerald-300">{t.balanceMicros}</td>
-                    <td className="px-3 tabular-nums font-mono text-amber-300">{t.frozenMicros}</td>
-                    <td className="px-3">
-                      <span className={t.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
-                        {t.status}
-                      </span>
+                {filtered.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                      {loading ? '正在加载租户账本...' : loadError || '暂无企业租户记录'}
                     </td>
                   </tr>
-                ))}
+                ) : (
+                  filtered.map((t) => (
+                    <tr
+                      key={t.id}
+                      onClick={() => setSelectedId(t.id)}
+                      className={`h-9 cursor-pointer ${
+                        selected?.id === t.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <td className="px-3 text-white">{t.name}</td>
+                      <td className="px-3 font-mono text-sky-300">{t.shortCode}</td>
+                      <td className="px-3 tabular-nums text-slate-300">
+                        M={t.maxDevices} · N={t.maxSeats}
+                      </td>
+                      <td className="px-3 tabular-nums font-mono text-emerald-300">{formatYuan(t.balanceMicros)}</td>
+                      <td className="px-3 tabular-nums font-mono text-amber-300">{formatYuan(t.frozenMicros)}</td>
+                      <td className="px-3">
+                        <span className={t.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
+                          {t.status}
+                        </span>
+                      </td>
+                    </tr>
+                  ))
+                )}
               </tbody>
             </table>
           </section>
 
           <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-            <h2 className="font-semibold text-white">充值调额与涉诈秒级封停</h2>
-            {selected && (
+            <h2 className="font-semibold text-white">充值调额与紧急封停</h2>
+            {selected ? (
               <>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">充值金额（元，1 元 = 1,000,000 微元）</FieldLabel>
+                  <FieldLabel className="text-slate-300">充值金额（元）</FieldLabel>
                   <input
                     aria-label="充值金额"
                     type="number"
@@ -217,7 +238,7 @@ export function TenantsPage() {
                   />
                 </Field>
 
-                <VoxSwitch
+                <SwitchField
                   label="资质到期自动冻结主动外呼"
                   checked={autoLimit}
                   onCheckedChange={setAutoLimit}
@@ -229,7 +250,7 @@ export function TenantsPage() {
                     onClick={async () => {
                       const addMicros = Math.max(0, Number(topupCny) || 0) * 1_000_000
                       try {
-                        await callVoxApi(
+                        await apiFetch(
                           'POST',
                           `/api/v1/ops/tenants/${selected.id}/topup`,
                           { add_micros: addMicros },
@@ -240,7 +261,7 @@ export function TenantsPage() {
                             x.id === selected.id ? { ...x, balanceMicros: x.balanceMicros + addMicros } : x,
                           ),
                         )
-                        notify('微元入账成功', `新增 ${addMicros} micros`, 'success')
+                        notify('充值入账成功', `新增 ${formatYuan(addMicros)}`, 'success')
                       } catch (err) {
                         notify('充值失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
                       }
@@ -255,13 +276,13 @@ export function TenantsPage() {
                     onClick={() =>
                       openModal({
                         kind: 'confirm_slide',
-                        title: `涉诈紧急封停租户 ${selected.name}`,
-                        description: '滑动确认后 1 秒内下发 uuid_kill、rtpengine delete、ul.rm 并休眠销毁协同沙盒。',
-                        confirmLabel: '向右滑动立即执行 Kill-Switch',
+                        title: `紧急封停租户 ${selected.name}`,
+                        description: '滑动确认后立即断开在途通话、注销 SIP 注册并休眠协同沙盒。',
+                        confirmLabel: '向右滑动确认紧急封停',
                         danger: true,
                         onConfirm: async () => {
                           try {
-                            await callVoxApi(
+                            await apiFetch(
                               'POST',
                               `/api/v1/ops/tenants/${selected.id}/suspend`,
                               { reason: 'fraud_kill_switch' },
@@ -270,7 +291,7 @@ export function TenantsPage() {
                             setTenants((prev) =>
                               prev.map((x) => (x.id === selected.id ? { ...x, status: 'suspended' } : x)),
                             )
-                            notify('租户已秒级封停', '在途通话与在线席位已归零', 'success')
+                            notify('租户已封停', '在途通话与在线席位已归零', 'success')
                           } catch (err) {
                             notify('封停执行失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
                             throw err
@@ -280,10 +301,14 @@ export function TenantsPage() {
                     }
                     className="rounded-lg bg-rose-600 px-3 py-1.5 font-medium text-white"
                   >
-                    涉诈秒级封停
+                    紧急封停租户
                   </button>
                 </div>
               </>
+            ) : (
+              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+                选中左侧租户后可执行充值调额或紧急封停
+              </div>
             )}
           </aside>
         </div>
@@ -294,7 +319,9 @@ export function TenantsPage() {
           <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
             <div className="font-semibold text-white">公网外呼话术与表单差异比对</div>
             <pre className="whitespace-pre-wrap font-mono text-slate-300">
-              + 欢迎语：您好，这里是{selected?.name}服务通知专线，本次通话将留存右声道确认记录。
+              {selected
+                ? `+ 欢迎语：您好，这里是${selected.name}服务通知专线，本次通话将留存右声道确认记录。`
+                : '暂无待审租户话术'}
             </pre>
           </div>
           <div className="flex flex-col justify-between space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
@@ -314,7 +341,7 @@ export function TenantsPage() {
                 type="button"
                 onClick={async () => {
                   try {
-                    await callVoxApi('POST', '/api/v1/schemas/sch_01/review', { review_sig: '' }, true)
+                    await apiFetch('POST', '/api/v1/schemas/sch_01/review', { review_sig: '' }, true)
                     notify('合规双审通过', '已签发 review_sig 准入签名', 'success')
                   } catch (err) {
                     notify('签发准入签名失败', err instanceof Error ? err.message : '权限不足', 'error')

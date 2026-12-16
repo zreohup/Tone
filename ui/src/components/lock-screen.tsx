@@ -2,11 +2,11 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useState } from 'react'
 import { GlassActionButton } from './liquid-glass/glass-action-button'
 import { GlassInput } from './liquid-glass/glass-input'
-import { useVoxStore } from '../lib/store'
+import { useAppStore } from '../lib/store'
 
 // L-Lock overlay: strictly 2 WebGL2 contexts (GlassInput + GlassActionButton), full opaque privacy backdrop
 export function LockScreen() {
-  const { session, unlockSession, switchShiftLogout, notify } = useVoxStore()
+  const { session, unlockSession, switchShiftLogout, notify } = useAppStore()
   const [credKind, setCredKind] = useState<'password' | 'shift_pin' | 'sso_ticket'>('password')
   const [credential, setCredential] = useState('')
   const [ssoPromptOpen, setSsoPromptOpen] = useState(false)
@@ -47,7 +47,7 @@ export function LockScreen() {
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
         <div className="mb-5 space-y-1.5">
           <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
-            离席隐私保护幕布
+            会话已锁定
           </div>
           <h1 className="text-lg font-semibold text-white">
             {session?.displayName ?? '当前专席'} · 会话已锁定

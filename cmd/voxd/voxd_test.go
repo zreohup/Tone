@@ -18,10 +18,79 @@ import (
 	"time"
 
 	"vox/internal/auth"
+	"vox/internal/kb"
+	"vox/internal/mcp"
 	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/seed"
+	"vox/internal/speech"
 )
+
+func init() {
+	defaultTestStoreFactory = func(_ *kb.Client) RuntimeStore { return &memRuntimeStore{} }
+}
+
+type memRuntimeStore struct{}
+
+func (m *memRuntimeStore) Close() {}
+func (m *memRuntimeStore) BindRoute(_ context.Context, _ string, _ mcp.BindRouteInput) (mcp.BindRouteOutput, error) {
+	return mcp.BindRouteOutput{RouteID: "rt-1", Bound: true}, nil
+}
+func (m *memRuntimeStore) PutSchema(_ context.Context, _ string, _ mcp.PutSchemaInput) (mcp.PutSchemaOutput, error) {
+	return mcp.PutSchemaOutput{SchemaID: "sch-1", Version: 1}, nil
+}
+func (m *memRuntimeStore) PutGuard(_ context.Context, _ string, in mcp.PutGuardInput) (mcp.PutGuardOutput, error) {
+	return mcp.PutGuardOutput{GuardID: "grd-1", KeywordCount: len(in.Keywords)}, nil
+}
+func (m *memRuntimeStore) FindEntry(_ context.Context, _ string, _ mcp.FindEntryInput) (mcp.FindEntryOutput, error) {
+	return mcp.FindEntryOutput{Items: []mcp.EntryItem{}}, nil
+}
+func (m *memRuntimeStore) GetSchedule(_ context.Context, _ string, _ mcp.GetScheduleInput) (mcp.GetScheduleOutput, error) {
+	return mcp.GetScheduleOutput{}, nil
+}
+func (m *memRuntimeStore) PutSchedule(_ context.Context, _ string, in mcp.PutScheduleInput) (mcp.PutScheduleOutput, error) {
+	return mcp.PutScheduleOutput{ResourceID: in.ResourceID, SlotDate: in.SlotDate, SlotCode: in.SlotCode, Status: in.Status, SourceRank: in.SourceRank}, nil
+}
+func (m *memRuntimeStore) SaveRecord(_ context.Context, _ string, in mcp.SaveRecordInput) (mcp.SaveRecordOutput, error) {
+	return mcp.SaveRecordOutput{RecordID: "rec-1", Channel: in.Channel}, nil
+}
+func (m *memRuntimeStore) SendSMS(_ context.Context, _ string, _ mcp.SendSMSInput) (mcp.SendSMSOutput, error) {
+	return mcp.SendSMSOutput{OutboxID: "ob-1", Status: "PENDING"}, nil
+}
+func (m *memRuntimeStore) PushAlert(_ context.Context, _ string, _ mcp.PushAlertInput) (mcp.PushAlertOutput, error) {
+	return mcp.PushAlertOutput{OutboxID: "ob-2", Status: "PENDING"}, nil
+}
+func (m *memRuntimeStore) QueueCalls(_ context.Context, _ string, in mcp.QueueCallsInput) (mcp.QueueCallsOutput, error) {
+	return mcp.QueueCallsOutput{BatchOutboxID: "ob-3", QueuedCount: len(in.Targets)}, nil
+}
+func (m *memRuntimeStore) ClaimPendingOutbox(_ context.Context, _ int) ([]outbox.Record, error) {
+	return nil, nil
+}
+func (m *memRuntimeStore) MarkOutboxSent(_ context.Context, _, _ string) error { return nil }
+func (m *memRuntimeStore) MarkOutboxFailed(_ context.Context, _, _, _ string, _ time.Time) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertSpeechCfg(_ context.Context, _ string, _ seed.SpeechCfg) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertSchema(_ context.Context, _ string, _ seed.SchemaSpec) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertGuard(_ context.Context, _ string, _ seed.GuardSpec) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertResource(_ context.Context, _ string, _ seed.ResourceSpec) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertSchedule(_ context.Context, _ string, _ seed.ScheduleSpec) (bool, error) {
+	return true, nil
+}
+func (m *memRuntimeStore) UpsertRoute(_ context.Context, _ string, _ seed.RouteSpec) error {
+	return nil
+}
+func (m *memRuntimeStore) UpsertGroup(_ context.Context, _ string, _ seed.GroupSpec) error {
+	return nil
+}
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
 
@@ -161,7 +230,10 @@ func TestWave2FourPlaneAssembly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig: %v", err)
 	}
-	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{SkipAutoSeed: true})
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store:        &memRuntimeStore{},
+		SkipAutoSeed: true,
+	})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
@@ -217,14 +289,17 @@ func TestConfigAliasesKamailioSealAndBootstrap(t *testing.T) {
 		t.Fatalf("unexpected ed25519 keys parsed from env")
 	}
 
-	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{SkipAutoSeed: true})
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store:        &memRuntimeStore{},
+		SkipAutoSeed: true,
+	})
 	if err != nil {
 		t.Fatalf("Assemble: %v", err)
 	}
 	defer func() { _ = rt.Close() }()
 
 	// Verify SealVerifier enforces configured secret and validates real vox.seal.v2 envelopes.
-	verifier := &sealPortalVerifier{secret: cfg.SealSecret}
+	verifier := &wavVerifier{secret: cfg.SealSecret}
 	pcm := make([]byte, seal.FrameBytes1s)
 	pcm[0] = 0x11
 	pcm[2] = 0x22
@@ -251,7 +326,7 @@ func TestConfigAliasesKamailioSealAndBootstrap(t *testing.T) {
 	if err != nil || !res.Valid {
 		t.Fatalf("expected valid seal verification, got res=%+v err=%v", res, err)
 	}
-	noSecret := &sealPortalVerifier{}
+	noSecret := &wavVerifier{}
 	if badRes, badErr := noSecret.VerifyRecording(context.Background(), "local", wav, manRaw); badErr != nil || badRes.Valid {
 		t.Fatalf("expected empty seal secret to fail verification, got %+v err=%v", badRes, badErr)
 	}
@@ -316,5 +391,142 @@ func TestConfigAliasesKamailioSealAndBootstrap(t *testing.T) {
 		"--dsn", "postgres://invalid:invalid@127.0.0.1:1/bad?sslmode=disable&connect_timeout=1",
 	}, &out); bErr == nil || strings.Contains(bErr.Error(), "verify license") {
 		t.Fatalf("expected license verification to pass and fail only at unreachable DSN, got err=%v", bErr)
+	}
+}
+
+func TestCLILicIssueONNXSealAndOnpremUnsealBootstrap(t *testing.T) {
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("ed25519 keygen: %v", err)
+	}
+	tmpDir := t.TempDir()
+	licFile := filepath.Join(tmpDir, "issued.lic")
+
+	var licOut bytes.Buffer
+	if err := runCLI([]string{
+		"lic-issue",
+		"--priv", hex.EncodeToString(priv),
+		"--profile", "baremetal",
+		"--org", "Test Corp",
+		"--lic-id", "LIC-WAVE3-001",
+		"--tag16", "4321",
+		"--out", licFile,
+	}, &licOut); err != nil {
+		t.Fatalf("cli lic-issue: %v", err)
+	}
+	if !strings.Contains(licOut.String(), `"lic_id": "LIC-WAVE3-001"`) {
+		t.Fatalf("unexpected lic-issue output: %s", licOut.String())
+	}
+
+	licRaw, err := os.ReadFile(licFile)
+	if err != nil {
+		t.Fatalf("read issued.lic: %v", err)
+	}
+	assets, err := auth.UnsealBootstrap(pub, licRaw, auth.CollectHostAnchors("baremetal"))
+	if err != nil {
+		t.Fatalf("UnsealBootstrap: %v", err)
+	}
+	defer assets.Clear()
+
+	packFile := filepath.Join(tmpDir, "default.voxpack")
+	packBlob, err := seed.CompileVoxPack(filepath.Join("..", "..", "packs", "default"), assets.KPack, uint16(assets.Claims.Tag16))
+	if err != nil {
+		t.Fatalf("CompileVoxPack: %v", err)
+	}
+	if err := os.WriteFile(packFile, packBlob, 0o600); err != nil {
+		t.Fatalf("write voxpack: %v", err)
+	}
+
+	rawModel := filepath.Join(tmpDir, "vad.onnx")
+	encModel := filepath.Join(tmpDir, "vad.onnx.enc")
+	if err := os.WriteFile(rawModel, []byte("onnx-model-bytes-test"), 0o600); err != nil {
+		t.Fatalf("write raw onnx: %v", err)
+	}
+	var sealOut bytes.Buffer
+	if err := runCLI([]string{
+		"onnx-seal",
+		"--in", rawModel,
+		"--out", encModel,
+		"--key", hex.EncodeToString(assets.KONNX[:]),
+	}, &sealOut); err != nil {
+		t.Fatalf("cli onnx-seal: %v", err)
+	}
+
+	cfg := Config{
+		Edition:        "onprem",
+		Role:           "daemon",
+		PortalAddr:     ":0",
+		OpsAddr:        "127.0.0.1:0",
+		ProxyAddr:      ":0",
+		MCPListenAddr:  ":0",
+		TenantHeader:   "X-Tenant-ID",
+		LicensePath:    licFile,
+		LicenseProfile: "baremetal",
+		LicensePubKey:  pub,
+		VoxPackPath:    packFile,
+		VADModelPath:   encModel,
+		SIPDomain:      "vox.internal",
+		SIPWSURL:       "wss://127.0.0.1:7443",
+		SIPSecret:      []byte("sip-secret-key"),
+		SealSecret:     []byte("seal-secret-32bytes-key-material!"),
+	}
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store: &memRuntimeStore{},
+	})
+	if err != nil {
+		t.Fatalf("Assemble onprem with license: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	if rt.Assets == nil || rt.Assets.Claims.Tag16 != 4321 {
+		t.Fatalf("expected unsealed assets with tag16=4321, got %+v", rt.Assets)
+	}
+	if rt.InferPool == nil || rt.InferPool.ORTHealth().Status != "degraded" {
+		t.Fatalf("expected degraded ORT health when ORTLibPath is unset, got %+v", rt.InferPool)
+	}
+
+	pcm := make([]byte, seal.FrameBytes1s)
+	if err := seal.EmbedStereoFrameQIM(pcm, rt.Assets.KQIM[:], 4321, 987654); err != nil {
+		t.Fatalf("EmbedStereoFrameQIM: %v", err)
+	}
+	wav, err := seal.BuildStereoWAV(pcm)
+	if err != nil {
+		t.Fatalf("BuildStereoWAV: %v", err)
+	}
+	ch, err := seal.NewChain(cfg.SealSecret, "01960000-0000-7000-8000-000000000099")
+	if err != nil {
+		t.Fatalf("NewChain: %v", err)
+	}
+	if _, err := ch.AppendFrame(pcm, seal.ModeAISynth); err != nil {
+		t.Fatalf("AppendFrame: %v", err)
+	}
+	env, err := ch.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	manRaw, _ := json.Marshal(env)
+	wv := &wavVerifier{secret: cfg.SealSecret, qimKey: rt.Assets.KQIM[:], tenantTag16: 4321}
+	vres, err := wv.VerifyRecording(context.Background(), "local", wav, manRaw)
+	if err != nil || !vres.Valid || vres.TenantTag16 != 4321 || vres.WMTag32 != 987654 {
+		t.Fatalf("expected QIM extraction tag16=4321 wm32=987654, got res=%+v err=%v", vres, err)
+	}
+
+	left := make([]int16, 160)
+	right := make([]int16, 160)
+	for i := range left {
+		left[i] = 8000
+		right[i] = 4000
+	}
+	stereo, lDB, rDB := rt.Media.MixStereoFrame(left, right)
+	if len(stereo) != 640 || lDB <= rDB {
+		t.Fatalf("unexpected stereo mix: len=%d lDB=%.2f rDB=%.2f", len(stereo), lDB, rDB)
+	}
+	creds, err := rt.Media.IssueRTCCreds(context.Background(), "local", "u1", "d1", 90*time.Second)
+	if err != nil || !strings.HasSuffix(creds.EphemeralUser, ":u1_d1") {
+		t.Fatalf("unexpected RTC creds: %+v err=%v", creds, err)
+	}
+	pipe := rt.Media.NewCallPipeline("local", "call-1", speech.NewGuardEngine(nil), nil)
+	if pipe == nil {
+		t.Fatal("expected non-nil call pipeline")
 	}
 }

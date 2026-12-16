@@ -30,6 +30,8 @@ services:
       VOX_ROLE: runner
       VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
       VOX_SANDBOX_IMAGE: vox/dsbot:latest
+      VOX_SANDBOX_NETWORK: sandbox_net
+      VOX_SANDBOX_PROXY_URL: http://voxd:18080
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - runner_sock:/run/vox-runner
@@ -105,9 +107,6 @@ services:
       - voxd
     ports:
       - "443:443"
-      - "8090:8090"
-      - "17830:17830"
-      - "18080:18080"
     volumes:
       - ./nginx.conf:/etc/nginx/nginx.conf:ro
       - /etc/vox/edge-tls:/etc/nginx/tls:ro
