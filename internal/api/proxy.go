@@ -389,9 +389,11 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	if strictCascade {
 		ct, tErr := p.voicePool.IssueCallTicket(r.Context(), tenantID, callID, req.UserID, DefaultVoiceTicketTTL)
 		if tErr != nil {
+			p.voicePool.RecordRequest(false)
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, tErr.Error())
 			return
 		}
+		p.voicePool.RecordRequest(true)
 		var provCfg VoiceProviderConfig
 		if p.voiceVault != nil {
 			if cfg, found := p.voiceVault.GetProvider("local_cascade"); found {
@@ -424,6 +426,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 
 	lease, lErr := p.voicePool.AcquireSlot(r.Context(), tenantID, callID, DefaultVoiceSlotTTL, preferred...)
 	if lErr != nil {
+		p.voicePool.RecordRequest(false)
 		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, lErr.Error())
 		return
 	}
@@ -450,10 +453,12 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 
 	ct, tErr := p.voicePool.IssueCallTicket(r.Context(), tenantID, callID, req.UserID, DefaultVoiceTicketTTL)
 	if tErr != nil {
+		p.voicePool.RecordRequest(false)
 		_ = p.voicePool.ReleaseSlot(r.Context(), lease)
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, tErr.Error())
 		return
 	}
+	p.voicePool.RecordRequest(true)
 
 	endpointURL := ""
 	if hasUpstream {
@@ -539,6 +544,7 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 	}
 	defer provCfg.Clear()
 	if !found || strings.TrimSpace(provCfg.UpstreamURL) == "" {
+		p.voicePool.RecordRequest(false)
 		writeError(w, r, http.StatusServiceUnavailable, ErrCodeInternalError, "upstream voice provider not configured")
 		return
 	}
@@ -546,9 +552,11 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 	upConn, upBR, dialErr := dialRelayWS(r.Context(), provCfg.UpstreamURL, provCfg.APIKey, provCfg.Headers)
 	provCfg.Clear()
 	if dialErr != nil {
+		p.voicePool.RecordRequest(false)
 		writeError(w, r, http.StatusBadGateway, ErrCodeInternalError, dialErr.Error())
 		return
 	}
+	p.voicePool.RecordRequest(true)
 	defer func() { _ = upConn.Close() }()
 
 	hijacker, ok := w.(http.Hijacker)

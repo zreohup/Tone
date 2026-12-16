@@ -54,7 +54,7 @@ func setupRLSStore(t *testing.T) (*Store, *pgxpool.Pool) {
 			t.Fatalf("set cleanup tenant: %v", abortTx(ctx, cleanTx, sErr))
 		}
 		tables := []string{
-			"outbox", "briefs", "records", "utterances", "calls",
+			"diag_incidents", "outbox", "briefs", "records", "utterances", "calls",
 			"schedules", "resources", "entries", "routes",
 			"guards", "schemas", "voices", "speech_cfg", "trunks", "tenants",
 		}
@@ -699,5 +699,344 @@ func TestWave0PartitionRLSAndBillingKernel(t *testing.T) {
 	}
 	if frozen != 1_000_000 || bal < frozen {
 		t.Fatalf("balance invariant violated: bal=%d frozen=%d", bal, frozen)
+	}
+}
+
+func TestRedactText(t *testing.T) {
+	raw := `{"access_token":"tok_abc_999","password":"hunter2","component":"sip"} ` +
+		`{"msg":"err: {\"token\":\"secret123\",\"api_key\":\"sk-abc999\"}"} ` +
+		`{"token":"abc\"defSecret"} ` +
+		`auth=Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb sk-12345678 sk-proj-abc.def_123 sk-123 ` +
+		`dsb_live_a1b2c3d4_secret999 vrt_refresh_abc123 vst_abc.def-123/456~7+8= vct_part1.part2.part3 ` +
+		`token=inline_secret_val token="raw_secret" password='raw_pwd' api_key: "raw_key_secret" authorization="Bearer raw_bearer_val" ` +
+		`https://vox.local/cb?token=abcSecret&user=alice ` +
+		`ts=2026-12-16T05:26:49Z port=127.0.0.1:5432 ` +
+		`phone=13812345678 intl=+86 13987654321 us=+1-415-555-0199 us2=+1 415 555 0199`
+
+	redacted := RedactText(raw)
+	forbidden := []string{
+		"tok_abc_999",
+		"hunter2",
+		"secret123",
+		"sk-abc999",
+		"defSecret",
+		"eyJhbGciOiJIUzI1NiJ9",
+		"sk-12345678",
+		"def_123",
+		"sk-123",
+		"a1b2c3d4_secret999",
+		"vrt_refresh_abc123",
+		"/456~7+8=",
+		"part1",
+		"part2",
+		"part3",
+		"inline_secret_val",
+		"raw_secret",
+		"raw_pwd",
+		"raw_key_secret",
+		"raw_bearer_val",
+		"abcSecret",
+		"13812345678",
+		"13987654321",
+		"555-0199",
+		"415 555 0199",
+	}
+	for _, needle := range forbidden {
+		if strings.Contains(redacted, needle) {
+			t.Fatalf("RedactText leaked %q in %q", needle, redacted)
+		}
+	}
+	expected := []string{
+		`"access_token":"[REDACTED]"`,
+		`"password":"[REDACTED]"`,
+		`"component":"sip"`,
+		`\"token\":\"[REDACTED]\"`,
+		`\"api_key\":\"[REDACTED]\"`,
+		`"token":"[REDACTED]"`,
+		"sk-[REDACTED]",
+		"dsb_live_[REDACTED]",
+		"vrt_[REDACTED]",
+		"vst_[REDACTED]",
+		"vct_[REDACTED]",
+		`token="[REDACTED]"`,
+		`password='[REDACTED]'`,
+		`api_key:"[REDACTED]"`,
+		`authorization="[REDACTED]"`,
+		`token=[REDACTED]&user=alice`,
+		`ts=2026-12-16T05:26:49Z`,
+		`port=127.0.0.1:5432`,
+		"138****5678",
+		"+86****4321",
+		"+1****0199",
+	}
+	for _, want := range expected {
+		if !strings.Contains(redacted, want) {
+			t.Fatalf("RedactText missing %q in %q", want, redacted)
+		}
+	}
+	if again := RedactText(redacted); again != redacted {
+		t.Fatalf("RedactText is not idempotent:\nfirst:  %s\nsecond: %s", redacted, again)
+	}
+}
+
+func TestDiagIncidentsLifecycleAndRLS(t *testing.T) {
+	st, appPool := setupRLSStore(t)
+	ctx := context.Background()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_alpha", Name: "Organization Alpha", Edition: "cloud",
+	}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_beta", Name: "Organization Beta", Edition: "cloud",
+	}); err != nil {
+		t.Fatalf("upsert org_beta: %v", err)
+	}
+
+	fp := ComputeDiagFingerprint("org_alpha", "dev_01", "sip", "SIP_503")
+	if len(fp) != 64 || fp != strings.ToLower(fp) {
+		t.Fatalf("unexpected fingerprint format: %q", fp)
+	}
+
+	in := DiagIncident{
+		Fingerprint: fp,
+		Source:      "client",
+		Severity:    "warn",
+		Component:   "sip",
+		ErrorCode:   "SIP_503",
+		Summary:     "SIP register failed with Bearer eyJsecret.jwt.tok for 13812345678",
+		Detail:      `{"access_token":"super_secret","sk":"sk-99887766"}`,
+		ClientIP:    "203.0.113.10",
+		DeviceID:    "dev_01",
+		DeviceKind:  "physical",
+		FPPrefix:    "aabbccddeeff",
+		UserID:      "usr_01",
+		Logs: []DiagLogEntry{
+			{
+				TimeUTC: time.Now().UTC().Format(time.RFC3339),
+				Level:   "ERROR",
+				Source:  "softphone",
+				Message: "auth failed dsb_live_12345678_secret vrt_ref_999",
+				Attrs: map[string]string{
+					"token":  "raw_jwt_here",
+					"reason": "timeout for 13911112222",
+				},
+			},
+		},
+	}
+
+	var firstID string
+	for i := 0; i < 5; i++ {
+		if i == 1 {
+			in.Severity = "critical"
+		}
+		res, err := st.UpsertDiagIncident(ctx, "org_alpha", in, 15*time.Minute)
+		if err != nil {
+			t.Fatalf("upsert diag #%d: %v", i+1, err)
+		}
+		if i == 0 {
+			firstID = res.Incident.ID
+			if !res.Created || !res.ShouldDispatch {
+				t.Fatalf("expected first upsert Created=true ShouldDispatch=true, got %+v", res)
+			}
+		} else {
+			if res.Created || res.ShouldDispatch {
+				t.Fatalf("expected repeat #%d Created=false ShouldDispatch=false, got %+v", i+1, res)
+			}
+			if res.Incident.ID != firstID {
+				t.Fatalf("expected same incident ID %q, got %q", firstID, res.Incident.ID)
+			}
+		}
+		if res.Incident.Occurrences != i+1 {
+			t.Fatalf("expected occurrences=%d, got %d", i+1, res.Incident.Occurrences)
+		}
+		if strings.Contains(res.Incident.Summary, "eyJsecret") || strings.Contains(res.Incident.Summary, "13812345678") ||
+			strings.Contains(res.Incident.Detail, "super_secret") || strings.Contains(res.Incident.Detail, "sk-99887766") ||
+			strings.Contains(res.Incident.Logs[0].Message, "12345678_secret") ||
+			strings.Contains(res.Incident.Logs[0].Message, "vrt_ref_999") ||
+			res.Incident.Logs[0].Attrs["token"] != "[REDACTED]" ||
+			strings.Contains(res.Incident.Logs[0].Attrs["reason"], "13911112222") {
+			t.Fatalf("plaintext secret leaked in persisted incident: %+v", res.Incident)
+		}
+	}
+
+	// Verify cooldown expiry re-enables ShouldDispatch.
+	time.Sleep(15 * time.Millisecond)
+	afterCool, err := st.UpsertDiagIncident(ctx, "org_alpha", in, 10*time.Millisecond)
+	if err != nil {
+		t.Fatalf("upsert after cooldown: %v", err)
+	}
+	if !afterCool.ShouldDispatch || afterCool.Incident.Occurrences != 6 || afterCool.Incident.Severity != "critical" {
+		t.Fatalf("unexpected post-cooldown result: %+v", afterCool)
+	}
+
+	// Pending ds-bot queue flags.
+	if err := st.MarkDiagDSBotPending(ctx, "org_alpha", firstID, true); err != nil {
+		t.Fatalf("MarkDiagDSBotPending: %v", err)
+	}
+	pending, err := st.ListPendingDSBotIncidents(ctx, "org_alpha", 10)
+	if err != nil || len(pending) != 1 || pending[0].ID != firstID {
+		t.Fatalf("ListPendingDSBotIncidents mismatch: len=%d err=%v", len(pending), err)
+	}
+
+	// Cross-tenant RLS isolation.
+	betaList, err := st.ListDiagIncidents(ctx, "org_beta", DiagFilter{})
+	if err != nil || len(betaList) != 0 {
+		t.Fatalf("expected 0 diag_incidents for org_beta, got %d (err=%v)", len(betaList), err)
+	}
+	var unscoped int
+	if err := appPool.QueryRow(ctx, "SELECT COUNT(*) FROM diag_incidents").Scan(&unscoped); err != nil {
+		t.Fatalf("unscoped count diag_incidents: %v", err)
+	}
+	if unscoped != 0 {
+		t.Fatalf("expected 0 unscoped diag_incidents, got %d", unscoped)
+	}
+	forgeErr := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `
+			INSERT INTO diag_incidents (tenant_id, fingerprint, component, error_code, summary)
+			VALUES ('org_beta', 'forged_fp', 'sip', 'ERR', 'forged')
+		`)
+		return e
+	})
+	if forgeErr == nil {
+		t.Fatalf("expected RLS WITH CHECK to block forged cross-tenant diag_incidents insert")
+	}
+
+	// Resolve transitions open -> resolved once, then subsequent upsert opens a new incident.
+	resolved, ok, err := st.ResolveDiagIncident(ctx, "org_alpha", fp)
+	if err != nil || !ok || resolved.Status != "resolved" || resolved.ResolvedAt == nil || resolved.DSBotPending {
+		t.Fatalf("ResolveDiagIncident failed: ok=%v err=%v inc=%+v", ok, err, resolved)
+	}
+	_, okAgain, err := st.ResolveDiagIncident(ctx, "org_alpha", fp)
+	if err != nil || okAgain {
+		t.Fatalf("expected second ResolveDiagIncident ok=false, got ok=%v err=%v", okAgain, err)
+	}
+	reopened, err := st.UpsertDiagIncident(ctx, "org_alpha", in, 15*time.Minute)
+	if err != nil {
+		t.Fatalf("reopen after resolve: %v", err)
+	}
+	if !reopened.Created || !reopened.ShouldDispatch || reopened.Incident.Occurrences != 1 || reopened.Incident.ID == firstID {
+		t.Fatalf("unexpected reopened incident: %+v", reopened)
+	}
+
+	// Concurrent upsert race check: exactly 1 dispatch, total occurrences == 10.
+	raceFP := ComputeDiagFingerprint("org_alpha", "node_race", "redis", "PING_FAIL")
+	var wg sync.WaitGroup
+	var dispatchCount atomic.Int32
+	for i := 0; i < 10; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			r, uErr := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+				Fingerprint: raceFP,
+				Component:   "redis",
+				ErrorCode:   "PING_FAIL",
+				Summary:     "redis unreachable",
+				NodeOrHost:  "node_race",
+			}, 15*time.Minute)
+			if uErr != nil {
+				t.Errorf("concurrent upsert error: %v", uErr)
+				return
+			}
+			if r.ShouldDispatch {
+				dispatchCount.Add(1)
+			}
+		}()
+	}
+	wg.Wait()
+	if dispatchCount.Load() != 1 {
+		t.Fatalf("expected exactly 1 ShouldDispatch=true in concurrent race, got %d", dispatchCount.Load())
+	}
+	listed, err := st.ListDiagIncidents(ctx, "org_alpha", DiagFilter{Status: "open", Component: "redis"})
+	if err != nil || len(listed) != 1 || listed[0].Occurrences != 10 {
+		t.Fatalf("expected 1 open redis incident with occurrences=10, got %+v (err=%v)", listed, err)
+	}
+}
+
+func TestMergeTenantMetaOutboxStatsAndPartitions(t *testing.T) {
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_alpha",
+		Name:     "Alpha Org",
+		Edition:  "cloud",
+		GroupID:  "grp_general_ops",
+		Meta:     json.RawMessage(`{"seed_group_id":"grp_general_ops"}`),
+	}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+
+	if err := st.MergeTenantMeta(ctx, "org_alpha", "cloud", map[string]any{
+		"diag_group_id": "grp_sys_diag_live",
+		"diag_bot_id":   "bot_diag_01",
+	}, ""); err != nil {
+		t.Fatalf("MergeTenantMeta diag: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	for _, k := range []string{"k1", "k2", "k3"} {
+		key := k
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if mErr := st.MergeTenantMeta(ctx, "org_alpha", "cloud", map[string]any{key: true}, ""); mErr != nil {
+				t.Errorf("concurrent MergeTenantMeta %s: %v", key, mErr)
+			}
+		}()
+	}
+	wg.Wait()
+
+	gotTenant, err := st.GetTenant(ctx, "org_alpha")
+	if err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if gotTenant.GroupID != "grp_general_ops" {
+		t.Fatalf("expected GroupID preserved as grp_general_ops, got %q", gotTenant.GroupID)
+	}
+	var metaMap map[string]any
+	if err := json.Unmarshal(gotTenant.Meta, &metaMap); err != nil {
+		t.Fatalf("unmarshal tenant meta: %v", err)
+	}
+	for _, reqKey := range []string{"seed_group_id", "diag_group_id", "diag_bot_id", "k1", "k2", "k3"} {
+		if _, ok := metaMap[reqKey]; !ok {
+			t.Fatalf("expected tenant meta to retain key %q, got %v", reqKey, metaMap)
+		}
+	}
+
+	// Outbox stats check.
+	if _, err := st.EnqueueOutbox(ctx, "org_alpha", OutboxItem{
+		Topic: "diag.alert", DedupKey: "diag:stat:1", Payload: json.RawMessage(`{"ok":true}`),
+	}); err != nil {
+		t.Fatalf("enqueue pending outbox: %v", err)
+	}
+	failedItem, err := st.EnqueueOutbox(ctx, "org_alpha", OutboxItem{
+		Topic: "diag.alert", DedupKey: "diag:stat:2", Payload: json.RawMessage(`{"ok":false}`),
+	})
+	if err != nil {
+		t.Fatalf("enqueue failed outbox: %v", err)
+	}
+	if err := st.MarkOutboxFailed(ctx, "org_alpha", failedItem.ID, "502 bad gateway"); err != nil {
+		t.Fatalf("mark outbox failed: %v", err)
+	}
+	stats, err := st.GetDiagOutboxStats(ctx, "org_alpha")
+	if err != nil {
+		t.Fatalf("GetDiagOutboxStats: %v", err)
+	}
+	if stats.Pending != 1 || stats.Failed != 1 {
+		t.Fatalf("unexpected outbox stats: %+v", stats)
+	}
+
+	// Monthly partition readiness check.
+	if err := st.EnsureMonthlyPartitions(ctx, 2); err != nil {
+		t.Fatalf("EnsureMonthlyPartitions: %v", err)
+	}
+	curReady, nextReady, err := st.CheckMonthlyPartitionsReady(ctx)
+	if err != nil {
+		t.Fatalf("CheckMonthlyPartitionsReady: %v", err)
+	}
+	if !curReady || !nextReady {
+		t.Fatalf("expected current and next monthly partitions ready, got cur=%v next=%v", curReady, nextReady)
 	}
 }

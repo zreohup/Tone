@@ -488,22 +488,37 @@ func (a *pgStore) UpsertRoute(ctx context.Context, tenantID string, spec seed.Ro
 }
 
 func (a *pgStore) UpsertGroup(ctx context.Context, tenantID string, spec seed.GroupSpec) error {
-	metaBytes, err := json.Marshal(map[string]any{
+	if a == nil || a.pg == nil {
+		return errors.New("voxd: pg store unavailable")
+	}
+	if strings.EqualFold(strings.TrimSpace(spec.Role), "sys_diag") || strings.TrimSpace(spec.ID) == "grp_sys_diag" {
+		return a.pg.MergeTenantMeta(ctx, tenantID, a.edition, map[string]any{
+			"diag_seed_group_id": spec.ID,
+			"diag_group_name":    spec.Name,
+			"diag_bot_name":      spec.BotName,
+		}, "")
+	}
+	return a.pg.MergeTenantMeta(ctx, tenantID, a.edition, map[string]any{
 		"seed_group_id":   spec.ID,
 		"seed_group_name": spec.Name,
 		"bot_name":        spec.BotName,
-	})
-	if err != nil {
-		return err
+	}, spec.ID)
+}
+
+// MergeTenantMeta atomically merges tenant metadata JSONB without read-modify-write races.
+func (a *pgStore) MergeTenantMeta(ctx context.Context, tenantID string, patch map[string]any, setGroupID string) error {
+	if a == nil || a.pg == nil {
+		return errors.New("voxd: pg store unavailable")
 	}
-	_, err = a.pg.UpsertTenant(ctx, store.Tenant{
-		TenantID: tenantID,
-		Name:     tenantID,
-		Edition:  a.edition,
-		GroupID:  spec.ID,
-		Meta:     metaBytes,
-	})
-	return err
+	return a.pg.MergeTenantMeta(ctx, tenantID, a.edition, patch, setGroupID)
+}
+
+// GetTenant loads the single tenant row under RLS.
+func (a *pgStore) GetTenant(ctx context.Context, tenantID string) (store.Tenant, error) {
+	if a == nil || a.pg == nil {
+		return store.Tenant{}, errors.New("voxd: pg store unavailable")
+	}
+	return a.pg.GetTenant(ctx, tenantID)
 }
 
 func sanitizeCode(raw string) string {

@@ -39,6 +39,8 @@ type PlatformSource struct {
 	client        *http.Client
 	ownsClient    bool
 	closed        atomic.Bool
+	requests      atomic.Int64
+	errors        atomic.Int64
 }
 
 var _ Source = (*PlatformSource)(nil)
@@ -73,11 +75,29 @@ func NewPlatformSource(cfg PlatformConfig) (*PlatformSource, error) {
 
 // Stream validates the caller's organization scope and streams completions via the platform /v1 gateway.
 func (s *PlatformSource) Stream(ctx context.Context, req TurnReq, onDelta func(chunk string) error) (TurnResult, error) {
+	if s == nil {
+		return TurnResult{}, ErrSourceClosed
+	}
+	s.requests.Add(1)
 	targets, err := s.resolveTargets(ctx)
 	if err != nil {
+		s.errors.Add(1)
 		return TurnResult{}, err
 	}
-	return executeTurn(ctx, s.client, s.firstTokenSLA, targets, req, onDelta)
+	res, err := executeTurn(ctx, s.client, s.firstTokenSLA, targets, req, onDelta)
+	if err != nil {
+		s.errors.Add(1)
+		return TurnResult{}, err
+	}
+	return res, nil
+}
+
+// Stats returns lock-free total request and error counters for PlatformSource calls.
+func (s *PlatformSource) Stats() (requests int64, errors int64) {
+	if s == nil {
+		return 0, 0
+	}
+	return s.requests.Load(), s.errors.Load()
 }
 
 // Routes inspects the organization scope in ctx and returns the permitted primary and backup routes.

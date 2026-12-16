@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -337,6 +338,7 @@ func (p *Portal) handleBotProxy(w http.ResponseWriter, r *http.Request, ac *auth
 		return
 	}
 
+	_ = p.resolveDiagGroupID(r.Context(), ac.Claims.TID)
 	roomSet := makeRoomSet(ac.AllowedRooms)
 	if botRoomScopedEndpoints[req.Endpoint] {
 		rid := extractRoomIDFromPayload(req.Payload)
@@ -344,14 +346,14 @@ func (p *Portal) handleBotProxy(w http.ResponseWriter, r *http.Request, ac *auth
 			writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "roomId or sessionId required")
 			return
 		}
-		if rid != "" && !roomAuthorized(rid, ac.Claims.Role, roomSet, false) {
+		if rid != "" && !p.isBotRoomAuthorized(ac.Claims.TID, rid, ac.Claims.Role, roomSet, false) {
 			writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "access denied to target room")
 			return
 		}
 	}
 
 	if req.Endpoint == "file-download" || req.Endpoint == "image" || req.Endpoint == "markdown-image" {
-		if rid := extractRoomID(req.Payload, false); rid != "" && !roomAuthorized(rid, ac.Claims.Role, roomSet, false) {
+		if rid := extractRoomID(req.Payload, false); rid != "" && !p.isBotRoomAuthorized(ac.Claims.TID, rid, ac.Claims.Role, roomSet, false) {
 			writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "access denied to attachment room")
 			return
 		}
@@ -401,6 +403,16 @@ func (p *Portal) handleBotProxy(w http.ResponseWriter, r *http.Request, ac *auth
 			}
 			upstreamURL = fmt.Sprintf("http://%s:%d/api/bot", sb.IP, port)
 		}
+		if p.cachedDiagGroupID(ac.Claims.TID) == "" {
+			tid := ac.Claims.TID
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if _, gErr := p.EnsureSysDiagGroup(ctx, tid); gErr != nil {
+					return
+				}
+			}()
+		}
 	}
 
 	cleanWire, err := json.Marshal(req)
@@ -431,7 +443,7 @@ func (p *Portal) handleBotProxy(w http.ResponseWriter, r *http.Request, ac *auth
 
 	var parsedResp map[string]any
 	if len(bytes.TrimSpace(rawResp)) > 0 && json.Unmarshal(rawResp, &parsedResp) == nil {
-		p.pruneBotOutbound(parsedResp, req.Endpoint, ac.Claims.Role, ac.Claims.UID, roomSet)
+		p.pruneBotOutbound(parsedResp, req.Endpoint, ac.Claims.TID, ac.Claims.Role, ac.Claims.UID, roomSet)
 		p.rewriteAttachmentURLs(parsedResp, "")
 		outBytes, mErr := json.Marshal(parsedResp)
 		if mErr == nil {
@@ -466,8 +478,9 @@ func (p *Portal) handleBotFile(w http.ResponseWriter, r *http.Request, ac *authC
 		writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "invalid or expired attachment signature")
 		return
 	}
+	_ = p.resolveDiagGroupID(r.Context(), ac.Claims.TID)
 	roomSet := makeRoomSet(ac.AllowedRooms)
-	if rid != "" && !roomAuthorized(rid, ac.Claims.Role, roomSet, false) {
+	if rid != "" && !p.isBotRoomAuthorized(ac.Claims.TID, rid, ac.Claims.Role, roomSet, false) {
 		writeError(w, r, http.StatusForbidden, ErrCodeRoomAccessDenied, "room attachment access denied")
 		return
 	}
@@ -485,6 +498,16 @@ func (p *Portal) handleBotFile(w http.ResponseWriter, r *http.Request, ac *authC
 				port = 3080
 			}
 			upstreamURL = fmt.Sprintf("http://%s:%d/api/bot", sb.IP, port)
+		}
+		if p.cachedDiagGroupID(ac.Claims.TID) == "" {
+			tid := ac.Claims.TID
+			go func() {
+				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+				defer cancel()
+				if _, gErr := p.EnsureSysDiagGroup(ctx, tid); gErr != nil {
+					return
+				}
+			}()
 		}
 	}
 	payload, _ := json.Marshal(botWireReq{
@@ -550,6 +573,19 @@ func roomAuthorized(roomID, role string, roomSet map[string]bool, isPrivate bool
 	return roomSet[roomID]
 }
 
+func (p *Portal) isBotRoomAuthorized(tenantID, roomID, role string, roomSet map[string]bool, isPrivate bool) bool {
+	if role == "org_admin" && !isPrivate {
+		return true
+	}
+	if roomID == "grp_sys_diag" {
+		return false
+	}
+	if diagGID := p.cachedDiagGroupID(tenantID); diagGID != "" && roomID == diagGID {
+		return false
+	}
+	return roomAuthorized(roomID, role, roomSet, isPrivate)
+}
+
 func roleDisplayName(role string) string {
 	switch role {
 	case "agent":
@@ -565,13 +601,15 @@ func roleDisplayName(role string) string {
 	}
 }
 
-func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string, roomSet map[string]bool) {
+func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, tenantID, role, uid string, roomSet map[string]bool) {
 	if obj == nil {
 		return
 	}
-	// Check ds-bot envelope {"ok":true,"data":{...}} vs flat state object.
+	// Check ds-bot envelope {"ok":true,"value":{...}} or {"ok":true,"data":{...}} vs flat state object.
 	target := obj
-	if dataMap, ok := obj["data"].(map[string]any); ok {
+	if valueMap, ok := obj["value"].(map[string]any); ok {
+		target = valueMap
+	} else if dataMap, ok := obj["data"].(map[string]any); ok {
 		target = dataMap
 	}
 
@@ -589,7 +627,7 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 				if priv && ownerID != "" && ownerID != uid {
 					continue
 				}
-				if roomAuthorized(rid, role, roomSet, priv) {
+				if p.isBotRoomAuthorized(tenantID, rid, role, roomSet, priv) {
 					keptRooms = append(keptRooms, rm)
 				}
 			}
@@ -604,7 +642,7 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 						continue
 					}
 					rid := extractRoomID(m, false)
-					if rid != "" && roomAuthorized(rid, role, roomSet, false) {
+					if rid != "" && p.isBotRoomAuthorized(tenantID, rid, role, roomSet, false) {
 						kept = append(kept, m)
 					}
 				}
@@ -620,7 +658,7 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 							rid = r2
 						}
 					}
-					if !roomAuthorized(rid, role, roomSet, mapKey == "chats") {
+					if !p.isBotRoomAuthorized(tenantID, rid, role, roomSet, mapKey == "chats") {
 						delete(mp, k)
 					}
 				}
@@ -635,7 +673,7 @@ func (p *Portal) pruneBotOutbound(obj map[string]any, endpoint, role, uid string
 						continue
 					}
 					rid := extractRoomID(m, false)
-					if rid != "" && roomAuthorized(rid, role, roomSet, false) {
+					if rid != "" && p.isBotRoomAuthorized(tenantID, rid, role, roomSet, false) {
 						kept = append(kept, m)
 					}
 				}

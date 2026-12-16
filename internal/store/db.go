@@ -259,7 +259,7 @@ $role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassL
 			tenants, trunks, routes, entries, resources,
 			schedules, guards, schemas, records, briefs,
 			speech_cfg, voices, calls, utterances, outbox,
-			users, devices, licenses, audits
+			users, devices, licenses, audits, diag_incidents
 			TO %s`, quotedIdent),
 		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
 		fmt.Sprintf("GRANT USAGE ON SCHEMA vox_sys TO %s", quotedIdent),

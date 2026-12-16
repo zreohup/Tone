@@ -1,0 +1,753 @@
+package api
+
+import (
+	"context"
+	"crypto/ecdsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"vox/internal/outbox"
+	"vox/internal/store"
+)
+
+func setupDiagTestAuth(t *testing.T, p *Portal, kv KVStore, tid, uid, did, role, connID string) (string, *ecdsaKeyPair) {
+	priv, pubDER, _, fpHex := genDeviceKeypair(t)
+	pubSum := sha256.Sum256(pubDER)
+	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
+	_ = kv.Set(context.Background(), "vox:devpub:"+tid+":"+did, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	if connID != "" && connID != "BOOTSTRAP" {
+		_ = kv.Set(context.Background(), "vox:wss_grace:"+tid+":"+uid+":"+did, connID+"|192.168.10.20", time.Minute)
+	}
+	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
+		TenantID: tid,
+		UserID:   uid,
+		Role:     role,
+		AuthVer:  1,
+	}, store.Device{ID: did, Kind: "desktop", SessVer: 1, PubKey: pubDER}, jkt, "full")
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+	return toks.AccessToken, &ecdsaKeyPair{priv: priv, pubDER: pubDER, fpHex: fpHex}
+}
+
+type ecdsaKeyPair struct {
+	priv   *ecdsa.PrivateKey
+	pubDER []byte
+	fpHex  string
+}
+
+func newTestClock() (func() time.Time, func(time.Duration)) {
+	var mu sync.Mutex
+	cur := time.Now().UTC()
+	return func() time.Time {
+			mu.Lock()
+			defer mu.Unlock()
+			return cur
+		}, func(d time.Duration) {
+			mu.Lock()
+			cur = cur.Add(d)
+			mu.Unlock()
+		}
+}
+
+func TestDiagReportAuthSeparationRateLimitAndRedaction(t *testing.T) {
+	nowFn, _ := newTestClock()
+	kv := NewMemKV(nowFn)
+
+	var dsbotMu sync.Mutex
+	var dsbotEvents []outbox.EventRequest
+	dsbotSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
+			_, _ = w.Write([]byte(`{"bots":[{"id":"bot_main","name":"主助手","isMain":true}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots":
+			_, _ = w.Write([]byte(`{"id":"bot_diag","name":"系统运维专员"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/groups":
+			_, _ = w.Write([]byte(`{"groups":[{"id":"grp_real_diag","name":"系统自检与故障运维群"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/events":
+			var ev outbox.EventRequest
+			_ = json.Unmarshal(raw, &ev)
+			dsbotMu.Lock()
+			dsbotEvents = append(dsbotEvents, ev)
+			dsbotMu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"ledgerEventId":"led_1","status":"accepted"}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer dsbotSrv.Close()
+
+	tokEntry, err := outbox.BuildTokenEntry("vox-diag-test", []string{"read", "team:manage", "message", "event:ingest"})
+	if err != nil {
+		t.Fatalf("BuildTokenEntry: %v", err)
+	}
+	botCli, err := outbox.NewDSBotClient(outbox.DSBotConfig{
+		BaseURL: dsbotSrv.URL,
+		Token:   tokEntry.RawToken,
+	})
+	if err != nil {
+		t.Fatalf("NewDSBotClient: %v", err)
+	}
+
+	p, err := NewPortal(Config{
+		Edition:    EditionOnPrem,
+		KV:         kv,
+		BotClient:  botCli,
+		HostAnchor: "node-edge-01",
+		Now:        nowFn,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	priv, pubDER, _, fpHex := genDeviceKeypair(t)
+	pubSum := sha256.Sum256(pubDER)
+	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
+	_ = kv.Set(context.Background(), "vox:devpub:t_auth:dev_app_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
+		TenantID: "t_auth",
+		UserID:   "usr_agent_1",
+		Role:     "agent",
+		AuthVer:  1,
+	}, store.Device{ID: "dev_app_1", SessVer: 1, PubKey: pubDER}, jkt, "full")
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+
+	// 1. Invalid Authorization Bearer MUST return 401 and NEVER fall back to pre-auth!
+	rrBadAuth := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/report", "invalid.jwt.token", priv, "BOOTSTRAP", map[string]any{
+		"component":  "ws",
+		"error_code": "ws_drop",
+		"summary":    "should fail auth",
+	}, nil)
+	if rrBadAuth.Code != http.StatusUnauthorized {
+		t.Fatalf("invalid bearer status=%d, want 401 (%s)", rrBadAuth.Code, rrBadAuth.Body.String())
+	}
+
+	// Valid Bearer with missing/invalid PoP MUST also return 401, NEVER fall back to pre-auth!
+	rrMissingPoP := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/report", toks.AccessToken, nil, "", map[string]any{
+		"component":  "ws",
+		"error_code": "ws_drop",
+		"summary":    "should fail pop",
+	}, nil)
+	if rrMissingPoP.Code != http.StatusUnauthorized {
+		t.Fatalf("missing PoP status=%d, want 401 (%s)", rrMissingPoP.Code, rrMissingPoP.Body.String())
+	}
+
+	// 2. Authenticated report using BOOTSTRAP PoP succeeds and scrubs all secrets/phones!
+	secretBody := map[string]any{
+		"source":     "voxapp",
+		"severity":   "critical",
+		"component":  "softphone",
+		"error_code": "sip_register_failed",
+		"summary":    `Authorization Bearer eyJhbGciOiJFZERTQSJ9.abc.def and key sk-1234567890abcdef`,
+		"detail":     `{"access_token":"super-secret-tok","caller":"13812345678"}`,
+		"fp_prefix":  fpHex[:12],
+		"logs": []store.DiagLogEntry{
+			{
+				TimeUTC: "2026-12-16T05:00:00Z",
+				Level:   "ERROR",
+				Source:  "softphone.ts",
+				Message: `POST failed with Bearer eyJsecretToken123 sk-99887766 phone +86-13911112222`,
+				Attrs: map[string]string{
+					"authorization": "Bearer secret-val",
+					"api_key":       "sk-raw-secret",
+					"note":          "caller 13800138000",
+				},
+			},
+		},
+	}
+	rrAuth := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/report", toks.AccessToken, priv, "BOOTSTRAP", secretBody, nil)
+	if rrAuth.Code != http.StatusOK {
+		t.Fatalf("authenticated BOOTSTRAP report status=%d body=%s", rrAuth.Code, rrAuth.Body.String())
+	}
+	var reportResp struct {
+		Incident   store.DiagIncident `json:"incident"`
+		Created    bool               `json:"created"`
+		Dispatched bool               `json:"dispatched"`
+	}
+	if err := json.Unmarshal(rrAuth.Body.Bytes(), &reportResp); err != nil {
+		t.Fatalf("decode reportResp: %v", err)
+	}
+	if reportResp.Incident.TenantID != "t_auth" || reportResp.Incident.UserID != "usr_agent_1" ||
+		reportResp.Incident.DeviceID != "dev_app_1" || reportResp.Incident.ClientIP != "192.168.10.20" {
+		t.Fatalf("unexpected incident identity: %+v", reportResp.Incident)
+	}
+	if !reportResp.Created || !reportResp.Dispatched {
+		t.Fatalf("expected created & dispatched=true, got %+v", reportResp)
+	}
+
+	// Verify 0 plaintext secrets in persisted incident AND in ds-bot event payload!
+	persistedRaw, _ := json.Marshal(reportResp.Incident)
+	dsbotMu.Lock()
+	if len(dsbotEvents) != 1 {
+		dsbotMu.Unlock()
+		t.Fatalf("expected 1 ds-bot event, got %d", len(dsbotEvents))
+	}
+	dsbotRaw, _ := json.Marshal(dsbotEvents[0])
+	dsbotMu.Unlock()
+
+	for _, rawText := range []string{string(persistedRaw), string(dsbotRaw)} {
+		for _, leaked := range []string{"eyJhbGciOiJFZERTQSJ9", "eyJsecretToken123", "sk-1234567890abcdef", "sk-99887766", "super-secret-tok", "secret-val", "sk-raw-secret", "13812345678", "13911112222", "13800138000"} {
+			if strings.Contains(rawText, leaked) {
+				t.Fatalf("plaintext secret/phone %q leaked: %s", leaked, rawText)
+			}
+		}
+		if !strings.Contains(rawText, "[REDACTED]") {
+			t.Fatalf("expected [REDACTED] marker in scrubbed output: %s", rawText)
+		}
+	}
+
+	// 3. Pre-auth report pins tenant to "local" (onprem) regardless of caller tenant_code, and enforces 20/min rate limit!
+	for i := 0; i < 20; i++ {
+		rrPre := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/report", "", nil, "", map[string]any{
+			"tenant_code": "t_victim_cross_tenant",
+			"tenant_id":   "t_victim_cross_tenant",
+			"component":   "bootstrap",
+			"error_code":  "login_handshake_failed",
+			"summary":     "pre-auth TLS handshake failed",
+			"fp_prefix":   "aabbccddeeff",
+		}, nil)
+		if rrPre.Code != http.StatusOK {
+			t.Fatalf("pre-auth req %d failed: %d %s", i, rrPre.Code, rrPre.Body.String())
+		}
+		var preResp struct {
+			Incident store.DiagIncident `json:"incident"`
+		}
+		_ = json.Unmarshal(rrPre.Body.Bytes(), &preResp)
+		if preResp.Incident.TenantID != "local" {
+			t.Fatalf("pre-auth tenant_id = %q, want local (cross-tenant injection blocked)", preResp.Incident.TenantID)
+		}
+	}
+	// Verify cross-tenant victim has 0 incidents!
+	victimIncs, _ := p.listDiagIncidents(context.Background(), "t_victim_cross_tenant", store.DiagFilter{})
+	if len(victimIncs) != 0 {
+		t.Fatalf("cross-tenant injection leaked %d incidents into victim tenant", len(victimIncs))
+	}
+	// 21st request in 1 minute -> 429 rate_limited!
+	rrLimit := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/report", "", nil, "", map[string]any{
+		"component":  "bootstrap",
+		"error_code": "login_handshake_failed",
+		"summary":    "rate limit hit",
+	}, nil)
+	if rrLimit.Code != http.StatusTooManyRequests {
+		t.Fatalf("21st pre-auth request status=%d, want 429 (%s)", rrLimit.Code, rrLimit.Body.String())
+	}
+	if code, _ := decodeErrCode(t, rrLimit); code != "rate_limited" {
+		t.Fatalf("rate limit error code=%q, want rate_limited", code)
+	}
+}
+
+func TestDiagDedupPendingFlushSelfHealAndWSRoleFilter(t *testing.T) {
+	nowFn, advanceNow := newTestClock()
+	kv := NewMemKV(nowFn)
+
+	var dsbotReachable atomic.Bool
+	dsbotReachable.Store(false)
+
+	var dsbotMu sync.Mutex
+	var dsbotEvents []outbox.EventRequest
+	dsbotSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !dsbotReachable.Load() {
+			http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
+			_, _ = w.Write([]byte(`{"bots":[{"id":"bot_main","name":"主助手","isMain":true}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots":
+			_, _ = w.Write([]byte(`{"id":"bot_diag","name":"系统运维专员"}`))
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/groups":
+			_, _ = w.Write([]byte(`{"groups":[{"id":"grp_diag_1","name":"系统自检与故障运维群"}]}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/events":
+			var ev outbox.EventRequest
+			_ = json.Unmarshal(raw, &ev)
+			dsbotMu.Lock()
+			dsbotEvents = append(dsbotEvents, ev)
+			dsbotMu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"ledgerEventId":"led_ok","status":"accepted"}`))
+		}
+	}))
+	defer dsbotSrv.Close()
+
+	tokEntry, _ := outbox.BuildTokenEntry("vox-dedup-test", []string{"read", "team:manage", "message", "event:ingest"})
+	botCli, _ := outbox.NewDSBotClient(outbox.DSBotConfig{
+		BaseURL: dsbotSrv.URL,
+		Token:   tokEntry.RawToken,
+	})
+
+	p, err := NewPortal(Config{
+		Edition:      EditionOnPrem,
+		KV:           kv,
+		BotClient:    botCli,
+		DiagCooldown: 15 * time.Minute,
+		HostAnchor:   "host-a",
+		Now:          nowFn,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	// Connect 1 agent WSS client and 1 org_admin WSS client in tenant "local".
+	privAgent, pubAgent, _, _ := genDeviceKeypair(t)
+	jktAgent := base64.RawURLEncoding.EncodeToString(func() []byte { s := sha256.Sum256(pubAgent); return s[:] }())
+	_ = kv.Set(context.Background(), "vox:devpub:local:dev_ag", base64.StdEncoding.EncodeToString(pubAgent), time.Hour)
+	tokAgent, _ := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
+		TenantID: "local", UserID: "u_ag", Role: "agent", AuthVer: 1,
+	}, store.Device{ID: "dev_ag", SessVer: 1, PubKey: pubAgent}, jktAgent, "full")
+
+	privAdmin, pubAdmin, _, _ := genDeviceKeypair(t)
+	jktAdmin := base64.RawURLEncoding.EncodeToString(func() []byte { s := sha256.Sum256(pubAdmin); return s[:] }())
+	_ = kv.Set(context.Background(), "vox:devpub:local:dev_adm", base64.StdEncoding.EncodeToString(pubAdmin), time.Hour)
+	tokAdmin, _ := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
+		TenantID: "local", UserID: "u_adm", Role: "org_admin", AuthVer: 1,
+	}, store.Device{ID: "dev_adm", SessVer: 1, PubKey: pubAdmin}, jktAdmin, "full")
+
+	srv := httptest.NewServer(p.Handler())
+	defer srv.Close()
+
+	connAgent, brAgent, _ := dialTestWS(t, srv, tokAgent.AccessToken, privAgent)
+	defer func() { _ = connAgent.Close() }()
+	connAdmin, brAdmin, _ := dialTestWS(t, srv, tokAdmin.AccessToken, privAdmin)
+	defer func() { _ = connAdmin.Close() }()
+
+	// 1. Report while ds-bot is unreachable -> dsbot_pending = true with ZERO recursion!
+	resFail, err := p.ReportIncident(context.Background(), "local", store.DiagIncident{
+		Source:    "server",
+		Severity:  "critical",
+		Component: "disk",
+		ErrorCode: "disk_low_space",
+		Summary:   "free space below 5%",
+	})
+	if err != nil {
+		t.Fatalf("ReportIncident: %v", err)
+	}
+	if !resFail.Incident.DSBotPending {
+		t.Fatalf("expected dsbot_pending=true when ds-bot unreachable")
+	}
+
+	// org_admin receives diag.alert via WSS!
+	_ = connAdmin.SetReadDeadline(time.Now().Add(time.Second))
+	_, adminAlertRaw, err := readWSFrame(brAdmin)
+	if err != nil || !strings.Contains(string(adminAlertRaw), `"type":"diag.alert"`) || !strings.Contains(string(adminAlertRaw), "disk_low_space") {
+		t.Fatalf("org_admin did not receive diag.alert: err=%v raw=%s", err, string(adminAlertRaw))
+	}
+
+	// Repeat 4 more times within 15-min cooldown -> occurrences == 5!
+	for i := 0; i < 4; i++ {
+		advanceNow(time.Minute)
+		resRepeat, rErr := p.ReportIncident(context.Background(), "local", store.DiagIncident{
+			Source:    "server",
+			Severity:  "critical",
+			Component: "disk",
+			ErrorCode: "disk_low_space",
+			Summary:   "free space below 5%",
+		})
+		if rErr != nil {
+			t.Fatalf("repeat %d: %v", i, rErr)
+		}
+		if resRepeat.ShouldDispatch {
+			t.Fatalf("repeat %d inside 15-min cooldown should NOT re-dispatch", i)
+		}
+		if resRepeat.Incident.Occurrences != i+2 {
+			t.Fatalf("occurrences=%d, want %d", resRepeat.Incident.Occurrences, i+2)
+		}
+	}
+
+	// 2. ds-bot recovers -> RecordProbeResults(dsbot=ok) flushes pending disk incident,
+	//    and disk=ok resolves disk_low_space + posts [已自愈恢复] on SAME threadKey + emits diag.resolved!
+	dsbotReachable.Store(true)
+	advanceNow(time.Minute)
+	if err := p.RecordProbeResults(context.Background(), "local", []DiagProbe{
+		{Name: "dsbot", Status: "ok", Detail: "ds-bot online"},
+		{Name: "disk", Status: "ok", Detail: "disk space recovered"},
+	}, nil); err != nil {
+		t.Fatalf("RecordProbeResults recovery: %v", err)
+	}
+
+	// Verify org_admin received diag.resolved!
+	_ = connAdmin.SetReadDeadline(time.Now().Add(time.Second))
+	_, adminResolvedRaw, err := readWSFrame(brAdmin)
+	if err != nil || !strings.Contains(string(adminResolvedRaw), `"type":"diag.resolved"`) || !strings.Contains(string(adminResolvedRaw), "disk_low_space") {
+		t.Fatalf("org_admin did not receive diag.resolved: err=%v raw=%s", err, string(adminResolvedRaw))
+	}
+
+	// Verify agent NEVER received diag.alert or diag.resolved (send a guard.alert to prove channel works and no prior diag frame was queued)!
+	p.Hub().EmitGuardAlert("local", GuardAlertPayload{CallID: "call-check-agent", MatchedCode: "G1"})
+	_ = connAgent.SetReadDeadline(time.Now().Add(time.Second))
+	_, agentFrameRaw, err := readWSFrame(brAgent)
+	if err != nil || !strings.Contains(string(agentFrameRaw), `"type":"guard.alert"`) {
+		t.Fatalf("expected agent's first frame to be guard.alert (zero diag frames), got err=%v raw=%s", err, string(agentFrameRaw))
+	}
+
+	// Verify ds-bot received BOTH the flushed diag.incident (with occurrences=5) AND diag.resolved on the SAME threadKey!
+	dsbotMu.Lock()
+	evSnapshot := append([]outbox.EventRequest(nil), dsbotEvents...)
+	dsbotMu.Unlock()
+	if len(evSnapshot) != 2 {
+		t.Fatalf("expected 2 ds-bot events (flushed incident + resolved), got %d: %+v", len(evSnapshot), evSnapshot)
+	}
+	if evSnapshot[0].Type != "diag.incident" || evSnapshot[1].Type != "diag.resolved" {
+		t.Fatalf("unexpected ds-bot event sequence: %+v", evSnapshot)
+	}
+	if evSnapshot[0].ThreadKey == "" || evSnapshot[0].ThreadKey != evSnapshot[1].ThreadKey {
+		t.Fatalf("threadKey mismatch: %q vs %q", evSnapshot[0].ThreadKey, evSnapshot[1].ThreadKey)
+	}
+	if !strings.Contains(evSnapshot[1].Title, "[已自愈恢复]") {
+		t.Fatalf("expected [已自愈恢复] in resolved event title: %+v", evSnapshot[1])
+	}
+
+	// Verify 15-min dedup with ds-bot reachable from start: 5 reports -> 1 dispatch, occurrences == 5!
+	beforeCnt := len(evSnapshot)
+	for i := 0; i < 5; i++ {
+		advanceNow(30 * time.Second)
+		res5, rErr := p.ReportIncident(context.Background(), "local", store.DiagIncident{
+			Source:    "server",
+			Severity:  "warn",
+			Component: "redis",
+			ErrorCode: "redis_high_latency",
+			Summary:   "redis RTT 140ms",
+		})
+		if rErr != nil {
+			t.Fatalf("redis report %d: %v", i, rErr)
+		}
+		if i == 4 && res5.Incident.Occurrences != 5 {
+			t.Fatalf("expected occurrences=5, got %d", res5.Incident.Occurrences)
+		}
+	}
+	dsbotMu.Lock()
+	afterCnt := len(dsbotEvents)
+	dsbotMu.Unlock()
+	if afterCnt-beforeCnt != 1 {
+		t.Fatalf("expected exactly 1 ds-bot dispatch across 5 reports in 15m window, got %d", afterCnt-beforeCnt)
+	}
+}
+
+func TestDiagIncidentsAndRunRBACAndCloudScoping(t *testing.T) {
+	nowFn, _ := newTestClock()
+	kv := NewMemKV(nowFn)
+
+	var hostRunnerCalls atomic.Int32
+	pCloud, err := NewPortal(Config{
+		Edition:     EditionCloud,
+		KV:          kv,
+		OpsTenantID: "ops",
+		Now:         nowFn,
+		DiagRunner: func(_ context.Context, tid string) (DiagRunResult, error) {
+			hostRunnerCalls.Add(1)
+			return DiagRunResult{
+				CheckedAt: nowFn(),
+				Probes: []DiagProbe{
+					{Name: "pg", Status: "ok", Detail: "partitions ready for " + tid},
+					{Name: "redis", Status: "ok", Detail: "pong"},
+				},
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewPortal cloud: %v", err)
+	}
+	defer pCloud.Hub().Close()
+
+	tokAgent, kpAgent := setupDiagTestAuth(t, pCloud, kv, "t_cust", "u_ag", "d_ag", "agent", "ws_c_ag")
+	tokOrgAdmin, kpOrgAdmin := setupDiagTestAuth(t, pCloud, kv, "t_cust", "u_oa", "d_oa", "org_admin", "ws_c_oa")
+	tokSuper, kpSuper := setupDiagTestAuth(t, pCloud, kv, "ops", "u_sa", "d_sa", "super_admin", "ws_c_sa")
+
+	// Seed an ops/host incident and a tenant incident.
+	_, _ = pCloud.ReportIncident(context.Background(), "ops", store.DiagIncident{
+		Source:    "server",
+		Severity:  "critical",
+		Component: "pg",
+		ErrorCode: "pg_partition_missing",
+		Summary:   "next month partition missing",
+	})
+	_, _ = pCloud.ReportIncident(context.Background(), "t_cust", store.DiagIncident{
+		Source:    "voxapp",
+		Severity:  "warn",
+		Component: "softphone",
+		ErrorCode: "mic_denied",
+		Summary:   "microphone permission denied",
+	})
+
+	// 1. Agent gets 403 on GET /api/v1/diag/incidents and POST /api/v1/diag/run.
+	rrAgList := doJSONReq(t, pCloud.Handler(), http.MethodGet, "/api/v1/diag/incidents", tokAgent, kpAgent.priv, "ws_c_ag", nil, nil)
+	if rrAgList.Code != http.StatusForbidden {
+		t.Fatalf("agent GET incidents status=%d, want 403", rrAgList.Code)
+	}
+	rrAgRun := doJSONReq(t, pCloud.Handler(), http.MethodPost, "/api/v1/diag/run", tokAgent, kpAgent.priv, "ws_c_ag", nil, nil)
+	if rrAgRun.Code != http.StatusForbidden {
+		t.Fatalf("agent POST run status=%d, want 403", rrAgRun.Code)
+	}
+
+	// 2. Cloud org_admin POST /api/v1/diag/run runs ONLY tenant-scoped checks and NEVER invokes host DiagRunner!
+	rrOrgRun := doJSONReq(t, pCloud.Handler(), http.MethodPost, "/api/v1/diag/run", tokOrgAdmin, kpOrgAdmin.priv, "ws_c_oa", nil, nil)
+	if rrOrgRun.Code != http.StatusOK {
+		t.Fatalf("cloud org_admin POST run status=%d body=%s", rrOrgRun.Code, rrOrgRun.Body.String())
+	}
+	if hostRunnerCalls.Load() != 0 {
+		t.Fatalf("cloud org_admin triggered host DiagRunner %d times, want 0", hostRunnerCalls.Load())
+	}
+	if strings.Contains(rrOrgRun.Body.String(), `"name":"pg"`) {
+		t.Fatalf("cloud org_admin run leaked host pg probe: %s", rrOrgRun.Body.String())
+	}
+
+	// Cloud org_admin GET /api/v1/diag/incidents sees ONLY t_cust incidents, never ops host incidents!
+	rrOrgList := doJSONReq(t, pCloud.Handler(), http.MethodGet, "/api/v1/diag/incidents", tokOrgAdmin, kpOrgAdmin.priv, "ws_c_oa", nil, nil)
+	if rrOrgList.Code != http.StatusOK {
+		t.Fatalf("cloud org_admin GET incidents status=%d body=%s", rrOrgList.Code, rrOrgList.Body.String())
+	}
+	if strings.Contains(rrOrgList.Body.String(), "pg_partition_missing") || !strings.Contains(rrOrgList.Body.String(), "mic_denied") {
+		t.Fatalf("cloud org_admin incidents scoping failed: %s", rrOrgList.Body.String())
+	}
+
+	// 3. Cloud super_admin invokes host DiagRunner and views ops host incidents + probes!
+	rrSuperRun := doJSONReq(t, pCloud.Handler(), http.MethodPost, "/api/v1/diag/run", tokSuper, kpSuper.priv, "ws_c_sa", nil, nil)
+	if rrSuperRun.Code != http.StatusOK {
+		t.Fatalf("cloud super_admin POST run status=%d body=%s", rrSuperRun.Code, rrSuperRun.Body.String())
+	}
+	if hostRunnerCalls.Load() != 1 {
+		t.Fatalf("cloud super_admin hostRunnerCalls=%d, want 1", hostRunnerCalls.Load())
+	}
+	rrSuperList := doJSONReq(t, pCloud.Handler(), http.MethodGet, "/api/v1/diag/incidents", tokSuper, kpSuper.priv, "ws_c_sa", nil, nil)
+	if rrSuperList.Code != http.StatusOK || !strings.Contains(rrSuperList.Body.String(), `"name":"pg"`) {
+		t.Fatalf("cloud super_admin GET incidents missing host probes: %d %s", rrSuperList.Code, rrSuperList.Body.String())
+	}
+
+	// 4. Verify EmitInfraDiagAlert delivers ONLY to super_admin WSS and NOT to org_admin WSS!
+	srv := httptest.NewServer(pCloud.Handler())
+	defer srv.Close()
+	connOA, brOA, _ := dialTestWS(t, srv, tokOrgAdmin, kpOrgAdmin.priv)
+	defer func() { _ = connOA.Close() }()
+	connSA, brSA, _ := dialTestWS(t, srv, tokSuper, kpSuper.priv)
+	defer func() { _ = connSA.Close() }()
+
+	pCloud.Hub().EmitInfraDiagAlert(map[string]any{"component": "pg", "error_code": "pg_down"})
+	_ = connSA.SetReadDeadline(time.Now().Add(time.Second))
+	_, saRaw, err := readWSFrame(brSA)
+	if err != nil || !strings.Contains(string(saRaw), `"error_code":"pg_down"`) {
+		t.Fatalf("super_admin did not receive infra alert: err=%v raw=%s", err, string(saRaw))
+	}
+	// Prove org_admin did NOT receive infra alert by sending a tenant-scoped event next.
+	pCloud.Hub().EmitDiagAlert("t_cust", map[string]any{"component": "softphone", "error_code": "tenant_only"})
+	_ = connOA.SetReadDeadline(time.Now().Add(time.Second))
+	_, oaRaw, err := readWSFrame(brOA)
+	if err != nil || strings.Contains(string(oaRaw), "pg_down") || !strings.Contains(string(oaRaw), "tenant_only") {
+		t.Fatalf("org_admin received unexpected frame: err=%v raw=%s", err, string(oaRaw))
+	}
+}
+
+func TestCloudSandboxEnsureGroupAndVoiceStats(t *testing.T) {
+	var createBotCalls, createRoomCalls, sendCalls atomic.Int32
+	cloudSB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		var wire botWireReq
+		_ = json.Unmarshal(raw, &wire)
+		w.Header().Set("Content-Type", "application/json")
+		switch wire.Endpoint {
+		case "state":
+			if createRoomCalls.Load() == 0 {
+				_, _ = w.Write([]byte(`{"ok":true,"value":{"bots":[{"id":"b_main","name":"Main","isMain":true}],"rooms":[]}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"ok":true,"value":{"bots":[{"id":"b_main","name":"Main","isMain":true}],"rooms":[{"id":"room_allowed","name":"Ops"},{"id":"rm_cloud_diag","name":"系统自检与故障运维群"},{"id":"grp_sys_diag","name":"SysDiag"}],"inbox":[{"roomId":"room_allowed","text":"allowed msg"},{"roomId":"rm_cloud_diag","text":"SECRET_DIAG_MSG"},{"roomId":"grp_sys_diag","text":"SECRET_LOG_LINE"}]}}`))
+			}
+		case "create-bot":
+			createBotCalls.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"value":{"id":"b_diag_sb","name":"系统运维专员"}}`))
+		case "create-room":
+			createRoomCalls.Add(1)
+			members, _ := wire.Payload["members"].([]any)
+			if len(members) < 2 {
+				http.Error(w, "A group chat needs at least two Bots", http.StatusBadRequest)
+				return
+			}
+			_, _ = w.Write([]byte(`{"ok":true,"value":{"id":"rm_cloud_diag","name":"系统自检与故障运维群"}}`))
+		case "send":
+			sendCalls.Add(1)
+			_, _ = w.Write([]byte(`{"ok":true,"value":{"sent":true}}`))
+		default:
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		}
+	}))
+	defer cloudSB.Close()
+
+	sbHost, sbPortStr, _ := net.SplitHostPort(strings.TrimPrefix(cloudSB.URL, "http://"))
+	var sbPort int
+	for _, ch := range sbPortStr {
+		sbPort = sbPort*10 + int(ch-'0')
+	}
+	sockDir, err := os.MkdirTemp("", "voxdiag-*")
+	if err != nil {
+		t.Fatalf("mkdir sock dir: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+	sockPath := filepath.Join(sockDir, "r.sock")
+	unixLn, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatalf("listen unix sock: %v", err)
+	}
+	defer unixLn.Close()
+	go func() {
+		srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"tenant_id":"t_sb","ip":"` + sbHost + `","port":` + strconvI64(int64(sbPort)) + `}`))
+		})}
+		_ = srv.Serve(unixLn)
+	}()
+
+	kv := NewMemKV(time.Now)
+	p, err := NewPortal(Config{
+		Edition:      EditionCloud,
+		KV:           kv,
+		Runner:       outbox.NewRunnerClient(sockPath),
+		RunnerSecret: "runner-sec-diag",
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	// Concurrent EnsureCloudSysDiagGroup coalesces into 1 creation!
+	var wg sync.WaitGroup
+	errs := make(chan error, 4)
+	gids := make(chan string, 4)
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			gid, gErr := p.EnsureCloudSysDiagGroup(context.Background(), "t_sb")
+			errs <- gErr
+			gids <- gid
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(gids)
+	for e := range errs {
+		if e != nil {
+			t.Fatalf("EnsureCloudSysDiagGroup err: %v", e)
+		}
+	}
+	for g := range gids {
+		if g != "rm_cloud_diag" {
+			t.Fatalf("got group id %q, want rm_cloud_diag", g)
+		}
+	}
+	if createBotCalls.Load() != 1 || createRoomCalls.Load() != 1 {
+		t.Fatalf("expected 1 create-bot and 1 create-room, got bot=%d room=%d", createBotCalls.Load(), createRoomCalls.Load())
+	}
+
+	// SendCloudSysDiagEvent sends via /api/bot send!
+	if err := p.SendCloudSysDiagEvent(context.Background(), "t_sb", "rm_cloud_diag", "diag alert text", "req-1"); err != nil {
+		t.Fatalf("SendCloudSysDiagEvent: %v", err)
+	}
+	if sendCalls.Load() != 1 {
+		t.Fatalf("sendCalls=%d, want 1", sendCalls.Load())
+	}
+
+	// Agent MUST get 403 room_access_denied for rm_cloud_diag AND grp_sys_diag, while org_admin gets 200!
+	_ = kv.Set(context.Background(), "vox:urooms:t_sb:u_ag_sb", "rm_cloud_diag,grp_sys_diag", time.Hour)
+	tokAg, kpAg := setupDiagTestAuth(t, p, kv, "t_sb", "u_ag_sb", "d_ag_sb", "agent", "ws_sb_ag")
+	tokOA, kpOA := setupDiagTestAuth(t, p, kv, "t_sb", "u_oa_sb", "d_oa_sb", "org_admin", "ws_sb_oa")
+
+	for _, blockedRoom := range []string{"rm_cloud_diag", "grp_sys_diag"} {
+		rrDeny := doJSONReq(t, p.Handler(), http.MethodPost, "/api/bot", tokAg, kpAg.priv, "ws_sb_ag", map[string]any{
+			"endpoint": "send",
+			"payload":  map[string]any{"roomId": blockedRoom, "text": "peek"},
+		}, nil)
+		if rrDeny.Code != http.StatusForbidden {
+			t.Fatalf("agent send to %s status=%d, want 403", blockedRoom, rrDeny.Code)
+		}
+		if code, _ := decodeErrCode(t, rrDeny); code != ErrCodeRoomAccessDenied {
+			t.Fatalf("code=%q, want %q", code, ErrCodeRoomAccessDenied)
+		}
+	}
+
+	rrAllowOA := doJSONReq(t, p.Handler(), http.MethodPost, "/api/bot", tokOA, kpOA.priv, "ws_sb_oa", map[string]any{
+		"endpoint": "send",
+		"payload":  map[string]any{"roomId": "rm_cloud_diag", "text": "admin check"},
+	}, nil)
+	if rrAllowOA.Code != http.StatusOK {
+		t.Fatalf("org_admin send to rm_cloud_diag status=%d body=%s", rrAllowOA.Code, rrAllowOA.Body.String())
+	}
+
+	// Verify POST /api/bot state unwraps {"ok":true,"value":{...}} and strips rm_cloud_diag & grp_sys_diag for agent while retaining for org_admin!
+	_ = kv.Set(context.Background(), "vox:urooms:t_sb:u_ag_sb", "room_allowed,rm_cloud_diag,grp_sys_diag", time.Hour)
+	rrAgState := doJSONReq(t, p.Handler(), http.MethodPost, "/api/bot", tokAg, kpAg.priv, "ws_sb_ag", map[string]any{
+		"endpoint": "state",
+		"payload":  map[string]any{},
+	}, nil)
+	if rrAgState.Code != http.StatusOK {
+		t.Fatalf("agent state status=%d body=%s", rrAgState.Code, rrAgState.Body.String())
+	}
+	agStateBody := rrAgState.Body.String()
+	if !strings.Contains(agStateBody, "room_allowed") || !strings.Contains(agStateBody, "allowed msg") {
+		t.Fatalf("agent state missing allowed room: %s", agStateBody)
+	}
+	for _, secret := range []string{"rm_cloud_diag", "grp_sys_diag", "SECRET_DIAG_MSG", "SECRET_LOG_LINE"} {
+		if strings.Contains(agStateBody, secret) {
+			t.Fatalf("agent state leaked %q from value envelope: %s", secret, agStateBody)
+		}
+	}
+
+	rrOAState := doJSONReq(t, p.Handler(), http.MethodPost, "/api/bot", tokOA, kpOA.priv, "ws_sb_oa", map[string]any{
+		"endpoint": "state",
+		"payload":  map[string]any{},
+	}, nil)
+	if rrOAState.Code != http.StatusOK {
+		t.Fatalf("org_admin state status=%d body=%s", rrOAState.Code, rrOAState.Body.String())
+	}
+	oaStateBody := rrOAState.Body.String()
+	for _, want := range []string{"rm_cloud_diag", "grp_sys_diag", "SECRET_DIAG_MSG", "SECRET_LOG_LINE"} {
+		if !strings.Contains(oaStateBody, want) {
+			t.Fatalf("org_admin state missing %q: %s", want, oaStateBody)
+		}
+	}
+
+	// Verify VoicePool.Stats() records runtime dispatch success and WS relay failures!
+	reqOk := httptest.NewRequest(http.MethodPost, "/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"t_sb","call_id":"call_st_1","strict_cascade":true}`))
+	reqOk.Header.Set("X-Vox-Runner-Token", "runner-sec-diag")
+	rrOk := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrOk, reqOk)
+	if rrOk.Code != http.StatusOK {
+		t.Fatalf("voice dispatch status=%d body=%s", rrOk.Code, rrOk.Body.String())
+	}
+	var dispResp struct {
+		EphemeralAuth string `json:"ephemeral_auth"`
+	}
+	_ = json.Unmarshal(rrOk.Body.Bytes(), &dispResp)
+
+	// Upgrade attempt on WS relay with unconfigured upstream provider records an error in VoicePool.Stats()!
+	reqRelayFail := httptest.NewRequest(http.MethodGet, "/v1/voice/ws?tenant_id=t_sb&call_id=call_st_1&ticket="+dispResp.EphemeralAuth, nil)
+	reqRelayFail.Header.Set("Upgrade", "websocket")
+	reqRelayFail.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	rrRelayFail := httptest.NewRecorder()
+	p.ProxyHandler().ServeHTTP(rrRelayFail, reqRelayFail)
+	if rrRelayFail.Code != http.StatusServiceUnavailable {
+		t.Fatalf("voice relay fail status=%d, want 503", rrRelayFail.Code)
+	}
+
+	reqs, errCnt := p.VoicePool().Stats()
+	if reqs != 2 || errCnt != 1 {
+		t.Fatalf("VoicePool.Stats() = (%d, %d), want (2, 1)", reqs, errCnt)
+	}
+}

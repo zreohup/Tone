@@ -384,6 +384,31 @@ func (e *GuardEngine) Reload(rules []GuardRule) error {
 	return nil
 }
 
+// Rules returns a deep copy of the currently active compiled GuardRule slice.
+func (e *GuardEngine) Rules() []GuardRule {
+	if e == nil {
+		return nil
+	}
+	snap := e.active.Load()
+	if snap == nil || len(snap.rules) == 0 {
+		return nil
+	}
+	out := make([]GuardRule, len(snap.rules))
+	for i, r := range snap.rules {
+		cp := r
+		if r.Phrases != nil {
+			cp.Phrases = make([]string, len(r.Phrases))
+			copy(cp.Phrases, r.Phrases)
+		}
+		if r.Aliases != nil {
+			cp.Aliases = make([]string, len(r.Aliases))
+			copy(cp.Aliases, r.Aliases)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 // EvaluatePartial scans text lock-free, checks 4-rune negation prefix windows, and invokes onFlush immediately
 // if a non-exempted flush_transfer rule matches.
 func (e *GuardEngine) EvaluatePartial(callID, text string) GuardResult {

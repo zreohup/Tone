@@ -64,6 +64,10 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/mcp/approvals/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleMCPApprovalConfirm))
 	mux.HandleFunc("/api/v1/ops/", p.requireAuth(authOpts{requirePoP: false}, p.handleCloudOpsSubroute))
 
+	mux.HandleFunc("/api/v1/diag/report", p.handleDiagReport)
+	mux.HandleFunc("/api/v1/diag/incidents", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagIncidents))
+	mux.HandleFunc("/api/v1/diag/run", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagRun))
+
 	// First middleware rejects /29 sandbox source IPs!
 	return p.rejectSandboxCIDR(p.requestIDMiddleware(mux))
 }

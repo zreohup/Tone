@@ -366,3 +366,60 @@ func TestStreamingPipelineBudgetAndRedLineFlush(t *testing.T) {
 		t.Fatalf("Interrupt took %.2f ms, exceeds <=15ms SLA", pipe.LastInterruptMS())
 	}
 }
+
+func TestGuardEngineRulesDeepCopy(t *testing.T) {
+	var nilEngine *GuardEngine
+	if got := nilEngine.Rules(); got != nil {
+		t.Fatalf("nil engine Rules() = %+v, want nil", got)
+	}
+
+	eng := NewGuardEngine(nil)
+	if got := eng.Rules(); got != nil {
+		t.Fatalf("unloaded engine Rules() = %+v, want nil", got)
+	}
+
+	input := []GuardRule{
+		{
+			ID:       "r1",
+			Code:     "redline_1",
+			Phrases:  []string{"投诉工信部"},
+			Aliases:  []string{"tousu"},
+			Action:   "flush_transfer",
+			Priority: 50,
+			Enabled:  true,
+		},
+		{
+			ID:       "r_disabled",
+			Code:     "ignored",
+			Phrases:  []string{"禁用词"},
+			Action:   "observe",
+			Priority: 10,
+			Enabled:  false,
+		},
+	}
+	if err := eng.Reload(input); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+
+	got := eng.Rules()
+	if len(got) != 1 || got[0].ID != "r1" || len(got[0].Phrases) != 1 || len(got[0].Aliases) != 1 {
+		t.Fatalf("unexpected Rules(): %+v", got)
+	}
+
+	// Mutating the returned slice and nested slices must not affect the engine snapshot.
+	got[0].Code = "mutated_code"
+	got[0].Phrases[0] = "mutated_phrase"
+	got[0].Aliases[0] = "mutated_alias"
+	got = append(got, GuardRule{ID: "extra"})
+
+	again := eng.Rules()
+	if len(again) != 1 {
+		t.Fatalf("Rules() len after caller append = %d, want 1", len(again))
+	}
+	if again[0].Code != "redline_1" || again[0].Phrases[0] != "投诉工信部" || again[0].Aliases[0] != "tousu" {
+		t.Fatalf("engine snapshot mutated via Rules() return value: %+v", again[0])
+	}
+	if res := eng.EvaluatePartial("c-copy", "投诉工信部"); !res.FlushTransfer {
+		t.Fatalf("expected original phrase to keep triggering after caller mutation, got %+v", res)
+	}
+}

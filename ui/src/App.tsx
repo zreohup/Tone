@@ -20,6 +20,7 @@ const RoutesPage = lazy(() => import('./pages/admin/routes').then((m) => ({ defa
 const SpeechPage = lazy(() => import('./pages/admin/speech').then((m) => ({ default: m.SpeechPage })))
 const SchemasPage = lazy(() => import('./pages/admin/schemas').then((m) => ({ default: m.SchemasPage })))
 const CallsPage = lazy(() => import('./pages/admin/calls').then((m) => ({ default: m.CallsPage })))
+const DiagPage = lazy(() => import('./pages/admin/diag').then((m) => ({ default: m.DiagPage })))
 const TenantsPage = lazy(() => import('./pages/ops/tenants').then((m) => ({ default: m.TenantsPage })))
 const TrunksPage = lazy(() => import('./pages/ops/trunks').then((m) => ({ default: m.TrunksPage })))
 const LicensesPage = lazy(() => import('./pages/ops/licenses').then((m) => ({ default: m.LicensesPage })))
@@ -84,6 +85,8 @@ function VoxRouter() {
         return <SchemasPage />
       case '/admin/calls':
         return <CallsPage />
+      case '/admin/diag':
+        return <DiagPage />
       case '/ops/tenants':
         return !isDesktopTarget() ? <TenantsPage /> : <UsersPage />
       case '/ops/trunks':

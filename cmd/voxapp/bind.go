@@ -16,10 +16,12 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -27,6 +29,12 @@ const (
 	maxUnlockFailures     = 3
 	maxAudioCipherBytes   = 128 * 1024
 	defaultRequestTimeout = 10 * time.Second
+	diagRingCap           = 40
+	diagThrottleWindow    = 10 * time.Second
+	diagMaxThrottleKeys   = 256
+	diagMaxMsgBytes       = 512
+	diagMaxDetailBytes    = 2048
+	diagReportPath        = "/api/v1/diag/report"
 )
 
 // BridgeConfig configures the native Bridge shell dependencies.
@@ -113,6 +121,27 @@ type sealedDraft struct {
 	cipherBuf []byte
 }
 
+type diagLogEntry struct {
+	TimeUTC string            `json:"time_utc"`
+	Level   string            `json:"level"`
+	Source  string            `json:"source"`
+	Message string            `json:"message"`
+	Attrs   map[string]string `json:"attrs,omitempty"`
+}
+
+type diagReportPayload struct {
+	Component  string         `json:"component"`
+	ErrorCode  string         `json:"error_code"`
+	Severity   string         `json:"severity"`
+	Summary    string         `json:"summary"`
+	Detail     string         `json:"detail,omitempty"`
+	DeviceID   string         `json:"device_id,omitempty"`
+	DeviceKind string         `json:"device_kind"`
+	FPPrefix   string         `json:"fp_prefix,omitempty"`
+	Preauth    bool           `json:"preauth,omitempty"`
+	Logs       []diagLogEntry `json:"logs,omitempty"`
+}
+
 // Bridge is the single exported struct bound to Wails v2 WebView IPC.
 type Bridge struct {
 	mu             sync.RWMutex
@@ -133,15 +162,24 @@ type Bridge struct {
 	activeConnID   string
 	wsReadyCh      chan struct{}
 	wsSess         *wsSession
+	wsFailStreak   int
 	unlockFailures int
-	draftKey        []byte
-	drafts          map[string]*sealedDraft
-	streamKeys      map[string][]byte
+	draftKey       []byte
+	drafts         map[string]*sealedDraft
+	streamKeys     map[string][]byte
 	voiceTicketCall string
 	voiceTicket     []byte
 	vdiSealRaw      []byte
-	vdiSeal        *VDIPoolSeal
-	windowFocused  bool
+	vdiSeal         *VDIPoolSeal
+	windowFocused   bool
+	diagMu          sync.Mutex
+	diagRing        []diagLogEntry
+	diagLastSent    map[string]time.Time
+	diagSem         chan struct{}
+	diagCtx         context.Context
+	diagCancel      context.CancelFunc
+	diagWG          sync.WaitGroup
+	nowFn           func() time.Time
 }
 
 // NewBridge initializes hardware/VDI key signing, idle monitoring, and memory-only credential storage.
@@ -184,21 +222,28 @@ func NewBridge(cfg BridgeConfig) (*Bridge, error) {
 	if _, err := rand.Read(draftKey); err != nil {
 		return nil, fmt.Errorf("init draft key: %w", err)
 	}
+	diagCtx, diagCancel := context.WithCancel(context.Background())
 	b := &Bridge{
-		cfg:        cfg,
-		signer:     signer,
-		win:        win,
+		cfg:           cfg,
+		signer:        signer,
+		win:           win,
 		httpClient:    client,
 		baseURL:       strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/"),
 		caSHA256:      strings.TrimSpace(cfg.CASHA256),
 		caSHA256Pins:  append([]string(nil), cfg.CASHA256Pins...),
 		wsReadyCh:     make(chan struct{}),
 		draftKey:      draftKey,
-		drafts:     make(map[string]*sealedDraft),
-		streamKeys: make(map[string][]byte),
+		drafts:        make(map[string]*sealedDraft),
+		streamKeys:    make(map[string][]byte),
 		vdiSealRaw:    sealRaw,
 		vdiSeal:       seal,
 		windowFocused: true,
+		diagRing:      make([]diagLogEntry, 0, diagRingCap),
+		diagLastSent:  make(map[string]time.Time),
+		diagSem:       make(chan struct{}, 4),
+		diagCtx:       diagCtx,
+		diagCancel:    diagCancel,
+		nowFn:         time.Now,
 	}
 	b.idle = NewIdleMonitor(func(reason string) {
 		b.handleIdleLock(reason)
@@ -226,6 +271,10 @@ func (b *Bridge) SetWindowFocused(focused bool) {
 // Close releases hardware/locked key material and zeroizes secrets.
 func (b *Bridge) Close() {
 	b.ClearSession()
+	if b.diagCancel != nil {
+		b.diagCancel()
+	}
+	b.diagWG.Wait()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if b.signer != nil {
@@ -615,14 +664,27 @@ func (b *Bridge) CallAPIWithHeaders(method, path, bodyJSON string, needPoP bool,
 		req.Header.Set("X-Vox-PoP", pop)
 	}
 
+	isDiagReportPath := parsedPath.Path == diagReportPath
 	resp, err := client.Do(req)
 	if err != nil {
+		if !isDiagReportPath {
+			b.recordAndReportDiag("api", "api_transport_error", "critical",
+				fmt.Sprintf("%s %s transport error", cleanMethod, parsedPath.Path), err.Error())
+		}
 		return APIResp{}, err
 	}
 	defer resp.Body.Close()
 	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
+		if !isDiagReportPath {
+			b.recordAndReportDiag("api", "api_read_error", "warn",
+				fmt.Sprintf("%s %s read error", cleanMethod, parsedPath.Path), err.Error())
+		}
 		return APIResp{}, err
+	}
+	if resp.StatusCode >= 500 && !isDiagReportPath {
+		b.recordAndReportDiag("api", fmt.Sprintf("http_%d", resp.StatusCode), "critical",
+			fmt.Sprintf("%s %s HTTP %d", cleanMethod, parsedPath.Path, resp.StatusCode), string(respBytes))
 	}
 	headers := make(map[string]string, len(resp.Header))
 	for k, vals := range resp.Header {
@@ -913,6 +975,7 @@ func (b *Bridge) ClearSession() {
 	b.accessToken = ""
 	b.refreshToken = ""
 	b.activeConnID = ""
+	b.wsFailStreak = 0
 	b.wsReadyCh = make(chan struct{})
 	b.sessionUser = SessionUser{}
 	b.deviceID = ""
@@ -1010,11 +1073,14 @@ func (b *Bridge) SetConnID(connID string) {
 	cid := strings.TrimSpace(connID)
 	b.mu.Lock()
 	b.activeConnID = cid
-	if cid != "" && b.wsReadyCh != nil {
-		select {
-		case <-b.wsReadyCh:
-		default:
-			close(b.wsReadyCh)
+	if cid != "" {
+		b.wsFailStreak = 0
+		if b.wsReadyCh != nil {
+			select {
+			case <-b.wsReadyCh:
+			default:
+				close(b.wsReadyCh)
+			}
 		}
 	}
 	b.mu.Unlock()
@@ -1047,4 +1113,353 @@ func (b *Bridge) HandleWSEvent(frameJSON string) error {
 		}
 	}
 	return nil
+}
+
+var (
+	reDiagBearer            = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*`)
+	reDiagPrefixToken       = regexp.MustCompile(`\b(?:dsb_live_[A-Za-z0-9._~+/=-]+|sk-[A-Za-z0-9._-]{3,}|(?:vst|vct|vrt)_[A-Za-z0-9._~+/=-]+)`)
+	reDiagEscapedJSONSecret = regexp.MustCompile(`(?i)\\"([a-z0-9_.-]*(?:key|token|secret|password|pwd|authorization)[a-z0-9_.-]*)\\"\s*:\s*\\"(?:\\\\\\"|\\\\|\\[^"]|[^"\\])*\\"`)
+	reDiagJSONSecret        = regexp.MustCompile(`(?i)"([a-z0-9_.-]*(?:key|token|secret|password|pwd|authorization)[a-z0-9_.-]*)"\s*:\s*"(?:\\.|[^"\\])*"`)
+	reDiagInlineSecret      = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:key|token|secret|password|pwd|authorization)[a-z0-9_.-]*)\s*([=:])\s*(?:"([^"]*)"|'([^']*)'|([^\s,;}"'&]+))`)
+	reDiagIntlPhone         = regexp.MustCompile(`\+[1-9]\d{0,2}(?:[- ]?\(?\d\)?){6,14}`)
+	reDiagCNMobile          = regexp.MustCompile(`1[3-9]\d[- ]?\d{4}[- ]?\d{4}`)
+)
+
+func isASCIIDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func maskPhoneMatches(s string, re *regexp.Regexp, maskFn func(match string) string) string {
+	locs := re.FindAllStringIndex(s, -1)
+	if len(locs) == 0 {
+		return s
+	}
+	var out strings.Builder
+	out.Grow(len(s))
+	last := 0
+	for _, loc := range locs {
+		start, end := loc[0], loc[1]
+		if start > 0 && isASCIIDigit(s[start-1]) {
+			continue
+		}
+		if end < len(s) && isASCIIDigit(s[end]) {
+			continue
+		}
+		out.WriteString(s[last:start])
+		out.WriteString(maskFn(s[start:end]))
+		last = end
+	}
+	out.WriteString(s[last:])
+	return out.String()
+}
+
+func isAlreadyRedactedDiagVal(val string) bool {
+	if val == "[REDACTED]" || strings.EqualFold(val, "Bearer [REDACTED]") {
+		return true
+	}
+	for _, p := range []string{"dsb_live_", "sk-", "vst_", "vct_", "vrt_"} {
+		if val == p+"[REDACTED]" {
+			return true
+		}
+	}
+	return false
+}
+
+func redactDiagText(input string) string {
+	if input == "" {
+		return ""
+	}
+	out := reDiagBearer.ReplaceAllString(input, "Bearer [REDACTED]")
+	out = reDiagPrefixToken.ReplaceAllStringFunc(out, func(m string) string {
+		switch {
+		case strings.HasPrefix(m, "dsb_live_"):
+			return "dsb_live_[REDACTED]"
+		case strings.HasPrefix(m, "sk-"):
+			return "sk-[REDACTED]"
+		case strings.HasPrefix(m, "vst_"):
+			return "vst_[REDACTED]"
+		case strings.HasPrefix(m, "vct_"):
+			return "vct_[REDACTED]"
+		case strings.HasPrefix(m, "vrt_"):
+			return "vrt_[REDACTED]"
+		default:
+			return "[REDACTED]"
+		}
+	})
+	out = reDiagEscapedJSONSecret.ReplaceAllString(out, `\"$1\":\"[REDACTED]\"`)
+	out = reDiagJSONSecret.ReplaceAllString(out, `"$1":"[REDACTED]"`)
+	out = reDiagInlineSecret.ReplaceAllStringFunc(out, func(m string) string {
+		parts := reDiagInlineSecret.FindStringSubmatch(m)
+		if len(parts) != 6 {
+			return m
+		}
+		if parts[5] != "" {
+			val := parts[5]
+			if strings.EqualFold(val, "Bearer") || isAlreadyRedactedDiagVal(val) {
+				return m
+			}
+			return parts[1] + parts[2] + "[REDACTED]"
+		}
+		if m[len(m)-1] == '"' {
+			val := parts[3]
+			if val == "" || isAlreadyRedactedDiagVal(val) {
+				return m
+			}
+			return parts[1] + parts[2] + `"[REDACTED]"`
+		}
+		if m[len(m)-1] == '\'' {
+			val := parts[4]
+			if val == "" || isAlreadyRedactedDiagVal(val) {
+				return m
+			}
+			return parts[1] + parts[2] + `'[REDACTED]'`
+		}
+		return m
+	})
+	out = maskPhoneMatches(out, reDiagIntlPhone, func(m string) string {
+		var digits strings.Builder
+		for i := 0; i < len(m); i++ {
+			if isASCIIDigit(m[i]) {
+				digits.WriteByte(m[i])
+			}
+		}
+		d := digits.String()
+		if len(d) < 7 {
+			return m
+		}
+		prefixLen := 2
+		if len(d) >= 10 {
+			prefixLen = 3
+		}
+		return "+" + d[:prefixLen] + "****" + d[len(d)-4:]
+	})
+	out = maskPhoneMatches(out, reDiagCNMobile, func(m string) string {
+		var digits strings.Builder
+		for i := 0; i < len(m); i++ {
+			if isASCIIDigit(m[i]) {
+				digits.WriteByte(m[i])
+			}
+		}
+		d := digits.String()
+		if len(d) != 11 {
+			return m
+		}
+		return d[:3] + "****" + d[7:]
+	})
+	return out
+}
+
+func truncateDiagUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	for maxBytes > 0 && !utf8.RuneStart(s[maxBytes]) {
+		maxBytes--
+	}
+	return s[:maxBytes]
+}
+
+func normalizeDiagSeverity(severity string) string {
+	switch strings.ToLower(strings.TrimSpace(severity)) {
+	case "info":
+		return "info"
+	case "critical", "error", "fatal":
+		return "critical"
+	default:
+		return "warn"
+	}
+}
+
+func isDiagLoopTarget(fields ...string) bool {
+	for _, f := range fields {
+		if strings.Contains(strings.ToLower(f), diagReportPath) {
+			return true
+		}
+	}
+	return false
+}
+
+func (b *Bridge) pushDiagLog(level, source, message string) {
+	cleanMsg := truncateDiagUTF8(redactDiagText(strings.TrimSpace(message)), diagMaxMsgBytes)
+	cleanSrc := truncateDiagUTF8(strings.TrimSpace(source), 64)
+	if cleanSrc == "" {
+		cleanSrc = "desktop"
+	}
+	entry := diagLogEntry{
+		TimeUTC: b.nowUTC().Format(time.RFC3339Nano),
+		Level:   normalizeDiagSeverity(level),
+		Source:  cleanSrc,
+		Message: cleanMsg,
+	}
+	b.diagMu.Lock()
+	if len(b.diagRing) >= diagRingCap {
+		copy(b.diagRing, b.diagRing[1:])
+		b.diagRing[len(b.diagRing)-1] = entry
+	} else {
+		b.diagRing = append(b.diagRing, entry)
+	}
+	b.diagMu.Unlock()
+}
+
+func (b *Bridge) snapshotDiagLogs() []diagLogEntry {
+	b.diagMu.Lock()
+	defer b.diagMu.Unlock()
+	if len(b.diagRing) == 0 {
+		return nil
+	}
+	out := make([]diagLogEntry, len(b.diagRing))
+	copy(out, b.diagRing)
+	return out
+}
+
+func (b *Bridge) nowUTC() time.Time {
+	if b.nowFn != nil {
+		return b.nowFn().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (b *Bridge) allowDiagSend(key string, now time.Time) bool {
+	b.diagMu.Lock()
+	defer b.diagMu.Unlock()
+	if b.diagLastSent == nil {
+		b.diagLastSent = make(map[string]time.Time)
+	}
+	if last, ok := b.diagLastSent[key]; ok && now.Sub(last) < diagThrottleWindow {
+		return false
+	}
+	if len(b.diagLastSent) >= diagMaxThrottleKeys {
+		for k, ts := range b.diagLastSent {
+			if now.Sub(ts) >= diagThrottleWindow {
+				delete(b.diagLastSent, k)
+			}
+		}
+		if len(b.diagLastSent) >= diagMaxThrottleKeys {
+			clear(b.diagLastSent)
+		}
+	}
+	b.diagLastSent[key] = now
+	return true
+}
+
+// ReportDiag records a scrubbed diagnostic log entry and asynchronously reports incidents to the server.
+func (b *Bridge) ReportDiag(component, errorCode, severity, summary, detail string) error {
+	b.recordAndReportDiag(component, errorCode, severity, summary, detail)
+	return nil
+}
+
+func (b *Bridge) recordAndReportDiag(component, errorCode, severity, summary, detail string) {
+	if isDiagLoopTarget(component, errorCode, summary, detail) {
+		return
+	}
+	comp := truncateDiagUTF8(strings.TrimSpace(component), 64)
+	if comp == "" {
+		comp = "client"
+	}
+	code := truncateDiagUTF8(strings.TrimSpace(errorCode), 64)
+	if code == "" {
+		code = "client_error"
+	}
+	sev := normalizeDiagSeverity(severity)
+	cleanSummary := truncateDiagUTF8(redactDiagText(strings.TrimSpace(summary)), diagMaxMsgBytes)
+	cleanDetail := truncateDiagUTF8(redactDiagText(strings.TrimSpace(detail)), diagMaxDetailBytes)
+	if cleanSummary == "" {
+		cleanSummary = code
+	}
+
+	ringMsg := cleanSummary
+	if cleanDetail != "" && cleanDetail != cleanSummary {
+		ringMsg = cleanSummary + ": " + cleanDetail
+	}
+	b.pushDiagLog(sev, comp, ringMsg)
+
+	now := b.nowUTC()
+	fpKey := comp + "|" + code
+	if !b.allowDiagSend(fpKey, now) {
+		return
+	}
+
+	b.mu.RLock()
+	baseURL := b.baseURL
+	client := b.httpClient
+	token := b.accessToken
+	connID := b.activeConnID
+	deviceID := b.deviceID
+	signer := b.signer
+	b.mu.RUnlock()
+
+	if baseURL == "" || client == nil || b.diagCtx == nil || b.diagCtx.Err() != nil {
+		return
+	}
+
+	var fpPrefix string
+	if signer != nil {
+		if fpHex, fpErr := signer.FingerprintSHA256(); fpErr == nil {
+			if len(fpHex) > 12 {
+				fpPrefix = fpHex[:12]
+			} else {
+				fpPrefix = fpHex
+			}
+		}
+	}
+
+	payload := diagReportPayload{
+		Component:  comp,
+		ErrorCode:  code,
+		Severity:   sev,
+		Summary:    cleanSummary,
+		Detail:     cleanDetail,
+		DeviceID:   deviceID,
+		DeviceKind: "desktop",
+		FPPrefix:   fpPrefix,
+		Preauth:    token == "",
+		Logs:       b.snapshotDiagLogs(),
+	}
+	rawBody, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+
+	select {
+	case b.diagSem <- struct{}{}:
+	default:
+		return
+	}
+
+	b.diagWG.Add(1)
+	go func() {
+		defer func() {
+			<-b.diagSem
+			b.diagWG.Done()
+		}()
+		reqCtx, cancel := context.WithTimeout(b.diagCtx, 5*time.Second)
+		defer cancel()
+
+		req, reqErr := http.NewRequestWithContext(reqCtx, http.MethodPost, baseURL+diagReportPath, bytes.NewReader(rawBody))
+		if reqErr != nil {
+			return
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+			if signer != nil {
+				if pop, pErr := SignPoP(signer, http.MethodPost, diagReportPath, connID, rawBody, time.Now()); pErr == nil {
+					req.Header.Set("X-Vox-PoP", pop)
+				}
+			}
+		}
+		resp, doErr := client.Do(req)
+		if doErr != nil {
+			return
+		}
+		if _, copyErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 4096)); copyErr != nil {
+			if closeErr := resp.Body.Close(); closeErr != nil {
+				return
+			}
+			return
+		}
+		if closeErr := resp.Body.Close(); closeErr != nil {
+			return
+		}
+	}()
 }

@@ -895,3 +895,61 @@ func TestDSHPrecedenceCredentialsAndAnthropicDeepSeek(t *testing.T) {
 		t.Fatalf("unexpected deepseek result: %+v", res)
 	}
 }
+
+func TestPlatformSourceStats(t *testing.T) {
+	var nilSrc *PlatformSource
+	if reqs, errs := nilSrc.Stats(); reqs != 0 || errs != 0 {
+		t.Fatalf("nil PlatformSource.Stats() = (%d, %d), want (0, 0)", reqs, errs)
+	}
+
+	var failNext atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if failNext.Load() {
+			http.Error(w, "gateway error", http.StatusBadGateway)
+			return
+		}
+		if err := writeSSEChunks(w, []string{"网关正常"}); err != nil {
+			return
+		}
+	}))
+	defer srv.Close()
+
+	src, err := NewPlatformSource(PlatformConfig{
+		GatewayURL:    srv.URL,
+		FirstTokenSLA: 150 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("NewPlatformSource: %v", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	if reqs, errs := src.Stats(); reqs != 0 || errs != 0 {
+		t.Fatalf("initial Stats() = (%d, %d), want (0, 0)", reqs, errs)
+	}
+
+	okCtx := tenant.WithScope(context.Background(), tenant.OrgScope{
+		TenantID:      "org_stats_1",
+		BalanceMicros: 1000,
+		ScopedKey:     "vst_stats_key",
+		PrimaryModel:  "cloud-primary-v1",
+	})
+	if _, err := src.Stream(okCtx, TurnReq{Messages: []Message{{Role: "user", Content: "ping"}}}, nil); err != nil {
+		t.Fatalf("first Stream: %v", err)
+	}
+
+	// Upstream HTTP failure increments both requests and errors.
+	failNext.Store(true)
+	if _, err := src.Stream(okCtx, TurnReq{Messages: []Message{{Role: "user", Content: "fail"}}}, nil); err == nil {
+		t.Fatal("expected error from upstream 502")
+	}
+
+	// Scope validation failure also increments requests and errors.
+	if _, err := src.Stream(context.Background(), TurnReq{Messages: []Message{{Role: "user", Content: "no scope"}}}, nil); !errors.Is(err, ErrMissingTenantScope) {
+		t.Fatalf("expected ErrMissingTenantScope, got %v", err)
+	}
+
+	reqs, errs := src.Stats()
+	if reqs != 3 || errs != 2 {
+		t.Fatalf("Stats() = (%d, %d), want (3, 2)", reqs, errs)
+	}
+}

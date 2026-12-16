@@ -38,7 +38,9 @@ func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, er
 type cascadeSession struct {
 	cfg           LiveConfig
 	down24        *audio.DownResampler24to8
+	downMu        sync.Mutex
 	events        chan LiveEvent
+	emitMu        sync.RWMutex
 	quit          chan struct{}
 	mu            sync.Mutex
 	history       []MemoryTurn
@@ -211,7 +213,13 @@ func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
+		s.downMu.Lock()
+		if ctx.Err() != nil {
+			s.downMu.Unlock()
+			return ctx.Err()
+		}
 		n, err := s.down24.Process(downBuf[:], pcm24k)
+		s.downMu.Unlock()
 		if err != nil {
 			return err
 		}
@@ -256,7 +264,9 @@ func (s *cascadeSession) CancelResponse(_ string, _ string, _ int64) error {
 	if st != nil {
 		_ = st.Close()
 	}
+	s.downMu.Lock()
 	s.down24.Reset()
+	s.downMu.Unlock()
 	return nil
 }
 
@@ -308,14 +318,18 @@ func (s *cascadeSession) Events() <-chan LiveEvent { return s.events }
 func (s *cascadeSession) Close() error {
 	s.closeOnce.Do(func() {
 		s.closed.Store(true)
-		_ = s.CancelResponse("", "", 0)
 		close(s.quit)
+		_ = s.CancelResponse("", "", 0)
+		s.emitMu.Lock()
 		close(s.events)
+		s.emitMu.Unlock()
 	})
 	return nil
 }
 
 func (s *cascadeSession) emit(ev LiveEvent) {
+	s.emitMu.RLock()
+	defer s.emitMu.RUnlock()
 	if s.closed.Load() {
 		return
 	}

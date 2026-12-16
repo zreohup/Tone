@@ -117,6 +117,7 @@ func (b *Bridge) startWSLoop() {
 	ctx, cancel := context.WithCancel(context.Background())
 	sess := &wsSession{cancel: cancel}
 	b.wsSess = sess
+	b.wsFailStreak = 0
 	b.mu.Unlock()
 
 	go b.runWSLoop(ctx, sess)
@@ -157,9 +158,24 @@ func (b *Bridge) runWSLoop(ctx context.Context, sess *wsSession) {
 		}
 		if gotReady {
 			backoff = wsInitBackoff
+			b.mu.Lock()
+			b.wsFailStreak = 0
+			b.mu.Unlock()
 		}
-		if dialErr != nil && strings.Contains(dialErr.Error(), "tls_pin_mismatch") {
-			b.emitEvent("ws.tls_error", dialErr.Error())
+		if dialErr != nil {
+			if strings.Contains(dialErr.Error(), "tls_pin_mismatch") {
+				b.emitEvent("ws.tls_error", dialErr.Error())
+			}
+			if !isWSAuthError(dialErr) {
+				b.mu.Lock()
+				b.wsFailStreak++
+				streak := b.wsFailStreak
+				b.mu.Unlock()
+				if streak >= 3 {
+					b.recordAndReportDiag("ws", "ws_disconnect_streak", "warn",
+						fmt.Sprintf("WSS consecutive failure streak (%d)", streak), dialErr.Error())
+				}
+			}
 		}
 
 		timer := time.NewTimer(backoff)
@@ -179,6 +195,14 @@ func (b *Bridge) runWSLoop(ctx context.Context, sess *wsSession) {
 			backoff = wsMaxBackoff
 		}
 	}
+}
+
+func isWSAuthError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "ws upgrade HTTP 401") || strings.Contains(msg, "ws upgrade HTTP 403")
 }
 
 func (b *Bridge) resolveWSTLSConfig(httpClient *http.Client, caPin string, extraPins []string) (*tls.Config, error) {

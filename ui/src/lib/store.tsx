@@ -18,6 +18,7 @@ import {
   setUrgentTopWindow,
   stashDraftToHost,
 } from './bridge'
+import { installGlobalDiagHooks, setDiagContext } from './diag'
 import type {
   CallState,
   GuardAlertEvent,
@@ -28,7 +29,7 @@ import type {
   UtteranceItem,
   VoiceCallState,
 } from './types'
-import { connectControlWs, type WsMessage } from './ws'
+import { connectControlWs, type DiagWsEvent, type WsMessage } from './ws'
 
 export type AppRoute =
   | '/connect'
@@ -43,6 +44,7 @@ export type AppRoute =
   | '/admin/speech'
   | '/admin/schemas'
   | '/admin/calls'
+  | '/admin/diag'
   | '/ops/tenants'
   | '/ops/trunks'
   | '/ops/licenses'
@@ -95,6 +97,10 @@ interface StoreContextValue {
   notify: (title: string, description?: string, kind?: 'info' | 'success' | 'error') => void
   idleTimeoutSec: number
   setIdleTimeoutSec: (sec: number) => void
+  targetCollabRoomId: string
+  setTargetCollabRoomId: (roomId: string) => void
+  diagAlerts: DiagWsEvent[]
+  diagRefreshTick: number
 }
 
 const StoreContext = createContext<StoreContextValue | null>(null)
@@ -142,6 +148,11 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [draftText, setDraftText] = useState('')
   const [activeBriefId, setActiveBriefId] = useState('brief-default')
   const [idleTimeoutSec, setIdleTimeoutSec] = useState(180)
+  const [targetCollabRoomId, setTargetCollabRoomId] = useState('')
+  const [diagAlerts, setDiagAlerts] = useState<DiagWsEvent[]>([])
+  const [diagRefreshTick, setDiagRefreshTick] = useState(0)
+  const sessionRoleRef = useRef<string>('')
+  sessionRoleRef.current = session?.role ?? ''
 
   const playerRef = useRef<StereoRingPlayer | null>(null)
   if (!playerRef.current) {
@@ -274,6 +285,14 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     getWailsBridge()?.SetCallState?.(callState)
   }, [callState])
 
+  // Install global window error & unhandledrejection diagnostic hooks
+  useEffect(() => installGlobalDiagHooks(), [])
+
+  // Sync auth context to browser diagnostic reporter
+  useEffect(() => {
+    setDiagContext({ authenticated: Boolean(session) })
+  }, [session])
+
   // Subscribe to Wails native idle/lock and guard events when running inside cmd/voxapp
   useEffect(() => {
     const onEvt = window.runtime?.EventsOn
@@ -377,6 +396,33 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const offSessionSuperseded = onEvt('session.superseded', () => {
       void switchShiftLogout()
     })
+    const offDiagAlert = onEvt('diag.alert', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const ev = ((frame as { payload?: DiagWsEvent })?.payload ?? frame) as DiagWsEvent
+        setDiagAlerts((prev) => [ev, ...prev].slice(0, 20))
+        setDiagRefreshTick((n) => n + 1)
+        const role = sessionRoleRef.current
+        if (role === 'org_admin' || role === 'super_admin') {
+          notify('系统自检告警', `${ev.component ?? 'system'}：${ev.summary ?? ev.error_code ?? '检测到异常'}`, 'error')
+        }
+      } catch {
+        // ignore
+      }
+    })
+    const offDiagResolved = onEvt('diag.resolved', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const ev = ((frame as { payload?: DiagWsEvent })?.payload ?? frame) as DiagWsEvent
+        setDiagRefreshTick((n) => n + 1)
+        const role = sessionRoleRef.current
+        if (role === 'org_admin' || role === 'super_admin') {
+          notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
+        }
+      } catch {
+        // ignore
+      }
+    })
     return () => {
       offLock?.()
       offAway?.()
@@ -391,6 +437,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       offLevel?.()
       offSeatPromoted?.()
       offSessionSuperseded?.()
+      offDiagAlert?.()
+      offDiagResolved?.()
     }
   }, [triggerLock, switchShiftLogout, appendUtterance, notify])
 
@@ -472,6 +520,23 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           void switchShiftLogout()
           break
         }
+        case 'diag.alert': {
+          const ev = msg.payload ?? msg
+          setDiagAlerts((prev) => [ev, ...prev].slice(0, 20))
+          setDiagRefreshTick((n) => n + 1)
+          if (session.role === 'org_admin' || session.role === 'super_admin') {
+            notify('系统自检告警', `${ev.component ?? 'system'}：${ev.summary ?? ev.error_code ?? '检测到异常'}`, 'error')
+          }
+          break
+        }
+        case 'diag.resolved': {
+          const ev = msg.payload ?? msg
+          setDiagRefreshTick((n) => n + 1)
+          if (session.role === 'org_admin' || session.role === 'super_admin') {
+            notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
+          }
+          break
+        }
       }
     }
     return connectControlWs(onMessage, setWsConnected)
@@ -510,6 +575,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       notify,
       idleTimeoutSec,
       setIdleTimeoutSec,
+      targetCollabRoomId,
+      setTargetCollabRoomId,
+      diagAlerts,
+      diagRefreshTick,
     }),
     [
       meta,
@@ -535,6 +604,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       activeBriefId,
       notify,
       idleTimeoutSec,
+      targetCollabRoomId,
+      diagAlerts,
+      diagRefreshTick,
     ],
   )
 

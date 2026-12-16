@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/argon2"
+	"golang.org/x/sync/singleflight"
 
 	"vox/internal/kb"
 	"vox/internal/llm"
@@ -241,6 +242,13 @@ type Config struct {
 	VoiceRelayBaseURL       string
 	WebAuthnVerifier        func(context.Context, string) bool
 	AudioBaseDir            string
+	OpsTenantID             string
+	DiagCooldown            time.Duration
+	HostAnchor              string
+	Hostname                string
+	DiagBotSpec             outbox.EnsureGroupSpec
+	DiagGroupProvider       func(context.Context, string) (string, error)
+	DiagRunner              func(context.Context, string) (DiagRunResult, error)
 	Now                     func() time.Time
 }
 
@@ -305,6 +313,16 @@ type Portal struct {
 	botAttachSecret []byte
 	runnerSecret    string
 	nowFn           func() time.Time
+	opsTID          string
+	diagCooldown    time.Duration
+	hostAnchor      string
+	diagSF          singleflight.Group
+	diagCacheMu     sync.RWMutex
+	diagGroupCache  map[string]string
+	diagProbesMu    sync.RWMutex
+	diagLastProbes  map[string][]DiagProbe
+	diagLastCheck   map[string]time.Time
+	diagMem         *memDiagStore
 	mainMux         http.Handler
 	opsMux          http.Handler
 	proxyMux        http.Handler
@@ -414,6 +432,19 @@ func NewPortal(cfg Config) (*Portal, error) {
 		cfg.JWTSigningPriv = priv
 	}
 
+	opsTID := nonEmptyOr(cfg.OpsTenantID, os.Getenv("VOX_OPS_TENANT_ID"))
+	if opsTID == "" || opsTID == "local" {
+		opsTID = "ops"
+	}
+	diagCooldown := cfg.DiagCooldown
+	if diagCooldown <= 0 {
+		diagCooldown = 15 * time.Minute
+	}
+	hostAnchor := nonEmptyOr(cfg.HostAnchor, cfg.Hostname)
+	if hostAnchor == "" {
+		hostAnchor = defaultDiagHostname()
+	}
+
 	p := &Portal{
 		cfg:             cfg,
 		edition:         ed,
@@ -427,6 +458,13 @@ func NewPortal(cfg Config) (*Portal, error) {
 		botAttachSecret: cfg.BotAttachSecret,
 		runnerSecret:    runnerSecret,
 		nowFn:           nowFn,
+		opsTID:          opsTID,
+		diagCooldown:    diagCooldown,
+		hostAnchor:      hostAnchor,
+		diagGroupCache:  make(map[string]string),
+		diagLastProbes:  make(map[string][]DiagProbe),
+		diagLastCheck:   make(map[string]time.Time),
+		diagMem:         newMemDiagStore(nowFn),
 	}
 
 	cidrs := cfg.SandboxCIDRs

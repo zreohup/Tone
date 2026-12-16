@@ -300,6 +300,8 @@ type Dependencies struct {
 type Runtime struct {
 	Config       Config
 	Logger       *slog.Logger
+	LogRing      *DiagLogRing
+	DiagDeps     diagProbeDeps
 	Store        RuntimeStore
 	PGStore      *store.Store
 	LLM          llm.Source
@@ -330,8 +332,11 @@ type Runtime struct {
 
 // Assemble wires store, llm, kb, outbox, seed, billing, seal, auth, sip, speech, audio, trunk, api, and mcp.
 func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Dependencies) (*Runtime, error) {
+	var logRing *DiagLogRing
 	if logger == nil {
-		logger = NewLogger(os.Stdout, slog.LevelInfo)
+		logger, logRing = NewLoggerWithRing(os.Stdout, slog.LevelInfo)
+	} else {
+		logRing = LogRingFromHandler(logger.Handler())
 	}
 
 	var kbCli *kb.Client
@@ -525,6 +530,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	}
 
 	// Seed encrypted .voxpack in-memory via KPack if configured, else directory seed.
+	var diagBotSpec outbox.EnsureGroupSpec
 	if !deps.SkipAutoSeed {
 		if unsealed != nil && cfg.VoxPackPath != "" {
 			blob, rErr := os.ReadFile(cfg.VoxPackPath)
@@ -553,12 +559,16 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 				st.Close()
 				return nil, fmt.Errorf("voxd: seed unsealed voxpack: %w", sErr)
 			}
+			diagBotSpec = extractDiagBotSpec(pack.Groups)
 			logger.Info("encrypted voxpack unsealed and loaded in memory",
 				slog.String("pack", pack.Code),
 				slog.Uint64("tag16", uint64(tag16)),
 			)
 		} else if cfg.PackDir != "" {
 			if _, statErr := os.Stat(cfg.PackDir); statErr == nil {
+				if pack, rErr := seed.ReadPack(cfg.PackDir); rErr == nil {
+					diagBotSpec = extractDiagBotSpec(pack.Groups)
+				}
 				loader, loadInitErr := seed.NewLoader(st)
 				if loadInitErr != nil {
 					if inferPool != nil {
@@ -587,6 +597,10 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 					slog.String("digest", rep.Digest),
 				)
 			}
+		}
+	} else if cfg.PackDir != "" {
+		if pack, rErr := seed.ReadPack(cfg.PackDir); rErr == nil {
+			diagBotSpec = extractDiagBotSpec(pack.Groups)
 		}
 	}
 
@@ -830,10 +844,24 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	if dispatchTok == "" {
 		dispatchTok = string(cfg.ProvisionKey)
 	}
+	defaultGuard := speech.NewGuardEngine(nil)
+	if pgSt != nil {
+		if rows, gErr := pgSt.ListGuards(ctx, tenant.LocalID); gErr == nil {
+			if rules := guardRulesFromStore(rows); len(rules) > 0 {
+				if rErr := defaultGuard.Reload(rules); rErr != nil {
+					logger.Warn("preload default guards failed", slog.Any("err", rErr))
+				}
+			}
+		} else {
+			logger.Warn("list default guards failed", slog.Any("err", gErr))
+		}
+	}
+
 	mediaWS := newMediaWSServer(mediaWSConfig{
 		Edition:       cfg.Edition,
 		Bridge:        mediaBridge,
 		InferPool:     inferPool,
+		Guard:         defaultGuard,
 		LiveRouter:    liveRouter,
 		VoicePool:     voicePool,
 		VoiceDispatch: voiceDispatch,
@@ -841,6 +869,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		MediaToken:    cfg.MediaToken,
 		MCPGateway:    mcpGW,
 		Store:         st,
+		PGStore:       pgSt,
 		KBClient:      kbCli,
 		LLM:           llmSrc,
 		BotClient:     botCli,
@@ -871,6 +900,67 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	var billingGate api.BillingGate
 	if billing != nil {
 		billingGate = &billingHook{billing: billing}
+	}
+
+	diagDeps := &diagProbeDeps{
+		Edition:         cfg.Edition,
+		TenantID:        tenant.LocalID,
+		DatabaseURL:     cfg.DatabaseURL,
+		PGStore:         pgSt,
+		RedisAddr:       cfg.RedisAddr,
+		KV:              kv,
+		ESLAddr:         cfg.ESLAddr,
+		ESLClient:       eslCli,
+		ESLSupervisor:   eslSup,
+		InferPool:       inferPool,
+		AudioDir:        cfg.AudioDir,
+		DiskMinFreePct:  cfg.DiskMinFreePct,
+		DSHHome:         cfg.DSHHome,
+		DSBotURL:        cfg.DSBotURL,
+		DSBotToken:      cfg.DSBotToken,
+		BotClient:       botCli,
+		DiagGroupID:     diagBotSpec.LogicalID,
+		DiagGroupName:   diagBotSpec.GroupName,
+		LLM:             llmSrc,
+		PlatformGateway: cfg.PlatformGateway,
+		VoicePool:       voicePool,
+		VoiceDispatch:   voiceDispatch,
+	}
+	if cfg.Edition == string(tenant.ModeCloud) {
+		diagDeps.TenantID = "ops"
+	}
+
+	var diagGroupProvider func(context.Context, string) (string, error)
+	if cfg.Edition == string(tenant.ModeOnPrem) && botCli != nil {
+		diagGroupProvider = func(pCtx context.Context, tid string) (string, error) {
+			spec := diagBotSpec
+			if strings.TrimSpace(spec.LogicalID) == "" {
+				spec.LogicalID = "grp_sys_diag"
+			}
+			if strings.TrimSpace(spec.Role) == "" {
+				spec.Role = "sys_diag"
+			}
+			if strings.TrimSpace(spec.GroupName) == "" {
+				spec.GroupName = "系统自检与故障运维群"
+			}
+			if strings.TrimSpace(spec.BotName) == "" {
+				spec.BotName = "系统运维专员"
+			}
+			res, eErr := botCli.EnsureGroup(pCtx, spec)
+			if eErr != nil {
+				return "", eErr
+			}
+			if pgSt != nil {
+				_ = pgSt.MergeTenantMeta(pCtx, tid, cfg.Edition, map[string]any{
+					"diag_group_id":      res.Group.ID,
+					"diag_bot_id":        res.Bot.ID,
+					"diag_seed_group_id": spec.LogicalID,
+					"diag_group_name":    spec.GroupName,
+					"diag_bot_name":      spec.BotName,
+				}, "")
+			}
+			return res.Group.ID, nil
+		}
 	}
 
 	portal, err := api.NewPortal(api.Config{
@@ -904,6 +994,13 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		SIPWSURL:                cfg.SIPWSURL,
 		KamailioRPCURL:          cfg.KamailioRPCURL,
 		AudioBaseDir:            cfg.AudioDir,
+		DiagBotSpec:             diagBotSpec,
+		DiagGroupProvider:       diagGroupProvider,
+		DiagRunner: func(rCtx context.Context, tid string) (api.DiagRunResult, error) {
+			d := *diagDeps
+			d.TenantID = tid
+			return runServerDiag(rCtx, d, logRing), nil
+		},
 	})
 	if err != nil {
 		if inferPool != nil {
@@ -919,6 +1016,8 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		return nil, fmt.Errorf("voxd: init portal: %w", err)
 	}
 	mediaBridge.AttachHub(portal.Hub())
+	diagDeps.EnsureDiagGroup = portal.EnsureSysDiagGroup
+	diagDeps.TenantID = portal.OpsTenantID()
 
 	mcpMux := http.NewServeMux()
 	mcpMux.Handle(mcp.MountPath, mcpGW.Handler())
@@ -973,6 +1072,8 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	return &Runtime{
 		Config:       cfg,
 		Logger:       logger,
+		LogRing:      logRing,
+		DiagDeps:     *diagDeps,
 		Store:        st,
 		PGStore:      pgSt,
 		LLM:          llmSrc,
@@ -1127,6 +1228,9 @@ func (rt *Runtime) Run(ctx context.Context) error {
 	if rt.Config.Edition == string(tenant.ModeOnPrem) && (rt.Assets != nil || rt.PGStore != nil) {
 		go rt.runClampClockPatrol(ctx)
 	}
+	if rt.Portal != nil {
+		go rt.runDiagPatrol(ctx)
+	}
 
 	startHTTP := func(label string, srv *http.Server) {
 		if srv == nil {
@@ -1199,6 +1303,53 @@ func (rt *Runtime) runClampClockPatrol(ctx context.Context) {
 	}
 
 	patrolOnce()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			patrolOnce()
+		}
+	}
+}
+
+func extractDiagBotSpec(groups []seed.GroupSpec) outbox.EnsureGroupSpec {
+	for _, grp := range groups {
+		if strings.EqualFold(strings.TrimSpace(grp.Role), "sys_diag") || strings.TrimSpace(grp.ID) == "grp_sys_diag" {
+			return outbox.EnsureGroupSpec{
+				LogicalID:    grp.ID,
+				Role:         grp.Role,
+				GroupName:    grp.Name,
+				BotName:      grp.BotName,
+				BotRole:      "sys_diag",
+				Instructions: grp.PromptContent,
+			}
+		}
+	}
+	return outbox.EnsureGroupSpec{}
+}
+
+func (rt *Runtime) runDiagPatrol(ctx context.Context) {
+	patrolOnce := func() {
+		pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+
+		if rt.Config.Edition == string(tenant.ModeOnPrem) && rt.BotClient != nil {
+			if _, err := rt.Portal.EnsureSysDiagGroup(pCtx, tenant.LocalID); err != nil {
+				rt.Logger.Warn("ensure grp_sys_diag failed", slog.Any("err", err))
+			}
+		}
+		d := rt.DiagDeps
+		d.TenantID = rt.Portal.OpsTenantID()
+		res := runServerDiag(pCtx, d, rt.LogRing)
+		if err := rt.Portal.RecordProbeResults(pCtx, rt.Portal.OpsTenantID(), res.Probes, res.Logs); err != nil {
+			rt.Logger.Warn("record diag probe results failed", slog.Any("err", err))
+		}
+	}
+
+	patrolOnce()
+	ticker := time.NewTicker(60 * time.Second)
+	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():

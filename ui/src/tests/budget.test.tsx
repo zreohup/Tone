@@ -11,6 +11,7 @@ import { ConnectPage } from '../pages/auth/connect'
 import { LoginPage } from '../pages/auth/login'
 import { CallsPage } from '../pages/admin/calls'
 import { DevicesPage } from '../pages/admin/devices'
+import { DiagPage } from '../pages/admin/diag'
 import { RoutesPage } from '../pages/admin/routes'
 import { SchemasPage } from '../pages/admin/schemas'
 import { SpeechPage } from '../pages/admin/speech'
@@ -47,6 +48,7 @@ describe('11-screen + L-Lock WebGL2 budget <= 10', () => {
     { name: 'P4-3 Speech', node: <SpeechPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-4 Schemas', node: <SchemasPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-5 Calls', node: <CallsPage />, shellContexts: 2, maxResident: 7 },
+    { name: 'P4-6 Diag', node: <DiagPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P5-1 Tenants', node: <TenantsPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P5-2 Trunks', node: <TrunksPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P5-3 Licenses', node: <LicensesPage />, shellContexts: 2, maxResident: 6 },

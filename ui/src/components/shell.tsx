@@ -13,12 +13,14 @@ const DESKTOP_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> =
   { value: '/admin/speech', label: '音色与红线', roles: ['org_admin', 'supervisor'] },
   { value: '/admin/schemas', label: '表单与排期', roles: ['org_admin', 'supervisor', 'auditor'] },
   { value: '/admin/calls', label: '外呼与质检', roles: ['org_admin', 'supervisor', 'auditor'] },
+  { value: '/admin/diag', label: '系统自检与运维', roles: ['org_admin', 'super_admin'] },
 ]
 
 const OPS_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
   { value: '/ops/tenants', label: '租户与账本', roles: ['super_admin', 'auditor'] },
   { value: '/ops/trunks', label: '号池与风控', roles: ['super_admin'] },
   { value: '/ops/licenses', label: '离线签发台', roles: ['super_admin'] },
+  { value: '/admin/diag', label: '系统自检与运维', roles: ['super_admin'] },
 ]
 
 export function AppShell({ children }: { children: ReactNode }) {

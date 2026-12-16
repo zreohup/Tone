@@ -25,8 +25,9 @@ const (
 
 type wsFanoutMsg struct {
 	Origin   string         `json:"origin"`
-	Kind     string         `json:"kind"` // "broadcast" | "evict"
-	TenantID string         `json:"tenant_id"`
+	Kind     string         `json:"kind"` // "broadcast" | "broadcast_roles" | "evict"
+	TenantID string         `json:"tenant_id,omitempty"`
+	Roles    []string       `json:"roles,omitempty"`
 	UserID   string         `json:"user_id,omitempty"`
 	DeviceID string         `json:"device_id,omitempty"`
 	Reason   string         `json:"reason,omitempty"`
@@ -164,6 +165,14 @@ func (h *WSHub) handlePubSubMessage(raw string) {
 	case "broadcast":
 		if msg.TenantID != "" && msg.Payload != nil {
 			h.broadcastTenant(msg.TenantID, msg.Payload)
+		}
+	case "broadcast_roles":
+		if msg.Payload != nil {
+			if msg.TenantID != "" {
+				h.broadcastTenantRoles(msg.TenantID, msg.Roles, msg.Payload)
+			} else {
+				h.broadcastRoles(msg.Roles, msg.Payload)
+			}
 		}
 	case "evict":
 		if msg.TenantID != "" {
@@ -342,6 +351,115 @@ func (h *WSHub) broadcastTenant(tenantID string, v any) {
 	for _, c := range clients {
 		c.trySend(v)
 	}
+}
+
+func (h *WSHub) broadcastTenantRoles(tenantID string, roles []string, v any) {
+	if tenantID == "" || len(roles) == 0 {
+		return
+	}
+	h.mu.RLock()
+	set := h.byTen[tenantID]
+	clients := make([]*wsClient, 0, len(set))
+	for cid := range set {
+		if c := h.byConn[cid]; c != nil && roleAllowed(c.role, roles) {
+			clients = append(clients, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range clients {
+		c.trySend(v)
+	}
+}
+
+func (h *WSHub) broadcastRoles(roles []string, v any) {
+	if len(roles) == 0 {
+		return
+	}
+	h.mu.RLock()
+	clients := make([]*wsClient, 0, len(h.byConn))
+	for _, c := range h.byConn {
+		if c != nil && roleAllowed(c.role, roles) {
+			clients = append(clients, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range clients {
+		c.trySend(v)
+	}
+}
+
+func cloneWSPayload(typ string, payload map[string]any, ts int64) map[string]any {
+	out := make(map[string]any, len(payload)+2)
+	for k, v := range payload {
+		out[k] = v
+	}
+	out["type"] = typ
+	out["server_ts"] = ts
+	return out
+}
+
+// EmitDiagAlert pushes diag.alert only to org_admin and super_admin WSS sessions in tenantID.
+func (h *WSHub) EmitDiagAlert(tenantID string, payload map[string]any) {
+	if h == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	roles := []string{"org_admin", "super_admin"}
+	msg := cloneWSPayload("diag.alert", payload, h.nowFn().UTC().UnixMilli())
+	h.broadcastTenantRoles(tenantID, roles, msg)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast_roles",
+		TenantID: tenantID,
+		Roles:    roles,
+		Payload:  msg,
+	})
+}
+
+// EmitDiagResolved pushes diag.resolved only to org_admin and super_admin WSS sessions in tenantID.
+func (h *WSHub) EmitDiagResolved(tenantID string, payload map[string]any) {
+	if h == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	roles := []string{"org_admin", "super_admin"}
+	msg := cloneWSPayload("diag.resolved", payload, h.nowFn().UTC().UnixMilli())
+	h.broadcastTenantRoles(tenantID, roles, msg)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast_roles",
+		TenantID: tenantID,
+		Roles:    roles,
+		Payload:  msg,
+	})
+}
+
+// EmitInfraDiagAlert pushes cloud host/infra diag.alert strictly to super_admin WSS sessions.
+func (h *WSHub) EmitInfraDiagAlert(payload map[string]any) {
+	if h == nil {
+		return
+	}
+	roles := []string{"super_admin"}
+	msg := cloneWSPayload("diag.alert", payload, h.nowFn().UTC().UnixMilli())
+	h.broadcastRoles(roles, msg)
+	h.publishFanout(wsFanoutMsg{
+		Kind:    "broadcast_roles",
+		Roles:   roles,
+		Payload: msg,
+	})
+}
+
+// EmitInfraDiagResolved pushes cloud host/infra diag.resolved strictly to super_admin WSS sessions.
+func (h *WSHub) EmitInfraDiagResolved(payload map[string]any) {
+	if h == nil {
+		return
+	}
+	roles := []string{"super_admin"}
+	msg := cloneWSPayload("diag.resolved", payload, h.nowFn().UTC().UnixMilli())
+	h.broadcastRoles(roles, msg)
+	h.publishFanout(wsFanoutMsg{
+		Kind:    "broadcast_roles",
+		Roles:   roles,
+		Payload: msg,
+	})
 }
 
 // EmitGuardAlert pushes guard.alert across tenant sessions in <35ms and fans out via Pub/Sub.

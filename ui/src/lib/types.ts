@@ -329,3 +329,69 @@ export interface SipLadderStep {
   code: string
   rttMs: number
 }
+
+export interface DiagLogEntry {
+  time_utc: string
+  level: 'info' | 'warn' | 'error'
+  source?: string
+  message: string
+  attrs?: Record<string, string>
+}
+
+export interface DiagProbeResult {
+  name: string
+  status: 'ok' | 'warn' | 'critical'
+  latency_ms: number
+  error_code?: string
+  detail: string
+}
+
+export interface DiagIncident {
+  tenant_id?: string
+  id: string
+  fingerprint: string
+  source: string
+  severity: 'info' | 'warn' | 'critical'
+  status: 'open' | 'resolved'
+  component: string
+  error_code: string
+  summary: string
+  detail: string
+  logs: DiagLogEntry[]
+  client_ip: string
+  node_or_host: string
+  device_id: string
+  device_kind: string
+  fp_prefix: string
+  user_id?: string
+  occurrences: number
+  dispatched_at?: string
+  dsbot_pending?: boolean
+  thread_key?: string
+  first_seen_at: string
+  last_seen_at: string
+  resolved_at?: string
+}
+
+export interface DiagIncidentsResponse {
+  incidents: DiagIncident[]
+  probes: DiagProbeResult[]
+  diag_group_id?: string
+  last_checked_at?: string
+}
+
+export interface DiagReportResponse {
+  accepted: boolean
+  incident_id?: string
+  fingerprint?: string
+  occurrences?: number
+  dispatched?: boolean
+}
+
+export interface DiagRunResponse {
+  probes: DiagProbeResult[]
+  checked_at: string
+  diag_group_id?: string
+  critical_count?: number
+  warn_count?: number
+}

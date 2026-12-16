@@ -1,4 +1,5 @@
 import { apiFetch } from '../lib/bridge'
+import { recordDiagEvent, reportDiag } from '../lib/diag'
 import type { SeatState } from '../lib/types'
 import { consumeClaimedRedlineCall } from './offhook'
 
@@ -359,6 +360,8 @@ export function createSoftphoneController(
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null
   let reconnectAttempt = 0
   let intentionalClose = false
+  let sipRegFailures = 0
+  let sipCallFailures = 0
 
   let currentCreds: SoftphoneCreds | null = null
   let sipWs: WebSocket | null = null
@@ -547,7 +550,21 @@ export function createSoftphoneController(
             dtmfSender = sender.dtmf
           }
         }
-      } catch {
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err || 'getUserMedia_failed')
+        recordDiagEvent({
+          level: 'error',
+          component: 'media',
+          errorCode: 'mic_capture_failed',
+          message: `麦克风音频采集失败: ${msg}`,
+        })
+        void reportDiag({
+          component: 'media',
+          errorCode: 'mic_capture_failed',
+          severity: 'warn',
+          summary: '麦克风音频采集失败',
+          detail: msg,
+        })
         onDeviceNotice?.('无法访问麦克风，请检查系统音频权限')
       }
     }
@@ -576,30 +593,52 @@ export function createSoftphoneController(
   }
 
   const answerInboundDialog = async (dlg: PendingInboundDialog): Promise<void> => {
-    const peer = await attachMediaPeer()
-    let answerSdp = ''
-    if (peer) {
-      await peer.setRemoteDescription({ type: 'offer', sdp: dlg.sdpOffer })
-      const answer = await peer.createAnswer()
-      const waitIce = prepareFastIce(peer, FAST_ICE_TIMEOUT_MS)
-      await peer.setLocalDescription(answer)
-      await waitIce()
-      answerSdp = peer.localDescription?.sdp || answer.sdp || ''
+    try {
+      const peer = await attachMediaPeer()
+      let answerSdp = ''
+      if (peer) {
+        await peer.setRemoteDescription({ type: 'offer', sdp: dlg.sdpOffer })
+        const answer = await peer.createAnswer()
+        const waitIce = prepareFastIce(peer, FAST_ICE_TIMEOUT_MS)
+        await peer.setLocalDescription(answer)
+        await waitIce()
+        answerSdp = peer.localDescription?.sdp || answer.sdp || ''
+      }
+
+      const toWithTag = dlg.to.includes(';tag=') ? dlg.to : `${dlg.to};tag=${dlg.localTag}`
+      const extra = [
+        ...dlg.recordRouteList.map((rr) => `Record-Route: ${rr}`),
+        contactHeader(),
+        'Content-Type: application/sdp',
+      ]
+      sendRawResponse(200, 'OK', dlg.viaList, dlg.from, toWithTag, dlg.callId, dlg.cseq, extra, answerSdp)
+
+      sipCallFailures = 0
+      pendingInbound = null
+      session.activeTarget = dlg.caller
+      session.incomingCall = null
+      onIncomingCall?.(null)
+      onCallStateChange?.('IN_CALL')
+    } catch (err) {
+      sipCallFailures += 1
+      const msg = err instanceof Error ? err.message : String(err || 'inbound_answer_failed')
+      if (sipCallFailures >= 2) {
+        recordDiagEvent({
+          level: 'error',
+          component: 'sip',
+          errorCode: 'sip_call_failed',
+          message: `SIP 接听连续失败 ${sipCallFailures} 次: ${msg}`,
+        })
+        void reportDiag({
+          component: 'sip',
+          errorCode: 'sip_call_failed',
+          severity: 'critical',
+          summary: `软电话通话建立连续失败 ${sipCallFailures} 次`,
+          detail: msg,
+        })
+      }
+      throw err
     }
-
-    const toWithTag = dlg.to.includes(';tag=') ? dlg.to : `${dlg.to};tag=${dlg.localTag}`
-    const extra = [
-      ...dlg.recordRouteList.map((rr) => `Record-Route: ${rr}`),
-      contactHeader(),
-      'Content-Type: application/sdp',
-    ]
-    sendRawResponse(200, 'OK', dlg.viaList, dlg.from, toWithTag, dlg.callId, dlg.cseq, extra, answerSdp)
-
-    pendingInbound = null
-    session.activeTarget = dlg.caller
-    session.incomingCall = null
-    onIncomingCall?.(null)
-    onCallStateChange?.('IN_CALL')
   }
 
   const handleIncomingInvite = (parsed: ParsedSipMessage) => {
@@ -908,7 +947,29 @@ export function createSoftphoneController(
       currentCreds = creds
       const ttl = creds.ttl_sec || 90
       if (creds.sip_ws_url) {
-        await sendSipRegister(ttl)
+        const regOk = await sendSipRegister(ttl)
+        if (regOk) {
+          sipRegFailures = 0
+        } else {
+          sipRegFailures += 1
+          if (sipRegFailures >= 2) {
+            recordDiagEvent({
+              level: 'error',
+              component: 'sip',
+              errorCode: 'sip_register_failed',
+              message: `SIP REGISTER 连续失败 ${sipRegFailures} 次`,
+            })
+            void reportDiag({
+              component: 'sip',
+              errorCode: 'sip_register_failed',
+              severity: 'critical',
+              summary: `软电话 SIP 注册连续失败 ${sipRegFailures} 次`,
+              detail: `sip_ws_url=${creds.sip_ws_url}`,
+            })
+          }
+        }
+      } else {
+        sipRegFailures = 0
       }
       session.registered = Boolean(creds.sip_uri && creds.ephemeral_user)
       onSeatChange?.('active_ready')
@@ -919,6 +980,23 @@ export function createSoftphoneController(
         session.registered = false
         onSeatChange?.('standby_queued')
         return { seatState: 'standby_queued', expiresInSec: 90 }
+      }
+      sipRegFailures += 1
+      if (sipRegFailures >= 2) {
+        const msg = err instanceof Error ? err.message : String(err || 'sip_register_error')
+        recordDiagEvent({
+          level: 'error',
+          component: 'sip',
+          errorCode: 'sip_register_failed',
+          message: `SIP 注册连续失败 ${sipRegFailures} 次: ${msg}`,
+        })
+        void reportDiag({
+          component: 'sip',
+          errorCode: 'sip_register_failed',
+          severity: 'critical',
+          summary: `软电话 SIP 注册连续失败 ${sipRegFailures} 次`,
+          detail: msg,
+        })
       }
       throw err
     }
@@ -987,66 +1065,106 @@ export function createSoftphoneController(
       onSeatChange?.('offline')
     },
     dial: async (target: string) => {
-      if (!currentCreds) {
-        await fetchCredsAndRegister()
-      }
-      session.activeTarget = target
-      if (currentCreds) {
-        const domain = parseSipUriDomain(currentCreds.sip_uri)
-        const targetUri = target.startsWith('sip:') ? target : `sip:${target}@${domain}`
-        activeCallId = `${randomHex(10)}@vox.client`
-        activeCallRemoteUri = targetUri
-        activeRemoteTag = ''
-        dialogRouteSet = []
+      try {
+        if (!currentCreds) {
+          await fetchCredsAndRegister()
+        }
+        session.activeTarget = target
+        if (currentCreds) {
+          const domain = parseSipUriDomain(currentCreds.sip_uri)
+          const targetUri = target.startsWith('sip:') ? target : `sip:${target}@${domain}`
+          activeCallId = `${randomHex(10)}@vox.client`
+          activeCallRemoteUri = targetUri
+          activeRemoteTag = ''
+          dialogRouteSet = []
 
-        const sdpOffer = await setupPeerConnectionOffer()
-        if (currentCreds.sip_ws_url && sdpOffer) {
-          let resp = await sendSipRequest(
-            'INVITE',
-            targetUri,
-            activeCallId,
-            targetUri,
-            ['Content-Type: application/sdp'],
-            sdpOffer,
-          )
-          if (resp && (resp.statusCode === 401 || resp.statusCode === 407)) {
-            const challenge = resp.headers['www-authenticate'] || resp.headers['proxy-authenticate'] || ''
-            const hdrName = resp.statusCode === 401 ? 'Authorization' : 'Proxy-Authorization'
-            const authVal = buildDigestHeader(
-              challenge,
-              'INVITE',
-              targetUri,
-              currentCreds.ephemeral_user,
-              currentCreds.ephemeral_pass,
-            )
-            resp = await sendSipRequest(
+          const sdpOffer = await setupPeerConnectionOffer()
+          if (currentCreds.sip_ws_url && sdpOffer) {
+            let resp = await sendSipRequest(
               'INVITE',
               targetUri,
               activeCallId,
               targetUri,
-              ['Content-Type: application/sdp', `${hdrName}: ${authVal}`],
+              ['Content-Type: application/sdp'],
               sdpOffer,
             )
-          }
-          if (resp && resp.statusCode === 200) {
-            const toHdr = resp.headers['to'] || ''
-            const tag = extractTag(toHdr)
-            if (tag) activeRemoteTag = tag
-            const rrList = resp.headerList['record-route'] || []
-            if (rrList.length > 0) {
-              dialogRouteSet = extractRouteSet(rrList)
+            if (resp && (resp.statusCode === 401 || resp.statusCode === 407)) {
+              const challenge = resp.headers['www-authenticate'] || resp.headers['proxy-authenticate'] || ''
+              const hdrName = resp.statusCode === 401 ? 'Authorization' : 'Proxy-Authorization'
+              const authVal = buildDigestHeader(
+                challenge,
+                'INVITE',
+                targetUri,
+                currentCreds.ephemeral_user,
+                currentCreds.ephemeral_pass,
+              )
+              resp = await sendSipRequest(
+                'INVITE',
+                targetUri,
+                activeCallId,
+                targetUri,
+                ['Content-Type: application/sdp', `${hdrName}: ${authVal}`],
+                sdpOffer,
+              )
             }
-            if (resp.headers['contact']) {
-              activeCallRemoteUri = extractUri(resp.headers['contact'], targetUri)
+            if (resp && resp.statusCode === 200) {
+              sipCallFailures = 0
+              const toHdr = resp.headers['to'] || ''
+              const tag = extractTag(toHdr)
+              if (tag) activeRemoteTag = tag
+              const rrList = resp.headerList['record-route'] || []
+              if (rrList.length > 0) {
+                dialogRouteSet = extractRouteSet(rrList)
+              }
+              if (resp.headers['contact']) {
+                activeCallRemoteUri = extractUri(resp.headers['contact'], targetUri)
+              }
+              if (resp.body && pc) {
+                await pc.setRemoteDescription({ type: 'answer', sdp: resp.body })
+              }
+              await sendSipRequest('ACK', activeCallRemoteUri, activeCallId, targetUri, [], '', false)
+            } else {
+              sipCallFailures += 1
+              if (sipCallFailures >= 2) {
+                const statusInfo = resp ? `SIP ${resp.statusCode} ${resp.reason}` : 'INVITE_TIMEOUT'
+                recordDiagEvent({
+                  level: 'error',
+                  component: 'sip',
+                  errorCode: 'sip_call_failed',
+                  message: `外呼 INVITE 连续失败 ${sipCallFailures} 次: ${statusInfo}`,
+                })
+                void reportDiag({
+                  component: 'sip',
+                  errorCode: 'sip_call_failed',
+                  severity: 'critical',
+                  summary: `软电话外呼连续失败 ${sipCallFailures} 次`,
+                  detail: statusInfo,
+                })
+              }
             }
-            if (resp.body && pc) {
-              await pc.setRemoteDescription({ type: 'answer', sdp: resp.body })
-            }
-            await sendSipRequest('ACK', activeCallRemoteUri, activeCallId, targetUri, [], '', false)
           }
         }
+        await apiFetch('POST', '/api/v1/rtc/presence', { state: 'active_ready' }, true)
+      } catch (err) {
+        sipCallFailures += 1
+        if (sipCallFailures >= 2) {
+          const msg = err instanceof Error ? err.message : String(err || 'dial_failed')
+          recordDiagEvent({
+            level: 'error',
+            component: 'sip',
+            errorCode: 'sip_call_failed',
+            message: `外呼异常连续失败 ${sipCallFailures} 次: ${msg}`,
+          })
+          void reportDiag({
+            component: 'sip',
+            errorCode: 'sip_call_failed',
+            severity: 'critical',
+            summary: `软电话外呼连续失败 ${sipCallFailures} 次`,
+            detail: msg,
+          })
+        }
+        throw err
       }
-      await apiFetch('POST', '/api/v1/rtc/presence', { state: 'active_ready' }, true)
     },
     answerIncoming: async () => {
       if (!pendingInbound) return

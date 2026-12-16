@@ -74,6 +74,90 @@ func TestLoggerAddSourceAndCredentialPhoneRedaction(t *testing.T) {
 	}
 }
 
+func TestDiagLogRingBoundedEvictionAndRedaction(t *testing.T) {
+	var buf bytes.Buffer
+	logger, ring := NewLoggerWithRing(&buf, slog.LevelDebug)
+	if ring == nil || LogRingFromHandler(logger.Handler()) != ring {
+		t.Fatal("expected LogRingFromHandler to return shared DiagLogRing")
+	}
+
+	// INFO/DEBUG entries must NOT enter DiagLogRing.
+	logger.Debug("debug noise sk-1111111111")
+	logger.Info("info noise Bearer eyJabc")
+	if got := ring.Snapshot(0); len(got) != 0 {
+		t.Fatalf("expected 0 ring entries for debug/info, got %d", len(got))
+	}
+
+	// WithAttrs and WithGroup must share the exact same *DiagLogRing and scrub attrs.
+	child := logger.With(slog.String("call_id", "call-1"), slog.String("api_key", "sk-child-secret")).WithGroup("sip")
+	child.Warn(`auth failed {"access_token":"tok_json_999","password":"my_secret_pwd"} refresh=vrt_refresh_secret_111 phone=13812345678`,
+		slog.String("detail", "Bearer eyJhbGciOiJFZERTQSJ9.abc sk-test987654 dsb_live_12345678_secret"),
+	)
+
+	snap := ring.Snapshot(0)
+	if len(snap) != 1 {
+		t.Fatalf("expected 1 WARN entry in ring, got %d", len(snap))
+	}
+	e := snap[0]
+	if e.Level != "WARN" || e.TimeUTC == "" || !strings.Contains(e.Source, "log_test.go:") {
+		t.Fatalf("unexpected ring metadata: %+v", e)
+	}
+	rawSnap, _ := json.Marshal(e)
+	for _, secret := range []string{"tok_json_999", "my_secret_pwd", "vrt_refresh_secret_111", "13812345678", "eyJhbGciOiJFZERTQSJ9", "sk-test987654", "dsb_live_12345678_secret", "sk-child-secret"} {
+		if strings.Contains(string(rawSnap), secret) {
+			t.Fatalf("secret %q leaked in DiagLogRing entry: %s", secret, string(rawSnap))
+		}
+	}
+	if e.Attrs["api_key"] != "[REDACTED]" {
+		t.Fatalf("expected api_key redacted, got %q", e.Attrs["api_key"])
+	}
+	if !strings.Contains(e.Message, "138****5678") {
+		t.Fatalf("expected masked phone in ring message, got %q", e.Message)
+	}
+
+	// Verify 50-entry eviction and newest-last ordering.
+	for i := 0; i < 65; i++ {
+		logger.Error("err-"+string(rune('A'+(i%26))), slog.Int("seq", i))
+	}
+	snap50 := ring.Snapshot(0)
+	if len(snap50) != 50 {
+		t.Fatalf("expected max 50 entries in ring, got %d", len(snap50))
+	}
+	if snap50[0].Attrs["seq"] != "15" || snap50[49].Attrs["seq"] != "64" {
+		t.Fatalf("expected oldest=15 newest=64 after eviction, got first=%v last=%v", snap50[0].Attrs["seq"], snap50[49].Attrs["seq"])
+	}
+	if last3 := ring.Snapshot(3); len(last3) != 3 || last3[0].Attrs["seq"] != "62" || last3[2].Attrs["seq"] != "64" {
+		t.Fatalf("unexpected Snapshot(3): %+v", last3)
+	}
+
+	// Verify < 64 KB hard byte bound even under large messages + 8 large attrs.
+	bigMsg := strings.Repeat("X", 2048)
+	bigAttr := strings.Repeat("Y", 1024)
+	for i := 0; i < 60; i++ {
+		logger.Error(bigMsg,
+			slog.String("a1", bigAttr),
+			slog.String("a2", bigAttr),
+			slog.String("a3", bigAttr),
+			slog.String("a4", bigAttr),
+			slog.String("a5", bigAttr),
+			slog.String("a6", bigAttr),
+			slog.String("a7", bigAttr),
+			slog.String("a8", bigAttr),
+			slog.String("a9", bigAttr),
+		)
+	}
+	if ring.TotalBytes() > 60*1024 || ring.TotalBytes() >= 64*1024 {
+		t.Fatalf("DiagLogRing exceeded <64KB bound: %d bytes", ring.TotalBytes())
+	}
+	bounded := ring.Snapshot(0)
+	if len(bounded) == 0 || len(bounded) > 50 {
+		t.Fatalf("unexpected bounded entry count: %d", len(bounded))
+	}
+	if len(bounded[0].Message) > 512 || len(bounded[0].Attrs) > 8 {
+		t.Fatalf("entry exceeded per-entry caps: msgLen=%d attrs=%d", len(bounded[0].Message), len(bounded[0].Attrs))
+	}
+}
+
 func TestEditionConfigAndRuntimeAssembly(t *testing.T) {
 	dshDir := t.TempDir()
 	profileDir := filepath.Join(dshDir, "profiles", "web")

@@ -93,6 +93,7 @@ type RouteSpec struct {
 
 type GroupSpec struct {
 	ID            string   `json:"id"`
+	Role          string   `json:"role,omitempty"`
 	Name          string   `json:"name"`
 	Description   string   `json:"description,omitempty"`
 	BotName       string   `json:"bot_name,omitempty"`
@@ -482,6 +483,7 @@ func parsePackYAML(src string) (*Pack, error) {
 	for _, e := range sectionLists["groups"] {
 		p.Groups = append(p.Groups, GroupSpec{
 			ID:          e.fields["id"],
+			Role:        e.fields["role"],
 			Name:        e.fields["name"],
 			Description: e.fields["description"],
 			BotName:     e.fields["bot_name"],

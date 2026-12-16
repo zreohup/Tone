@@ -37,8 +37,10 @@ func runCLI(args []string, stdout io.Writer) error {
 		return cliLicIssue(args[1:], stdout)
 	case "onnx-seal":
 		return cliONNXSeal(args[1:], stdout)
+	case "diag":
+		return runDiagCLI(args[1:], stdout, nil)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag)", args[0])
 	}
 }
 

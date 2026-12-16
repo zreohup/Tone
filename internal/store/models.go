@@ -479,3 +479,61 @@ type AuditFilter struct {
 	Limit    int
 	Offset   int
 }
+
+type DiagLogEntry struct {
+	TimeUTC string            `json:"time_utc"`
+	Level   string            `json:"level"`
+	Source  string            `json:"source,omitempty"`
+	Message string            `json:"message"`
+	Attrs   map[string]string `json:"attrs,omitempty"`
+}
+
+type DiagIncident struct {
+	TenantID     string         `json:"tenant_id"`
+	ID           string         `json:"id"`
+	Fingerprint  string         `json:"fingerprint"`
+	Source       string         `json:"source"`
+	Severity     string         `json:"severity"`
+	Status       string         `json:"status"`
+	Component    string         `json:"component"`
+	ErrorCode    string         `json:"error_code"`
+	Summary      string         `json:"summary"`
+	Detail       string         `json:"detail"`
+	Logs         []DiagLogEntry `json:"logs"`
+	ClientIP     string         `json:"client_ip,omitempty"`
+	NodeOrHost   string         `json:"node_or_host,omitempty"`
+	DeviceID     string         `json:"device_id,omitempty"`
+	DeviceKind   string         `json:"device_kind,omitempty"`
+	FPPrefix     string         `json:"fp_prefix,omitempty"`
+	UserID       string         `json:"user_id,omitempty"`
+	Occurrences  int            `json:"occurrences"`
+	DispatchedAt *time.Time     `json:"dispatched_at,omitempty"`
+	DSBotPending bool           `json:"dsbot_pending"`
+	ThreadKey    string         `json:"thread_key"`
+	FirstSeenAt  time.Time      `json:"first_seen_at"`
+	LastSeenAt   time.Time      `json:"last_seen_at"`
+	ResolvedAt   *time.Time     `json:"resolved_at,omitempty"`
+	CreatedAt    time.Time      `json:"created_at"`
+	UpdatedAt    time.Time      `json:"updated_at"`
+}
+
+type DiagIncidentUpsertResult struct {
+	Incident       DiagIncident `json:"incident"`
+	Created        bool         `json:"created"`
+	ShouldDispatch bool         `json:"should_dispatch"`
+}
+
+type DiagFilter struct {
+	Status    string
+	Severity  string
+	Component string
+	Limit     int
+	Offset    int
+}
+
+type DiagOutboxStats struct {
+	Pending int64 `json:"pending"`
+	Leased  int64 `json:"leased"`
+	Failed  int64 `json:"failed"`
+	Sent    int64 `json:"sent"`
+}

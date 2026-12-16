@@ -16,6 +16,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -353,10 +354,12 @@ return val
 
 // VoicePool manages Redis-backed concurrency slot leases and single-use anti-replay call tickets.
 type VoicePool struct {
-	kv    KVStore
-	tiers []ProviderTier
-	nowFn func() time.Time
-	mu    sync.Mutex // used only for MemKV fallback when Redis Lua is unavailable
+	kv       KVStore
+	tiers    []ProviderTier
+	nowFn    func() time.Time
+	mu       sync.Mutex // used only for MemKV fallback when Redis Lua is unavailable
+	requests atomic.Int64
+	errors   atomic.Int64
 }
 
 // NewVoicePool creates a VoicePool backed by kv (or MemKV when kv is nil).
@@ -383,6 +386,25 @@ func (vp *VoicePool) SetNow(nowFn func() time.Time) {
 	if nowFn != nil {
 		vp.nowFn = nowFn
 	}
+}
+
+// RecordRequest records a runtime voice gateway/relay outcome for health telemetry.
+func (vp *VoicePool) RecordRequest(ok bool) {
+	if vp == nil {
+		return
+	}
+	vp.requests.Add(1)
+	if !ok {
+		vp.errors.Add(1)
+	}
+}
+
+// Stats returns lock-free total request and error counters for VoicePool runtime calls.
+func (vp *VoicePool) Stats() (requests int64, errs int64) {
+	if vp == nil {
+		return 0, 0
+	}
+	return vp.requests.Load(), vp.errors.Load()
 }
 
 func (vp *VoicePool) useRedisLua() bool {
@@ -648,6 +670,8 @@ func (vp *VoicePool) ConsumeCallTicket(ctx context.Context, tenantID, callID, ra
 type VoiceDispatchClient struct {
 	gatewayURL string
 	httpClient *http.Client
+	requests   atomic.Int64
+	errors     atomic.Int64
 }
 
 // NewVoiceDispatchClient constructs a control-plane realtime voice dispatch client.
@@ -662,21 +686,32 @@ func NewVoiceDispatchClient(gatewayURL string, httpClient *http.Client) *VoiceDi
 	}
 }
 
+// Stats returns lock-free total request and error counters for VoiceDispatchClient.
+func (c *VoiceDispatchClient) Stats() (requests int64, errs int64) {
+	if c == nil {
+		return 0, 0
+	}
+	return c.requests.Load(), c.errors.Load()
+}
+
 // Dispatch requests an ephemeral LiveProfile from POST <gatewayURL>/v1/voice/dispatch.
 func (c *VoiceDispatchClient) Dispatch(ctx context.Context, tenantID, callID, tenantKey, providerHint string) (*LiveProfile, error) {
 	if c == nil || c.gatewayURL == "" {
 		return nil, errors.New("api: platform gateway url not configured")
 	}
+	c.requests.Add(1)
 	reqBody, err := json.Marshal(map[string]any{
 		"tenant_id":     strings.TrimSpace(tenantID),
 		"call_id":       strings.TrimSpace(callID),
 		"provider_hint": strings.TrimSpace(providerHint),
 	})
 	if err != nil {
+		c.errors.Add(1)
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.gatewayURL+"/v1/voice/dispatch", bytes.NewReader(reqBody))
 	if err != nil {
+		c.errors.Add(1)
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -686,17 +721,21 @@ func (c *VoiceDispatchClient) Dispatch(ctx context.Context, tenantID, callID, te
 	}
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
+		c.errors.Add(1)
 		return nil, err
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	closeErr := resp.Body.Close()
 	if readErr != nil {
+		c.errors.Add(1)
 		return nil, readErr
 	}
 	if closeErr != nil {
+		c.errors.Add(1)
 		return nil, closeErr
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		c.errors.Add(1)
 		return nil, fmt.Errorf("api: voice dispatch http=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
 	}
 
@@ -717,6 +756,7 @@ func (c *VoiceDispatchClient) Dispatch(ctx context.Context, tenantID, callID, te
 		ExpiresAt      time.Time        `json:"expires_at"`
 	}
 	if err := json.Unmarshal(raw, &wire); err != nil {
+		c.errors.Add(1)
 		return nil, fmt.Errorf("api: decode voice dispatch profile: %w", err)
 	}
 	return &LiveProfile{

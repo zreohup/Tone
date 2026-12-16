@@ -581,3 +581,167 @@ func TestRelayNotifyListenerWakesImmediately(t *testing.T) {
 		t.Fatal("timed out waiting for PG NotifyListener wakeup")
 	}
 }
+
+func TestDSBotClientListAndEnsureGroupIdempotency(t *testing.T) {
+	entry, err := BuildTokenEntry("vox-diag", []string{"read", "team:manage", "event:ingest"})
+	if err != nil {
+		t.Fatalf("BuildTokenEntry: %v", err)
+	}
+
+	var mu sync.Mutex
+	bots := []BotInfo{
+		{ID: "bot-priv", Name: "系统运维专员", Private: true},
+	}
+	var groups []GroupInfo
+	var botCreates int
+	var groupCreates int
+	var lastGroupReq CreateGroupRequest
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		mu.Lock()
+		defer mu.Unlock()
+
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/bots":
+			_ = json.NewEncoder(w).Encode(map[string]any{"bots": bots})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/bots":
+			var req CreateBotRequest
+			if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			botCreates++
+			created := BotInfo{
+				ID:   "bot-created-" + string(rune('0'+botCreates)),
+				Name: req.Name,
+				Role: req.Role,
+			}
+			bots = append(bots, created)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(created)
+		case r.Method == http.MethodGet && r.URL.Path == "/v1/groups":
+			_ = json.NewEncoder(w).Encode(map[string]any{"groups": groups})
+		case r.Method == http.MethodPost && r.URL.Path == "/v1/groups":
+			var req CreateGroupRequest
+			if decErr := json.NewDecoder(r.Body).Decode(&req); decErr != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			lastGroupReq = req
+			// Enforce ds-bot's >= 2 non-private bots constraint.
+			nonPriv := 0
+			seen := make(map[string]bool)
+			for _, id := range req.Members {
+				if seen[id] {
+					continue
+				}
+				seen[id] = true
+				for _, b := range bots {
+					if b.ID == id && !b.Private && !b.IsPrivate {
+						nonPriv++
+					}
+				}
+			}
+			if nonPriv < 2 {
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = w.Write([]byte(`{"error":"A group chat needs at least two Bots"}`))
+				return
+			}
+			groupCreates++
+			members := make([]GroupMember, 0, len(req.Members))
+			for _, id := range req.Members {
+				members = append(members, GroupMember{ID: id, Name: id})
+			}
+			grp := GroupInfo{
+				ID:      "grp-diag-1",
+				Name:    req.Name,
+				Members: members,
+				AdminID: req.Admin,
+			}
+			groups = append(groups, grp)
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(grp)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	cli, err := NewDSBotClient(DSBotConfig{BaseURL: srv.URL, Token: entry.Token()})
+	if err != nil {
+		t.Fatalf("NewDSBotClient: %v", err)
+	}
+
+	ctx := context.Background()
+	spec := EnsureGroupSpec{
+		LogicalID:    "grp_sys_diag",
+		Role:         "sys_diag",
+		GroupName:    "系统自检与故障运维群",
+		Section:      "系统运维",
+		BotName:      "系统运维专员",
+		BotRole:      "sre_diag",
+		Instructions: "read-only diagnostics",
+	}
+
+	res1, err := cli.EnsureGroup(ctx, spec)
+	if err != nil {
+		t.Fatalf("first EnsureGroup: %v", err)
+	}
+	if !res1.CreatedBot || !res1.CreatedGroup {
+		t.Fatalf("expected CreatedBot=true CreatedGroup=true, got %+v", res1)
+	}
+	if res1.Bot.ID == "bot-priv" || res1.Group.ID != "grp-diag-1" || res1.Group.AdminID != res1.Bot.ID {
+		t.Fatalf("unexpected EnsureGroup result: %+v", res1)
+	}
+	if len(lastGroupReq.Members) != 2 || lastGroupReq.Members[0] == lastGroupReq.Members[1] {
+		t.Fatalf("expected 2 distinct non-private bot members, got %+v", lastGroupReq.Members)
+	}
+	if botCreates != 2 || groupCreates != 1 {
+		t.Fatalf("expected 2 bots (specialist + companion) and 1 group created, got bots=%d groups=%d", botCreates, groupCreates)
+	}
+
+	// Second call must be fully idempotent with zero new POST requests.
+	res2, err := cli.EnsureGroup(ctx, spec)
+	if err != nil {
+		t.Fatalf("second EnsureGroup: %v", err)
+	}
+	if res2.CreatedBot || res2.CreatedGroup {
+		t.Fatalf("expected idempotent hit on second EnsureGroup, got %+v", res2)
+	}
+	if res2.Bot.ID != res1.Bot.ID || res2.Group.ID != res1.Group.ID {
+		t.Fatalf("idempotent mismatch: first=%+v second=%+v", res1, res2)
+	}
+	if botCreates != 2 || groupCreates != 1 {
+		t.Fatalf("expected zero extra creates on second EnsureGroup, got bots=%d groups=%d", botCreates, groupCreates)
+	}
+
+	// Verify ListBots / ListGroups return parsed records and reuse existing non-private main bot for another group.
+	listedBots, err := cli.ListBots(ctx)
+	if err != nil || len(listedBots) != 3 {
+		t.Fatalf("ListBots = (%d, %v), want 3 bots", len(listedBots), err)
+	}
+	listedGroups, err := cli.ListGroups(ctx)
+	if err != nil || len(listedGroups) != 1 || listedGroups[0].AdminID != res1.Bot.ID {
+		t.Fatalf("ListGroups = (%+v, %v)", listedGroups, err)
+	}
+
+	mu.Lock()
+	bots = append(bots, BotInfo{ID: "bot-main", Name: "主控助手", IsMain: true})
+	mu.Unlock()
+	res3, err := cli.EnsureGroup(ctx, EnsureGroupSpec{
+		LogicalID: "grp_ops_2",
+		GroupName: "二号运维群",
+		BotName:   "值守专员",
+	})
+	if err != nil {
+		t.Fatalf("EnsureGroup reusing main bot: %v", err)
+	}
+	if !res3.CreatedBot || !res3.CreatedGroup {
+		t.Fatalf("expected new bot + group created, got %+v", res3)
+	}
+	// Only 1 new bot should be created because bot-main is reused as companion.
+	if botCreates != 3 || len(lastGroupReq.Members) != 2 || lastGroupReq.Members[1] != "bot-main" {
+		t.Fatalf("expected bot-main reused as companion, botCreates=%d members=%v", botCreates, lastGroupReq.Members)
+	}
+}

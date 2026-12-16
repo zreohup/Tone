@@ -126,6 +126,20 @@ func TestLoadDefaultPackAndIdempotency(t *testing.T) {
 	if len(st.schemas) != rep1.SchemasUpserted || len(st.routes) != rep1.RoutesUpserted || len(st.groups) != rep1.GroupsUpserted {
 		t.Fatalf("entity count grew on idempotent reload: schemas=%d routes=%d groups=%d", len(st.schemas), len(st.routes), len(st.groups))
 	}
+
+	diagGrp, ok := st.groups["local|grp_sys_diag"]
+	if !ok {
+		t.Fatalf("expected grp_sys_diag to be loaded from packs/default/pack.yaml, got %+v", st.groups)
+	}
+	if diagGrp.Role != "sys_diag" {
+		t.Fatalf("grp_sys_diag.Role = %q, want sys_diag", diagGrp.Role)
+	}
+	if diagGrp.Name != "系统自检与故障运维群" || diagGrp.BotName != "系统运维专员" {
+		t.Fatalf("unexpected grp_sys_diag metadata: %+v", diagGrp)
+	}
+	if diagGrp.PromptContent == "" {
+		t.Fatalf("expected non-empty PromptContent loaded from packs/default/diag_bot.md")
+	}
 }
 
 func TestReadPackPromptFilesAndTraversalGuard(t *testing.T) {

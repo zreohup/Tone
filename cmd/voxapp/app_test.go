@@ -16,6 +16,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -1068,5 +1069,357 @@ func TestVoiceTicketMemoryZeroization(t *testing.T) {
 				t.Fatalf("cmd/voxapp/%s contains forbidden vendor domain %q", name, v)
 			}
 		}
+	}
+}
+
+func TestDiagRingCapacityAndRedaction(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bridge, err := NewBridge(BridgeConfig{Signer: signer})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	for i := 0; i < 55; i++ {
+		msg := fmt.Sprintf(
+			"entry=%02d auth=Bearer eyJhbGciOiJIUzI1NiJ9.secret.%d key=sk-proj-abc%d dsb=dsb_live_12345678_secret%d tk=vct_part1.part2.part3_%d {\"access_token\":\"jwt_val_%d\"} password=pass_%d token=\"raw_secret_%d\" password='raw_pwd_%d' authorization=\"Bearer tok_q_%d\" mobile=13812345678 intl=+14155551234 ts=1700000000123",
+			i, i, i, i, i, i, i, i, i, i,
+		)
+		bridge.pushDiagLog("warn", "softphone", msg)
+	}
+
+	snap := bridge.snapshotDiagLogs()
+	if len(snap) != diagRingCap {
+		t.Fatalf("expected ring capacity %d, got %d", diagRingCap, len(snap))
+	}
+	if !strings.Contains(snap[0].Message, "entry=15") || !strings.Contains(snap[len(snap)-1].Message, "entry=54") {
+		t.Fatalf("expected oldest retained entry=15 and newest entry=54, got first=%q last=%q", snap[0].Message, snap[len(snap)-1].Message)
+	}
+	for idx, entry := range snap {
+		if entry.TimeUTC == "" || entry.Level != "warn" || entry.Source != "softphone" {
+			t.Fatalf("unexpected log entry metadata at %d: %+v", idx, entry)
+		}
+		for _, forbidden := range []string{"eyJhbGciOiJIUzI1NiJ9", "sk-proj-abc", "dsb_live_12345678", "part1.part2.part3", "jwt_val_", "pass_", "raw_secret_", "raw_pwd_", "tok_q_", "13812345678", "14155551234"} {
+			if strings.Contains(entry.Message, forbidden) {
+				t.Fatalf("secret or phone leaked in ring entry %d (%q): %s", idx, forbidden, entry.Message)
+			}
+		}
+		if !strings.Contains(entry.Message, "Bearer [REDACTED]") ||
+			!strings.Contains(entry.Message, "sk-[REDACTED]") ||
+			!strings.Contains(entry.Message, "dsb_live_[REDACTED]") ||
+			!strings.Contains(entry.Message, "vct_[REDACTED]") ||
+			!strings.Contains(entry.Message, `"access_token":"[REDACTED]"`) ||
+			!strings.Contains(entry.Message, `token="[REDACTED]"`) ||
+			!strings.Contains(entry.Message, `password='[REDACTED]'`) ||
+			!strings.Contains(entry.Message, `authorization="Bearer [REDACTED]"`) ||
+			!strings.Contains(entry.Message, "138****5678") ||
+			!strings.Contains(entry.Message, "1700000000123") {
+			t.Fatalf("expected scrubbed tokens, masked phone, and intact 13-digit timestamp in %q", entry.Message)
+		}
+	}
+
+	idempSamples := []string{
+		`token="raw_secret" password='raw_pwd' vct_part1.part2.part3`,
+		`authorization="Bearer eyJabc.def.ghi" key=sk-123456 {"secret":"top"}`,
+		`token="Bearer bad$tail" password='a b c' 13812345678`,
+		`{"msg":"err: {\"token\":\"secret123\",\"api_key\":\"sk-abc999\"}"}`,
+		`{"token":"abc\"defSecret"}`,
+		`https://vox.local/cb?token=abcSecret&user=alice`,
+		`sk-123 sk-a.b.c vst_a+b/c~d=e vct_x/y+z=1 vrt_m~n/o+p=2 +1 415 555 0199`,
+	}
+	for _, sample := range idempSamples {
+		once := redactDiagText(sample)
+		twice := redactDiagText(once)
+		if once != twice {
+			t.Fatalf("redactDiagText not idempotent: once=%q twice=%q", once, twice)
+		}
+	}
+
+	nestedEscaped := redactDiagText(`{"msg":"err: {\"token\":\"secret123\",\"api_key\":\"sk-abc999\"}"}`)
+	if strings.Contains(nestedEscaped, "secret123") || strings.Contains(nestedEscaped, "sk-abc999") {
+		t.Fatalf("nested escaped JSON secret leaked: %s", nestedEscaped)
+	}
+	if !strings.Contains(nestedEscaped, `\"token\":\"[REDACTED]\"`) || !strings.Contains(nestedEscaped, `\"api_key\":\"[REDACTED]\"`) {
+		t.Fatalf("unexpected nested escaped JSON redaction: %s", nestedEscaped)
+	}
+
+	escapedQuote := redactDiagText(`{"token":"abc\"defSecret"}`)
+	if escapedQuote != `{"token":"[REDACTED]"}` {
+		t.Fatalf("escaped quote JSON secret leaked: %s", escapedQuote)
+	}
+
+	tripleEscaped := redactDiagText(`{"msg":"{\"token\":\"abc\\\"defSecret\"}"}`)
+	if strings.Contains(tripleEscaped, "defSecret") {
+		t.Fatalf("triple escaped quote JSON secret leaked: %s", tripleEscaped)
+	}
+
+	prefixed := redactDiagText(`s1=sk-123 s2=sk-a.b.c v1=vst_a+b/c~d= v2=vct_p/q+r~s=1 v3=vrt_x/y+z=`)
+	for _, leaked := range []string{"sk-123", "a.b.c", "a+b/c~d=", "p/q+r~s=1", "x/y+z="} {
+		if strings.Contains(prefixed, leaked) {
+			t.Fatalf("prefixed token leaked (%q): %s", leaked, prefixed)
+		}
+	}
+	if !strings.Contains(prefixed, "s1=sk-[REDACTED]") ||
+		!strings.Contains(prefixed, "s2=sk-[REDACTED]") ||
+		!strings.Contains(prefixed, "v1=vst_[REDACTED]") ||
+		!strings.Contains(prefixed, "v2=vct_[REDACTED]") ||
+		!strings.Contains(prefixed, "v3=vrt_[REDACTED]") {
+		t.Fatalf("unexpected prefixed token redaction: %s", prefixed)
+	}
+
+	spacedPhone := redactDiagText(`call from +1 415 555 0199 and +44 20 7946 0958`)
+	if strings.Contains(spacedPhone, "415 555") || strings.Contains(spacedPhone, "0199") && !strings.Contains(spacedPhone, "****0199") {
+		t.Fatalf("spaced international phone leaked: %s", spacedPhone)
+	}
+	if !strings.Contains(spacedPhone, "+141****0199") || !strings.Contains(spacedPhone, "+442****0958") {
+		t.Fatalf("unexpected spaced international phone mask: %s", spacedPhone)
+	}
+
+	queryBound := redactDiagText(`GET /cb?token=abcSecret&user=alice&api_key=xyz999`)
+	if queryBound != `GET /cb?token=[REDACTED]&user=alice&api_key=[REDACTED]` {
+		t.Fatalf("query param redaction boundary failed: %s", queryBound)
+	}
+}
+
+func TestDiagReportThrottleAntiLoopAndCallAPIHook(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pubDER, err := signer.PublicDER()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fpHex, err := signer.FingerprintSHA256()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFPPrefix := fpHex[:12]
+
+	type capturedReport struct {
+		AuthHeader string
+		HasPoP     bool
+		Payload    diagReportPayload
+	}
+	reportCh := make(chan capturedReport, 16)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		switch r.URL.Path {
+		case "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"access_token":"diag_jwt_tok","refresh_token":"diag_rt","expires_in":900,"user":{"id":"u_diag","tenant_id":"local","role":"agent","login":"a1"},"device":{"id":"dev_diag","kind":"physical"}}`))
+		case "/api/v1/broken":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":"upstream failed with Bearer eyJsecret123"}`))
+		case "/api/v1/diag/report":
+			if r.Header.Get("X-Fail-Self") == "1" {
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"diag endpoint down"}`))
+				return
+			}
+			authHdr := r.Header.Get("Authorization")
+			popHdr := r.Header.Get("X-Vox-PoP")
+			if authHdr != "" {
+				verifyPoPHeader(t, pubDER, r, body, "BOOTSTRAP")
+			}
+			var payload diagReportPayload
+			if jErr := json.Unmarshal(body, &payload); jErr != nil {
+				t.Errorf("unmarshal diag report: %v", jErr)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			reportCh <- capturedReport{
+				AuthHeader: authHdr,
+				HasPoP:     popHdr != "",
+				Payload:    payload,
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:  signer,
+		BaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 16, 5, 0, 0, 0, time.UTC)
+	bridge.nowFn = func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+
+	// 1. Pre-auth CallAPIWithHeaders 500 triggers pre-auth /api/v1/diag/report without Authorization.
+	resp, err := bridge.CallAPI(http.MethodGet, "/api/v1/broken", "", false)
+	if err != nil || resp.Status != http.StatusInternalServerError {
+		t.Fatalf("expected 500 from /api/v1/broken, got status=%d err=%v", resp.Status, err)
+	}
+	var preauthRep capturedReport
+	select {
+	case preauthRep = <-reportCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for pre-auth diag report")
+	}
+	if preauthRep.AuthHeader != "" || preauthRep.HasPoP {
+		t.Fatalf("expected pre-auth report without Authorization/PoP, got auth=%q pop=%v", preauthRep.AuthHeader, preauthRep.HasPoP)
+	}
+	if !preauthRep.Payload.Preauth || preauthRep.Payload.FPPrefix != wantFPPrefix || preauthRep.Payload.DeviceKind != "desktop" {
+		t.Fatalf("unexpected pre-auth payload metadata: %+v", preauthRep.Payload)
+	}
+	if preauthRep.Payload.Component != "api" || preauthRep.Payload.ErrorCode != "http_500" || preauthRep.Payload.Severity != "critical" {
+		t.Fatalf("unexpected pre-auth error fields: %+v", preauthRep.Payload)
+	}
+	if strings.Contains(preauthRep.Payload.Detail, "eyJsecret123") || !strings.Contains(preauthRep.Payload.Detail, "Bearer [REDACTED]") {
+		t.Fatalf("expected scrubbed detail in pre-auth diag report, got %q", preauthRep.Payload.Detail)
+	}
+
+	// 2. Duplicate 500 within 10s debounce window MUST be suppressed.
+	if _, err := bridge.CallAPI(http.MethodGet, "/api/v1/broken", "", false); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.NewTimer(150 * time.Millisecond)
+	select {
+	case extra := <-reportCh:
+		timer.Stop()
+		t.Fatalf("expected 10s debounce to suppress duplicate report, got %+v", extra)
+	case <-timer.C:
+	}
+
+	// 3. Anti-loop guard: ReportDiag referencing /api/v1/diag/report and CallAPIWithHeaders to /api/v1/diag/report 500 must NOT emit.
+	if err := bridge.ReportDiag("api", "http_500", "critical", "POST /api/v1/diag/report failed", "loop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.CallAPIWithHeaders(http.MethodPost, "/api/v1/diag/report", `{}`, false, map[string]string{"X-Fail-Self": "1"}); err != nil {
+		t.Fatal(err)
+	}
+	timer2 := time.NewTimer(150 * time.Millisecond)
+	select {
+	case extra := <-reportCh:
+		timer2.Stop()
+		t.Fatalf("expected anti-loop guard to block recursive diag report, got %+v", extra)
+	case <-timer2.C:
+	}
+
+	// 4. Advance clock past 10s and sign in (activeConnID == "" -> BOOTSTRAP PoP) -> authenticated report sends with JWT + PoP.
+	clockMu.Lock()
+	curNow = curNow.Add(11 * time.Second)
+	clockMu.Unlock()
+	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bridge.CallAPI(http.MethodGet, "/api/v1/broken", "", false); err != nil {
+		t.Fatal(err)
+	}
+	var authRep capturedReport
+	select {
+	case authRep = <-reportCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for authenticated diag report")
+	}
+	if authRep.AuthHeader != "Bearer diag_jwt_tok" || !authRep.HasPoP || authRep.Payload.Preauth {
+		t.Fatalf("expected authenticated PoP report, got auth=%q pop=%v preauth=%v", authRep.AuthHeader, authRep.HasPoP, authRep.Payload.Preauth)
+	}
+	if authRep.Payload.DeviceID != "dev_diag" || authRep.Payload.FPPrefix != wantFPPrefix {
+		t.Fatalf("expected device_id=dev_diag and fp_prefix=%s, got %+v", wantFPPrefix, authRep.Payload)
+	}
+}
+
+func TestWSSConsecutiveFailureTriggersDiagReport(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	wsStatus := http.StatusServiceUnavailable
+	diagCh := make(chan diagReportPayload, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/ws":
+			mu.Lock()
+			st := wsStatus
+			mu.Unlock()
+			http.Error(w, "ws unavailable", st)
+		case "/api/v1/diag/report":
+			body, _ := io.ReadAll(r.Body)
+			var payload diagReportPayload
+			if jErr := json.Unmarshal(body, &payload); jErr == nil {
+				diagCh <- payload
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"accepted":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:  signer,
+		BaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	bridge.mu.Lock()
+	bridge.accessToken = "ws_diag_jwt"
+	bridge.deviceID = "dev_ws"
+	bridge.mu.Unlock()
+
+	// 401/403 auth errors must NOT increment wsFailStreak or emit ws_disconnect_streak.
+	mu.Lock()
+	wsStatus = http.StatusUnauthorized
+	mu.Unlock()
+	bridge.StartWS()
+	authTimer := time.NewTimer(900 * time.Millisecond)
+	select {
+	case rep := <-diagCh:
+		authTimer.Stop()
+		t.Fatalf("expected 401 WS failure not to trigger ws_disconnect_streak, got %+v", rep)
+	case <-authTimer.C:
+	}
+	bridge.StopWS()
+
+	// >=3 consecutive 503 transport/handshake failures MUST trigger ws_disconnect_streak.
+	mu.Lock()
+	wsStatus = http.StatusServiceUnavailable
+	mu.Unlock()
+	bridge.StartWS()
+	defer bridge.StopWS()
+
+	select {
+	case rep := <-diagCh:
+		if rep.Component != "ws" || rep.ErrorCode != "ws_disconnect_streak" || rep.Severity != "warn" {
+			t.Fatalf("unexpected ws diag report: %+v", rep)
+		}
+		if len(rep.Logs) == 0 {
+			t.Fatalf("expected non-empty ring logs on ws diag report")
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for ws_disconnect_streak diag report")
+	}
+
+	// Successful connect (SetConnID / ws.ready) resets streak.
+	bridge.SetConnID("ws_recovered_01")
+	bridge.mu.RLock()
+	streakAfterReady := bridge.wsFailStreak
+	bridge.mu.RUnlock()
+	if streakAfterReady != 0 {
+		t.Fatalf("expected wsFailStreak reset to 0 after ws.ready, got %d", streakAfterReady)
 	}
 }

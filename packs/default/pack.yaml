@@ -82,3 +82,12 @@ groups:
     scopes:
       - "events:write"
       - "groups:write"
+  - id: grp_sys_diag
+    role: sys_diag
+    name: "系统自检与故障运维群"
+    description: "承接系统自检异常、客户端报错上报与自愈状态播报"
+    bot_name: "系统运维专员"
+    prompt_file: "diag_bot.md"
+    scopes:
+      - "events:write"
+      - "groups:write"

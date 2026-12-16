@@ -1,4 +1,12 @@
-import type { MetaView, SeatState, SessionView, UserRole } from './types'
+import { recordDiagEvent, reportDiag } from './diag'
+import type {
+  DiagIncidentsResponse,
+  DiagRunResponse,
+  MetaView,
+  SeatState,
+  SessionView,
+  UserRole,
+} from './types'
 
 export interface WailsSignInInput {
   tenant_code: string
@@ -45,6 +53,13 @@ export interface WailsBridge {
   StashLockDraft: (briefId: string, text: string) => Promise<void>
   PopLockDraft: (briefId: string) => Promise<string>
   SetUrgentTop: (enable: boolean) => Promise<void>
+  ReportDiag?: (
+    component: string,
+    errorCode: string,
+    severity: 'info' | 'warn' | 'critical',
+    summary: string,
+    detail: string,
+  ) => Promise<unknown>
 }
 
 declare global {
@@ -274,6 +289,21 @@ export async function apiFetch<T>(
         : await bridge.CallAPI(method, path, bodyJSON, needPoP)
     if (resp.status >= 400) {
       const parsedErr = parseApiErrorPayload(resp.body, resp.status)
+      if (resp.status >= 500 && !path.startsWith('/api/v1/diag/report')) {
+        recordDiagEvent({
+          level: 'error',
+          component: 'api',
+          errorCode: parsedErr.code || `http_${resp.status}`,
+          message: `${method} ${path} -> HTTP ${resp.status}: ${parsedErr.message}`,
+        })
+        void reportDiag({
+          component: 'api',
+          errorCode: parsedErr.code || `http_${resp.status}`,
+          severity: 'critical',
+          summary: `${method} ${path} HTTP ${resp.status}`,
+          detail: parsedErr.message,
+        })
+      }
       throw new ApiError(resp.status, parsedErr.code, parsedErr.message)
     }
     return (resp.body ? JSON.parse(resp.body) : {}) as T
@@ -292,9 +322,32 @@ export async function apiFetch<T>(
   const text = await res.text()
   if (!res.ok) {
     const parsedErr = parseApiErrorPayload(text, res.status)
+    if (res.status >= 500 && !path.startsWith('/api/v1/diag/report')) {
+      recordDiagEvent({
+        level: 'error',
+        component: 'api',
+        errorCode: parsedErr.code || `http_${res.status}`,
+        message: `${method} ${path} -> HTTP ${res.status}: ${parsedErr.message}`,
+      })
+      void reportDiag({
+        component: 'api',
+        errorCode: parsedErr.code || `http_${res.status}`,
+        severity: 'critical',
+        summary: `${method} ${path} HTTP ${res.status}`,
+        detail: parsedErr.message,
+      })
+    }
     throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
   return (text ? JSON.parse(text) : {}) as T
+}
+
+export async function fetchDiagIncidents(status: 'open' | 'resolved' | 'all' = 'open'): Promise<DiagIncidentsResponse> {
+  return apiFetch<DiagIncidentsResponse>('GET', `/api/v1/diag/incidents?status=${encodeURIComponent(status)}`, undefined, true)
+}
+
+export async function runDiagProbes(): Promise<DiagRunResponse> {
+  return apiFetch<DiagRunResponse>('POST', '/api/v1/diag/run', {}, true)
 }
 
 export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number): Promise<Uint8Array> {

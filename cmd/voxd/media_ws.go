@@ -51,6 +51,7 @@ type mediaWSConfig struct {
 	MediaToken       string
 	MCPGateway       *mcp.Gateway
 	Store            mcp.Backend
+	PGStore          *store.Store
 	KBClient         *kb.Client
 	LLM              llm.Source
 	BotClient        *outbox.DSBotClient
@@ -474,7 +475,8 @@ func (s *mediaWSServer) handleSession(
 	}
 
 	// Per-call GuardEngine (merges baseline + dynamic LiveProfile.GuardRules).
-	callGuard := s.cfg.Guard
+	var callGuardPtr atomic.Pointer[speech.GuardEngine]
+	callGuardPtr.Store(s.resolveBaseGuard(sessCtx, tenantID))
 
 	// Wire non-blocking dual-brain TaskRelay with call.task_status & call.voice_state events.
 	taskRelay := speech.NewTaskRelay(sessCtx, speech.TaskRelayConfig{
@@ -551,12 +553,18 @@ func (s *mediaWSServer) handleSession(
 					}
 					raw := pcm16ToBytes(ev.PCM8k)
 					const chunkBytes = audio.FrameSamples20ms * 2
+					turnEpoch := pacer.Epoch()
 					for off := 0; off < len(raw); off += chunkBytes {
+						if pacer.Epoch() != turnEpoch {
+							break
+						}
 						end := off + chunkBytes
 						if end > len(raw) {
 							end = len(raw)
 						}
-						_ = pacer.EnqueueTagged(raw[off:end], ev.RunID, ev.TurnID, ev.ChunkID, 20)
+						if qErr := enqueuePacerFrame(sessCtx, pacer, raw[off:end], ev.RunID, ev.TurnID, ev.ChunkID, 20, handle.isDisconnected); qErr != nil {
+							break
+						}
 					}
 				case speech.LiveEventTranscript:
 					if ev.Channel == 0 {
@@ -610,8 +618,8 @@ func (s *mediaWSServer) handleSession(
 						}
 						turnMu.Unlock()
 
-						if callGuard != nil && evalText != "" {
-							gres := callGuard.EvaluatePartial(callID, evalText)
+						if cg := callGuardPtr.Load(); cg != nil && evalText != "" {
+							gres := cg.EvaluatePartial(callID, evalText)
 							if gres.FlushTransfer && gres.TopHit != nil {
 								handle.ForceDisconnect()
 								if s.cfg.Bridge != nil {
@@ -659,8 +667,11 @@ func (s *mediaWSServer) handleSession(
 			return "", nil
 		}
 		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider)
+		baseGuard := s.resolveBaseGuard(sessCtx, tenantID)
 		if prof != nil && len(prof.GuardRules) > 0 {
-			callGuard = mergeDynamicGuardRules(s.cfg.Guard, prof.GuardRules)
+			callGuardPtr.Store(mergeDynamicGuardRules(baseGuard, prof.GuardRules))
+		} else {
+			callGuardPtr.Store(baseGuard)
 		}
 		if len(candidates) == 0 {
 			return "", speech.ErrAllTiersFailed
@@ -888,12 +899,18 @@ func (s *mediaWSServer) handleSession(
 					_ = wavWriter.WriteLeft(pcm8k)
 				}
 				const chunkBytes = audio.FrameSamples20ms * 2
+				turnEpoch := pacer.Epoch()
 				for off := 0; off < len(raw); off += chunkBytes {
+					if pacer.Epoch() != turnEpoch {
+						break
+					}
 					end := off + chunkBytes
 					if end > len(raw) {
 						end = len(raw)
 					}
-					_ = pacer.EnqueueTagged(raw[off:end], "ai", "turn", "chk", 20)
+					if qErr := enqueuePacerFrame(sessCtx, pacer, raw[off:end], "ai", "turn", "chk", 20, handle.isDisconnected); qErr != nil {
+						break
+					}
 				}
 
 			case "transcript":
@@ -909,8 +926,8 @@ func (s *mediaWSServer) handleSession(
 				} else if msg.Final {
 					appendMemory("assistant", llm.ScrubText(msg.Text))
 				}
-				if callGuard != nil && msg.Text != "" {
-					gres := callGuard.EvaluatePartial(callID, msg.Text)
+				if cg := callGuardPtr.Load(); cg != nil && msg.Text != "" {
+					gres := cg.EvaluatePartial(callID, msg.Text)
 					if gres.FlushTransfer && gres.TopHit != nil {
 						handle.ForceDisconnect()
 						if s.cfg.Bridge != nil {
@@ -958,23 +975,107 @@ finalize:
 	)
 }
 
-func mergeDynamicGuardRules(base *speech.GuardEngine, phrases []string) *speech.GuardEngine {
-	eng := speech.NewGuardEngine(nil)
+func guardRulesFromStore(rows []store.Guard) []speech.GuardRule {
 	var rules []speech.GuardRule
+	for _, g := range rows {
+		if !g.Enabled {
+			continue
+		}
+		rules = append(rules, speech.GuardRule{
+			ID:         g.ID,
+			Code:       g.Code,
+			Phrases:    append([]string(nil), g.Phrases...),
+			Aliases:    append([]string(nil), g.Aliases...),
+			Action:     g.Action,
+			Reply:      g.Reply,
+			TransferTo: g.TransferTo,
+			Priority:   50,
+			Enabled:    g.Enabled,
+		})
+	}
+	return rules
+}
+
+func (s *mediaWSServer) resolveBaseGuard(ctx context.Context, tenantID string) *speech.GuardEngine {
+	base := s.cfg.Guard
+	if s.cfg.PGStore != nil && strings.TrimSpace(tenantID) != "" {
+		if rows, err := s.cfg.PGStore.ListGuards(ctx, tenantID); err == nil {
+			if rules := guardRulesFromStore(rows); len(rules) > 0 {
+				eng := speech.NewGuardEngine(nil)
+				if eng.Reload(rules) == nil {
+					return eng
+				}
+			}
+		}
+	}
+	return base
+}
+
+func mergeDynamicGuardRules(base *speech.GuardEngine, phrases []string) *speech.GuardEngine {
+	var rules []speech.GuardRule
+	if base != nil {
+		rules = append(rules, base.Rules()...)
+	}
 	if len(phrases) > 0 {
 		rules = append(rules, speech.GuardRule{
 			ID:       "dynamic_profile_guard",
 			Code:     "dynamic_redline",
-			Phrases:  phrases,
+			Phrases:  append([]string(nil), phrases...),
 			Action:   "flush_transfer",
 			Priority: 100,
 			Enabled:  true,
 		})
 	}
+	if len(rules) == 0 {
+		return base
+	}
+	eng := speech.NewGuardEngine(nil)
 	if err := eng.Reload(rules); err != nil {
 		return base
 	}
 	return eng
+}
+
+func enqueuePacerFrame(
+	ctx context.Context,
+	pacer *audio.Pacer,
+	frame []byte,
+	runID, turnID, chunkID string,
+	durMS int64,
+	isDisconnected func() bool,
+) error {
+	if pacer == nil {
+		return nil
+	}
+	for {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if isDisconnected != nil && isDisconnected() {
+			return nil
+		}
+		epoch := pacer.Epoch()
+		err := pacer.EnqueueTagged(frame, runID, turnID, chunkID, durMS)
+		if err == nil {
+			return nil
+		}
+		if !errors.Is(err, audio.ErrPacerBackpressure) {
+			return err
+		}
+		if pacer.Epoch() != epoch {
+			return nil
+		}
+		timer := time.NewTimer(20 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		if pacer.Epoch() != epoch {
+			return nil
+		}
+	}
 }
 
 func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider string) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {

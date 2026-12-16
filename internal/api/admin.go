@@ -1268,6 +1268,7 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 			return
 		}
+		p.triggerEnsureSysDiagGroupAsync(tid)
 		writeJSON(w, http.StatusCreated, map[string]any{"tenant_id": tid, "code": req.Code})
 
 	case rest == "dids/assign" && r.Method == http.MethodPost:
@@ -1452,5 +1453,6 @@ func (p *Portal) handleInternalProvision(w http.ResponseWriter, r *http.Request)
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 		return
 	}
+	p.triggerEnsureSysDiagGroupAsync(tid)
 	writeJSON(w, http.StatusOK, map[string]any{"tenant_id": tid})
 }

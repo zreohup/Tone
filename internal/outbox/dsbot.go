@@ -304,18 +304,23 @@ type CreateBotRequest struct {
 	Effort       string `json:"effort,omitempty"`
 }
 
-// BotInfo matches POST /v1/bots 201 response in ds-bot src/host/api/routes.js.
+// BotInfo matches POST /v1/bots 201 and GET /v1/bots responses in ds-bot src/host/api/routes.js.
 type BotInfo struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Role            string `json:"role,omitempty"`
 	IsMain          bool   `json:"isMain,omitempty"`
 	Private         bool   `json:"private,omitempty"`
+	IsPrivate       bool   `json:"isPrivate,omitempty"`
 	Engine          string `json:"engine,omitempty"`
 	Model           string `json:"model,omitempty"`
 	Busy            bool   `json:"busy,omitempty"`
 	ActiveTaskCount int    `json:"activeTaskCount,omitempty"`
 	SessionID       string `json:"sessionId,omitempty"`
+}
+
+func (b BotInfo) isPrivate() bool {
+	return b.Private || b.IsPrivate
 }
 
 // CreateGroupRequest matches POST /v1/groups request in ds-bot src/host/api/routes.js.
@@ -453,6 +458,156 @@ func (c *DSBotClient) IngestTranscriptEvent(ctx context.Context, groupID, callID
 	}, idempotencyKey)
 }
 
+// EnsureGroupSpec describes an idempotent bot + group provisioning request for ds-bot.
+type EnsureGroupSpec struct {
+	LogicalID        string
+	Role             string
+	GroupName        string
+	Section          string
+	BotName          string
+	CompanionBotName string
+	BotRole          string
+	Instructions     string
+}
+
+// EnsureGroupResult reports the resolved Bot and Group and whether each was created.
+type EnsureGroupResult struct {
+	Bot          BotInfo
+	Group        GroupInfo
+	CreatedBot   bool
+	CreatedGroup bool
+}
+
+// ListBots calls GET /v1/bots (scope read).
+func (c *DSBotClient) ListBots(ctx context.Context) ([]BotInfo, error) {
+	if c == nil {
+		return nil, errors.New("outbox: ds-bot client required")
+	}
+	var out struct {
+		Bots []BotInfo `json:"bots"`
+	}
+	if err := c.getJSON(ctx, "/v1/bots", &out); err != nil {
+		return nil, err
+	}
+	return out.Bots, nil
+}
+
+// ListGroups calls GET /v1/groups (scope read).
+func (c *DSBotClient) ListGroups(ctx context.Context) ([]GroupInfo, error) {
+	if c == nil {
+		return nil, errors.New("outbox: ds-bot client required")
+	}
+	var out struct {
+		Groups []GroupInfo `json:"groups"`
+	}
+	if err := c.getJSON(ctx, "/v1/groups", &out); err != nil {
+		return nil, err
+	}
+	return out.Groups, nil
+}
+
+// EnsureGroup idempotently resolves or creates the target specialist Bot and Group in ds-bot,
+// guaranteeing at least 2 distinct non-private Bot members as required by ds-bot checkMembers.
+func (c *DSBotClient) EnsureGroup(ctx context.Context, spec EnsureGroupSpec) (EnsureGroupResult, error) {
+	if c == nil {
+		return EnsureGroupResult{}, errors.New("outbox: ds-bot client required")
+	}
+	groupName := strings.TrimSpace(spec.GroupName)
+	botName := strings.TrimSpace(spec.BotName)
+	if groupName == "" {
+		return EnsureGroupResult{}, errors.New("outbox: group name required")
+	}
+	if botName == "" {
+		return EnsureGroupResult{}, errors.New("outbox: bot name required")
+	}
+	logicalID := strings.TrimSpace(spec.LogicalID)
+	if logicalID == "" {
+		logicalID = groupName
+	}
+
+	bots, err := c.ListBots(ctx)
+	if err != nil {
+		return EnsureGroupResult{}, err
+	}
+
+	var res EnsureGroupResult
+	var matchedBot *BotInfo
+	for i := range bots {
+		if bots[i].isPrivate() {
+			continue
+		}
+		if strings.TrimSpace(bots[i].Name) == botName {
+			cp := bots[i]
+			matchedBot = &cp
+			break
+		}
+	}
+	if matchedBot == nil {
+		created, cErr := c.CreateBot(ctx, CreateBotRequest{
+			Name:         botName,
+			Role:         strings.TrimSpace(spec.BotRole),
+			Instructions: spec.Instructions,
+		}, "ensure-bot:"+logicalID)
+		if cErr != nil {
+			return EnsureGroupResult{}, cErr
+		}
+		matchedBot = created
+		res.CreatedBot = true
+	}
+	res.Bot = *matchedBot
+
+	groups, err := c.ListGroups(ctx)
+	if err != nil {
+		return EnsureGroupResult{}, err
+	}
+	for _, g := range groups {
+		if strings.TrimSpace(g.Name) == groupName {
+			res.Group = g
+			return res, nil
+		}
+	}
+
+	companionID := ""
+	for _, b := range bots {
+		if b.ID == "" || b.ID == matchedBot.ID || b.isPrivate() {
+			continue
+		}
+		if b.IsMain {
+			companionID = b.ID
+			break
+		}
+		if companionID == "" {
+			companionID = b.ID
+		}
+	}
+	if companionID == "" {
+		companionName := strings.TrimSpace(spec.CompanionBotName)
+		if companionName == "" {
+			companionName = "系统巡检协同助手"
+		}
+		companion, cErr := c.CreateBot(ctx, CreateBotRequest{
+			Name: companionName,
+		}, "ensure-companion:"+logicalID)
+		if cErr != nil {
+			return EnsureGroupResult{}, cErr
+		}
+		companionID = companion.ID
+	}
+
+	createdGroup, err := c.CreateGroup(ctx, CreateGroupRequest{
+		Name:    groupName,
+		Members: []string{matchedBot.ID, companionID},
+		Admin:   matchedBot.ID,
+		Section: strings.TrimSpace(spec.Section),
+	}, "ensure-grp:"+logicalID)
+	if err != nil {
+		return EnsureGroupResult{}, err
+	}
+	res.Group = *createdGroup
+	res.CreatedGroup = true
+	return res, nil
+}
+
 // CreateBot calls POST /v1/bots (scope team:manage).
 func (c *DSBotClient) CreateBot(ctx context.Context, req CreateBotRequest, idempotencyKey string) (*BotInfo, error) {
 	if strings.TrimSpace(req.Name) == "" {
@@ -554,16 +709,30 @@ func (c *DSBotClient) IngestEvent(ctx context.Context, req EventRequest, idempot
 	return &out, nil
 }
 
+func (c *DSBotClient) getJSON(ctx context.Context, path string, dst any) error {
+	return c.doJSON(ctx, http.MethodGet, path, nil, "", dst)
+}
+
 func (c *DSBotClient) postJSON(ctx context.Context, path string, body any, idempotencyKey string, dst any) error {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return fmt.Errorf("outbox: marshal %s: %w", path, err)
+	return c.doJSON(ctx, http.MethodPost, path, body, idempotencyKey, dst)
+}
+
+func (c *DSBotClient) doJSON(ctx context.Context, method, path string, body any, idempotencyKey string, dst any) error {
+	var bodyReader io.Reader
+	if body != nil {
+		payload, err := json.Marshal(body)
+		if err != nil {
+			return fmt.Errorf("outbox: marshal %s: %w", path, err)
+		}
+		bodyReader = bytes.NewReader(payload)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+path, bytes.NewReader(payload))
+	httpReq, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, bodyReader)
 	if err != nil {
 		return fmt.Errorf("outbox: new request %s: %w", path, err)
 	}
-	httpReq.Header.Set("Content-Type", "application/json")
+	if body != nil {
+		httpReq.Header.Set("Content-Type", "application/json")
+	}
 	httpReq.Header.Set("Accept", "application/json")
 	httpReq.Header.Set("Authorization", "Bearer "+c.token)
 	if idem := strings.TrimSpace(idempotencyKey); idem != "" {
@@ -572,7 +741,7 @@ func (c *DSBotClient) postJSON(ctx context.Context, path string, body any, idemp
 
 	resp, err := c.httpClient.Do(httpReq)
 	if err != nil {
-		return fmt.Errorf("outbox: post %s: %w", path, err)
+		return fmt.Errorf("outbox: %s %s: %w", strings.ToLower(method), path, err)
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxGatewayBody))
 	closeErr := resp.Body.Close()

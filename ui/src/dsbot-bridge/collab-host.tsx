@@ -30,7 +30,7 @@ interface CollabMessage {
 }
 
 export function CollabHost() {
-  const { session, openModal, notify } = useAppStore()
+  const { session, openModal, notify, targetCollabRoomId, setTargetCollabRoomId } = useAppStore()
   const [rooms, setRooms] = useState<RoomSummary[]>([])
   const [activeRoom, setActiveRoom] = useState('')
   const [query, setQuery] = useState('')
@@ -40,10 +40,18 @@ export function CollabHost() {
   const [messages, setMessages] = useState<CollabMessage[]>([])
 
   const allowedRooms = useMemo(() => {
+    if (session?.role === 'org_admin') return rooms
     const allowed = session?.allowedRooms ?? []
     if (allowed.length === 0) return rooms
     return rooms.filter((r) => allowed.includes(r.id))
-  }, [rooms, session?.allowedRooms])
+  }, [rooms, session?.allowedRooms, session?.role])
+
+  useEffect(() => {
+    if (!targetCollabRoomId || rooms.length === 0) return
+    const match = rooms.find((r) => r.id === targetCollabRoomId)
+    setActiveRoom(match ? match.id : targetCollabRoomId)
+    setTargetCollabRoomId('')
+  }, [targetCollabRoomId, rooms, setTargetCollabRoomId])
 
   useEffect(() => {
     let cancelled = false
@@ -56,7 +64,13 @@ export function CollabHost() {
         if (Array.isArray(state?.rooms)) {
           setRooms(state.rooms)
           if (state.rooms.length > 0) {
-            setActiveRoom((prev) => prev || state.rooms![0].id)
+            if (targetCollabRoomId) {
+              const match = state.rooms.find((r) => r.id === targetCollabRoomId)
+              setActiveRoom(match ? match.id : targetCollabRoomId)
+              setTargetCollabRoomId('')
+            } else {
+              setActiveRoom((prev) => prev || state.rooms![0].id)
+            }
           }
         }
         if (Array.isArray(state?.messages)) {
