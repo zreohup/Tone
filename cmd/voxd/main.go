@@ -1206,8 +1206,10 @@ func (rt *Runtime) Run(ctx context.Context) error {
 		go func() {
 			reapTicker := time.NewTicker(30 * time.Second)
 			partTicker := time.NewTicker(6 * time.Hour)
+			pruneTicker := time.NewTicker(1 * time.Hour)
 			defer reapTicker.Stop()
 			defer partTicker.Stop()
+			defer pruneTicker.Stop()
 			for {
 				select {
 				case <-ctx.Done():
@@ -1220,6 +1222,14 @@ func (rt *Runtime) Run(ctx context.Context) error {
 					if pErr := rt.PGStore.EnsureMonthlyPartitions(ctx, 2); pErr != nil {
 						rt.Logger.Warn("periodic ensure monthly partitions failed", slog.Any("err", pErr))
 					}
+				case <-pruneTicker.C:
+					pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					if n, dErr := rt.PGStore.PruneDiagIncidents(pCtx, tenant.LocalID, 30*24*time.Hour, 500); dErr != nil {
+						rt.Logger.Warn("prune diag incidents failed", slog.Any("err", dErr))
+					} else if n > 0 {
+						rt.Logger.Info("pruned expired diag incidents", slog.Int64("deleted", n))
+					}
+					cancel()
 				}
 			}
 		}()

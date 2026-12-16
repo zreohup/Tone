@@ -317,9 +317,11 @@ type Portal struct {
 	diagCooldown    time.Duration
 	hostAnchor      string
 	diagSF          singleflight.Group
-	diagCacheMu     sync.RWMutex
-	diagGroupCache  map[string]string
-	diagProbesMu    sync.RWMutex
+	diagCacheMu      sync.RWMutex
+	diagGroupCache   map[string]string
+	diagSilenceCache map[string]time.Time
+	diagLimiter      *preAuthDiagLimiter
+	diagProbesMu     sync.RWMutex
 	diagLastProbes  map[string][]DiagProbe
 	diagLastCheck   map[string]time.Time
 	diagMem         *memDiagStore
@@ -461,8 +463,10 @@ func NewPortal(cfg Config) (*Portal, error) {
 		opsTID:          opsTID,
 		diagCooldown:    diagCooldown,
 		hostAnchor:      hostAnchor,
-		diagGroupCache:  make(map[string]string),
-		diagLastProbes:  make(map[string][]DiagProbe),
+		diagGroupCache:   make(map[string]string),
+		diagSilenceCache: make(map[string]time.Time),
+		diagLimiter:      newPreAuthDiagLimiter(nowFn),
+		diagLastProbes:   make(map[string][]DiagProbe),
 		diagLastCheck:   make(map[string]time.Time),
 		diagMem:         newMemDiagStore(nowFn),
 	}

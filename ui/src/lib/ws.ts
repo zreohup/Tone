@@ -106,3 +106,56 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
     ws?.close()
   }
 }
+
+export interface WailsEventCallbacks {
+  onLock: () => void
+  onLogout: () => void
+  onWsReady: () => void
+  onMessage: WsHandler
+}
+
+export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
+  const onEvt = typeof window !== 'undefined' ? window.runtime?.EventsOn : undefined
+  if (!onEvt) return () => {}
+
+  const parseRaw = (raw: unknown): Record<string, unknown> => {
+    if (typeof raw === 'string') return JSON.parse(raw) as Record<string, unknown>
+    return (raw ?? {}) as Record<string, unknown>
+  }
+
+  const offs = [
+    onEvt('vox:lock', () => cb.onLock()),
+    onEvt('auth.away_locked', () => cb.onLock()),
+    onEvt('auth.lock_reset', () => cb.onLogout()),
+    onEvt('vox:superseded', () => cb.onLogout()),
+    onEvt('session.superseded', () => cb.onLogout()),
+    onEvt('ws.ready', () => cb.onWsReady()),
+    ...(
+      [
+        'guard.alert',
+        'guard.claimed',
+        'call.utterance',
+        'call.voice_state',
+        'call.task_status',
+        'call.level',
+        'seat.promoted',
+        'diag.alert',
+        'diag.resolved',
+      ] as const
+    ).map((type) =>
+      onEvt(type, (raw) => {
+        try {
+          const frame = parseRaw(raw)
+          const payload = 'payload' in frame ? frame.payload : frame
+          cb.onMessage({ type, payload } as WsMessage)
+        } catch {
+          // ignore malformed frame
+        }
+      }),
+    ),
+  ]
+
+  return () => {
+    for (const off of offs) off?.()
+  }
+}

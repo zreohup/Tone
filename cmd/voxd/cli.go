@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"vox/internal/auth"
 	"vox/internal/seal"
 	"vox/internal/seed"
@@ -39,8 +41,10 @@ func runCLI(args []string, stdout io.Writer) error {
 		return cliONNXSeal(args[1:], stdout)
 	case "diag":
 		return runDiagCLI(args[1:], stdout, nil)
+	case "migrate":
+		return cliMigrate(args[1:], stdout)
 	default:
-		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag)", args[0])
+		return fmt.Errorf("unknown subcommand %q (supported: fingerprint, pack, reset-admin, bootstrap, lic-issue, onnx-seal, diag, migrate)", args[0])
 	}
 }
 
@@ -387,5 +391,37 @@ func cliONNXSeal(args []string, stdout io.Writer) error {
 		return fmt.Errorf("write encrypted onnx: %w", err)
 	}
 	_, err = fmt.Fprintf(stdout, "sealed %s -> %s (%d bytes)\n", *inPath, *outPath, len(encBlob))
+	return err
+}
+
+func cliMigrate(args []string, stdout io.Writer) error {
+	fs := flag.NewFlagSet("migrate", flag.ContinueOnError)
+	fs.SetOutput(stdout)
+	defaultDSN := strings.TrimSpace(os.Getenv("VOX_ADMIN_DATABASE_URL"))
+	if defaultDSN == "" {
+		defaultDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	dsn := fs.String("dsn", defaultDSN, "PostgreSQL admin DSN for migrations")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	targetDSN := strings.TrimSpace(*dsn)
+	if targetDSN == "" {
+		return fmt.Errorf("--dsn (or VOX_ADMIN_DATABASE_URL / DATABASE_URL) is required")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+
+	pool, err := pgxpool.New(ctx, targetDSN)
+	if err != nil {
+		return fmt.Errorf("open migration admin pool: %w", err)
+	}
+	defer pool.Close()
+
+	if err := store.Migrate(ctx, pool); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, "migrations applied cleanly")
 	return err
 }

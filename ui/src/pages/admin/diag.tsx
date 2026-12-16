@@ -1,7 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
-import { GlassSelect } from '../../components/liquid-glass/glass-select'
-import { fetchDiagIncidents, runDiagProbes } from '../../lib/bridge'
+import { ackDiagIncident, fetchDiagIncidents, runDiagProbes, setDiagSilence } from '../../lib/diag-send'
 import { useAppStore } from '../../lib/store'
 import type { DiagIncident, DiagProbeResult } from '../../lib/types'
 
@@ -21,6 +19,8 @@ function statusPillClass(status: string): string {
     case 'ok':
     case 'resolved':
       return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
+    case 'acked':
+      return 'border-sky-400/40 bg-sky-500/15 text-sky-300'
     case 'warn':
       return 'border-amber-400/40 bg-amber-500/15 text-amber-300'
     case 'critical':
@@ -29,6 +29,12 @@ function statusPillClass(status: string): string {
     default:
       return 'border-white/15 bg-white/[0.06] text-slate-300'
   }
+}
+
+function incidentStatusLabel(status: DiagIncident['status']): string {
+  if (status === 'resolved') return '已关闭'
+  if (status === 'acked') return '已确认'
+  return '告警中'
 }
 
 function formatUtcTimestamp(raw?: string): string {
@@ -40,17 +46,21 @@ function formatUtcTimestamp(raw?: string): string {
 
 export function DiagPage() {
   const { navigate, notify, setTargetCollabRoomId, diagRefreshTick } = useAppStore()
-  const [statusFilter, setStatusFilter] = useState<'open' | 'resolved' | 'all'>('open')
+  const [statusFilter, setStatusFilter] = useState<'open' | 'acked' | 'resolved' | 'all'>('open')
   const [probes, setProbes] = useState<DiagProbeResult[]>([])
   const [incidents, setIncidents] = useState<DiagIncident[]>([])
   const [diagGroupId, setDiagGroupId] = useState('')
   const [lastCheckedAt, setLastCheckedAt] = useState('')
+  const [silencedUntil, setSilencedUntil] = useState('')
   const [loading, setLoading] = useState(false)
+  const [runningProbes, setRunningProbes] = useState(false)
+  const [busySilence, setBusySilence] = useState(false)
+  const [busyIncidentId, setBusyIncidentId] = useState('')
   const [loadError, setLoadError] = useState('')
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
 
   const loadDiag = useCallback(
-    async (status: 'open' | 'resolved' | 'all') => {
+    async (status: 'open' | 'acked' | 'resolved' | 'all') => {
       setLoading(true)
       setLoadError('')
       try {
@@ -59,6 +69,7 @@ export function DiagPage() {
         setProbes(Array.isArray(res.probes) ? res.probes : [])
         if (res.diag_group_id) setDiagGroupId(res.diag_group_id)
         if (res.last_checked_at) setLastCheckedAt(res.last_checked_at)
+        setSilencedUntil(res.silenced_until ?? '')
       } catch (err) {
         setLoadError(err instanceof Error ? err.message : '自检故障台账加载失败')
       } finally {
@@ -73,6 +84,7 @@ export function DiagPage() {
   }, [statusFilter, diagRefreshTick, loadDiag])
 
   const handleRunProbes = async () => {
+    setRunningProbes(true)
     try {
       const res = await runDiagProbes()
       if (Array.isArray(res.probes)) {
@@ -88,11 +100,50 @@ export function DiagPage() {
       } else if (warnCount > 0) {
         notify('全量自检完成', `发现 ${warnCount} 项提醒，已同步归档`, 'info')
       } else {
-        notify('全量自检全部通过', '8 项核心运行探针均处于健康状态', 'success')
+        notify('全量自检全部通过', '核心运行探针均处于健康状态', 'success')
       }
     } catch (err) {
       notify('执行全量自检失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
-      throw err
+    } finally {
+      setRunningProbes(false)
+    }
+  }
+
+  const handleSilence = async (minutes: number) => {
+    setBusySilence(true)
+    try {
+      const res = await setDiagSilence(minutes)
+      setSilencedUntil(res.silenced ? res.silenced_until : '')
+      notify(
+        res.silenced ? '维护静默已生效' : '维护静默已解除',
+        res.silenced ? `静默至 ${formatUtcTimestamp(res.silenced_until)}` : '已恢复实时弹窗与协同群推送',
+        'success',
+      )
+    } catch (err) {
+      notify('维护静默设置失败', err instanceof Error ? err.message : '需要管理员权限', 'error')
+    } finally {
+      setBusySilence(false)
+    }
+  }
+
+  const handleAck = async (incidentId: string, action: 'ack' | 'resolve') => {
+    setBusyIncidentId(incidentId)
+    try {
+      const res = await ackDiagIncident(incidentId, action)
+      setIncidents((prev) =>
+        prev.map((item) =>
+          item.id === incidentId ? { ...item, ...res.incident, status: res.status } : item,
+        ),
+      )
+      notify(
+        action === 'ack' ? '故障已确认静默' : '故障已标记关闭',
+        `记录 ${incidentId} 状态更新为 ${res.status}`,
+        'success',
+      )
+    } catch (err) {
+      notify('更新故障状态失败', err instanceof Error ? err.message : '请求被拒绝', 'error')
+    } finally {
+      setBusyIncidentId('')
     }
   }
 
@@ -105,6 +156,8 @@ export function DiagPage() {
     navigate('/workspace/collab')
   }
 
+  const silenceActive = Boolean(silencedUntil && new Date(silencedUntil).getTime() > Date.now())
+
   return (
     <div data-testid="page-p4-6-diag" className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -115,40 +168,83 @@ export function DiagPage() {
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <GlassSelect
-            label="故障状态筛选"
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            aria-label="故障状态筛选"
             value={statusFilter}
-            onValueChange={(v) => setStatusFilter((v as 'open' | 'resolved' | 'all') ?? 'open')}
-            options={[
-              { value: 'open', label: '未恢复告警 (open)' },
-              { value: 'resolved', label: '已自愈恢复 (resolved)' },
-              { value: 'all', label: '全部故障记录 (all)' },
-            ]}
-            className="w-52"
-          />
+            onChange={(e) => setStatusFilter(e.target.value as 'open' | 'acked' | 'resolved' | 'all')}
+            className="h-10 rounded-full border border-white/15 bg-white/[0.06] px-4 text-xs text-slate-100 backdrop-blur-md outline-none focus:border-sky-400"
+          >
+            <option value="open" className="bg-[#0d1424]">未恢复告警 (open)</option>
+            <option value="acked" className="bg-[#0d1424]">已确认告警 (acked)</option>
+            <option value="resolved" className="bg-[#0d1424]">已关闭恢复 (resolved)</option>
+            <option value="all" className="bg-[#0d1424]">全部故障记录 (all)</option>
+          </select>
 
           <button
             type="button"
             onClick={jumpToCollabGroup}
-            className="h-10 rounded-full border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+            className="h-10 rounded-full border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-medium text-sky-200 backdrop-blur-md transition-colors hover:bg-sky-500/25"
           >
             前往协同运维群
           </button>
 
-          <GlassActionButton
-            size="md"
-            material="tinted"
-            className="bg-emerald-600 text-white"
-            pendingLabel="全量自检中"
-            successLabel="自检已完成"
-            resetAfter={1200}
-            onAction={handleRunProbes}
+          <button
+            type="button"
+            disabled={runningProbes}
+            onClick={() => void handleRunProbes()}
+            className="h-10 rounded-full border border-emerald-400/40 bg-emerald-600/90 px-4 text-xs font-medium text-white backdrop-blur-md transition-colors hover:bg-emerald-500 disabled:opacity-50"
           >
-            立即执行全量自检
-          </GlassActionButton>
+            {runningProbes ? '全量自检中' : '立即执行全量自检'}
+          </button>
         </div>
       </div>
+
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0d1424] px-4 py-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-white">维护静默</span>
+          <span className="text-slate-400">静默期间故障照常入库，但暂停弹窗告警与运维群推送</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {[15, 60, 240].map((mins) => (
+            <button
+              key={mins}
+              type="button"
+              disabled={busySilence}
+              onClick={() => void handleSilence(mins)}
+              className="rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 text-slate-200 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+            >
+              {mins}分钟
+            </button>
+          ))}
+          <button
+            type="button"
+            disabled={busySilence || !silenceActive}
+            onClick={() => void handleSilence(0)}
+            className="rounded-full border border-amber-400/40 bg-amber-500/15 px-3 py-1 text-amber-200 transition-colors hover:bg-amber-500/25 disabled:opacity-40"
+          >
+            解除静默
+          </button>
+        </div>
+      </section>
+
+      {silenceActive && (
+        <div
+          data-testid="diag-silence-banner"
+          role="status"
+          className="flex items-center justify-between rounded-xl border border-amber-400/40 bg-amber-500/15 px-4 py-2 text-xs text-amber-200"
+        >
+          <span>当前处于维护静默窗口，截止时间：{formatUtcTimestamp(silencedUntil)}</span>
+          <button
+            type="button"
+            disabled={busySilence}
+            onClick={() => void handleSilence(0)}
+            className="rounded-full border border-amber-300/40 px-2.5 py-0.5 text-[11px] hover:bg-amber-500/25"
+          >
+            立即解除
+          </button>
+        </div>
+      )}
 
       <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="mb-3 flex items-center justify-between text-xs">
@@ -204,6 +300,7 @@ export function DiagPage() {
             {incidents.map((inc) => {
               const isOpen = Boolean(expandedIds[inc.id])
               const logs = Array.isArray(inc.logs) ? inc.logs : []
+              const busy = busyIncidentId === inc.id
               return (
                 <article
                   key={inc.id}
@@ -215,8 +312,11 @@ export function DiagPage() {
                         <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClass(inc.severity)}`}>
                           {inc.severity}
                         </span>
-                        <span className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClass(inc.status)}`}>
-                          {inc.status === 'resolved' ? 'resolved 已自愈' : 'open 告警中'}
+                        <span
+                          data-testid={`incident-status-${inc.id}`}
+                          className={`rounded-full border px-2 py-0.5 text-[11px] font-medium ${statusPillClass(inc.status)}`}
+                        >
+                          {incidentStatusLabel(inc.status)}
                         </span>
                         <span className="font-mono font-semibold text-sky-300">
                           {inc.component} · {inc.error_code}
@@ -230,7 +330,27 @@ export function DiagPage() {
                       {inc.detail && <div className="text-slate-300">{inc.detail}</div>}
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
+                      {inc.status === 'open' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAck(inc.id, 'ack')}
+                          className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                        >
+                          确认静默
+                        </button>
+                      )}
+                      {inc.status !== 'resolved' && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleAck(inc.id, 'resolve')}
+                          className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] text-emerald-200 hover:bg-emerald-500/25 disabled:opacity-50"
+                        >
+                          标记关闭
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => toggleExpand(inc.id)}

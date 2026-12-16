@@ -119,6 +119,7 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     minify: 'esbuild',
+    modulePreload: { polyfill: false },
     rollupOptions: {
       output: {
         manualChunks(id) {

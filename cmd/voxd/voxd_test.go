@@ -1364,3 +1364,26 @@ func TestGate12Wave6RealClosureProof(t *testing.T) {
 		}
 	})
 }
+
+func TestCLIMigrate(t *testing.T) {
+	// Missing DSN must return a clear error even without PostgreSQL.
+	t.Setenv("VOX_ADMIN_DATABASE_URL", "")
+	t.Setenv("DATABASE_URL", "")
+	var errOut bytes.Buffer
+	if err := runCLI([]string{"migrate"}, &errOut); err == nil || !strings.Contains(err.Error(), "--dsn") {
+		t.Fatalf("expected --dsn required error, got err=%v", err)
+	}
+
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN not set; skipping live voxd migrate execution")
+	}
+
+	var out bytes.Buffer
+	if err := runCLI([]string{"migrate", "--dsn", dsn}, &out); err != nil {
+		t.Fatalf("voxd migrate failed: %v (out=%s)", err, out.String())
+	}
+	if !strings.Contains(out.String(), "migrations applied cleanly") {
+		t.Fatalf("unexpected voxd migrate output: %q", out.String())
+	}
+}

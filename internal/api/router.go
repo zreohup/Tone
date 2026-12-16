@@ -67,6 +67,8 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/diag/report", p.handleDiagReport)
 	mux.HandleFunc("/api/v1/diag/incidents", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagIncidents))
 	mux.HandleFunc("/api/v1/diag/run", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagRun))
+	mux.HandleFunc("/api/v1/diag/silence", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagSilence))
+	mux.HandleFunc("/api/v1/diag/ack", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false, roles: []string{"org_admin", "super_admin"}}, p.handleDiagAck))
 
 	// First middleware rejects /29 sandbox source IPs!
 	return p.rejectSandboxCIDR(p.requestIDMiddleware(mux))

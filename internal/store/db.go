@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -173,7 +175,8 @@ func abortTx(ctx context.Context, tx pgx.Tx, cause error) error {
 	return cause
 }
 
-// Migrate executes embedded SQL migrations in lexical order inside an atomic transaction.
+// Migrate executes embedded SQL migrations in lexical order inside an atomic transaction,
+// tracking applied versions and SHA-256 digests in vox_parts.schema_migrations (owned by vox_migrator).
 func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 	if adminPool == nil {
 		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
@@ -196,14 +199,71 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 		return abortTx(ctx, tx, fmt.Errorf("acquire migration lock: %w", lockErr))
 	}
 
+	if _, sErr := tx.Exec(ctx, `
+		DO $$
+		BEGIN
+			IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
+				CREATE ROLE vox_migrator NOLOGIN;
+			END IF;
+		END
+		$$;
+		CREATE SCHEMA IF NOT EXISTS vox_parts AUTHORIZATION vox_migrator;
+		ALTER SCHEMA vox_parts OWNER TO vox_migrator;
+		CREATE TABLE IF NOT EXISTS vox_parts.schema_migrations (
+			version    TEXT PRIMARY KEY,
+			sha256     TEXT NOT NULL,
+			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+		);
+		ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+	`); sErr != nil {
+		return abortTx(ctx, tx, fmt.Errorf("ensure vox_parts.schema_migrations: %w", sErr))
+	}
+
 	for _, name := range files {
 		raw, readErr := fs.ReadFile(migrations.FS, name)
 		if readErr != nil {
 			return abortTx(ctx, tx, fmt.Errorf("read migration %s: %w", name, readErr))
 		}
+		sum := sha256.Sum256(raw)
+		digest := hex.EncodeToString(sum[:])
+
+		var recordedSHA string
+		qErr := tx.QueryRow(ctx, `
+			SELECT sha256
+			FROM vox_parts.schema_migrations
+			WHERE version = $1
+		`, name).Scan(&recordedSHA)
+		if qErr == nil {
+			if recordedSHA != digest {
+				return abortTx(ctx, tx, fmt.Errorf("migration %s sha256 mismatch: recorded=%s actual=%s", name, recordedSHA, digest))
+			}
+			continue
+		}
+		if !errors.Is(qErr, pgx.ErrNoRows) {
+			return abortTx(ctx, tx, fmt.Errorf("check migration %s: %w", name, qErr))
+		}
+
 		if _, execErr := tx.Exec(ctx, string(raw)); execErr != nil {
 			return abortTx(ctx, tx, fmt.Errorf("apply migration %s: %w", name, execErr))
 		}
+		if _, insErr := tx.Exec(ctx, `
+			INSERT INTO vox_parts.schema_migrations (version, sha256)
+			VALUES ($1, $2)
+		`, name, digest); insErr != nil {
+			return abortTx(ctx, tx, fmt.Errorf("record migration %s: %w", name, insErr))
+		}
+	}
+
+	if _, ownErr := tx.Exec(ctx, `
+		DO $$
+		BEGIN
+			IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
+				ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+			END IF;
+		END
+		$$;
+	`); ownErr != nil {
+		return abortTx(ctx, tx, fmt.Errorf("set schema_migrations owner: %w", ownErr))
 	}
 
 	if commitErr := tx.Commit(ctx); commitErr != nil {
@@ -213,7 +273,7 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 }
 
 // EnsureAppRole creates or updates a non-superuser NOBYPASSRLS login role and grants
-// DML and sequence privileges across all 15 public tables so RLS policies physically apply.
+// DML and sequence privileges across all 20 public tables so RLS policies physically apply.
 func EnsureAppRole(ctx context.Context, adminPool *pgxpool.Pool, roleName, password string) error {
 	if adminPool == nil {
 		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)

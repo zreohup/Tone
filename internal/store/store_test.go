@@ -1040,3 +1040,322 @@ func TestMergeTenantMetaOutboxStatsAndPartitions(t *testing.T) {
 		t.Fatalf("expected current and next monthly partitions ready, got cur=%v next=%v", curReady, nextReady)
 	}
 }
+
+func TestMigrateIdempotencyAndChecksum(t *testing.T) {
+	_, appPool := setupRLSStore(t)
+	ctx := context.Background()
+
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+
+	// Re-running Migrate must be 100% idempotent.
+	if err := Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("second Migrate failed: %v", err)
+	}
+
+	// Non-privileged app role must NOT be able to read vox_parts.schema_migrations.
+	var dummy int
+	if err := appPool.QueryRow(ctx, `SELECT count(*) FROM vox_parts.schema_migrations`).Scan(&dummy); err == nil {
+		t.Fatalf("expected vox_rls_app to be denied access to vox_parts.schema_migrations")
+	}
+
+	// Verify vox_parts.schema_migrations exists, has all 4 migrations, and is owned by vox_migrator (never in public).
+	var publicExists bool
+	if err := adminPool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM pg_tables
+			WHERE schemaname = 'public' AND tablename = 'schema_migrations'
+		)
+	`).Scan(&publicExists); err != nil {
+		t.Fatalf("check public.schema_migrations: %v", err)
+	}
+	if publicExists {
+		t.Fatalf("schema_migrations must NOT exist in public schema")
+	}
+
+	var owner string
+	if err := adminPool.QueryRow(ctx, `
+		SELECT tableowner FROM pg_tables
+		WHERE schemaname = 'vox_parts' AND tablename = 'schema_migrations'
+	`).Scan(&owner); err != nil {
+		t.Fatalf("check vox_parts.schema_migrations owner: %v", err)
+	}
+	if owner != "vox_migrator" {
+		t.Fatalf("expected vox_parts.schema_migrations owner=vox_migrator, got %q", owner)
+	}
+
+	var recorded []string
+	rows, err := adminPool.Query(ctx, `SELECT version FROM vox_parts.schema_migrations ORDER BY version`)
+	if err != nil {
+		t.Fatalf("query schema_migrations: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var v string
+		if sErr := rows.Scan(&v); sErr != nil {
+			t.Fatalf("scan version: %v", sErr)
+		}
+		recorded = append(recorded, v)
+	}
+	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql"}
+	if len(recorded) != len(wantVersions) {
+		t.Fatalf("expected %v recorded migrations, got %v", wantVersions, recorded)
+	}
+	for i, w := range wantVersions {
+		if recorded[i] != w {
+			t.Fatalf("migration[%d] = %q, want %q", i, recorded[i], w)
+		}
+	}
+
+	// Tamper with a recorded checksum and verify Migrate rejects it, then restore original checksum.
+	var origHash string
+	if err := adminPool.QueryRow(ctx, `SELECT sha256 FROM vox_parts.schema_migrations WHERE version = '004_diag_ack.sql'`).Scan(&origHash); err != nil {
+		t.Fatalf("read original sha256: %v", err)
+	}
+	defer func() {
+		if _, rErr := adminPool.Exec(context.Background(), `UPDATE vox_parts.schema_migrations SET sha256 = $1 WHERE version = '004_diag_ack.sql'`, origHash); rErr != nil {
+			t.Errorf("restore sha256: %v", rErr)
+		}
+	}()
+	if _, err := adminPool.Exec(ctx, `UPDATE vox_parts.schema_migrations SET sha256 = 'deadbeef' WHERE version = '004_diag_ack.sql'`); err != nil {
+		t.Fatalf("tamper sha256: %v", err)
+	}
+	if err := Migrate(ctx, adminPool); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
+		t.Fatalf("expected sha256 mismatch error on tampered migration, got %v", err)
+	}
+}
+
+func TestMigrateColdStartFreshDB(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping fresh-DB cold-start migration test")
+	}
+	ctx := context.Background()
+
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+
+	freshDB := fmt.Sprintf("vox_cold_%d", time.Now().UnixNano())
+	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{freshDB}.Sanitize()); err != nil {
+		t.Fatalf("create fresh database %s: %v", freshDB, err)
+	}
+	defer func() {
+		_, _ = adminPool.Exec(context.Background(), "DROP DATABASE IF EXISTS "+pgx.Identifier{freshDB}.Sanitize()+" WITH (FORCE)")
+	}()
+
+	freshCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	freshCfg.ConnConfig.Database = freshDB
+	freshPool, err := pgxpool.NewWithConfig(ctx, freshCfg)
+	if err != nil {
+		t.Fatalf("open fresh pool: %v", err)
+	}
+	defer freshPool.Close()
+
+	// Cold-start Migrate on an empty DB must succeed on first run and be idempotent on second run.
+	if err := Migrate(ctx, freshPool); err != nil {
+		t.Fatalf("cold-start Migrate failed: %v", err)
+	}
+	if err := Migrate(ctx, freshPool); err != nil {
+		t.Fatalf("second cold-start Migrate failed: %v", err)
+	}
+
+	var schemaOwner, tableOwner string
+	if err := freshPool.QueryRow(ctx, `
+		SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'vox_parts'
+	`).Scan(&schemaOwner); err != nil {
+		t.Fatalf("query vox_parts schema owner: %v", err)
+	}
+	if schemaOwner != "vox_migrator" {
+		t.Fatalf("expected vox_parts schema owner=vox_migrator, got %q", schemaOwner)
+	}
+	if err := freshPool.QueryRow(ctx, `
+		SELECT tableowner FROM pg_tables WHERE schemaname = 'vox_parts' AND tablename = 'schema_migrations'
+	`).Scan(&tableOwner); err != nil {
+		t.Fatalf("query schema_migrations owner: %v", err)
+	}
+	if tableOwner != "vox_migrator" {
+		t.Fatalf("expected schema_migrations owner=vox_migrator, got %q", tableOwner)
+	}
+
+	var rlsTables int
+	if err := freshPool.QueryRow(ctx, `
+		SELECT count(*) FROM pg_class c
+		JOIN pg_namespace n ON n.oid = c.relnamespace
+		WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relrowsecurity AND c.relforcerowsecurity
+	`).Scan(&rlsTables); err != nil {
+		t.Fatalf("count public RLS tables: %v", err)
+	}
+	if rlsTables != 20 {
+		t.Fatalf("expected 20 public RLS-forced tables on fresh DB, got %d", rlsTables)
+	}
+}
+
+func TestDiagAckAndPrune(t *testing.T) {
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	defer adminPool.Close()
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: "org_alpha", Name: "Alpha Org", Edition: "onprem",
+	}); err != nil {
+		t.Fatalf("upsert org_alpha: %v", err)
+	}
+
+	// 1. Open an incident, acknowledge it, verify acked_at/acked_by and dispatch suppression.
+	up1, err := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+		Fingerprint: "pg:disk:low",
+		Component:   "pg",
+		ErrorCode:   "disk_low",
+		Severity:    "critical",
+		Summary:     "Disk below 5%",
+		Detail:      `{"free_pct":3}`,
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("upsert incident: %v", err)
+	}
+	acked, err := st.AckDiagIncident(ctx, "org_alpha", up1.Incident.ID, "acked", "op-alice")
+	if err != nil {
+		t.Fatalf("AckDiagIncident acked: %v", err)
+	}
+	if acked.Status != "acked" || acked.AckedBy != "op-alice" || acked.AckedAt == nil {
+		t.Fatalf("unexpected acked incident: %+v", acked)
+	}
+
+	// Repeat occurrences on an acked incident must merge into the same incident and NOT re-dispatch.
+	up2, err := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+		Fingerprint: "pg:disk:low",
+		Component:   "pg",
+		ErrorCode:   "disk_low",
+		Severity:    "critical",
+		Summary:     "Disk below 5%",
+		Detail:      `{"free_pct":2}`,
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("repeat upsert on acked incident: %v", err)
+	}
+	if up2.Incident.ID != acked.ID || up2.Incident.Status != "acked" || up2.ShouldDispatch {
+		t.Fatalf("expected repeat occurrence to stay acked without dispatch, got %+v", up2)
+	}
+
+	// Resolve via AckDiagIncident.
+	resolved, err := st.AckDiagIncident(ctx, "org_alpha", acked.ID, "resolved", "op-bob")
+	if err != nil {
+		t.Fatalf("AckDiagIncident resolved: %v", err)
+	}
+	if resolved.Status != "resolved" || resolved.ResolvedAt == nil {
+		t.Fatalf("expected resolved incident with ResolvedAt, got %+v", resolved)
+	}
+
+	// Invalid status / missing incident checks.
+	if _, err := st.AckDiagIncident(ctx, "org_alpha", acked.ID, "open", "op-bob"); !errors.Is(err, ErrInvalidArgument) {
+		t.Fatalf("expected ErrInvalidArgument for status=open, got %v", err)
+	}
+	if _, err := st.AckDiagIncident(ctx, "org_alpha", "non-existent-id", "acked", "op-bob"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("expected ErrNotFound for missing incident, got %v", err)
+	}
+
+	// 2. PruneDiagIncidents: create 3 old resolved/acked incidents + 1 old open incident + 1 recent resolved incident.
+	openOld, err := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+		Fingerprint: "esl:open:old",
+		Component:   "esl",
+		ErrorCode:   "esl_down",
+		Severity:    "warn",
+		Summary:     "Old open incident",
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("upsert openOld: %v", err)
+	}
+	recentRes, err := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+		Fingerprint: "esl:res:recent",
+		Component:   "esl",
+		ErrorCode:   "esl_flap",
+		Severity:    "warn",
+		Summary:     "Recent resolved incident",
+	}, time.Minute)
+	if err != nil {
+		t.Fatalf("upsert recentRes: %v", err)
+	}
+	if _, err := st.AckDiagIncident(ctx, "org_alpha", recentRes.Incident.ID, "resolved", "op-bob"); err != nil {
+		t.Fatalf("resolve recentRes: %v", err)
+	}
+
+	var oldClosedIDs []string
+	oldClosedIDs = append(oldClosedIDs, resolved.ID)
+	for i := 0; i < 2; i++ {
+		inc, uErr := st.UpsertDiagIncident(ctx, "org_alpha", DiagIncident{
+			Fingerprint: fmt.Sprintf("old:closed:%d", i),
+			Component:   "redis",
+			ErrorCode:   "redis_timeout",
+			Severity:    "warn",
+			Summary:     "Old closed incident",
+		}, time.Minute)
+		if uErr != nil {
+			t.Fatalf("upsert old closed %d: %v", i, uErr)
+		}
+		status := "resolved"
+		if i == 1 {
+			status = "acked"
+		}
+		if _, aErr := st.AckDiagIncident(ctx, "org_alpha", inc.Incident.ID, status, "op-bob"); aErr != nil {
+			t.Fatalf("ack old closed %d: %v", i, aErr)
+		}
+		oldClosedIDs = append(oldClosedIDs, inc.Incident.ID)
+	}
+
+	// Backdate openOld and the 3 oldClosedIDs to 45 days ago via adminPool.
+	backdateIDs := append([]string{openOld.Incident.ID}, oldClosedIDs...)
+	for _, id := range backdateIDs {
+		if _, err := adminPool.Exec(ctx, `UPDATE diag_incidents SET updated_at = NOW() - INTERVAL '45 days' WHERE id = $1`, id); err != nil {
+			t.Fatalf("backdate %s: %v", id, err)
+		}
+	}
+
+	// First prune with batchLimit=2 must delete exactly 2 of the 3 old closed/acked rows.
+	n1, err := st.PruneDiagIncidents(ctx, "org_alpha", 30*24*time.Hour, 2)
+	if err != nil {
+		t.Fatalf("PruneDiagIncidents batch 1: %v", err)
+	}
+	if n1 != 2 {
+		t.Fatalf("expected batch 1 pruned=2, got %d", n1)
+	}
+
+	// Second prune must delete the remaining 1 old closed/acked row.
+	n2, err := st.PruneDiagIncidents(ctx, "org_alpha", 30*24*time.Hour, 2)
+	if err != nil {
+		t.Fatalf("PruneDiagIncidents batch 2: %v", err)
+	}
+	if n2 != 1 {
+		t.Fatalf("expected batch 2 pruned=1, got %d", n2)
+	}
+
+	// Third prune must delete 0 (leaving openOld and recentRes untouched).
+	n3, err := st.PruneDiagIncidents(ctx, "org_alpha", 30*24*time.Hour, 10)
+	if err != nil {
+		t.Fatalf("PruneDiagIncidents batch 3: %v", err)
+	}
+	if n3 != 0 {
+		t.Fatalf("expected batch 3 pruned=0, got %d", n3)
+	}
+
+	remaining, err := st.ListDiagIncidents(ctx, "org_alpha", DiagFilter{Limit: 20})
+	if err != nil {
+		t.Fatalf("ListDiagIncidents after prune: %v", err)
+	}
+	if len(remaining) != 2 {
+		t.Fatalf("expected 2 remaining incidents (openOld + recentRes), got %d: %+v", len(remaining), remaining)
+	}
+}

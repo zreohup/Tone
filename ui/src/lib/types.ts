@@ -352,7 +352,7 @@ export interface DiagIncident {
   fingerprint: string
   source: string
   severity: 'info' | 'warn' | 'critical'
-  status: 'open' | 'resolved'
+  status: 'open' | 'acked' | 'resolved'
   component: string
   error_code: string
   summary: string
@@ -370,6 +370,8 @@ export interface DiagIncident {
   thread_key?: string
   first_seen_at: string
   last_seen_at: string
+  acked_at?: string
+  acked_by?: string
   resolved_at?: string
 }
 
@@ -378,6 +380,18 @@ export interface DiagIncidentsResponse {
   probes: DiagProbeResult[]
   diag_group_id?: string
   last_checked_at?: string
+  silenced_until?: string
+}
+
+export interface DiagSilenceResponse {
+  silenced: boolean
+  silenced_until: string
+  minutes: number
+}
+
+export interface DiagAckResponse {
+  incident: DiagIncident
+  status: 'acked' | 'resolved'
 }
 
 export interface DiagReportResponse {

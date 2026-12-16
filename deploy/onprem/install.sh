@@ -85,17 +85,57 @@ until docker compose -f "${COMPOSE_FILE}" exec -T postgres pg_isready -U postgre
   sleep 2
 done
 
-has_init="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -U postgres -d vox -tAc "SELECT to_regclass('public.tenants') IS NOT NULL;")"
-if [ "${has_init}" != "t" ]; then
-  echo "Applying migrations/001_init.sql..."
-  docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox < "${ROOT_DIR}/migrations/001_init.sql"
-fi
+echo "Ensuring vox_parts.schema_migrations and applying lexical migrations..."
+docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox <<'SQL'
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
+        CREATE ROLE vox_migrator NOLOGIN;
+    END IF;
+END
+$$;
+CREATE SCHEMA IF NOT EXISTS vox_parts AUTHORIZATION vox_migrator;
+ALTER SCHEMA vox_parts OWNER TO vox_migrator;
+CREATE TABLE IF NOT EXISTS vox_parts.schema_migrations (
+    version    TEXT PRIMARY KEY,
+    sha256     TEXT NOT NULL,
+    applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+SQL
 
-has_auth="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -U postgres -d vox -tAc "SELECT to_regclass('public.audits') IS NOT NULL;")"
-if [ "${has_auth}" != "t" ]; then
-  echo "Applying migrations/002_auth.sql..."
-  docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox < "${ROOT_DIR}/migrations/002_auth.sql"
-fi
+for mig_file in "${ROOT_DIR}"/migrations/[0-9][0-9][0-9]_*.sql; do
+  [ -f "${mig_file}" ] || continue
+  mig_ver="$(basename -- "${mig_file}")"
+  if command -v sha256sum >/dev/null 2>&1; then
+    mig_sha="$(sha256sum "${mig_file}" | awk '{print $1}')"
+  else
+    mig_sha="$(shasum -a 256 "${mig_file}" | awk '{print $1}')"
+  fi
+  recorded_sha="$(docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -U postgres -d vox -tAc \
+    "SELECT sha256 FROM vox_parts.schema_migrations WHERE version = '${mig_ver}';")"
+  if [ -n "${recorded_sha}" ]; then
+    if [ "${recorded_sha}" != "${mig_sha}" ]; then
+      echo "Migration ${mig_ver} SHA-256 mismatch (recorded=${recorded_sha}, actual=${mig_sha})" >&2
+      exit 1
+    fi
+    continue
+  fi
+  echo "Applying migrations/${mig_ver}..."
+  docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox < "${mig_file}"
+  docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox \
+    -c "INSERT INTO vox_parts.schema_migrations (version, sha256) VALUES ('${mig_ver}', '${mig_sha}');"
+done
+
+docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 -U postgres -d vox <<'SQL'
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
+        ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+    END IF;
+END
+$$;
+SQL
 
 echo "Configuring PG17 four-role credentials..."
 docker compose -f "${COMPOSE_FILE}" exec -T postgres psql -v ON_ERROR_STOP=1 \

@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { StereoRingPlayer } from './audio-player'
+import type { StereoRingPlayer, TrackSoloMode } from './audio-player'
 import {
   apiFetch,
   clearMemoryDrafts,
@@ -29,7 +29,7 @@ import type {
   UtteranceItem,
   VoiceCallState,
 } from './types'
-import { connectControlWs, type DiagWsEvent, type WsMessage } from './ws'
+import type { DiagWsEvent, WsMessage } from './ws'
 
 export type AppRoute =
   | '/connect'
@@ -65,6 +65,56 @@ export type TopModalState =
   | { kind: 'reset_req' }
   | null
 
+export interface PlayerHandle {
+  setOnTick: (cb?: (ms: number) => void) => void
+  setSoloMode: (mode: TrackSoloMode) => void
+  loadAndPlay: (callId: string, durationSec: number, startMs?: number) => Promise<void>
+  jumpToRange: (startMs: number, endMs: number) => void
+  pause: () => void
+  zeroMemory: () => void
+}
+
+function createLazyPlayer(): PlayerHandle {
+  let inner: StereoRingPlayer | null = null
+  let pendingTick: ((ms: number) => void) | undefined
+  let pendingSolo: TrackSoloMode = 'both'
+  const ensure = async (): Promise<StereoRingPlayer> => {
+    if (!inner) {
+      const mod = await import('./audio-player')
+      inner = new mod.StereoRingPlayer(pendingTick)
+      inner.setSoloMode(pendingSolo)
+    }
+    return inner
+  }
+  return {
+    setOnTick: (cb) => {
+      pendingTick = cb
+      inner?.setOnTick(cb)
+    },
+    setSoloMode: (mode) => {
+      pendingSolo = mode
+      inner?.setSoloMode(mode)
+    },
+    loadAndPlay: async (callId, durationSec, startMs = 0) => {
+      const p = await ensure()
+      await p.loadAndPlay(callId, durationSec, startMs)
+    },
+    jumpToRange: (startMs, endMs) => {
+      if (inner) {
+        inner.jumpToRange(startMs, endMs)
+      } else {
+        void ensure().then((p) => p.jumpToRange(startMs, endMs))
+      }
+    },
+    pause: () => {
+      inner?.pause()
+    },
+    zeroMemory: () => {
+      inner?.zeroMemory()
+    },
+  }
+}
+
 interface StoreContextValue {
   meta: MetaView | null
   setMeta: (m: MetaView | null) => void
@@ -93,7 +143,7 @@ interface StoreContextValue {
   setDraftText: (val: string) => void
   activeBriefId: string
   setActiveBriefId: (id: string) => void
-  player: StereoRingPlayer
+  player: PlayerHandle
   notify: (title: string, description?: string, kind?: 'info' | 'success' | 'error') => void
   idleTimeoutSec: number
   setIdleTimeoutSec: (sec: number) => void
@@ -154,9 +204,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const sessionRoleRef = useRef<string>('')
   sessionRoleRef.current = session?.role ?? ''
 
-  const playerRef = useRef<StereoRingPlayer | null>(null)
+  const playerRef = useRef<PlayerHandle | null>(null)
   if (!playerRef.current) {
-    playerRef.current = new StereoRingPlayer()
+    playerRef.current = createLazyPlayer()
   }
 
   const notify = useCallback(
@@ -293,182 +343,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setDiagContext({ authenticated: Boolean(session) })
   }, [session])
 
-  // Subscribe to Wails native idle/lock and guard events when running inside cmd/voxapp
-  useEffect(() => {
-    const onEvt = window.runtime?.EventsOn
-    if (!onEvt) return
-    const offLock = onEvt('vox:lock', () => {
-      void triggerLock()
-    })
-    const offAway = onEvt('auth.away_locked', () => {
-      void triggerLock()
-    })
-    const offReset = onEvt('auth.lock_reset', () => {
-      void switchShiftLogout()
-    })
-    const offSuperseded = onEvt('vox:superseded', () => {
-      void switchShiftLogout()
-    })
-    const offWsReady = onEvt('ws.ready', () => {
-      setWsConnected(true)
-    })
-    const offGuardAlert = onEvt('guard.alert', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const payload = (frame as { payload?: GuardAlertEvent })?.payload ?? (frame as GuardAlertEvent)
-        if (payload?.callId) {
-          setVoiceCallState('takeover')
-          void setUrgentTopWindow(true)
-          setTopModal({ kind: 'redline', alert: payload })
-        }
-      } catch {
-        // ignore malformed frame
-      }
-    })
-    const offGuardClaimed = onEvt('guard.claimed', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const payload = (frame as { payload?: { callId: string; claimedBy: string } })?.payload
-        if (payload?.callId) {
-          setTopModal((cur) => {
-            if (cur?.kind === 'redline' && cur.alert.callId === payload.callId) {
-              void setUrgentTopWindow(false)
-              return null
-            }
-            return cur
-          })
-          setVoiceCallState('takeover')
-          notify('紧急来电已接管', `接管专席 ${payload.claimedBy}`)
-        }
-      } catch {
-        // ignore
-      }
-    })
-    const offUtterance = onEvt('call.utterance', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const payload = (frame as { payload?: UtteranceItem })?.payload
-        if (payload?.callId) {
-          appendUtterance(payload)
-          setVoiceCallState((cur) => (cur === 'standby' ? 'live' : cur))
-        }
-      } catch {
-        // ignore
-      }
-    })
-    const offVoiceState = onEvt('call.voice_state', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const state = (frame as { payload?: { state?: VoiceCallState } })?.payload?.state
-        if (state === 'standby' || state === 'live' || state === 'task_running' || state === 'takeover') {
-          setVoiceCallState(state)
-        }
-      } catch {
-        // ignore
-      }
-    })
-    const offTaskStatus = onEvt('call.task_status', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const status = (frame as { payload?: { status?: string } })?.payload?.status
-        if (status === 'running') {
-          setVoiceCallState((cur) => (cur === 'takeover' ? cur : 'task_running'))
-        } else if (status === 'completed' || status === 'cancelled' || status === 'failed') {
-          setVoiceCallState((cur) => (cur === 'task_running' ? 'live' : cur))
-        }
-      } catch {
-        // ignore
-      }
-    })
-    const offLevel = onEvt('call.level', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const payload = (frame as { payload?: { ch0: number; ch1: number } })?.payload
-        if (payload) setAudioLevels({ ch0: payload.ch0, ch1: payload.ch1 })
-      } catch {
-        // ignore
-      }
-    })
-    const offSeatPromoted = onEvt('seat.promoted', () => {
-      setSeatState('active_ready')
-      notify('并发席位已转正', '当前工位已进入在线示闲状态', 'success')
-    })
-    const offSessionSuperseded = onEvt('session.superseded', () => {
-      void switchShiftLogout()
-    })
-    const offDiagAlert = onEvt('diag.alert', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const ev = ((frame as { payload?: DiagWsEvent })?.payload ?? frame) as DiagWsEvent
-        setDiagAlerts((prev) => [ev, ...prev].slice(0, 20))
-        setDiagRefreshTick((n) => n + 1)
-        const role = sessionRoleRef.current
-        if (role === 'org_admin' || role === 'super_admin') {
-          notify('系统自检告警', `${ev.component ?? 'system'}：${ev.summary ?? ev.error_code ?? '检测到异常'}`, 'error')
-        }
-      } catch {
-        // ignore
-      }
-    })
-    const offDiagResolved = onEvt('diag.resolved', (raw) => {
-      try {
-        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
-        const ev = ((frame as { payload?: DiagWsEvent })?.payload ?? frame) as DiagWsEvent
-        setDiagRefreshTick((n) => n + 1)
-        const role = sessionRoleRef.current
-        if (role === 'org_admin' || role === 'super_admin') {
-          notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
-        }
-      } catch {
-        // ignore
-      }
-    })
-    return () => {
-      offLock?.()
-      offAway?.()
-      offReset?.()
-      offSuperseded?.()
-      offWsReady?.()
-      offGuardAlert?.()
-      offGuardClaimed?.()
-      offUtterance?.()
-      offVoiceState?.()
-      offTaskStatus?.()
-      offLevel?.()
-      offSeatPromoted?.()
-      offSessionSuperseded?.()
-      offDiagAlert?.()
-      offDiagResolved?.()
-    }
-  }, [triggerLock, switchShiftLogout, appendUtterance, notify])
-
-  // Web fallback 180s non-call idle lock timer (frozen whenever RINGING or IN_CALL)
-  useEffect(() => {
-    if (!session || locked || callState !== 'IDLE') return
-    let lastActivity = Date.now()
-    const bump = () => {
-      lastActivity = Date.now()
-    }
-    const events = ['pointerdown', 'keydown', 'mousemove'] as const
-    for (const ev of events) window.addEventListener(ev, bump, { passive: true })
-    const timer = setInterval(() => {
-      if (Date.now() - lastActivity >= idleTimeoutSec * 1000) {
-        void triggerLock()
-      }
-    }, 5000)
-    return () => {
-      clearInterval(timer)
-      for (const ev of events) window.removeEventListener(ev, bump)
-    }
-  }, [session, locked, callState, idleTimeoutSec, triggerLock])
-
-  // Control plane WebSocket subscription
-  useEffect(() => {
-    if (!session) {
-      setWsConnected(false)
-      return
-    }
-    const onMessage = (msg: WsMessage) => {
+  const handleControlMessage = useCallback(
+    (msg: WsMessage) => {
       switch (msg.type) {
         case 'guard.alert': {
           setVoiceCallState('takeover')
@@ -521,26 +397,86 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           break
         }
         case 'diag.alert': {
-          const ev = msg.payload ?? msg
+          const ev: DiagWsEvent = msg.payload ?? msg
           setDiagAlerts((prev) => [ev, ...prev].slice(0, 20))
           setDiagRefreshTick((n) => n + 1)
-          if (session.role === 'org_admin' || session.role === 'super_admin') {
+          const role = sessionRoleRef.current
+          if (role === 'org_admin' || role === 'super_admin') {
             notify('系统自检告警', `${ev.component ?? 'system'}：${ev.summary ?? ev.error_code ?? '检测到异常'}`, 'error')
           }
           break
         }
         case 'diag.resolved': {
-          const ev = msg.payload ?? msg
+          const ev: DiagWsEvent = msg.payload ?? msg
           setDiagRefreshTick((n) => n + 1)
-          if (session.role === 'org_admin' || session.role === 'super_admin') {
+          const role = sessionRoleRef.current
+          if (role === 'org_admin' || role === 'super_admin') {
             notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
           }
           break
         }
       }
+    },
+    [appendUtterance, notify, switchShiftLogout],
+  )
+
+  // Subscribe to Wails native idle/lock and guard events when running inside cmd/voxapp
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.runtime?.EventsOn) return
+    let disposed = false
+    let detach: (() => void) | null = null
+    void import('./ws').then(({ attachWailsEvents }) => {
+      if (disposed) return
+      detach = attachWailsEvents({
+        onLock: () => void triggerLock(),
+        onLogout: () => void switchShiftLogout(),
+        onWsReady: () => setWsConnected(true),
+        onMessage: handleControlMessage,
+      })
+    })
+    return () => {
+      disposed = true
+      detach?.()
     }
-    return connectControlWs(onMessage, setWsConnected)
-  }, [session, appendUtterance, notify, switchShiftLogout])
+  }, [triggerLock, switchShiftLogout, handleControlMessage])
+
+  // Web fallback 180s non-call idle lock timer (frozen whenever RINGING or IN_CALL)
+  useEffect(() => {
+    if (!session || locked || callState !== 'IDLE') return
+    let lastActivity = Date.now()
+    const bump = () => {
+      lastActivity = Date.now()
+    }
+    const events = ['pointerdown', 'keydown', 'mousemove'] as const
+    for (const ev of events) window.addEventListener(ev, bump, { passive: true })
+    const timer = setInterval(() => {
+      if (Date.now() - lastActivity >= idleTimeoutSec * 1000) {
+        void triggerLock()
+      }
+    }, 5000)
+    return () => {
+      clearInterval(timer)
+      for (const ev of events) window.removeEventListener(ev, bump)
+    }
+  }, [session, locked, callState, idleTimeoutSec, triggerLock])
+
+  // Control plane WebSocket subscription
+  useEffect(() => {
+    if (!session) {
+      setWsConnected(false)
+      return
+    }
+    let disposed = false
+    let disconnectWs: (() => void) | null = null
+    void import('./ws').then(({ connectControlWs }) => {
+      if (disposed) return
+      disconnectWs = connectControlWs(handleControlMessage, setWsConnected)
+    })
+    return () => {
+      disposed = true
+      disconnectWs?.()
+    }
+  }, [session, handleControlMessage])
 
   const value = useMemo<StoreContextValue>(
     () => ({

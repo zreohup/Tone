@@ -1,7 +1,5 @@
 import { recordDiagEvent, reportDiag } from './diag'
 import type {
-  DiagIncidentsResponse,
-  DiagRunResponse,
   MetaView,
   SeatState,
   SessionView,
@@ -340,14 +338,6 @@ export async function apiFetch<T>(
     throw new ApiError(res.status, parsedErr.code, parsedErr.message)
   }
   return (text ? JSON.parse(text) : {}) as T
-}
-
-export async function fetchDiagIncidents(status: 'open' | 'resolved' | 'all' = 'open'): Promise<DiagIncidentsResponse> {
-  return apiFetch<DiagIncidentsResponse>('GET', `/api/v1/diag/incidents?status=${encodeURIComponent(status)}`, undefined, true)
-}
-
-export async function runDiagProbes(): Promise<DiagRunResponse> {
-  return apiFetch<DiagRunResponse>('POST', '/api/v1/diag/run', {}, true)
 }
 
 export async function fetchDecryptedAudioChunk(callId: string, chunkIdx: number): Promise<Uint8Array> {

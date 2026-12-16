@@ -48,7 +48,7 @@ describe('11-screen + L-Lock WebGL2 budget <= 10', () => {
     { name: 'P4-3 Speech', node: <SpeechPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-4 Schemas', node: <SchemasPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-5 Calls', node: <CallsPage />, shellContexts: 2, maxResident: 7 },
-    { name: 'P4-6 Diag', node: <DiagPage />, shellContexts: 2, maxResident: 6 },
+    { name: 'P4-6 Diag', node: <DiagPage />, shellContexts: 2, maxResident: 2 },
     { name: 'P5-1 Tenants', node: <TenantsPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P5-2 Trunks', node: <TrunksPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P5-3 Licenses', node: <LicensesPage />, shellContexts: 2, maxResident: 6 },
@@ -76,4 +76,20 @@ describe('11-screen + L-Lock WebGL2 budget <= 10', () => {
       expect(pageSurfaces + 3).toBeLessThanOrEqual(10)
     })
   }
+
+  it('P4-6 Diag renders 0 page WebGL2 hosts and exposes native silence controls', () => {
+    const { container, getByLabelText, getByRole } = render(
+      <GlassEnvProvider initialLite={false}>
+        <AppStoreProvider>
+          <DiagPage />
+        </AppStoreProvider>
+      </GlassEnvProvider>,
+    )
+    expect(container.querySelectorAll('[data-glass-host]').length).toBe(0)
+    expect(getByLabelText('故障状态筛选').tagName).toBe('SELECT')
+    expect(getByRole('button', { name: '15分钟' })).toBeTruthy()
+    expect(getByRole('button', { name: '60分钟' })).toBeTruthy()
+    expect(getByRole('button', { name: '240分钟' })).toBeTruthy()
+    expect(getByRole('button', { name: '解除静默' })).toBeTruthy()
+  })
 })

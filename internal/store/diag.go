@@ -117,7 +117,8 @@ func scanDiagIncident(row pgx.Row) (DiagIncident, error) {
 		&inc.Component, &inc.ErrorCode, &inc.Summary, &inc.Detail, &logsRaw,
 		&inc.ClientIP, &inc.NodeOrHost, &inc.DeviceID, &inc.DeviceKind, &inc.FPPrefix,
 		&inc.UserID, &inc.Occurrences, &inc.DispatchedAt, &inc.DSBotPending, &inc.ThreadKey,
-		&inc.FirstSeenAt, &inc.LastSeenAt, &inc.ResolvedAt, &inc.CreatedAt, &inc.UpdatedAt,
+		&inc.FirstSeenAt, &inc.LastSeenAt, &inc.AckedAt, &inc.AckedBy, &inc.ResolvedAt,
+		&inc.CreatedAt, &inc.UpdatedAt,
 	); err != nil {
 		return DiagIncident{}, err
 	}
@@ -187,7 +188,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 		selErr := tx.QueryRow(ctx, `
 			SELECT id
 			FROM diag_incidents
-			WHERE tenant_id = $1 AND fingerprint = $2 AND status = 'open'
+			WHERE tenant_id = $1 AND fingerprint = $2 AND status IN ('open', 'acked')
 			FOR UPDATE
 		`, tid, fp).Scan(&existingID)
 
@@ -214,7 +215,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 					$16, 1, NOW(), $17, $18,
 					NOW(), NOW()
 				)
-				ON CONFLICT (tenant_id, fingerprint) WHERE status = 'open' DO UPDATE SET
+				ON CONFLICT (tenant_id, fingerprint) WHERE status IN ('open', 'acked') DO UPDATE SET
 					severity = CASE
 						WHEN diag_incidents.severity = 'critical' OR EXCLUDED.severity = 'critical' THEN 'critical'
 						WHEN diag_incidents.severity = 'warn' OR EXCLUDED.severity = 'warn' THEN 'warn'
@@ -231,6 +232,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 					user_id = CASE WHEN EXCLUDED.user_id <> '' THEN EXCLUDED.user_id ELSE diag_incidents.user_id END,
 					occurrences = diag_incidents.occurrences + 1,
 					dispatched_at = CASE
+						WHEN diag_incidents.status = 'acked' THEN diag_incidents.dispatched_at
 						WHEN diag_incidents.dispatched_at IS NULL
 						  OR diag_incidents.dispatched_at <= NOW() - ($19::bigint * INTERVAL '1 millisecond')
 						THEN NOW()
@@ -242,7 +244,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 				          component, error_code, summary, detail, logs::text,
 				          client_ip, node_or_host, device_id, device_kind, fp_prefix,
 				          user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
-				          first_seen_at, last_seen_at, resolved_at, created_at, updated_at,
+				          first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at,
 				          xmax::text::bigint
 			`,
 				tid, strings.TrimSpace(in.ID), fp, source, severity,
@@ -258,7 +260,8 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 				&out.Incident.NodeOrHost, &out.Incident.DeviceID, &out.Incident.DeviceKind, &out.Incident.FPPrefix,
 				&out.Incident.UserID, &out.Incident.Occurrences, &out.Incident.DispatchedAt, &out.Incident.DSBotPending,
 				&out.Incident.ThreadKey, &out.Incident.FirstSeenAt, &out.Incident.LastSeenAt,
-				&out.Incident.ResolvedAt, &out.Incident.CreatedAt, &out.Incident.UpdatedAt, &xmaxVal,
+				&out.Incident.AckedAt, &out.Incident.AckedBy, &out.Incident.ResolvedAt,
+				&out.Incident.CreatedAt, &out.Incident.UpdatedAt, &xmaxVal,
 			)
 			if qErr != nil {
 				return fmt.Errorf("upsert diag incident: %w", qErr)
@@ -270,14 +273,14 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 				out.Incident.Logs = []DiagLogEntry{}
 			}
 			out.Created = xmaxVal == 0
-			out.ShouldDispatch = out.Created || cooldownMS == 0
+			out.ShouldDispatch = out.Incident.Status == "open" && (out.Created || cooldownMS == 0)
 			return nil
 		}
 
 		var logsRaw string
 		qErr := tx.QueryRow(ctx, `
 			WITH prev AS (
-				SELECT id, dispatched_at
+				SELECT id, status, dispatched_at
 				FROM diag_incidents
 				WHERE tenant_id = $1 AND id = $2
 			)
@@ -298,6 +301,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 				user_id = CASE WHEN $12 <> '' THEN $12 ELSE d.user_id END,
 				occurrences = d.occurrences + 1,
 				dispatched_at = CASE
+					WHEN p.status = 'acked' THEN d.dispatched_at
 					WHEN p.dispatched_at IS NULL
 					  OR p.dispatched_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond')
 					THEN NOW()
@@ -311,8 +315,9 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 			          d.component, d.error_code, d.summary, d.detail, d.logs::text,
 			          d.client_ip, d.node_or_host, d.device_id, d.device_kind, d.fp_prefix,
 			          d.user_id, d.occurrences, d.dispatched_at, d.dsbot_pending, d.thread_key,
-			          d.first_seen_at, d.last_seen_at, d.resolved_at, d.created_at, d.updated_at,
-			          (p.dispatched_at IS NULL OR p.dispatched_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond')) AS should_dispatch
+			          d.first_seen_at, d.last_seen_at, d.acked_at, d.acked_by, d.resolved_at,
+			          d.created_at, d.updated_at,
+			          (p.status = 'open' AND (p.dispatched_at IS NULL OR p.dispatched_at <= NOW() - ($13::bigint * INTERVAL '1 millisecond'))) AS should_dispatch
 		`,
 			tid, existingID, severity, summary, detail, logsJSON,
 			strings.TrimSpace(in.ClientIP), nodeOrHost, deviceID,
@@ -325,7 +330,8 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 			&out.Incident.NodeOrHost, &out.Incident.DeviceID, &out.Incident.DeviceKind, &out.Incident.FPPrefix,
 			&out.Incident.UserID, &out.Incident.Occurrences, &out.Incident.DispatchedAt, &out.Incident.DSBotPending,
 			&out.Incident.ThreadKey, &out.Incident.FirstSeenAt, &out.Incident.LastSeenAt,
-			&out.Incident.ResolvedAt, &out.Incident.CreatedAt, &out.Incident.UpdatedAt, &out.ShouldDispatch,
+			&out.Incident.AckedAt, &out.Incident.AckedBy, &out.Incident.ResolvedAt,
+			&out.Incident.CreatedAt, &out.Incident.UpdatedAt, &out.ShouldDispatch,
 		)
 		if qErr != nil {
 			return fmt.Errorf("update diag incident: %w", qErr)
@@ -380,7 +386,7 @@ func (s *Store) ListPendingDSBotIncidents(ctx context.Context, tenantID string, 
 			       component, error_code, summary, detail, logs::text,
 			       client_ip, node_or_host, device_id, device_kind, fp_prefix,
 			       user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
-			       first_seen_at, last_seen_at, resolved_at, created_at, updated_at
+			       first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at
 			FROM diag_incidents
 			WHERE tenant_id = $1 AND status = 'open' AND dsbot_pending = true
 			ORDER BY last_seen_at ASC, id ASC
@@ -404,6 +410,109 @@ func (s *Store) ListPendingDSBotIncidents(ctx context.Context, tenantID string, 
 	return list, err
 }
 
+// AckDiagIncident manually transitions a diagnostic incident to "acked" or "resolved" under tenant RLS.
+func (s *Store) AckDiagIncident(ctx context.Context, tenantID, incidentID, status, actorID string) (DiagIncident, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return DiagIncident{}, ErrEmptyTenant
+	}
+	id := strings.TrimSpace(incidentID)
+	if id == "" {
+		return DiagIncident{}, fmt.Errorf("%w: incident_id is required", ErrInvalidArgument)
+	}
+	st := strings.ToLower(strings.TrimSpace(status))
+	if st != "acked" && st != "resolved" {
+		return DiagIncident{}, fmt.Errorf("%w: status must be acked or resolved", ErrInvalidArgument)
+	}
+	actor := strings.TrimSpace(actorID)
+
+	var out DiagIncident
+	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		var row pgx.Row
+		if st == "acked" {
+			row = tx.QueryRow(ctx, `
+				UPDATE diag_incidents
+				SET status = 'acked',
+				    acked_at = NOW(),
+				    acked_by = $3,
+				    dsbot_pending = false,
+				    updated_at = NOW()
+				WHERE tenant_id = $1 AND id = $2
+				RETURNING tenant_id, id, fingerprint, source, severity, status,
+				          component, error_code, summary, detail, logs::text,
+				          client_ip, node_or_host, device_id, device_kind, fp_prefix,
+				          user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
+				          first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at
+			`, tid, id, actor)
+		} else {
+			row = tx.QueryRow(ctx, `
+				UPDATE diag_incidents
+				SET status = 'resolved',
+				    resolved_at = NOW(),
+				    acked_at = COALESCE(acked_at, NOW()),
+				    acked_by = CASE WHEN $3 <> '' THEN $3 ELSE acked_by END,
+				    dsbot_pending = false,
+				    updated_at = NOW()
+				WHERE tenant_id = $1 AND id = $2
+				RETURNING tenant_id, id, fingerprint, source, severity, status,
+				          component, error_code, summary, detail, logs::text,
+				          client_ip, node_or_host, device_id, device_kind, fp_prefix,
+				          user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
+				          first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at
+			`, tid, id, actor)
+		}
+		inc, sErr := scanDiagIncident(row)
+		if errors.Is(sErr, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if sErr != nil {
+			return fmt.Errorf("ack diag incident: %w", sErr)
+		}
+		out = inc
+		return nil
+	})
+	return out, err
+}
+
+// PruneDiagIncidents deletes non-open diagnostic incidents older than retention in bounded batches under RLS.
+func (s *Store) PruneDiagIncidents(ctx context.Context, tenantID string, retention time.Duration, batchLimit int) (int64, error) {
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		return 0, ErrEmptyTenant
+	}
+	if retention <= 0 {
+		retention = 30 * 24 * time.Hour
+	}
+	if batchLimit <= 0 {
+		batchLimit = 500
+	}
+	if batchLimit > 5000 {
+		batchLimit = 5000
+	}
+	var deleted int64
+	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		tag, dErr := tx.Exec(ctx, `
+			DELETE FROM diag_incidents
+			WHERE tenant_id = $1
+			  AND id IN (
+				SELECT id
+				FROM diag_incidents
+				WHERE tenant_id = $1
+				  AND status <> 'open'
+				  AND updated_at < NOW() - ($2::bigint * INTERVAL '1 millisecond')
+				ORDER BY updated_at ASC
+				LIMIT $3
+			  )
+		`, tid, retention.Milliseconds(), batchLimit)
+		if dErr != nil {
+			return fmt.Errorf("prune diag incidents: %w", dErr)
+		}
+		deleted = tag.RowsAffected()
+		return nil
+	})
+	return deleted, err
+}
+
 // ResolveDiagIncident transitions a matching open incident to resolved and reports whether a transition occurred.
 func (s *Store) ResolveDiagIncident(ctx context.Context, tenantID, fingerprint string) (DiagIncident, bool, error) {
 	fp := strings.TrimSpace(fingerprint)
@@ -421,12 +530,12 @@ func (s *Store) ResolveDiagIncident(ctx context.Context, tenantID, fingerprint s
 			    resolved_at = NOW(),
 			    dsbot_pending = false,
 			    updated_at = NOW()
-			WHERE tenant_id = $1 AND fingerprint = $2 AND status = 'open'
+			WHERE tenant_id = $1 AND fingerprint = $2 AND status IN ('open', 'acked')
 			RETURNING tenant_id, id, fingerprint, source, severity, status,
 			          component, error_code, summary, detail, logs::text,
 			          client_ip, node_or_host, device_id, device_kind, fp_prefix,
 			          user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
-			          first_seen_at, last_seen_at, resolved_at, created_at, updated_at
+			          first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at
 		`, strings.TrimSpace(tenantID), fp)
 		inc, sErr := scanDiagIncident(row)
 		if errors.Is(sErr, pgx.ErrNoRows) {
@@ -462,7 +571,7 @@ func (s *Store) ListDiagIncidents(ctx context.Context, tenantID string, filter D
 			       component, error_code, summary, detail, logs::text,
 			       client_ip, node_or_host, device_id, device_kind, fp_prefix,
 			       user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
-			       first_seen_at, last_seen_at, resolved_at, created_at, updated_at
+			       first_seen_at, last_seen_at, acked_at, acked_by, resolved_at, created_at, updated_at
 			FROM diag_incidents
 			WHERE tenant_id = $1
 			  AND ($2 = '' OR status = $2)

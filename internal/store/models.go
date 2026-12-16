@@ -512,6 +512,8 @@ type DiagIncident struct {
 	ThreadKey    string         `json:"thread_key"`
 	FirstSeenAt  time.Time      `json:"first_seen_at"`
 	LastSeenAt   time.Time      `json:"last_seen_at"`
+	AckedAt      *time.Time     `json:"acked_at,omitempty"`
+	AckedBy      string         `json:"acked_by,omitempty"`
 	ResolvedAt   *time.Time     `json:"resolved_at,omitempty"`
 	CreatedAt    time.Time      `json:"created_at"`
 	UpdatedAt    time.Time      `json:"updated_at"`
