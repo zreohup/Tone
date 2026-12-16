@@ -33,6 +33,8 @@ var (
 	prefixTestNet3        = netip.MustParsePrefix("203.0.113.0/24")
 	prefixReservedV4      = netip.MustParsePrefix("240.0.0.0/4")
 	prefixDocV6           = netip.MustParsePrefix("2001:db8::/32")
+	prefixNAT64WellKnown  = netip.MustParsePrefix("64:ff9b::/96")
+	prefixNAT64Local      = netip.MustParsePrefix("64:ff9b:1::/48")
 )
 
 // NetPolicy enforces dial-time SSRF and redirect isolation for cloud and onprem editions.
@@ -81,6 +83,23 @@ func (p NetPolicy) CheckAddr(addr netip.Addr, port uint16) error {
 
 	// Unmap IPv4-mapped IPv6 addresses (e.g. ::ffff:127.0.0.1, ::ffff:169.254.169.254).
 	addr = addr.Unmap()
+
+	// Unwrap RFC 6052 well-known NAT64 (64:ff9b::/96) and block RFC 8215 local NAT64 (64:ff9b:1::/48)
+	// so IPv6-encoded metadata/loopback/private IPv4 targets can never bypass SSRF checks.
+	if prefixNAT64Local.Contains(addr) {
+		return fmt.Errorf("%w: nat64 local %s", ErrSSRFBlocked, addr.String())
+	}
+	if prefixNAT64WellKnown.Contains(addr) {
+		b := addr.As16()
+		embeddedV4 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		if err := p.CheckAddr(embeddedV4, port); err != nil {
+			return err
+		}
+		if strings.ToLower(strings.TrimSpace(p.Edition)) != "onprem" {
+			return fmt.Errorf("%w: nat64 %s", ErrSSRFBlocked, addr.String())
+		}
+		return nil
+	}
 
 	// Always block unspecified, multicast, link-local, and cloud metadata ranges in both editions.
 	if addr.IsUnspecified() ||

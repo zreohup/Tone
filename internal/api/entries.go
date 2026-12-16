@@ -47,10 +47,16 @@ func normalizeTagsString(raw string) string {
 }
 
 func normalizeTagsSlice(items []string) string {
+	seen := make(map[string]struct{}, len(items))
 	out := make([]string, 0, len(items))
 	for _, it := range items {
-		if s := strings.TrimSpace(it); s != "" {
-			out = append(out, s)
+		for _, sub := range strings.FieldsFunc(it, func(r rune) bool { return r == ',' || r == '，' }) {
+			if s := strings.TrimSpace(sub); s != "" {
+				if _, dup := seen[s]; !dup {
+					seen[s] = struct{}{}
+					out = append(out, s)
+				}
+			}
 		}
 	}
 	return strings.Join(out, ",")

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"os"
@@ -374,6 +375,85 @@ func (p *Portal) checkVoicePreviewRateLimit(ctx context.Context, tenantID string
 		return true, err
 	}
 	return cnt <= voicePreviewRateLimitMin, nil
+}
+
+func voiceDesignIndexKey(tenantID string) string {
+	return "vox:vdesign_idx:" + strings.TrimSpace(tenantID)
+}
+
+func (p *Portal) countPendingVoiceDesigns(ctx context.Context, tenantID string) int {
+	if p.kv == nil {
+		return 0
+	}
+	raw, ok, err := p.kv.Get(ctx, voiceDesignIndexKey(tenantID))
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return 0
+	}
+	var tokens []string
+	if err := json.Unmarshal([]byte(raw), &tokens); err != nil {
+		return 0
+	}
+	live := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok == "" {
+			continue
+		}
+		if _, exists, gErr := p.kv.Get(ctx, voiceDesignKVKey(tenantID, tok)); gErr == nil && exists {
+			live = append(live, tok)
+		}
+	}
+	if len(live) != len(tokens) {
+		if b, mErr := json.Marshal(live); mErr == nil {
+			_ = p.kv.Set(ctx, voiceDesignIndexKey(tenantID), string(b), voiceDesignSessionTTL)
+		}
+	}
+	return len(live)
+}
+
+func (p *Portal) trackPendingVoiceDesign(ctx context.Context, tenantID, token string) {
+	if p.kv == nil || token == "" {
+		return
+	}
+	var tokens []string
+	if raw, ok, err := p.kv.Get(ctx, voiceDesignIndexKey(tenantID)); err == nil && ok && strings.TrimSpace(raw) != "" {
+		_ = json.Unmarshal([]byte(raw), &tokens)
+	}
+	live := make([]string, 0, len(tokens)+1)
+	for _, tok := range tokens {
+		if tok == "" || tok == token {
+			continue
+		}
+		if _, exists, gErr := p.kv.Get(ctx, voiceDesignKVKey(tenantID, tok)); gErr == nil && exists {
+			live = append(live, tok)
+		}
+	}
+	live = append(live, token)
+	if b, mErr := json.Marshal(live); mErr == nil {
+		_ = p.kv.Set(ctx, voiceDesignIndexKey(tenantID), string(b), voiceDesignSessionTTL)
+	}
+}
+
+func (p *Portal) untrackPendingVoiceDesign(ctx context.Context, tenantID, token string) {
+	if p.kv == nil || token == "" {
+		return
+	}
+	raw, ok, err := p.kv.Get(ctx, voiceDesignIndexKey(tenantID))
+	if err != nil || !ok || strings.TrimSpace(raw) == "" {
+		return
+	}
+	var tokens []string
+	if err := json.Unmarshal([]byte(raw), &tokens); err != nil {
+		return
+	}
+	live := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok != "" && tok != token {
+			live = append(live, tok)
+		}
+	}
+	if b, mErr := json.Marshal(live); mErr == nil {
+		_ = p.kv.Set(ctx, voiceDesignIndexKey(tenantID), string(b), voiceDesignSessionTTL)
+	}
 }
 
 func voiceDesignKVKey(tenantID, token string) string {
@@ -810,7 +890,7 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "voice design rate limit exceeded")
 			return
 		}
-		if active, aErr := p.kv.IncrWithWindow(r.Context(), "vox:vdesign_active:"+ac.Claims.TID, voiceDesignSessionTTL); aErr == nil && active > 12 {
+		if p.countPendingVoiceDesigns(r.Context(), ac.Claims.TID) >= 12 {
 			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "too many pending voice design sessions")
 			return
 		}
@@ -915,6 +995,7 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, sErr.Error())
 		return
 	}
+	p.trackPendingVoiceDesign(r.Context(), ac.Claims.TID, designToken)
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"design_token":   designToken,
@@ -1141,6 +1222,14 @@ func (p *Portal) handleVoicesDesignCommit(w http.ResponseWriter, r *http.Request
 		FallbackID:    strings.TrimSpace(req.FallbackID),
 	})
 	if err != nil {
+		if p.voiceRefCache != nil {
+			p.voiceRefCache.Invalidate(ac.Claims.TID, voiceID)
+		}
+		if refPath != "" {
+			if rmErr := os.Remove(refPath); rmErr != nil && !os.IsNotExist(rmErr) {
+				slog.Warn("rollback voice ref wav failed", slog.String("voice_id", voiceID), slog.Any("err", rmErr))
+			}
+		}
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
 		return
 	}
@@ -1149,6 +1238,7 @@ func (p *Portal) handleVoicesDesignCommit(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, dErr.Error())
 		return
 	}
+	p.untrackPendingVoiceDesign(r.Context(), ac.Claims.TID, token)
 
 	if aErr := p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
 		ActorID:    ac.Claims.UID,
