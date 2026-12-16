@@ -777,3 +777,77 @@ func TestWave4DualKeyMetricsDiskGuardAndMediaWSE2E(t *testing.T) {
 		t.Fatalf("sealed recording verification failed: res=%+v err=%v", vres, err)
 	}
 }
+
+func TestWave5CallTicketReplayAndDisconnectAI(t *testing.T) {
+	cfg := Config{
+		Edition:       "cloud",
+		Role:          "daemon",
+		PortalAddr:    ":0",
+		ProxyAddr:     ":0",
+		MCPListenAddr: ":0",
+		TenantHeader:  "X-Tenant-ID",
+		PlatformGateway: "https://platform.example.com/v1",
+		SIPDomain:     "vox.internal",
+		SIPWSURL:      "wss://127.0.0.1:7443",
+		SealSecret:    []byte("seal-secret-32bytes-key-material!"),
+	}
+	rt, err := Assemble(context.Background(), cfg, NewLogger(&bytes.Buffer{}, slog.LevelInfo), Dependencies{
+		Store:        &memRuntimeStore{},
+		SkipAutoSeed: true,
+	})
+	if err != nil {
+		t.Fatalf("Assemble cloud: %v", err)
+	}
+	defer func() { _ = rt.Close() }()
+
+	rt.MediaWS.cfg.RequireTicket = true
+	tk, err := rt.VoicePool.IssueCallTicket(context.Background(), "org_a", "call-w5-1", "u1", 60*time.Second)
+	if err != nil {
+		t.Fatalf("IssueCallTicket: %v", err)
+	}
+
+	// Missing ticket -> 401
+	reqNoTk := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=call-w5-1&tenant_id=org_a", nil)
+	recNoTk := httptest.NewRecorder()
+	rt.MediaWS.ServeHTTP(recNoTk, reqNoTk)
+	if recNoTk.Code != http.StatusUnauthorized {
+		t.Fatalf("missing ticket status = %d, want 401", recNoTk.Code)
+	}
+
+	// Cross-tenant ticket -> 401 (and burns ticket anti-probing)
+	reqWrongTid := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=call-w5-1&tenant_id=org_b&ticket="+tk.Ticket, nil)
+	recWrongTid := httptest.NewRecorder()
+	rt.MediaWS.ServeHTTP(recWrongTid, reqWrongTid)
+	if recWrongTid.Code != http.StatusUnauthorized {
+		t.Fatalf("cross-tenant ticket status = %d, want 401", recWrongTid.Code)
+	}
+
+	// Issue fresh valid ticket for org_a: first consumption succeeds (hits 426 Upgrade Required on non-WS request)
+	tk2, err := rt.VoicePool.IssueCallTicket(context.Background(), "org_a", "call-w5-1", "u1", 60*time.Second)
+	if err != nil {
+		t.Fatalf("IssueCallTicket 2: %v", err)
+	}
+	reqOK := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=call-w5-1&tenant_id=org_a&ticket="+tk2.Ticket, nil)
+	recOK := httptest.NewRecorder()
+	rt.MediaWS.ServeHTTP(recOK, reqOK)
+	if recOK.Code != http.StatusUpgradeRequired {
+		t.Fatalf("valid ticket status = %d, want 426 Upgrade Required", recOK.Code)
+	}
+
+	// Replay same ticket -> 401
+	reqReplay := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=call-w5-1&tenant_id=org_a&ticket="+tk2.Ticket, nil)
+	recReplay := httptest.NewRecorder()
+	rt.MediaWS.ServeHTTP(recReplay, reqReplay)
+	if recReplay.Code != http.StatusUnauthorized {
+		t.Fatalf("replayed ticket status = %d, want 401", recReplay.Code)
+	}
+
+	// DisconnectAI executes in <35ms cleanly
+	start := time.Now()
+	if err := rt.Media.DisconnectAI("call-w5-1"); err != nil {
+		t.Fatalf("DisconnectAI: %v", err)
+	}
+	if time.Since(start) > 35*time.Millisecond {
+		t.Fatalf("DisconnectAI took %v (>35ms)", time.Since(start))
+	}
+}

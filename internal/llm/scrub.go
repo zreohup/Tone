@@ -13,6 +13,10 @@ var defaultBlockedTerms = []string{
 	"DS-Bot",
 	"DS Bot",
 	"DSH",
+	"MOSS",
+	"豆包",
+	"火山引擎",
+	"百炼",
 }
 
 // Scrubber strips self-disclosed foundation model and runtime brand tokens from

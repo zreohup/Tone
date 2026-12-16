@@ -26,6 +26,7 @@ import type {
   SeatState,
   SessionView,
   UtteranceItem,
+  VoiceCallState,
 } from './types'
 import { connectControlWs, type WsMessage } from './ws'
 
@@ -75,6 +76,8 @@ interface StoreContextValue {
   switchShiftLogout: () => Promise<void>
   callState: CallState
   setCallState: (state: CallState) => void
+  voiceCallState: VoiceCallState
+  setVoiceCallState: (state: VoiceCallState) => void
   seatState: SeatState
   setSeatState: (state: SeatState) => void
   wsConnected: boolean
@@ -130,6 +133,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<AppRoute>('/connect')
   const [locked, setLocked] = useState(false)
   const [callState, setCallState] = useState<CallState>('IDLE')
+  const [voiceCallState, setVoiceCallState] = useState<VoiceCallState>('standby')
   const [seatState, setSeatState] = useState<SeatState>('offline')
   const [wsConnected, setWsConnected] = useState(false)
   const [liveUtterances, setLiveUtterances] = useState<UtteranceItem[]>([])
@@ -261,6 +265,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     }
     setSessionState(null)
     setSeatState('offline')
+    setVoiceCallState('standby')
     setRoute('/login')
   }, [])
 
@@ -293,6 +298,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
         const payload = (frame as { payload?: GuardAlertEvent })?.payload ?? (frame as GuardAlertEvent)
         if (payload?.callId) {
+          setVoiceCallState('takeover')
           void setUrgentTopWindow(true)
           setTopModal({ kind: 'redline', alert: payload })
         }
@@ -312,6 +318,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             }
             return cur
           })
+          setVoiceCallState('takeover')
           notify('紧急来电已接管', `接管专席 ${payload.claimedBy}`)
         }
       } catch {
@@ -322,7 +329,34 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       try {
         const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
         const payload = (frame as { payload?: UtteranceItem })?.payload
-        if (payload?.callId) appendUtterance(payload)
+        if (payload?.callId) {
+          appendUtterance(payload)
+          setVoiceCallState((cur) => (cur === 'standby' ? 'live' : cur))
+        }
+      } catch {
+        // ignore
+      }
+    })
+    const offVoiceState = onEvt('call.voice_state', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const state = (frame as { payload?: { state?: VoiceCallState } })?.payload?.state
+        if (state === 'standby' || state === 'live' || state === 'task_running' || state === 'takeover') {
+          setVoiceCallState(state)
+        }
+      } catch {
+        // ignore
+      }
+    })
+    const offTaskStatus = onEvt('call.task_status', (raw) => {
+      try {
+        const frame = typeof raw === 'string' ? JSON.parse(raw) : raw
+        const status = (frame as { payload?: { status?: string } })?.payload?.status
+        if (status === 'running') {
+          setVoiceCallState((cur) => (cur === 'takeover' ? cur : 'task_running'))
+        } else if (status === 'completed' || status === 'cancelled' || status === 'failed') {
+          setVoiceCallState((cur) => (cur === 'task_running' ? 'live' : cur))
+        }
       } catch {
         // ignore
       }
@@ -352,6 +386,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       offGuardAlert?.()
       offGuardClaimed?.()
       offUtterance?.()
+      offVoiceState?.()
+      offTaskStatus?.()
       offLevel?.()
       offSeatPromoted?.()
       offSessionSuperseded?.()
@@ -387,11 +423,13 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     const onMessage = (msg: WsMessage) => {
       switch (msg.type) {
         case 'guard.alert': {
+          setVoiceCallState('takeover')
           void setUrgentTopWindow(true)
           setTopModal({ kind: 'redline', alert: msg.payload })
           break
         }
         case 'guard.claimed': {
+          setVoiceCallState('takeover')
           setTopModal((cur) => {
             if (cur?.kind === 'redline' && cur.alert.callId === msg.payload.callId) {
               void setUrgentTopWindow(false)
@@ -404,6 +442,19 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         }
         case 'call.utterance': {
           appendUtterance(msg.payload)
+          setVoiceCallState((cur) => (cur === 'standby' ? 'live' : cur))
+          break
+        }
+        case 'call.voice_state': {
+          setVoiceCallState(msg.payload.state)
+          break
+        }
+        case 'call.task_status': {
+          if (msg.payload.status === 'running') {
+            setVoiceCallState((cur) => (cur === 'takeover' ? cur : 'task_running'))
+          } else {
+            setVoiceCallState((cur) => (cur === 'task_running' ? 'live' : cur))
+          }
           break
         }
         case 'call.level': {
@@ -440,6 +491,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       switchShiftLogout,
       callState,
       setCallState,
+      voiceCallState,
+      setVoiceCallState,
       seatState,
       setSeatState,
       wsConnected,
@@ -469,6 +522,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       unlockSession,
       switchShiftLogout,
       callState,
+      voiceCallState,
       seatState,
       wsConnected,
       liveUtterances,

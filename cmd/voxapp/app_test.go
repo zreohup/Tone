@@ -963,3 +963,110 @@ func TestDualCAPinRotationDiscoverAndWSS(t *testing.T) {
 		t.Fatalf("expected tls_pin_mismatch on unpinned rogue cert, got %v", rErr)
 	}
 }
+
+func TestVoiceTicketMemoryZeroization(t *testing.T) {
+	signer, err := NewLockedMemKey("physical")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const rawSecretTicket = "vct_0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/auth/login":
+			_, _ = w.Write([]byte(`{"access_token":"tok_vt","refresh_token":"rt_vt","expires_in":900,"user":{"id":"u1","tenant_id":"local","role":"agent","login":"a1"},"device":{"id":"d1","kind":"physical"}}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/calls/call_vt_01/voice-ticket":
+			_, _ = w.Write([]byte(`{"ticket":"` + rawSecretTicket + `","call_id":"call_vt_01","expires_at":"2030-01-01T00:01:00Z"}`))
+		case r.Method == http.MethodPost && r.URL.Path == "/api/v1/rtc/presence":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	bridge, err := NewBridge(BridgeConfig{
+		Signer:  signer,
+		BaseURL: srv.URL,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer bridge.Close()
+
+	if _, err := bridge.SignIn(LoginInput{TenantCode: "local", Login: "a1", PasswordOrSSOCode: "p"}); err != nil {
+		t.Fatal(err)
+	}
+
+	assertAllZero := func(label string, buf []byte) {
+		for i, b := range buf {
+			if b != 0 {
+				t.Fatalf("%s: expected backing ticket slice zeroed at index %d, got 0x%02x", label, i, b)
+			}
+		}
+	}
+
+	// 1. RequestVoiceTicket stores mutable bytes in Go memory and NEVER leaks raw ticket in VoiceTicketView.
+	view, err := bridge.RequestVoiceTicket("call_vt_01")
+	if err != nil {
+		t.Fatalf("RequestVoiceTicket failed: %v", err)
+	}
+	viewJSON, _ := json.Marshal(view)
+	if strings.Contains(string(viewJSON), rawSecretTicket) || !view.Ready {
+		t.Fatalf("VoiceTicketView leaked secret or not ready: %s", string(viewJSON))
+	}
+	bridge.mu.RLock()
+	backing1 := bridge.voiceTicket
+	bridge.mu.RUnlock()
+	if string(backing1) != rawSecretTicket {
+		t.Fatalf("expected ticket stored in Go memory")
+	}
+
+	// 2. Call hangup (SetCallState IDLE) immediately zeroes the backing slice.
+	bridge.SetCallState(CallStateInCall)
+	bridge.SetCallState(CallStateIdle)
+	assertAllZero("hangup", backing1)
+
+	// 3. LockWorkspace immediately zeroes the backing slice.
+	if _, err := bridge.RequestVoiceTicket("call_vt_01"); err != nil {
+		t.Fatal(err)
+	}
+	bridge.mu.RLock()
+	backing2 := bridge.voiceTicket
+	bridge.mu.RUnlock()
+	bridge.LockWorkspace("manual")
+	assertAllZero("lock", backing2)
+
+	// 4. ClearSession / logout immediately zeroes the backing slice.
+	if _, err := bridge.RequestVoiceTicket("call_vt_01"); err != nil {
+		t.Fatal(err)
+	}
+	bridge.mu.RLock()
+	backing3 := bridge.voiceTicket
+	bridge.mu.RUnlock()
+	bridge.ClearSession()
+	assertAllZero("logout", backing3)
+
+	// 5. Static anti-REA check: zero third-party voice vendor domains in cmd/voxapp non-test Go files.
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bannedVendors := []string{"mosi.cn", "bytedance.com", "aliyuncs.com", "dashscope"}
+	for _, ent := range entries {
+		name := ent.Name()
+		if ent.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		raw, rErr := os.ReadFile(name)
+		if rErr != nil {
+			t.Fatal(rErr)
+		}
+		lower := strings.ToLower(string(raw))
+		for _, v := range bannedVendors {
+			if strings.Contains(lower, v) {
+				t.Fatalf("cmd/voxapp/%s contains forbidden vendor domain %q", name, v)
+			}
+		}
+	}
+}

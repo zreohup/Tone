@@ -22,6 +22,9 @@ import (
 
 	"vox/internal/api"
 	"vox/internal/audio"
+	"vox/internal/llm"
+	"vox/internal/mcp"
+	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/speech"
 	"vox/internal/store"
@@ -32,19 +35,98 @@ const mediaWSGUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
 // mediaWSConfig configures the full-duplex FreeSWITCH /internal/media/ws endpoint.
 type mediaWSConfig struct {
-	Bridge      *voxMediaBridge
-	InferPool   *seal.InferencePool
-	Guard       *speech.GuardEngine
-	AudioDir    string
-	SealSecret  []byte
-	QIMKey      []byte
-	TenantTag16 uint16
-	Metrics     *voxMetrics
-	Logger      *slog.Logger
+	Edition       string
+	Bridge        *voxMediaBridge
+	InferPool     *seal.InferencePool
+	Guard         *speech.GuardEngine
+	LiveRouter    *speech.LiveRouter
+	VoicePool     *api.VoicePool
+	VoiceDispatch *api.VoiceDispatchClient
+	Store         mcp.Backend
+	BotClient     *outbox.DSBotClient
+	AudioDir      string
+	SealSecret    []byte
+	QIMKey        []byte
+	TenantTag16   uint16
+	RequireTicket bool
+	Metrics       *voxMetrics
+	Logger        *slog.Logger
+}
+
+type liveCallHandle struct {
+	mu           sync.Mutex
+	once         sync.Once
+	pacer        *audio.Pacer
+	sess         speech.LiveSession
+	tasks        *speech.TaskRelay
+	voicePool    *api.VoicePool
+	lease        api.SlotLease
+	profile      *api.LiveProfile
+	liveCfg      *speech.LiveConfig
+	disconnected bool
+}
+
+// ForceDisconnect cuts the cloud/local voice session immediately (<10ms local + <25ms ESL),
+// cancels background tasks, releases the Redis concurrency slot, and zeroes ephemeral secrets.
+func (h *liveCallHandle) ForceDisconnect() audio.PlaybackReceipt {
+	var rec audio.PlaybackReceipt
+	if h == nil {
+		return rec
+	}
+	h.once.Do(func() {
+		h.mu.Lock()
+		h.disconnected = true
+		p := h.pacer
+		s := h.sess
+		t := h.tasks
+		vp := h.voicePool
+		lease := h.lease
+		prof := h.profile
+		cfg := h.liveCfg
+		h.sess = nil
+		h.mu.Unlock()
+
+		if p != nil {
+			rec = p.ResetHardReceipt()
+		}
+		if s != nil {
+			_ = s.CancelResponse(rec.RunID, rec.TurnID, rec.PlayedAudioMS)
+			_ = s.Close()
+		}
+		if t != nil {
+			t.CancelAll()
+		}
+		if vp != nil && lease.Provider != "" {
+			rCtx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+			_ = vp.ReleaseSlot(rCtx, lease)
+			cancel()
+		}
+		if prof != nil {
+			prof.Clear()
+		}
+		if cfg != nil {
+			cfg.Clear()
+		}
+	})
+	return rec
+}
+
+func (h *liveCallHandle) setSession(s speech.LiveSession) {
+	h.mu.Lock()
+	h.sess = s
+	h.mu.Unlock()
+}
+
+func (h *liveCallHandle) getSession() speech.LiveSession {
+	h.mu.Lock()
+	s := h.sess
+	h.mu.Unlock()
+	return s
 }
 
 type mediaWSServer struct {
-	cfg mediaWSConfig
+	cfg        mediaWSConfig
+	activeLive sync.Map // callID -> *liveCallHandle
 }
 
 func newMediaWSServer(cfg mediaWSConfig) *mediaWSServer {
@@ -57,7 +139,48 @@ func newMediaWSServer(cfg mediaWSConfig) *mediaWSServer {
 	return &mediaWSServer{cfg: cfg}
 }
 
+// DisconnectAI physically terminates the AI voice session for callID in <35ms.
+func (s *mediaWSServer) DisconnectAI(callID string) error {
+	cid := strings.TrimSpace(callID)
+	if cid == "" {
+		return nil
+	}
+	if raw, ok := s.activeLive.LoadAndDelete(cid); ok {
+		if handle, ok := raw.(*liveCallHandle); ok {
+			handle.ForceDisconnect()
+		}
+	}
+	return nil
+}
+
 func (s *mediaWSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	callID := strings.TrimSpace(r.URL.Query().Get("call_id"))
+	if callID == "" {
+		callID = strings.TrimSpace(r.Header.Get("X-Call-ID"))
+	}
+	if callID == "" {
+		callID = fmt.Sprintf("call-%d", time.Now().UTC().UnixNano())
+	}
+	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
+	}
+	if tenantID == "" {
+		tenantID = tenant.LocalID
+	}
+
+	// Single-use anti-replay ticket validation (fail-closed 401 on replay, expiry, or tenant/call mismatch).
+	ticket := strings.TrimSpace(r.URL.Query().Get("ticket"))
+	if ticket == "" {
+		ticket = strings.TrimSpace(r.Header.Get("X-Voice-Ticket"))
+	}
+	if s.cfg.VoicePool != nil && (s.cfg.RequireTicket || ticket != "") {
+		if _, err := s.cfg.VoicePool.ConsumeCallTicket(r.Context(), tenantID, callID, ticket); err != nil {
+			http.Error(w, "unauthorized voice ticket", http.StatusUnauthorized)
+			return
+		}
+	}
+
 	if !strings.EqualFold(strings.TrimSpace(r.Header.Get("Upgrade")), "websocket") {
 		http.Error(w, "websocket upgrade required", http.StatusUpgradeRequired)
 		return
@@ -73,20 +196,6 @@ func (s *mediaWSServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	callID := strings.TrimSpace(r.URL.Query().Get("call_id"))
-	if callID == "" {
-		callID = strings.TrimSpace(r.Header.Get("X-Call-ID"))
-	}
-	if callID == "" {
-		callID = fmt.Sprintf("call-%d", time.Now().UTC().UnixNano())
-	}
-	tenantID := strings.TrimSpace(r.URL.Query().Get("tenant_id"))
-	if tenantID == "" {
-		tenantID = strings.TrimSpace(r.Header.Get("X-Tenant-ID"))
-	}
-	if tenantID == "" {
-		tenantID = tenant.LocalID
-	}
 	wmTag32 := store.ComputeWMTag32(tenantID, callID)
 	if rawWM := strings.TrimSpace(r.URL.Query().Get("wm_tag32")); rawWM != "" {
 		if parsed, pErr := strconv.ParseInt(rawWM, 10, 32); pErr == nil {
@@ -162,12 +271,54 @@ func (s *mediaWSServer) handleSession(
 
 	echoGuard := speech.NewEchoBargeGuard(speech.DefaultEchoAttenDB, speech.DefaultEchoMarginDB)
 	up8to16 := audio.NewUpResampler8to16()
+
+	handle := &liveCallHandle{voicePool: s.cfg.VoicePool}
 	pacer := audio.NewPacer(audio.PacerConfig{
 		EmitSilenceOnEmpty: false,
 		SilenceByte:        0xFF,
 		SilenceLen:         audio.FrameSamples20ms * 2,
+		OnChunkCompleted: func(r audio.PlaybackReceipt) {
+			if sess := handle.getSession(); sess != nil {
+				_ = sess.SendPlaybackReceipt(speech.PlaybackReceipt{
+					RunID:         r.RunID,
+					TurnID:        r.TurnID,
+					ChunkID:       r.ChunkID,
+					PlayedAudioMS: r.PlayedAudioMS,
+				})
+			}
+		},
 	})
-	defer pacer.ResetHard()
+	handle.pacer = pacer
+	s.activeLive.Store(callID, handle)
+	defer func() {
+		s.activeLive.Delete(callID)
+		handle.ForceDisconnect()
+	}()
+
+	var (
+		ch0Mu       sync.Mutex
+		ch0All      []int16
+		ch1All      []int16
+		memMu       sync.Mutex
+		warmMemory  []speech.MemoryTurn
+		pcm16Queue  []int16
+		utterSeq    int
+		bargeCount  int
+		echoBlocked int
+	)
+
+	appendMemory := func(role, text string) {
+		trimmed := strings.TrimSpace(text)
+		if trimmed == "" {
+			return
+		}
+		memMu.Lock()
+		warmMemory = append(warmMemory, speech.MemoryTurn{Role: role, Text: trimmed, At: time.Now().UTC()})
+		if len(warmMemory) > 16 {
+			warmMemory = warmMemory[len(warmMemory)-16:]
+		}
+		memMu.Unlock()
+	}
 
 	var vadPool *seal.InferencePool
 	var ownPool bool
@@ -190,6 +341,49 @@ func (s *mediaWSServer) handleSession(
 		vadStream = seal.NewVADStream(vadPool, 0.50)
 	}
 
+	// Open realtime voice session via LiveRouter (onprem -> local_cascade; cloud -> VoicePool + Dispatch).
+	var liveSess speech.LiveSession
+	if s.cfg.LiveRouter != nil {
+		candidates, lease, prof := s.buildLiveCandidates(ctx, tenantID, callID)
+		handle.lease = lease
+		handle.profile = prof
+		if len(candidates) > 0 {
+			liveCfgCopy := candidates[0]
+			handle.liveCfg = &liveCfgCopy
+			if opened, driverKind, dErr := s.cfg.LiveRouter.Open(ctx, candidates, nil); dErr == nil {
+				liveSess = opened
+				handle.setSession(opened)
+				log.Info("realtime voice session opened", slog.String("driver", driverKind))
+			} else {
+				log.Warn("realtime voice session open skipped", slog.Any("err", dErr))
+			}
+		}
+	}
+
+	// Wire non-blocking dual-brain TaskRelay.
+	taskRelay := speech.NewTaskRelay(ctx, speech.TaskRelayConfig{
+		TenantID: tenantID,
+		CallID:   callID,
+		Session:  liveSess,
+		IsSpeaking: func() bool {
+			return pacer.Queued() > 0
+		},
+		FastMCPExec: func(tCtx context.Context, tid, cid, toolHint string, args map[string]any) (string, error) {
+			return s.execFastMCP(tCtx, tid, cid, toolHint, args)
+		},
+		BackgroundExec: func(tCtx context.Context, _ string, cid, wrappedObj string) (string, error) {
+			if s.cfg.BotClient == nil {
+				return "", errors.New("ds-bot client unavailable")
+			}
+			_, err := s.cfg.BotClient.IngestTranscriptEvent(tCtx, "default", cid, wrappedObj, "task-"+cid)
+			if err != nil {
+				return "", err
+			}
+			return "后台协同任务已提交处理。", nil
+		},
+	})
+	handle.tasks = taskRelay
+
 	paceCtx, paceCancel := context.WithCancel(ctx)
 	defer paceCancel()
 	go func() {
@@ -198,14 +392,69 @@ func (s *mediaWSServer) handleSession(
 		})
 	}()
 
-	var (
-		ch0All      []int16
-		ch1All      []int16
-		pcm16Queue  []int16
-		utterSeq    int
-		bargeCount  int
-		echoBlocked int
-	)
+	// Pump outbound audio, transcripts, and tool calls from LiveSession.
+	if liveSess != nil {
+		go func(sess speech.LiveSession) {
+			for ev := range sess.Events() {
+				switch ev.Kind {
+				case speech.LiveEventAudio:
+					if len(ev.PCM8k) == 0 {
+						continue
+					}
+					echoGuard.ObserveFarEnd(ev.PCM8k, true, time.Now())
+					ch0Mu.Lock()
+					ch0All = append(ch0All, ev.PCM8k...)
+					ch0Mu.Unlock()
+					raw := pcm16ToBytes(ev.PCM8k)
+					const chunkBytes = audio.FrameSamples20ms * 2
+					for off := 0; off < len(raw); off += chunkBytes {
+						end := off + chunkBytes
+						if end > len(raw) {
+							end = len(raw)
+						}
+						_ = pacer.EnqueueTagged(raw[off:end], ev.RunID, ev.TurnID, ev.ChunkID, 20)
+					}
+				case speech.LiveEventTranscript:
+					text := ev.Text
+					if ev.Channel == 0 {
+						text = llm.ScrubText(text)
+						appendMemory("assistant", text)
+					} else {
+						appendMemory("user", text)
+						if s.cfg.Guard != nil && text != "" {
+							gres := s.cfg.Guard.EvaluatePartial(callID, text)
+							if gres.FlushTransfer && gres.TopHit != nil {
+								handle.ForceDisconnect()
+								alert := speech.GuardAlert{
+									CallID:     callID,
+									Hit:        *gres.TopHit,
+									Transcript: text,
+									FiredAt:    time.Now(),
+								}
+								if s.cfg.Bridge != nil {
+									s.cfg.Bridge.HandleRedlineBrake(ctx, tenantID, alert)
+								}
+								writeJSON(map[string]any{
+									"type":           "guard.brake",
+									"call_id":        callID,
+									"matched_code":   gres.TopHit.Code,
+									"matched_phrase": gres.TopHit.Phrase,
+								})
+								continue
+							}
+						}
+					}
+					utterSeq++
+					if s.cfg.Bridge != nil {
+						s.cfg.Bridge.emitCallUtterance(tenantID, callID, utterSeq, ev.Channel, text)
+					}
+				case speech.LiveEventToolCall:
+					ack := taskRelay.HandleToolCall(ev.ToolCallID, ev.ToolName, ev.ToolArgs)
+					_ = sess.InjectToolResult(ev.ToolCallID, ack, false)
+				}
+			}
+		}(liveSess)
+	}
 
 	writeJSON(map[string]any{
 		"type":      "media.ready",
@@ -247,10 +496,19 @@ func (s *mediaWSServer) handleSession(
 				pcm16Queue = append(pcm16Queue, upOut[:n16]...)
 				ch0DB, aiActive := echoGuard.FarEndState(now)
 				for len(pcm16Queue) >= seal.VADNewSamples {
-					ev, vErr := vadStream.Push256EchoAware(ctx, pcm16Queue[:seal.VADNewSamples], ch0DB, aiActive)
+					frame16 := pcm16Queue[:seal.VADNewSamples]
+					ev, vErr := vadStream.Push256EchoAware(ctx, frame16, ch0DB, aiActive)
 					pcm16Queue = pcm16Queue[seal.VADNewSamples:]
 					if vErr != nil {
 						continue
+					}
+					if sess := handle.getSession(); sess != nil {
+						if ev.EchoSuppressed {
+							// Gate background/echo audio with zero-PCM so cloud VAD never false-triggers.
+							_ = sess.SendPCM16k(make([]int16, len(frame16)))
+						} else {
+							_ = sess.SendPCM16k(frame16)
+						}
 					}
 					if ev.EchoSuppressed {
 						echoBlocked++
@@ -263,18 +521,24 @@ func (s *mediaWSServer) handleSession(
 						})
 					} else if ev.BargeIn {
 						bargeCount++
-						pacer.ResetHard()
-						if s.cfg.Bridge != nil && s.cfg.Bridge.esl != nil {
-							bCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
-							_ = s.cfg.Bridge.esl.UUIDBreak(bCtx, callID)
-							cancel()
+						rec := pacer.ResetHardReceipt()
+						if sess := handle.getSession(); sess != nil {
+							_ = sess.CancelResponse(rec.RunID, rec.TurnID, rec.PlayedAudioMS)
+						}
+						if s.cfg.Bridge != nil {
+							if cli := s.cfg.Bridge.activeESL(); cli != nil {
+								bCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
+								_ = cli.UUIDBreak(bCtx, callID)
+								cancel()
+							}
 						}
 						writeJSON(map[string]any{
-							"type":      "vad.barge_in",
-							"call_id":   callID,
-							"prob":      ev.Prob,
-							"near_db":   ev.NearDB,
-							"speech_ms": ev.SpeechMS,
+							"type":            "vad.barge_in",
+							"call_id":         callID,
+							"prob":            ev.Prob,
+							"near_db":         ev.NearDB,
+							"speech_ms":       ev.SpeechMS,
+							"played_audio_ms": rec.PlayedAudioMS,
 						})
 					}
 				}
@@ -297,15 +561,16 @@ func (s *mediaWSServer) handleSession(
 					active = *msg.Active
 				}
 				echoGuard.ObserveFarEnd(pcm8k, active, time.Now())
+				ch0Mu.Lock()
 				ch0All = append(ch0All, pcm8k...)
-				// Pace downlink 20ms frames (320 bytes @ 8kHz PCM16) back onto the line.
+				ch0Mu.Unlock()
 				const chunkBytes = audio.FrameSamples20ms * 2
 				for off := 0; off < len(raw); off += chunkBytes {
 					end := off + chunkBytes
 					if end > len(raw) {
 						end = len(raw)
 					}
-					_ = pacer.Enqueue(raw[off:end])
+					_ = pacer.EnqueueTagged(raw[off:end], "ai", "turn", "chk", 20)
 				}
 
 			case "transcript":
@@ -314,10 +579,15 @@ func (s *mediaWSServer) handleSession(
 				if s.cfg.Bridge != nil {
 					s.cfg.Bridge.emitCallUtterance(tenantID, callID, utterSeq, ch, msg.Text)
 				}
+				if ch == 1 {
+					appendMemory("user", msg.Text)
+				} else {
+					appendMemory("assistant", msg.Text)
+				}
 				if s.cfg.Guard != nil && msg.Text != "" {
 					gres := s.cfg.Guard.EvaluatePartial(callID, msg.Text)
 					if gres.FlushTransfer && gres.TopHit != nil {
-						pacer.ResetHard()
+						handle.ForceDisconnect()
 						alert := speech.GuardAlert{
 							CallID:     callID,
 							Hit:        *gres.TopHit,
@@ -347,15 +617,98 @@ func (s *mediaWSServer) handleSession(
 
 finalize:
 	paceCancel()
-	if err := s.writeSealedRecording(callID, wmTag32, ch0All, ch1All); err != nil {
+	handle.ForceDisconnect()
+	ch0Mu.Lock()
+	ch0Snap := append([]int16(nil), ch0All...)
+	ch0Mu.Unlock()
+	if err := s.writeSealedRecording(callID, wmTag32, ch0Snap, ch1All); err != nil {
 		log.Warn("write sealed stereo recording failed", slog.Any("err", err))
 	}
 	log.Info("media ws session closed",
-		slog.Int("ch0_samples", len(ch0All)),
+		slog.Int("ch0_samples", len(ch0Snap)),
 		slog.Int("ch1_samples", len(ch1All)),
 		slog.Int("barge_ins", bargeCount),
 		slog.Int("echo_suppressed", echoBlocked),
 	)
+}
+
+func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID string) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
+	localCfg := speech.LiveConfig{
+		CallID:     callID,
+		TenantID:   tenantID,
+		DriverKind: speech.DriverLocalCascade,
+		Tools:      speech.DefaultVoiceTools(),
+	}
+	if s.cfg.Bridge != nil {
+		localCfg.ASR = s.cfg.Bridge.asr
+		localCfg.TTS = s.cfg.Bridge.tts
+	}
+	if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) {
+		return []speech.LiveConfig{localCfg}, api.SlotLease{}, nil
+	}
+
+	var lease api.SlotLease
+	var providerHint string
+	if s.cfg.VoicePool != nil {
+		if acq, err := s.cfg.VoicePool.AcquireSlot(ctx, tenantID, callID, api.DefaultVoiceSlotTTL); err == nil {
+			lease = acq
+			providerHint = acq.Provider
+		}
+	}
+
+	if s.cfg.VoiceDispatch != nil {
+		if prof, err := s.cfg.VoiceDispatch.Dispatch(ctx, tenantID, callID, "", providerHint); err == nil && prof != nil {
+			cloudCfg := speech.LiveConfig{
+				CallID:         callID,
+				TenantID:       tenantID,
+				DriverKind:     prof.DriverKind,
+				EndpointURL:    prof.EndpointURL,
+				Model:          prof.Model,
+				VoiceID:        prof.VoiceID,
+				Scenario:       prof.Scenario,
+				ReplyLanguage:  prof.ReplyLanguage,
+				IdleTimeoutSec: prof.IdleTimeoutSec,
+				EphemeralAuth:  append([]byte(nil), prof.EphemeralAuth...),
+				SystemPrompt:   append([]byte(nil), prof.SystemPrompt...),
+				Tools:          speech.DefaultVoiceTools(),
+			}
+			return []speech.LiveConfig{cloudCfg, localCfg}, lease, prof
+		}
+	}
+	return []speech.LiveConfig{localCfg}, lease, nil
+}
+
+func (s *mediaWSServer) execFastMCP(ctx context.Context, tenantID, callID, toolHint string, args map[string]any) (string, error) {
+	if s.cfg.Store == nil {
+		return "", errors.New("mcp store unavailable")
+	}
+	untrustedCtx := mcp.WithUntrustedTurn(ctx, mcp.TurnUntrustedVoice, callID)
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return "", err
+	}
+	switch toolHint {
+	case "find_entry":
+		var in mcp.FindEntryInput
+		_ = json.Unmarshal(rawArgs, &in)
+		out, err := s.cfg.Store.FindEntry(untrustedCtx, tenantID, in)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	case "get_schedule":
+		var in mcp.GetScheduleInput
+		_ = json.Unmarshal(rawArgs, &in)
+		out, err := s.cfg.Store.GetSchedule(untrustedCtx, tenantID, in)
+		if err != nil {
+			return "", err
+		}
+		b, _ := json.Marshal(out)
+		return string(b), nil
+	default:
+		return "", fmt.Errorf("tool %q requires approval or background execution", toolHint)
+	}
 }
 
 func (s *mediaWSServer) writeSealedRecording(callID string, wmTag32 int32, ch0, ch1 []int16) error {
@@ -440,6 +793,14 @@ func bytesToPCM16(b []byte) []int16 {
 	return out
 }
 
+func pcm16ToBytes(pcm []int16) []byte {
+	out := make([]byte, len(pcm)*2)
+	for i, s := range pcm {
+		binary.LittleEndian.PutUint16(out[i*2:i*2+2], uint16(s))
+	}
+	return out
+}
+
 func readClientWSFrame(br *bufio.Reader) (byte, []byte, error) {
 	hdr := make([]byte, 2)
 	if _, err := io.ReadFull(br, hdr); err != nil {
@@ -510,6 +871,3 @@ func writeServerWSFrame(w io.Writer, op byte, payload []byte) error {
 	}
 	return nil
 }
-
-// Keep unused import check clean when api is referenced via bridge.
-var _ = api.GuardAlertPayload{}

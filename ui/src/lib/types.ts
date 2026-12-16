@@ -8,6 +8,8 @@ export type SeatState = 'offline' | 'active_ready' | 'standby_queued' | 'away_lo
 
 export type CallState = 'IDLE' | 'RINGING' | 'IN_CALL'
 
+export type VoiceCallState = 'standby' | 'live' | 'task_running' | 'takeover'
+
 export type GateState = 'none' | 'locked' | 'verified' | 'manual_unlocked'
 
 export type VoxErrorCode =

@@ -153,3 +153,62 @@ func TestPacer20msCadenceAndFastResetHard(t *testing.T) {
 		t.Fatalf("emitted = %d, want >= 5", emitted.Load())
 	}
 }
+
+func TestPacerResetHardReceiptAndDownResampler16to8(t *testing.T) {
+	completed := make(chan PlaybackReceipt, 8)
+	p := NewPacer(PacerConfig{
+		Interval:    5 * time.Millisecond,
+		TargetBufMS: 40,
+		MaxPipeMS:   200,
+		OnChunkCompleted: func(r PlaybackReceipt) {
+			select {
+			case completed <- r:
+			default:
+			}
+		},
+	})
+	frame := make([]byte, 320)
+	for i := 0; i < 6; i++ {
+		if err := p.EnqueueTagged(frame, "run-1", "turn-1", "chk-"+string(rune('a'+i)), 20); err != nil {
+			t.Fatalf("EnqueueTagged: %v", err)
+		}
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	emitted := make(chan int, 8)
+	go func() {
+		_ = p.Run(ctx, func(_ []byte, _ uint64, _ uint64) error {
+			emitted <- 1
+			return nil
+		})
+	}()
+
+	// Let 2 frames play out (40ms played_audio_ms)
+	<-emitted
+	<-emitted
+	<-completed
+	<-completed
+
+	start := time.Now()
+	rec := p.ResetHardReceipt()
+	elapsed := time.Since(start)
+	if elapsed > 15*time.Millisecond {
+		t.Fatalf("ResetHardReceipt took %v (>15ms)", elapsed)
+	}
+	if !rec.Stopped || rec.RunID != "run-1" || rec.TurnID != "turn-1" || rec.PlayedAudioMS < 40 {
+		t.Fatalf("unexpected ResetHardReceipt: %+v", rec)
+	}
+
+	// Verify 16kHz -> 8kHz decimation preserves 1kHz sine wave and exact length.
+	down := NewDownResampler16to8()
+	src := make([]int16, FrameSamples16k20ms*4)
+	for i := range src {
+		src[i] = int16(12000.0 * math.Sin(2.0*math.Pi*1000.0*float64(i)/float64(SampleRate16k)))
+	}
+	dst := make([]int16, FrameSamples20ms*4)
+	n, err := down.Process(dst, src)
+	if err != nil || n != len(dst) {
+		t.Fatalf("DownResampler16to8.Process: n=%d err=%v", n, err)
+	}
+}

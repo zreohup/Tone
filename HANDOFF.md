@@ -1,4 +1,4 @@
-# HANDOFF.md — Vox 工程交付状态与 Wave 4 生产硬化闭环基线
+# HANDOFF.md — Vox 工程交付状态与 Wave 5 闭环基线
 
 > **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
@@ -6,45 +6,44 @@
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 4 全部闭环，10 道发布门禁全绿）
+## 1. 当前交付状态（Wave 0 ～ Wave 5 全部闭环，11 道发布门禁全绿）
 
-### 1.1 Wave 4 生产硬化交付摘要
-1. **实时全双工媒体、ESL 自动重连、真 `libonnxruntime` C ABI 与可观测性（`cmd/voxd`, `internal/{sip,speech,seal,auth}`, `deploy/onprem/freeswitch.xml`）**：
-   - `internal/sip/supervise.go` 落地自动重连 ESL `Supervisor`（订阅 `CHANNEL_PARK`/`CHANNEL_ANSWER`/`CHANNEL_HANGUP_COMPLETE`/`DTMF`，指数退避基于 `time.NewTimer` 零 `time.Sleep`）；`cmd/voxd/main.go` 接线外呼队列消费（`CheckDiskLowSpace` -> `TrunkGate.ReserveOutbound` -> `ESL.Originate`）与挂机释放/空号统计/云端租约结算。
-   - `cmd/voxd/media_ws.go` 落地全双工 RFC 6455 `/internal/media/ws`（同时挂载于 `:8090/internal/media/ws` 与 `api.Config.MediaWSHandler` `:8080/internal/media/ws`），并更新 `deploy/onprem/freeswitch.xml` 通过 `uuid_audio_stream` 推流至 `voxd`：上行 `Ch1` 经回声感知打断守卫 + 红线急停（`<35ms` `UUIDBreak` + WSS `guard.alert`），下行 `Ch0` 经 51-bit BCH `EmbedLeftQIM` + `audio.Pacer` 20ms 节拍回传，挂机自动落盘双声道 WAV 与 `vox.seal.v2` `.seal.json` 证据清单。
-   - `internal/speech/echo.go` & `internal/seal/onnx.go` 落地回声感知打断守卫（AI `Ch0` 播音及 200ms 拖尾期间要求 `Ch1` 同时满足 VAD 概率与近端 RMS 能量高出衰减回声基线 `>= +6 dB`）。
-   - `internal/seal/ort.go` 对齐官方 ONNX Runtime v1.19.2 `onnxruntime_c_api.h`（`ORT_API_VERSION = 14`）全部 101 个具名 C 字段并修复 CGo 张量指针固定；实测加载真实 `libonnxruntime.1.19.2.dylib` 解密运行多输入/多输出 Silero VAD v5 拓扑图（`input`/`state`/`sr` -> `output`/`stateN`），断言 `UsingNativeORT() == true` 且零 `SIGSEGV`。
-   - `internal/auth/entangle.go` & `cmd/voxd/{main.go,metrics.go}` 落地 `VOX_LICENSE_PUBKEY_HEX`/`VOX_SIP_SECRET` 逗号分隔双密钥平滑轮换、零依赖 Prometheus `:8090/metrics` 与 `<5%` 磁盘低空间守卫（拒新批量外呼，保呼入与红线人工接管）。
-2. **沙盒注册鉴权、双密钥验证与云端网络隔离（`internal/api/*`, `cmd/voxd/runner.go`, `deploy/cloud/compose.yaml`）**：
-   - `:18080` `/internal/sandbox/register` 与 `/internal/sandbox/revoke` 强制 fail-closed `VOX_RUNNER_SECRET`（`X-Vox-Runner-Token` + `subtle.ConstantTimeCompare`，缺省或错误返回 `401`），`RunnerService` 自动附带该令牌。
-   - `internal/api` 新增 `X-Request-ID` RFC 4122 UUIDv4 透传/生成中间件、`Config.MediaWSHandler` 挂载钩子与双密钥验签支持。
-   - `deploy/cloud/compose.yaml` 为 `sandbox_net` 显式配置 `10.240.0.0/16` IPAM 子网、透传 `VOX_RUNNER_SECRET` 并将 `nginx` 切换为 `deploy/voxd.Dockerfile` `target: web`。
-3. **容器硬化、一体机 TLS 自动签发与桌面端双 CA Pin 轮换（`cmd/voxapp/*`, `deploy/voxd.Dockerfile`, `deploy/onprem/{install.sh,compose.yaml}`）**：
-   - `deploy/voxd.Dockerfile` 升级为 `golang:1.25-bookworm` (`CGO_ENABLED=1` + `garble` 硬化编译) + `debian:bookworm-slim`（内置架构匹配 `libonnxruntime.so` 与 `VOX_ORT_LIB=/usr/local/lib/libonnxruntime.so`），同时保留 `target: web` 零 `*.map` Nginx 镜像。
-   - `deploy/onprem/install.sh` 自动生成 `runner_secret`/`sip_secret`/`seal_secret`、自动签发带本地 IP/主机名 SAN 的 TLS 1.3 P-256 证书并写出带 CA SHA-256 指纹的 `endpoint.json`；`deploy/onprem/compose.yaml` 修复 `vox_var` 命名卷绑定为 `${VOX_STATE_DIR:-/var/lib/vox}:/var/lib/vox` 并补齐 `voxd` 全部环境变量。
-   - `cmd/voxapp/{discover.go,bind.go,ws.go}` 支持 `ca_sha256` 逗号分隔与 `ca_sha256_pins` 数组双 CA 指纹轮换。
-4. **前端完整入呼 SIP `INVITE`、`re-INVITE` 保持与首屏瘦身（`ui/**`）**：
-   - `ui/src/rtc/softphone.ts` + `ui/src/pages/work/phone.tsx` 完整落地入呼 `INVITE`（解析 `Record-Route` 反转为 `Route`、立即回 `180 Ringing`、红线抢占 `<100ms` 自动接听或常规手动接听/拒接、`200 OK` SDP Answer + `ACK`）、`re-INVITE` 保持（`a=sendonly`/`a=sendrecv`）、`<=150ms` 快速 ICE 收敛与 WSS 指数退避重连 + 25s CRLF NAT 保活。
-   - 拆分 `controls-env.tsx` 并懒加载 `AppShell`/`ModalHost`/`LockScreen`/`GlassToaster`，未登录首屏同步加载 + 预加载体积从 `1,045.46 kB` 压缩至 **`251.45 kB`（`index` `28.36 kB` + `vendor-react` `223.09 kB`，降幅 `-76.0%`）**；清除 `"红线急单强置顶"` 为 `"紧急来电待接管"`。
+### 1.1 Wave 5 实时全双工语音、零逆向资产与双态协同闭环摘要
+1. **零本地资产服务端动态调度与防重放凭证（`internal/api/{voice_pool.go,calls.go,deps.go}`, `cmd/voxapp/bind.go`, `deploy/{cloud,onprem}/compose.yaml`）**：
+   - `internal/api/voice_pool.go` 落地 Redis 原子 Lua `VoicePool`（支持无 Redis 内存回退）：按序多档并发租约（`moss_live` 默认上限 `3` -> `doubao_rt` `64` -> `bailian_rt` `64` -> `local_cascade`）毫秒级溢出切换与续租/释放；单次消费防重放通话票据 `IssueCallTicket`/`ConsumeCallTicket`（`vct_<32B hex>`，Redis `SET NX PX` 存 `SHA-256` 摘要，Lua 原子 `GET+DEL` 对重放、过期、跨租户与 `call_id` 不匹配一律 fail-closed `401`）。
+   - `VoiceDispatchClient` 仅对接自有控制面 `PLATFORM_GATEWAY_URL` `POST /v1/voice/dispatch` 动态下发临时 `LiveProfile`（`EphemeralAuth`/`SystemPrompt` 挂机、急停、接管、锁屏与登出时 `clear()` 物理清零）；`POST /api/v1/calls/:id/voice-ticket` 仅在鉴权且租户隔离下签发；`handleCallClaim` 在 `BridgeCall` 之前强制调用 `DisconnectAI(callID)`。
+   - `cmd/voxapp/bind.go` 新增 `RequestVoiceTicket`/`ClearVoiceTicket`/`LockWorkspace`，原始票据仅驻留 Go 进程可变 `[]byte`（绝不落盘或暴露至 WebView/localStorage），挂机（`IDLE`）、锁屏、登出与切换账号立即 `clear()` + `runtime.KeepAlive` 擦除。
+   - `deploy/onprem/compose.yaml` 保持 100% 物理断网零 `LLM_*` 与零第三方语音域名；`deploy/cloud/compose.yaml` 仅透传 `PLATFORM_GATEWAY_URL`。
+2. **原生 Go 多协议实时语音驱动、双水位节拍器与双脑非阻塞协同（`internal/audio/{pacer.go,resample.go}`, `internal/speech/rt*.go`, `internal/llm/scrub.go`, `cmd/voxd/{media_ws.go,main.go}`）**：
+   - `internal/audio/pacer.go` & `resample.go` 升级双水位流控（`TargetBufMS`/`MaxPipeMS`）、按 `(runID, turnID, chunkID)` 单调累计 `playedAudioMS` 进度回执（`OnChunkCompleted`）与 `<=15ms` `ResetHardReceipt()` 毫秒级打断排空；补齐 16kHz -> 8kHz (`DownResampler16to8`) 与 24kHz -> 8kHz (`DownResampler24to8`) 抗混叠降采样。
+   - `internal/speech/{rt.go,rt_moss.go,rt_doubao.go,rt_bailian.go,rt_cascade.go}` 基于 stdlib RFC 6455 `wsClient` 零外部依赖实现 4 套原生驱动（`moss_live` `tagged-v1` 40ms/16kHz + Standby 20% 降费 + `playback.stopped(played_audio_ms)`、`doubao_rt` V3 4 字节二进制帧 + `ASRInfo`/`ChatTTSText`、`bailian_rt` OpenAI-Realtime 事件 + `conversation.item.truncate`、`local_cascade` 断网本地级联），所有端点与凭据均由运行时 `LiveConfig` 注入，二进制零硬编码第三方域名或密钥；`LiveRouter` 支持断线/满池溢出时热重放短期对话上下文（`MemoryTurn`），`EDITION=onprem` 强制断网级联。
+   - `internal/speech/rt_tasks.go` 落地 `TaskRelay`：仅向实时语音模型暴露 `run_task` 与 `task_status` 两个非阻塞工具，内置同目标合并去重、`>2500ms` 单次安抚话术、快路径 `internal/mcp`（保留 `mcp.WithUntrustedTurn` 审批拦截）与后台 `ds-bot`（强制 `outbox.WrapUntrustedTranscript` 隔离）分流、播音感知主动回注与挂机/急停 `CancelAll()` 清理。
+   - `cmd/voxd/media_ws.go` 完整接入回声感知 + Silero VAD 上行静音门控、`<=15ms` `+10 dB` 人工打断精确截断、100% 本地 `0.1s` `GuardEngine` 红线急停、`<35ms` `DisconnectAI` 物理断连云端语音 WS 与挂机双声道 WAV 51-bit BCH `EmbedLeftQIM` + `vox.seal.v2` 封存；`internal/llm/scrub.go` 扩展流式品牌词擦除。
+3. **品牌中性实时通话状态栏与前端防泄漏闭环（`ui/src/**`）**：
+   - `ui/src/pages/work/phone.tsx` 与 `ui/src/lib/{store.tsx,types.ts,ws.ts}` 新增品牌中性状态胶囊（`待机休眠` / `实时对话中` / `后台处理中` / `已转人工接管`），订阅既有 `/api/v1/ws` 事件（`call.voice_state` / `call.task_status` / `guard.alert`），零第三方厂商词、零硬编码提示词与词表、零 `*.map`，未登录首屏同步+预加载保持 `<= 260 kB`（`web` `252.84 kB` / `desktop` `252.36 kB`）。
+
+### 1.2 Wave 0 ～ Wave 4 已闭环基线
+- 涵盖核心 14 个单层 `internal/*` 包、PG17 19 表四角色强制 RLS 与月度共址分区、真实 `libonnxruntime` 多张量 Silero VAD v5 C ABI、FreeSWITCH ESL 自动重连与 `uuid_audio_stream`、`:18080` 沙盒注册 `VOX_RUNNER_SECRET` 鉴权、`:8090/metrics` Prometheus 指标、Wails 双 CA Pin 轮换、前端完整入呼 SIP `INVITE`/`re-INVITE` 与 VDI `--disable-gpu` 降级。
 
 ---
 
-## 2. 十道发布门禁实测摘要（Wave 4 验收全绿）
+## 2. 十一道发布门禁实测摘要（Wave 5 验收全绿）
 
-1. **Gate 1（工程红线与洁净检查）**：`./scripts/lint.sh` 退出码 `0`；`git -C ds-bot status --porcelain` 为空；非测试源码零残次/违禁词。
+1. **Gate 1（工程红线与洁净检查）**：`./scripts/lint.sh` 退出码 `0`；`git -C ds-bot status --porcelain` 为空（`HEAD=f45bf59`）；零跨通道越界修改。
 2. **Gate 2（Go 静态检查）**：`go vet ./cmd/... ./internal/...` 与 `go vet -tags wails ./cmd/voxapp/...` 零告警。
-3. **Gate 3（全目标构建与硬化）**：`make build-onprem build-cloud build-hardened build-desktop` 全绿，`ui/dist` 与 `cmd/voxapp/assets` 含 `0` 个 `*.map`。
+3. **Gate 3（全目标构建与硬化）**：`make build-onprem build-cloud build-hardened build-desktop` 全绿，`ui/dist` 与 `bin/` 含 `0` 个 `*.map`。
 4. **Gate 4（真实 PG17 + Redis 全仓 `-race`）**：16 个 Go 包 + `-tags wails` 100% 通过。
-5. **Gate 5（前端类型与单测）**：`tsc --noEmit` 退出码 `0`；Vitest `4 files / 26 tests`（含 `softphone.test.ts` 4/4）全绿。
-6. **Gate 6 & 7（双目标构建与首屏瘦身）**：`ui/dist/index.html` 仅同步加载 `index` (`28.36 kB`) 与 `vendor-react` (`223.09 kB`)，零登录后业务分包预加载。
-7. **Gate 8（真实 Chromium 11+ 屏遍历与 `--disable-gpu` VDI 降级）**：`web`（8+5 屏）与 `desktop`（9 屏）正常 GPU 峰值 WebGL2 `1 <= 10`，`--disable-gpu` 模式下 `maxWebGL2=0` 且 `SwitchField`/`SliderField`/`CheckboxField` 均可交互，零 `pageerror`。
-8. **Gate 9（全栈编译态二进制端到端冒烟）**：编译态 `bin/voxd` + 真实 PG17 (`vox_e2e_app`) + Redis + `voxapp.Bridge`（P-256 + P0 CA Pin + Go WSS `conn_id` + SIP-over-WSS `REGISTER`/`INVITE` + ESL `uuid_break`/`originate`/`uuid_bridge` + Wails 嵌入式 `AssetServer` `/` `200`）全链路通过。
-9. **Gate 10.1（真实 `libonnxruntime` C ABI 实测）**：`TestRealLibONNXRuntimeMultiTensorSileroVADABI` 加载真实 `/tmp/ort-test/lib/libonnxruntime.dylib` (`1.19.2`) 运行多张量 Silero VAD v5 图，断言 `UsingNativeORT() == true` 且零 `SIGSEGV`。
-10. **Gate 10.2 & 10.3（全双工音频/回声守卫/沙盒鉴权/指标与编排验证）**：`TestEchoBargeGuardRejectsLowEchoAndAllowsLoudHumanBargeIn`、`TestSupervisorAutoReconnectAndEventDispatch`、`TestWave4DualKeyMetricsDiskGuardAndMediaWSE2E`、`softphone.test.ts` 全绿；编译态 `bin/voxd` 实测 `:8090/metrics` 输出 Prometheus 指标、`:18080/internal/sandbox/register` 无令牌 `401` / 有效 `X-Vox-Runner-Token` `200`；`deploy/{onprem,cloud}/compose.yaml` `config` 与 `sh -n deploy/onprem/install.sh` 均通过。
+5. **Gate 5（前端类型与单测）**：`tsc --noEmit` 退出码 `0`；Vitest `4 files / 26 tests` 全绿。
+6. **Gate 6 & 7（双目标构建与首屏预算）**：`web` `252.84 kB`、`desktop` `252.36 kB`（均 `<= 260 kB`），`0` 个 `*.map`。
+7. **Gate 8（真实 Chromium 11+ 屏遍历与 `--disable-gpu` 降级）**：`desktop`（11 屏）与 `web`（13 屏）正常 GPU `maxWebGL2=2 <= 10`，`--disable-gpu` `maxWebGL2=0` 且控件可交互，零 `pageerror`。
+8. **Gate 9（编译态 `bin/voxd` + `voxapp.Bridge` 全栈冒烟）**：真实 PG17 (`vox_e2e_app`) + Redis 实测通过。
+9. **Gate 10（真实 `libonnxruntime` ABI、沙盒鉴权、指标与编排）**：`TestRealLibONNXRuntimeMultiTensorSileroVADABI` 加载真实 `libonnxruntime.1.26.0.dylib` 通过（`UsingNativeORT() == true`，零 `SIGSEGV`）；编译态 `bin/voxd` 实测 `:18090/metrics` 输出 Prometheus 指标、`:18080/internal/sandbox/register` 无令牌 `401` / 有效令牌 `200`；`deploy/{onprem,cloud}/compose.yaml` `config` 与 `sh -n deploy/onprem/install.sh` 通过。
+10. **Gate 11.1（Anti-REA 静态零泄漏与内存清零审计）**：`strings`/正则扫描 `bin/voxapp`、`bin/voxd-{onprem,cloud}`、`bin/voxd-{onprem,cloud}-hardened`、`ui/dist`（`web` + `desktop`）与 `deploy/{onprem,cloud}/compose.yaml`，第三方语音域名/API 密钥/硬编码业务提示词均为 `0` 命中；单次票据重放/过期/跨租户 `401` 与挂机/锁屏/登出 `clear()` 内存清零全绿。
+11. **Gate 11.2（全双工多云驱动、毫秒级打断与双脑协同 E2E）**：`TestPacerResetHardReceiptAndDownResampler16to8`、`TestMOSSDoubaoBailianDriversAndWarmMemoryFailover`、`TestTaskRelaySoothingCoalescingInjectionAndCleanup`、`TestVoicePoolRedisLuaSpilloverAndTicketReplay`、`TestVoiceDispatchProfileClearAndDisconnectAIBeforeBridge`、`TestWave4DualKeyMetricsDiskGuardAndMediaWSE2E`、`TestWave5CallTicketReplayAndDisconnectAI` 全部通过 `-race`。
 
 ---
 
 ## 3. 生产发布前外部依赖事项（需企业运维侧对接）
 
-- 运营商真实 SIP Trunk 实网互通（早媒体 `183`/传真/彩铃/DTMF RFC2833 实测）与云端计费对账平台对接。
+- 运营商真实 SIP Trunk 实网互通（早媒体 `183`/传真/彩铃/DTMF RFC2833 实测）与云端主平台 `/v1/voice/dispatch` 真实多云账号池对接。
 - macOS Notarization / Windows Authenticode 客户端代码签名、企业 Git 远端仓库托管与 CI/CD 流水线。

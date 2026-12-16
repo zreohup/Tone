@@ -177,6 +177,7 @@ type BillingGate interface {
 // MediaBridge connects API actions to FreeSWITCH/Kamailio/coturn media control.
 type MediaBridge interface {
 	BridgeCall(ctx context.Context, tenantID, callID, agentUserID string) error
+	DisconnectAI(callID string) error
 	KickSIPUser(ctx context.Context, tenantID, userID, deviceID string) error
 	IssueRTCCreds(ctx context.Context, tenantID, userID, deviceID string, ttl time.Duration) (RTCCreds, error)
 }
@@ -235,6 +236,7 @@ type Config struct {
 	SecondaryLicensePubKeys []ed25519.PublicKey
 	RunnerSecret            string
 	MediaWSHandler          http.Handler
+	VoicePool               *VoicePool
 	WebAuthnVerifier        func(context.Context, string) bool
 	AudioBaseDir            string
 	Now                     func() time.Time
@@ -292,6 +294,7 @@ type Portal struct {
 	kb              *kb.Client
 	botClient       *outbox.DSBotClient
 	runner          *outbox.RunnerClient
+	voicePool       *VoicePool
 	hub             *WSHub
 	httpClient      *http.Client
 	sandboxNets     []*net.IPNet
@@ -439,6 +442,13 @@ func NewPortal(cfg Config) (*Portal, error) {
 	}
 
 	p.hub = NewWSHub(kv, nowFn)
+	if cfg.VoicePool != nil {
+		p.voicePool = cfg.VoicePool
+	} else {
+		vp := NewVoicePool(kv)
+		vp.SetNow(nowFn)
+		p.voicePool = vp
+	}
 	if cfg.Auth != nil {
 		p.auth = cfg.Auth
 	} else {
@@ -519,6 +529,9 @@ func (p *Portal) ProxyHandler() http.Handler { return p.proxyMux }
 
 // Hub returns the master WSS hub for pushing real-time alerts and state frames.
 func (p *Portal) Hub() *WSHub { return p.hub }
+
+// VoicePool returns the Redis-backed realtime voice slot pool and ticket issuer.
+func (p *Portal) VoicePool() *VoicePool { return p.voicePool }
 
 func nonEmptyOr(v, fallback string) string {
 	if strings.TrimSpace(v) != "" {
@@ -1859,6 +1872,13 @@ type sipMediaBridge struct {
 func (m *sipMediaBridge) BridgeCall(_ context.Context, _, callID, agentUserID string) error {
 	if strings.TrimSpace(callID) == "" || strings.TrimSpace(agentUserID) == "" {
 		return errors.New("api: call_id and agent user_id required to bridge")
+	}
+	return nil
+}
+
+func (m *sipMediaBridge) DisconnectAI(callID string) error {
+	if strings.TrimSpace(callID) == "" {
+		return errors.New("api: call_id required to disconnect ai")
 	}
 	return nil
 }

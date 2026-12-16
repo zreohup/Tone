@@ -100,6 +100,13 @@ type DevicePubKeyView struct {
 	Kind        string `json:"kind"`
 }
 
+// VoiceTicketView exposes non-secret metadata for an active per-call ephemeral voice ticket.
+type VoiceTicketView struct {
+	CallID    string `json:"call_id"`
+	ExpiresAt string `json:"expires_at,omitempty"`
+	Ready     bool   `json:"ready"`
+}
+
 type sealedDraft struct {
 	userID    string
 	nonce     []byte
@@ -127,10 +134,12 @@ type Bridge struct {
 	wsReadyCh      chan struct{}
 	wsSess         *wsSession
 	unlockFailures int
-	draftKey       []byte
-	drafts         map[string]*sealedDraft
-	streamKeys     map[string][]byte
-	vdiSealRaw     []byte
+	draftKey        []byte
+	drafts          map[string]*sealedDraft
+	streamKeys      map[string][]byte
+	voiceTicketCall string
+	voiceTicket     []byte
+	vdiSealRaw      []byte
 	vdiSeal        *VDIPoolSeal
 	windowFocused  bool
 }
@@ -230,6 +239,7 @@ func (b *Bridge) handleIdleLock(reason string) {
 	hasSession := b.accessToken != ""
 	win := b.win
 	b.mu.RUnlock()
+	b.ClearVoiceTicket()
 	if !hasSession {
 		return
 	}
@@ -237,9 +247,75 @@ func (b *Bridge) handleIdleLock(reason string) {
 		win.EmitEvent("auth.presence_error", err.Error())
 	}
 	b.mu.Lock()
+	b.clearVoiceTicketLocked()
 	b.activeConnID = ""
 	b.mu.Unlock()
 	win.EmitEvent("auth.away_locked", reason)
+}
+
+// LockWorkspace immediately zeroizes ephemeral call tickets and triggers away-lock.
+func (b *Bridge) LockWorkspace(reason string) {
+	if strings.TrimSpace(reason) == "" {
+		reason = "manual_lock"
+	}
+	b.ClearVoiceTicket()
+	b.handleIdleLock(reason)
+}
+
+// RequestVoiceTicket requests a single-use per-call voice ticket and holds it strictly in mutable Go memory.
+func (b *Bridge) RequestVoiceTicket(callID string) (VoiceTicketView, error) {
+	cid := strings.TrimSpace(callID)
+	if cid == "" {
+		return VoiceTicketView{}, errors.New("callID required")
+	}
+	resp, err := b.CallAPI(http.MethodPost, "/api/v1/calls/"+url.PathEscape(cid)+"/voice-ticket", "{}", true)
+	if err != nil {
+		return VoiceTicketView{}, err
+	}
+	if resp.Status < 200 || resp.Status >= 300 {
+		return VoiceTicketView{}, fmt.Errorf("voice-ticket HTTP %d: %s", resp.Status, strings.TrimSpace(resp.Body))
+	}
+	var parsed struct {
+		Ticket    string `json:"ticket"`
+		CallID    string `json:"call_id"`
+		ExpiresAt string `json:"expires_at"`
+	}
+	if err := json.Unmarshal([]byte(resp.Body), &parsed); err != nil {
+		return VoiceTicketView{}, fmt.Errorf("decode voice-ticket: %w", err)
+	}
+	rawTicket := strings.TrimSpace(parsed.Ticket)
+	if rawTicket == "" {
+		return VoiceTicketView{}, errors.New("voice-ticket response missing ticket")
+	}
+	buf := make([]byte, len(rawTicket))
+	copy(buf, rawTicket)
+
+	b.mu.Lock()
+	b.clearVoiceTicketLocked()
+	b.voiceTicketCall = cid
+	b.voiceTicket = buf
+	b.mu.Unlock()
+
+	return VoiceTicketView{
+		CallID:    cid,
+		ExpiresAt: parsed.ExpiresAt,
+		Ready:     true,
+	}, nil
+}
+
+// ClearVoiceTicket physically overwrites and discards any in-memory ephemeral voice ticket.
+func (b *Bridge) ClearVoiceTicket() {
+	b.mu.Lock()
+	b.clearVoiceTicketLocked()
+	b.mu.Unlock()
+}
+
+func (b *Bridge) clearVoiceTicketLocked() {
+	if len(b.voiceTicket) > 0 {
+		zeroizeBytes(b.voiceTicket)
+	}
+	b.voiceTicket = nil
+	b.voiceTicketCall = ""
 }
 
 // Discover executes the 4-level discovery chain and caches pinned client + meta.
@@ -827,11 +903,12 @@ func (b *Bridge) ZeroizeDrafts() {
 	b.zeroizeDraftsLocked()
 }
 
-// ClearSession wipes tokens, conn_id, drafts, and stream keys from Go memory.
+// ClearSession wipes tokens, conn_id, voice ticket, drafts, and stream keys from Go memory.
 func (b *Bridge) ClearSession() {
 	b.stopWSLoop()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.clearVoiceTicketLocked()
 	b.zeroizeDraftsLocked()
 	b.accessToken = ""
 	b.refreshToken = ""
@@ -911,8 +988,12 @@ func (b *Bridge) SetUrgentTop(enable bool) error {
 }
 
 // SetCallState updates the active call state ("IDLE", "RINGING", "IN_CALL") on the idle monitor.
+// Returning to IDLE (call hangup) immediately zeroizes any ephemeral voice ticket in Go memory.
 func (b *Bridge) SetCallState(state string) {
 	b.idle.SetCallState(state)
+	if strings.EqualFold(strings.TrimSpace(state), CallStateIdle) {
+		b.ClearVoiceTicket()
+	}
 }
 
 func (b *Bridge) emitEvent(name string, data ...any) {

@@ -16,10 +16,12 @@ const (
 	upTapsPerPh   = 64
 	upTotalTaps   = upPhases * upTapsPerPh // 128 taps at 16kHz
 	upCutoffHz    = 3800.0
-	downFactor    = 3
-	downTotalTaps = 192 // 192 taps at 24kHz
-	downCutoffHz  = 3800.0
-	kaiserBeta    = 7.2
+	downFactor      = 3
+	downTotalTaps   = 192 // 192 taps at 24kHz
+	downCutoffHz    = 3800.0
+	down16Factor    = 2
+	down16TotalTaps = 128 // 128 taps at 16kHz
+	kaiserBeta      = 7.2
 )
 
 var (
@@ -27,11 +29,13 @@ var (
 
 	upPolyphaseCoeffs [upPhases][upTapsPerPh]float32
 	downCoeffs        [downTotalTaps]float32
+	down16Coeffs      [down16TotalTaps]float32
 )
 
 func init() {
 	initUpCoeffs()
 	initDownCoeffs()
+	initDown16Coeffs()
 }
 
 func besselI0(x float64) float64 {
@@ -113,6 +117,29 @@ func initDownCoeffs() {
 	scale := 1.0 / sum
 	for n := 0; n < downTotalTaps; n++ {
 		downCoeffs[n] = float32(proto[n] * scale)
+	}
+}
+
+func initDown16Coeffs() {
+	fc := downCutoffHz / float64(SampleRate16k)
+	mid := float64(down16TotalTaps-1) / 2.0
+	var proto [down16TotalTaps]float64
+	var sum float64
+	for n := 0; n < down16TotalTaps; n++ {
+		d := float64(n) - mid
+		var sinc float64
+		if math.Abs(d) < 1e-12 {
+			sinc = 2.0 * fc
+		} else {
+			sinc = math.Sin(2.0*math.Pi*fc*d) / (math.Pi * d)
+		}
+		v := sinc * kaiserWindow(n, down16TotalTaps, kaiserBeta)
+		proto[n] = v
+		sum += v
+	}
+	scale := 1.0 / sum
+	for n := 0; n < down16TotalTaps; n++ {
+		down16Coeffs[n] = float32(proto[n] * scale)
 	}
 }
 
@@ -233,5 +260,58 @@ func (r *DownResampler24to8) Process(dst, src []int16) (int, error) {
 
 // Process20ms decimates a 20ms 24kHz frame (480 samples) into a 20ms 8kHz frame (160 samples).
 func (r *DownResampler24to8) Process20ms(dst *[FrameSamples20ms]int16, src *[FrameSamples24k20ms]int16) {
+	_, _ = r.Process(dst[:], src[:])
+}
+
+// DownResampler16to8 performs zero-allocation 2:1 anti-aliasing decimation from 16kHz to 8kHz.
+type DownResampler16to8 struct {
+	hist [down16TotalTaps * 2]float32
+	pos  int
+}
+
+// NewDownResampler16to8 allocates a dedicated stateful 16kHz->8kHz resampler for a single call leg.
+func NewDownResampler16to8() *DownResampler16to8 {
+	return &DownResampler16to8{}
+}
+
+// Reset zeroes the internal FIR delay line.
+func (r *DownResampler16to8) Reset() {
+	clear(r.hist[:])
+	r.pos = 0
+}
+
+// Process decimates src (16kHz PCM16, multiple of 2) into dst (8kHz PCM16).
+func (r *DownResampler16to8) Process(dst, src []int16) (int, error) {
+	if len(src)%down16Factor != 0 {
+		return 0, ErrInvalidBufferLen
+	}
+	need := len(src) / down16Factor
+	if len(dst) < need {
+		return 0, ErrInvalidBufferLen
+	}
+	outIdx := 0
+	for i := 0; i < len(src); i += down16Factor {
+		for j := 0; j < down16Factor; j++ {
+			f := float32(src[i+j])
+			r.hist[r.pos] = f
+			r.hist[r.pos+down16TotalTaps] = f
+			r.pos++
+			if r.pos == down16TotalTaps {
+				r.pos = 0
+			}
+		}
+		end := r.pos + down16TotalTaps - 1
+		var acc float32
+		for k := 0; k < down16TotalTaps; k++ {
+			acc += r.hist[end-k] * down16Coeffs[k]
+		}
+		dst[outIdx] = clampInt16(acc)
+		outIdx++
+	}
+	return need, nil
+}
+
+// Process20ms decimates a 20ms 16kHz frame (320 samples) into a 20ms 8kHz frame (160 samples).
+func (r *DownResampler16to8) Process20ms(dst *[FrameSamples20ms]int16, src *[FrameSamples16k20ms]int16) {
 	_, _ = r.Process(dst[:], src[:])
 }

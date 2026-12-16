@@ -42,6 +42,8 @@ func (p *Portal) handleCallsSubroute(w http.ResponseWriter, r *http.Request, ac 
 		p.handleCallGrantSupport(w, r, ac, callID)
 	case "export-evidence":
 		p.handleCallExportEvidence(w, r, ac, callID)
+	case "voice-ticket":
+		p.handleCallVoiceTicket(w, r, ac, callID)
 	default:
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown call action")
 	}
@@ -78,6 +80,10 @@ func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *aut
 	}
 	if !won {
 		writeError(w, r, http.StatusConflict, ErrCodeConflict, "call already claimed")
+		return
+	}
+	if err := p.media.DisconnectAI(callID); err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
 	if err := p.media.BridgeCall(r.Context(), ac.Claims.TID, callID, ac.Claims.UID); err != nil {
@@ -437,4 +443,32 @@ func (p *Portal) handleSealVerify(w http.ResponseWriter, r *http.Request, ac *au
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (p *Portal) handleCallVoiceTicket(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {
+	if r.Method != http.MethodPost {
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	}
+	if ac.Claims.Role == "auditor" || ac.Claims.Role == "super_admin" {
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "role cannot request voice ticket")
+		return
+	}
+	if p.voicePool == nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "voice pool unavailable")
+		return
+	}
+	ct, err := p.voicePool.IssueCallTicket(r.Context(), ac.Claims.TID, callID, ac.Claims.UID, DefaultVoiceTicketTTL)
+	if err != nil {
+		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ticket":     ct.Ticket,
+		"tenant_id":  ct.TenantID,
+		"call_id":    ct.CallID,
+		"jti":        ct.JTI,
+		"expires_at": ct.ExpiresAt.UTC().Format(time.RFC3339),
+		"ttl_sec":    int(DefaultVoiceTicketTTL.Seconds()),
+	})
 }

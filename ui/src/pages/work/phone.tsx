@@ -7,13 +7,38 @@ import { GlassCard } from '../../components/liquid-glass/glass-card'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { BriefItem, GateState, RecordFieldItem, UtteranceItem } from '../../lib/types'
+import type { BriefItem, GateState, RecordFieldItem, UtteranceItem, VoiceCallState } from '../../lib/types'
 import { createSoftphoneController, type IncomingCallOffer, type SoftphoneController } from '../../rtc/softphone'
+
+const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string; pillClass: string }> = {
+  standby: {
+    label: '待机休眠',
+    dotClass: 'bg-slate-400',
+    pillClass: 'border-white/15 bg-white/[0.04] text-slate-300',
+  },
+  live: {
+    label: '实时对话中',
+    dotClass: 'bg-emerald-400',
+    pillClass: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+  },
+  task_running: {
+    label: '后台处理中',
+    dotClass: 'bg-sky-400',
+    pillClass: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+  },
+  takeover: {
+    label: '已转人工接管',
+    dotClass: 'bg-amber-400',
+    pillClass: 'border-amber-400/40 bg-amber-500/15 text-amber-200',
+  },
+}
 
 export function PhonePage() {
   const {
     callState,
     setCallState,
+    voiceCallState,
+    setVoiceCallState,
     seatState,
     setSeatState,
     liveUtterances,
@@ -246,6 +271,7 @@ export function PhonePage() {
                   try {
                     await softphoneRef.current?.answerIncoming()
                     setCallState('IN_CALL')
+                    setVoiceCallState('live')
                     setIncomingCall(null)
                   } catch (err) {
                     notify('接听失败', err instanceof Error ? err.message : '请重试', 'error')
@@ -297,6 +323,7 @@ export function PhonePage() {
                 try {
                   await softphoneRef.current?.dial(dialQuery.trim())
                   setCallState('IN_CALL')
+                  setVoiceCallState('live')
                 } catch (err) {
                   notify('发起外呼失败', err instanceof Error ? err.message : '软电话未就绪', 'error')
                 }
@@ -333,6 +360,7 @@ export function PhonePage() {
               try {
                 await softphoneRef.current?.hangup()
                 setCallState('IDLE')
+                setVoiceCallState('standby')
               } catch (err) {
                 notify('挂断失败', err instanceof Error ? err.message : '请重试', 'error')
               }
@@ -384,11 +412,20 @@ export function PhonePage() {
       </section>
 
       <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
-        <div className="flex items-center justify-between">
+        <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">通话实时声波与双轨字幕</h2>
-          <span className="text-xs text-slate-400">
-            {isCallActive ? '通话中（已冻结锁屏倒计时）' : '空闲待机'}
-          </span>
+          <div className="flex items-center gap-2">
+            <span
+              data-testid="voice-status-pill"
+              className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${VOICE_STATE_META[voiceCallState].pillClass}`}
+            >
+              <span className={`size-1.5 rounded-full ${VOICE_STATE_META[voiceCallState].dotClass}`} />
+              {VOICE_STATE_META[voiceCallState].label}
+            </span>
+            <span className="text-xs text-slate-400">
+              {isCallActive ? '通话中（已冻结锁屏倒计时）' : '空闲待机'}
+            </span>
+          </div>
         </div>
 
         <GlassCard live={isCallActive} blur={2} tint={0.45} className="h-32 rounded-2xl p-3">

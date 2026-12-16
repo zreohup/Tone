@@ -311,6 +311,8 @@ type Runtime struct {
 	InferPool     *seal.InferencePool
 	Media         *voxMediaBridge
 	MediaWS       *mediaWSServer
+	LiveRouter    *speech.LiveRouter
+	VoicePool     *api.VoicePool
 	Metrics       *voxMetrics
 	ESLSupervisor *sip.Supervisor
 	TrunkRESP     *trunk.RESPClient
@@ -813,16 +815,29 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		copy(qimKeyCopy, unsealed.KQIM[:])
 		qimTag16 = uint16(unsealed.Claims.Tag16)
 	}
+	voicePool := api.NewVoicePool(kv)
+	liveRouter := speech.NewLiveRouter(cfg.Edition)
+	var voiceDispatch *api.VoiceDispatchClient
+	if cfg.Edition == string(tenant.ModeCloud) && cfg.PlatformGateway != "" {
+		voiceDispatch = api.NewVoiceDispatchClient(cfg.PlatformGateway, nil)
+	}
 	mediaWS := newMediaWSServer(mediaWSConfig{
-		Bridge:      mediaBridge,
-		InferPool:   inferPool,
-		AudioDir:    cfg.AudioDir,
-		SealSecret:  cfg.SealSecret,
-		QIMKey:      qimKeyCopy,
-		TenantTag16: qimTag16,
-		Metrics:     metrics,
-		Logger:      logger,
+		Edition:       cfg.Edition,
+		Bridge:        mediaBridge,
+		InferPool:     inferPool,
+		LiveRouter:    liveRouter,
+		VoicePool:     voicePool,
+		VoiceDispatch: voiceDispatch,
+		Store:         st,
+		BotClient:     botCli,
+		AudioDir:      cfg.AudioDir,
+		SealSecret:    cfg.SealSecret,
+		QIMKey:        qimKeyCopy,
+		TenantTag16:   qimTag16,
+		Metrics:       metrics,
+		Logger:        logger,
 	})
+	mediaBridge.AttachMediaWS(mediaWS)
 
 	portalMedia := deps.MediaBridge
 	if portalMedia == nil {
@@ -848,6 +863,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		Edition:                 cfg.Edition,
 		Store:                   pgSt,
 		KV:                      kv,
+		VoicePool:               voicePool,
 		Billing:                 billingGate,
 		Media:                   portalMedia,
 		MediaWSHandler:          mediaWS,
@@ -956,6 +972,8 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		InferPool:     inferPool,
 		Media:         mediaBridge,
 		MediaWS:       mediaWS,
+		LiveRouter:    liveRouter,
+		VoicePool:     voicePool,
 		Metrics:       metrics,
 		ESLSupervisor: eslSup,
 		TrunkRESP:     trunkRESP,
@@ -1229,8 +1247,9 @@ type voxMediaBridge struct {
 	rpcClient      *http.Client
 	logger         *slog.Logger
 
-	hubMu sync.RWMutex
-	hub   *api.WSHub
+	hubMu   sync.RWMutex
+	hub     *api.WSHub
+	mediaWS *mediaWSServer
 }
 
 func newVoxMediaBridge(cfg voxMediaConfig) *voxMediaBridge {
@@ -1284,6 +1303,28 @@ func (b *voxMediaBridge) AttachHub(hub *api.WSHub) {
 	b.hubMu.Lock()
 	b.hub = hub
 	b.hubMu.Unlock()
+}
+
+func (b *voxMediaBridge) AttachMediaWS(ws *mediaWSServer) {
+	b.hubMu.Lock()
+	b.mediaWS = ws
+	b.hubMu.Unlock()
+}
+
+// DisconnectAI immediately severs the active AI voice session (<35ms) and breaks ESL playback.
+func (b *voxMediaBridge) DisconnectAI(callID string) error {
+	b.hubMu.RLock()
+	ws := b.mediaWS
+	b.hubMu.RUnlock()
+	if ws != nil {
+		_ = ws.DisconnectAI(callID)
+	}
+	if cli := b.activeESL(); cli != nil && strings.TrimSpace(callID) != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+		_ = cli.UUIDBreak(ctx, callID)
+		cancel()
+	}
+	return nil
 }
 
 func (b *voxMediaBridge) emitWSSAlert(tenantID string, payload api.GuardAlertPayload) {

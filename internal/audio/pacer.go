@@ -73,36 +73,59 @@ func ReleaseFrame640(buf *[640]byte) {
 }
 
 type queuedFrame struct {
-	buf *[640]byte
-	n   int
+	buf     *[640]byte
+	n       int
+	runID   string
+	turnID  string
+	chunkID string
+	durMS   int64
+}
+
+// PlaybackReceipt reports exact played_audio_ms progress or hard-stop truncation for a response turn.
+type PlaybackReceipt struct {
+	RunID         string `json:"run_id,omitempty"`
+	TurnID        string `json:"turn_id,omitempty"`
+	ChunkID       string `json:"chunk_id,omitempty"`
+	PlayedAudioMS int64  `json:"played_audio_ms"`
+	DrainedFrames int    `json:"drained_frames,omitempty"`
+	Epoch         uint64 `json:"epoch"`
+	Stopped       bool   `json:"stopped,omitempty"`
 }
 
 // PacerConfig configures the 20ms monotonic-clock outbound media pacer.
 type PacerConfig struct {
 	RingCapacity       int
 	Interval           time.Duration
+	TargetBufMS        int
+	MaxPipeMS          int
 	EmitSilenceOnEmpty bool
 	SilenceByte        byte
 	SilenceLen         int
 	OnReset            func(epoch uint64)
+	OnChunkCompleted   func(receipt PlaybackReceipt)
 }
 
 // Pacer schedules 20ms audio frames using time.NewTicker and monotonic drift compensation,
-// backed by a fixed ring buffer and sync.Pool frame buffers with <=15ms atomic ResetHard().
+// backed by a fixed ring buffer and sync.Pool frame buffers with <=15ms atomic ResetHardReceipt().
 type Pacer struct {
-	cfg     PacerConfig
-	ring    []queuedFrame
-	head    int
-	tail    int
-	count   int
-	mu      sync.Mutex
-	epoch   atomic.Uint64
-	dropped atomic.Uint64
-	emitted atomic.Uint64
-	closed  atomic.Bool
+	cfg           PacerConfig
+	ring          []queuedFrame
+	head          int
+	tail          int
+	count         int
+	maxPipeFrames int
+	activeRunID   string
+	activeTurnID  string
+	lastChunkID   string
+	playedMS      int64
+	mu            sync.Mutex
+	epoch         atomic.Uint64
+	dropped       atomic.Uint64
+	emitted       atomic.Uint64
+	closed        atomic.Bool
 }
 
-// NewPacer constructs a 20ms Pacer with fixed ring capacity.
+// NewPacer constructs a 20ms Pacer with fixed ring capacity and dual-watermark flow control.
 func NewPacer(cfg PacerConfig) *Pacer {
 	if cfg.RingCapacity <= 0 {
 		cfg.RingCapacity = DefaultPacerRingCap
@@ -113,26 +136,55 @@ func NewPacer(cfg PacerConfig) *Pacer {
 	if cfg.SilenceLen <= 0 || cfg.SilenceLen > 640 {
 		cfg.SilenceLen = FrameSamples20ms
 	}
+	if cfg.TargetBufMS <= 0 {
+		cfg.TargetBufMS = 60
+	}
+	maxPipeFrames := cfg.RingCapacity
+	if cfg.MaxPipeMS > 0 {
+		frameMS := int(cfg.Interval / time.Millisecond)
+		if frameMS <= 0 {
+			frameMS = FrameDurationMS
+		}
+		if f := cfg.MaxPipeMS / frameMS; f > 0 && f < maxPipeFrames {
+			maxPipeFrames = f
+		}
+	}
 	return &Pacer{
-		cfg:  cfg,
-		ring: make([]queuedFrame, cfg.RingCapacity),
+		cfg:           cfg,
+		ring:          make([]queuedFrame, cfg.RingCapacity),
+		maxPipeFrames: maxPipeFrames,
 	}
 }
 
 // Enqueue copies frame into a pooled [640]byte buffer and pushes it onto the outbound ring.
 // If the ring is full, the oldest frame is evicted back to sync.Pool to bound latency.
 func (p *Pacer) Enqueue(frame []byte) error {
+	return p.EnqueueTagged(frame, "", "", "", int64(p.cfg.Interval/time.Millisecond))
+}
+
+// EnqueueTagged pushes a frame associated with (runID, turnID, chunkID) and its nominal duration in ms.
+func (p *Pacer) EnqueueTagged(frame []byte, runID, turnID, chunkID string, durMS int64) error {
 	if p.closed.Load() {
 		return ErrPacerClosed
 	}
 	if len(frame) == 0 || len(frame) > 640 {
 		return ErrFrameTooBig
 	}
+	if durMS <= 0 {
+		durMS = int64(p.cfg.Interval / time.Millisecond)
+		if durMS <= 0 {
+			durMS = FrameDurationMS
+		}
+	}
 	buf := AcquireFrame640()
 	copy(buf[:len(frame)], frame)
 
 	p.mu.Lock()
-	if p.count == len(p.ring) {
+	limit := len(p.ring)
+	if p.maxPipeFrames > 0 && p.maxPipeFrames < limit {
+		limit = p.maxPipeFrames
+	}
+	for p.count >= limit {
 		evicted := p.ring[p.head]
 		p.ring[p.head] = queuedFrame{}
 		p.head = (p.head + 1) % len(p.ring)
@@ -142,11 +194,38 @@ func (p *Pacer) Enqueue(frame []byte) error {
 		}
 		p.dropped.Add(1)
 	}
-	p.ring[p.tail] = queuedFrame{buf: buf, n: len(frame)}
+	p.ring[p.tail] = queuedFrame{
+		buf:     buf,
+		n:       len(frame),
+		runID:   runID,
+		turnID:  turnID,
+		chunkID: chunkID,
+		durMS:   durMS,
+	}
 	p.tail = (p.tail + 1) % len(p.ring)
 	p.count++
 	p.mu.Unlock()
 	return nil
+}
+
+// PlayedAudioMS returns the monotonic played_audio_ms accumulated for the current response turn.
+func (p *Pacer) PlayedAudioMS() int64 {
+	p.mu.Lock()
+	ms := p.playedMS
+	p.mu.Unlock()
+	return ms
+}
+
+// BufferedMS returns the currently queued outbound audio duration in milliseconds.
+func (p *Pacer) BufferedMS() int64 {
+	p.mu.Lock()
+	c := p.count
+	p.mu.Unlock()
+	frameMS := int64(p.cfg.Interval / time.Millisecond)
+	if frameMS <= 0 {
+		frameMS = FrameDurationMS
+	}
+	return int64(c) * frameMS
 }
 
 // Queued returns the current number of frames buffered in the ring.
@@ -174,6 +253,12 @@ func (p *Pacer) Emitted() uint64 {
 
 // ResetHard atomically advances the flush epoch and drains all queued frames back to sync.Pool.
 func (p *Pacer) ResetHard() int {
+	return p.ResetHardReceipt().DrainedFrames
+}
+
+// ResetHardReceipt drains all queued frames in <=15ms and returns the exact played_audio_ms
+// receipt for upstream playback.stopped / conversation.item.truncate synchronization.
+func (p *Pacer) ResetHardReceipt() PlaybackReceipt {
 	epoch := p.epoch.Add(1)
 
 	p.mu.Lock()
@@ -189,12 +274,25 @@ func (p *Pacer) ResetHard() int {
 	}
 	p.head = 0
 	p.tail = 0
+	rec := PlaybackReceipt{
+		RunID:         p.activeRunID,
+		TurnID:        p.activeTurnID,
+		ChunkID:       p.lastChunkID,
+		PlayedAudioMS: p.playedMS,
+		DrainedFrames: drained,
+		Epoch:         epoch,
+		Stopped:       true,
+	}
+	p.activeRunID = ""
+	p.activeTurnID = ""
+	p.lastChunkID = ""
+	p.playedMS = 0
 	p.mu.Unlock()
 
 	if p.cfg.OnReset != nil {
 		p.cfg.OnReset(epoch)
 	}
-	return drained
+	return rec
 }
 
 func (p *Pacer) popFrame() (queuedFrame, bool) {
@@ -260,6 +358,31 @@ func (p *Pacer) Run(ctx context.Context, emit func(frame []byte, seq uint64, epo
 					err := emit(item.buf[:item.n], seq, epoch)
 					ReleaseFrame640(item.buf)
 					p.emitted.Add(1)
+					var receipt *PlaybackReceipt
+					p.mu.Lock()
+					if (item.runID != "" && item.runID != p.activeRunID) || (item.turnID != "" && item.turnID != p.activeTurnID) {
+						p.activeRunID = item.runID
+						p.activeTurnID = item.turnID
+						p.playedMS = 0
+					}
+					p.playedMS += item.durMS
+					if item.chunkID != "" {
+						p.lastChunkID = item.chunkID
+					}
+					if p.cfg.OnChunkCompleted != nil && item.chunkID != "" {
+						r := PlaybackReceipt{
+							RunID:         p.activeRunID,
+							TurnID:        p.activeTurnID,
+							ChunkID:       item.chunkID,
+							PlayedAudioMS: p.playedMS,
+							Epoch:         epoch,
+						}
+						receipt = &r
+					}
+					p.mu.Unlock()
+					if receipt != nil {
+						p.cfg.OnChunkCompleted(*receipt)
+					}
 					if err != nil {
 						return err
 					}
