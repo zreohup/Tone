@@ -85,8 +85,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 7 {
-		t.Fatalf("expected 7 migrations, got %d", migCnt)
+	if migCnt != 8 {
+		t.Fatalf("expected 8 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `

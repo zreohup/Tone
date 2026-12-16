@@ -1778,8 +1778,7 @@ func (s *Store) ListVoices(ctx context.Context, tenantID string) ([]Voice, error
 	var list []Voice
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
-			       role, embedding, cosine_min, auth_doc_hash, created_at
+			SELECT `+voiceSelectCols+`
 			FROM voices WHERE tenant_id = $1 ORDER BY created_at DESC
 		`, strings.TrimSpace(tenantID))
 		if qErr != nil {
@@ -1788,11 +1787,8 @@ func (s *Store) ListVoices(ctx context.Context, tenantID string) ([]Voice, error
 		defer rows.Close()
 		list = []Voice{}
 		for rows.Next() {
-			var v Voice
-			if sErr := rows.Scan(
-				&v.TenantID, &v.ID, &v.Name, &v.SpeakerRef, &v.Phrase, &v.SealHash, &v.SNRdB, &v.Enabled,
-				&v.Role, &v.Embedding, &v.CosineMin, &v.AuthDocHash, &v.CreatedAt,
-			); sErr != nil {
+			v, sErr := scanVoice(rows)
+			if sErr != nil {
 				return sErr
 			}
 			list = append(list, v)

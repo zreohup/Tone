@@ -49,6 +49,7 @@ type mediaWSConfig struct {
 	Guard            *speech.GuardEngine
 	LiveRouter       *speech.LiveRouter
 	SpeechRouter     *speech.TenantSpeechRouter
+	VoiceResolver    *speech.VoiceResolver
 	LLMRouter        *llm.TenantRouter
 	Vault            *seal.Vault
 	VoicePool        *api.VoicePool
@@ -159,8 +160,9 @@ func (h *liveCallHandle) getSession() speech.LiveSession {
 }
 
 type mediaWSServer struct {
-	cfg        mediaWSConfig
-	activeLive sync.Map // callID -> *liveCallHandle
+	cfg           mediaWSConfig
+	voiceResolver *speech.VoiceResolver
+	activeLive    sync.Map // callID -> *liveCallHandle
 }
 
 func newMediaWSServer(cfg mediaWSConfig) *mediaWSServer {
@@ -176,7 +178,18 @@ func newMediaWSServer(cfg mediaWSConfig) *mediaWSServer {
 	if cfg.HandoffGrace <= 0 {
 		cfg.HandoffGrace = defaultHandoffGrace
 	}
-	return &mediaWSServer{cfg: cfg}
+	vr := cfg.VoiceResolver
+	if vr == nil {
+		var lookup speech.VoiceLookup
+		if cfg.PGStore != nil {
+			lookup = cfg.PGStore
+		}
+		vr = speech.NewVoiceResolver(lookup, speech.NewVoiceRefCache(128, 32<<20))
+	}
+	return &mediaWSServer{
+		cfg:           cfg,
+		voiceResolver: vr,
+	}
 }
 
 // LoopbackHandler serves in-browser / desktop mic loopback test sessions reusing the main pipeline.
@@ -352,6 +365,7 @@ func (s *mediaWSServer) serve(w http.ResponseWriter, r *http.Request, requireTic
 		TrunkID:    firstNonEmpty(r.URL.Query().Get("trunk_id"), r.Header.Get("X-Trunk-ID")),
 		EntryID:    firstNonEmpty(r.URL.Query().Get("entry_id"), r.Header.Get("X-Entry-ID")),
 		BatchID:    firstNonEmpty(r.URL.Query().Get("batch_id"), r.Header.Get("X-Batch-ID")),
+		VoiceID:    firstNonEmpty(r.URL.Query().Get("voice_id"), r.Header.Get("X-Voice-ID")),
 		SampleRate: sampleRate,
 	}
 	if meta.Direction == "" {
@@ -388,21 +402,24 @@ type mediaSessionMeta struct {
 	TrunkID    string
 	EntryID    string
 	BatchID    string
+	VoiceID    string
 	SampleRate int
 }
 
 type callSpeechProfile struct {
-	VoiceID       string
-	SystemPrompt  string
-	Greeting      string
-	SoothingText  string
-	Objective     string
-	StrictCascade bool
-	RouteID       string
-	SchemaID      string
-	AutoExtract   bool
-	GroupID       string
-	KBIDs         []string
+	VoiceID          string
+	RouteVoiceID     string
+	SpeechCfgVoiceID string
+	SystemPrompt     string
+	Greeting         string
+	SoothingText     string
+	Objective        string
+	StrictCascade    bool
+	RouteID          string
+	SchemaID         string
+	AutoExtract      bool
+	GroupID          string
+	KBIDs            []string
 }
 
 func firstNonEmpty(vals ...string) string {
@@ -1049,6 +1066,7 @@ func (s *mediaWSServer) handleSession(
 				responder = s.defaultCascadeResponder(tenantID, callSpeech)
 			}
 			strictCascade := s.cfg.StrictCascade || callSpeech.StrictCascade
+			isOnPrem := strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem))
 			baseCfg := speech.LiveConfig{
 				CallID:        callID,
 				TenantID:      tenantID,
@@ -1058,7 +1076,10 @@ func (s *mediaWSServer) handleSession(
 				Tools:         speech.DefaultVoiceTools(),
 				Responder:     responder,
 			}
-			if strings.EqualFold(s.cfg.Edition, string(tenant.ModeOnPrem)) || strictCascade {
+			var resolvedVoice speech.ResolvedCallVoice
+			if isOnPrem || strictCascade {
+				resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
+				baseCfg.VoiceID = firstNonEmpty(resolvedVoice.SpeakerRef, "Serena")
 				asrCreds, asrAllowFB, asrChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryASR, "")
 				ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
 				asrBlocked := asrChainErr == nil && len(asrCreds) == 0 && !asrAllowFB
@@ -1092,8 +1113,42 @@ func (s *mediaWSServer) handleSession(
 			} else {
 				sessionHasASR.Store(true)
 				sessionHasTTS.Store(true)
+				rtEntries, _, _ := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryRealtime, "")
+				primaryCloud := ""
+				for _, entry := range rtEntries {
+					if excludeProvider != "" && strings.EqualFold(entry.Protocol, excludeProvider) {
+						continue
+					}
+					primaryCloud = entry.Protocol
+					break
+				}
+				if primaryCloud == "" {
+					resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
+					baseCfg.StrictCascade = true
+					baseCfg.VoiceID = firstNonEmpty(resolvedVoice.SpeakerRef, "Serena")
+					baseCfg.Model = ""
+				} else {
+					resolvedVoice = s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, driverToVoiceEngine(primaryCloud))
+					if strings.TrimSpace(resolvedVoice.SpeakerRef) != "" {
+						baseCfg.VoiceID = resolvedVoice.SpeakerRef
+					}
+					if resolvedVoice.Mode == "cloud" && strings.TrimSpace(resolvedVoice.TargetModel) != "" {
+						baseCfg.Model = resolvedVoice.TargetModel
+					}
+				}
 			}
 			opened, drvKind, err := s.cfg.SpeechRouter.OpenLive(sessCtx, tenantID, "", baseCfg, memory)
+			if err == nil && drvKind == speech.DriverLocalCascade && !baseCfg.StrictCascade {
+				localVoice := s.resolveCallVoice(sessCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade)
+				localRef := firstNonEmpty(localVoice.SpeakerRef, "Serena")
+				if localRef != baseCfg.VoiceID {
+					_ = opened.Close()
+					baseCfg.StrictCascade = true
+					baseCfg.VoiceID = localRef
+					baseCfg.Model = ""
+					opened, drvKind, err = s.cfg.SpeechRouter.OpenLive(sessCtx, tenantID, "", baseCfg, memory)
+				}
+			}
 			if err != nil {
 				if errors.Is(err, speech.ErrNoSpeechCreds) {
 					speechGovernanceBlocked.Store(true)
@@ -1124,7 +1179,7 @@ func (s *mediaWSServer) handleSession(
 		if s.cfg.LiveRouter == nil {
 			return "", nil
 		}
-		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider, callSpeech)
+		candidates, lease, prof := s.buildLiveCandidates(sessCtx, tenantID, callID, excludeProvider, meta.VoiceID, callSpeech)
 		baseGuard := s.resolveBaseGuard(sessCtx, tenantID)
 		if prof != nil && len(prof.GuardRules) > 0 {
 			callGuardPtr.Store(mergeDynamicGuardRules(baseGuard, prof.GuardRules))
@@ -1859,17 +1914,57 @@ func enqueuePacerFrame(
 	}
 }
 
-func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider string, sp callSpeechProfile) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
+func driverToVoiceEngine(driverKind string) string {
+	switch strings.ToLower(strings.TrimSpace(driverKind)) {
+	case speech.DriverMOSSLive, speech.EngineMOSSCloud:
+		return speech.EngineMOSSCloud
+	case speech.DriverDoubaoRT, speech.EngineDoubaoCloud:
+		return speech.EngineDoubaoCloud
+	case speech.DriverBailianRT, speech.EngineBailianCloud:
+		return speech.EngineBailianCloud
+	case speech.DriverLocalCascade:
+		return speech.DriverLocalCascade
+	default:
+		return ""
+	}
+}
+
+func (s *mediaWSServer) resolveCallVoice(ctx context.Context, tenantID string, sp callSpeechProfile, taskVoiceID, targetEngine string) speech.ResolvedCallVoice {
+	routeVoiceID := strings.TrimSpace(sp.RouteVoiceID)
+	speechVoiceID := strings.TrimSpace(sp.SpeechCfgVoiceID)
+	if routeVoiceID == "" && speechVoiceID == "" {
+		routeVoiceID = strings.TrimSpace(sp.VoiceID)
+	}
+	if s.voiceResolver == nil {
+		return speech.NewVoiceResolver(nil, nil).ResolveCallVoice(ctx, speech.VoiceResolveInput{
+			TenantID:         tenantID,
+			RouteVoiceID:     routeVoiceID,
+			TaskVoiceID:      strings.TrimSpace(taskVoiceID),
+			SpeechCfgVoiceID: speechVoiceID,
+			TargetEngine:     targetEngine,
+		})
+	}
+	return s.voiceResolver.ResolveCallVoice(ctx, speech.VoiceResolveInput{
+		TenantID:         tenantID,
+		RouteVoiceID:     routeVoiceID,
+		TaskVoiceID:      strings.TrimSpace(taskVoiceID),
+		SpeechCfgVoiceID: speechVoiceID,
+		TargetEngine:     targetEngine,
+	})
+}
+
+func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callID, excludeProvider, taskVoiceID string, sp callSpeechProfile) ([]speech.LiveConfig, api.SlotLease, *api.LiveProfile) {
 	responder := s.cfg.CascadeResponder
 	if responder == nil {
 		responder = s.defaultCascadeResponder(tenantID, sp)
 	}
 	strictCascade := s.cfg.StrictCascade || sp.StrictCascade
+	localVoice := s.resolveCallVoice(ctx, tenantID, sp, taskVoiceID, speech.DriverLocalCascade)
 	localCfg := speech.LiveConfig{
 		CallID:        callID,
 		TenantID:      tenantID,
 		DriverKind:    speech.DriverLocalCascade,
-		VoiceID:       sp.VoiceID,
+		VoiceID:       firstNonEmpty(localVoice.SpeakerRef, "Serena"),
 		SystemPrompt:  []byte(composeCallSystemPrompt(sp)),
 		StrictCascade: strictCascade,
 		Tools:         speech.DefaultVoiceTools(),
@@ -1919,13 +2014,24 @@ func (s *mediaWSServer) buildLiveCandidates(ctx context.Context, tenantID, callI
 					tools = custom
 				}
 			}
+			cloudVoiceID := strings.TrimSpace(prof.VoiceID)
+			cloudModel := strings.TrimSpace(prof.Model)
+			if cloudVoiceID == "" || strings.HasPrefix(cloudVoiceID, "vc_") {
+				cloudVoice := s.resolveCallVoice(ctx, tenantID, sp, taskVoiceID, driverToVoiceEngine(prof.DriverKind))
+				if strings.TrimSpace(cloudVoice.SpeakerRef) != "" {
+					cloudVoiceID = cloudVoice.SpeakerRef
+				}
+				if cloudVoice.Mode == "cloud" && cloudModel == "" && strings.TrimSpace(cloudVoice.TargetModel) != "" {
+					cloudModel = cloudVoice.TargetModel
+				}
+			}
 			cloudCfg := speech.LiveConfig{
 				CallID:         callID,
 				TenantID:       tenantID,
 				DriverKind:     prof.DriverKind,
 				EndpointURL:    prof.EndpointURL,
-				Model:          prof.Model,
-				VoiceID:        prof.VoiceID,
+				Model:          cloudModel,
+				VoiceID:        cloudVoiceID,
 				Scenario:       prof.Scenario,
 				ReplyLanguage:  prof.ReplyLanguage,
 				IdleTimeoutSec: prof.IdleTimeoutSec,
@@ -1966,7 +2072,8 @@ func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID s
 		out.AutoExtract = rt.AutoExtract
 		out.GroupID = rt.GroupID
 		if strings.TrimSpace(rt.VoiceID) != "" {
-			out.VoiceID = rt.VoiceID
+			out.RouteVoiceID = strings.TrimSpace(rt.VoiceID)
+			out.VoiceID = out.RouteVoiceID
 		}
 		if strings.TrimSpace(rt.Greeting) != "" {
 			out.Greeting = rt.Greeting
@@ -2022,8 +2129,11 @@ func (s *mediaWSServer) resolveCallSpeechProfile(ctx context.Context, tenantID s
 	}
 
 	if cfg, err := s.cfg.PGStore.GetSpeechCfg(rCtx, tenantID, speechID); err == nil {
-		if out.VoiceID == "" {
-			out.VoiceID = cfg.VoiceID
+		if strings.TrimSpace(cfg.VoiceID) != "" {
+			out.SpeechCfgVoiceID = strings.TrimSpace(cfg.VoiceID)
+			if out.VoiceID == "" {
+				out.VoiceID = out.SpeechCfgVoiceID
+			}
 		}
 		if out.SystemPrompt == "" {
 			out.SystemPrompt = cfg.SystemPrompt

@@ -1,7 +1,12 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  type CatalogVoiceItem,
+  engineKindLabel,
+  genderLabel,
+} from '../components/voice_picker'
 import { formatUserError } from '../err/biz-err'
-import { apiFetch } from '../lib/bridge'
+import { apiFetch, fetchBlobWithPoP } from '../lib/bridge'
 import { useAppStore } from '../lib/store'
 
 export interface QuickInitWizardProps {
@@ -59,6 +64,61 @@ interface ExtractedField {
   key: string
   label: string
   value: string
+}
+
+interface VoiceDesignCandidate {
+  index: number
+  preview_wav_b64?: string
+  duration_ms?: number
+  snr_db?: number
+}
+
+const RECOMMENDED_SPEAKER_REFS = ['serena', 'vivian', 'uncle_fu'] as const
+
+const FALLBACK_CATALOG_PRESETS: CatalogVoiceItem[] = [
+  {
+    catalog_key: 'local_qwen3:Serena',
+    engine_kind: 'local_qwen3',
+    speaker_ref: 'Serena',
+    name: 'Serena · 温润亲和女声',
+    gender: 'female',
+    lang: 'zh-CN',
+    tags: ['温和', '导办'],
+    sample_text: '您好，这里是机构智能语音坐席，很高兴为您服务。',
+    engine_ready: true,
+  },
+  {
+    catalog_key: 'local_qwen3:Vivian',
+    engine_kind: 'local_qwen3',
+    speaker_ref: 'Vivian',
+    name: 'Vivian · 明快利落女声',
+    gender: 'female',
+    lang: 'zh-CN',
+    tags: ['干练', '通知'],
+    sample_text: '您好，向您核实本次预约安排，请问时间是否方便？',
+    engine_ready: true,
+  },
+  {
+    catalog_key: 'local_qwen3:Uncle_Fu',
+    engine_kind: 'local_qwen3',
+    speaker_ref: 'Uncle_Fu',
+    name: 'Uncle_Fu · 沉稳厚重男声',
+    gender: 'male',
+    lang: 'zh-CN',
+    tags: ['沉稳', '宣讲'],
+    sample_text: '您好，关于您咨询的政策办理流程，我为您逐条说明。',
+    engine_ready: true,
+  },
+]
+
+function decodeWavBase64(b64: string): Blob {
+  const clean = b64.replace(/^data:audio\/[^;]+;base64,/, '').trim()
+  const bin = atob(clean)
+  const bytes = new Uint8Array(bin.length)
+  for (let i = 0; i < bin.length; i += 1) {
+    bytes[i] = bin.charCodeAt(i)
+  }
+  return new Blob([bytes], { type: 'audio/wav' })
 }
 
 const PACK_TEMPLATES = [
@@ -154,9 +214,26 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   const [credSecret, setCredSecret] = useState('')
   const [probeSummary, setProbeSummary] = useState('')
 
-  // Step 3: Pack template
+  // Step 3: Pack template & AI voice
   const [selectedPack, setSelectedPack] = useState<string>(PACK_TEMPLATES[0].id)
   const [packAppliedMsg, setPackAppliedMsg] = useState('')
+  const [catalogVoices, setCatalogVoices] = useState<CatalogVoiceItem[]>([])
+  const [catalogLoading, setCatalogLoading] = useState(false)
+  const [selectedVoiceId, setSelectedVoiceId] = useState('')
+  const [selectedVoiceName, setSelectedVoiceName] = useState('')
+  const [adoptingVoiceKey, setAdoptingVoiceKey] = useState('')
+  const [previewAudioKey, setPreviewAudioKey] = useState('')
+  const [designOpen, setDesignOpen] = useState(false)
+  const [designEngine, setDesignEngine] = useState('local_qwen3')
+  const [designPrompt, setDesignPrompt] = useState('知性亲和的政务导办女声，普通话标准，语速适中，沉稳清晰')
+  const [designPreviewText, setDesignPreviewText] = useState('您好，这里是机构智能语音坐席，请问有什么可以帮您？')
+  const [designName, setDesignName] = useState('机构定制坐席音色')
+  const [designBusy, setDesignBusy] = useState(false)
+  const [designToken, setDesignToken] = useState('')
+  const [designCandidates, setDesignCandidates] = useState<VoiceDesignCandidate[]>([])
+  const [committingIdx, setCommittingIdx] = useState<number | null>(null)
+  const previewAudioRef = useRef<HTMLAudioElement | null>(null)
+  const previewObjectUrlRef = useRef('')
 
   // Step 4: Loopback & external dial
   const [verifyMode, setVerifyMode] = useState<'loopback' | 'dial'>('loopback')
@@ -249,13 +326,28 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     }
   }, [stopMicCapture, stopPlaybackQueue])
 
+  const stopVoicePreview = useCallback(() => {
+    if (previewAudioRef.current) {
+      previewAudioRef.current.onended = null
+      previewAudioRef.current.onerror = null
+      previewAudioRef.current.pause()
+      previewAudioRef.current = null
+    }
+    if (previewObjectUrlRef.current) {
+      URL.revokeObjectURL(previewObjectUrlRef.current)
+      previewObjectUrlRef.current = ''
+    }
+    setPreviewAudioKey('')
+  }, [])
+
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      stopVoicePreview()
       cleanupLoopback()
     }
-  }, [cleanupLoopback])
+  }, [cleanupLoopback, stopVoicePreview])
 
   const loadReadiness = useCallback(async () => {
     try {
@@ -543,11 +635,233 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     }
   }
 
+  useEffect(() => {
+    if (step !== 3 || catalogVoices.length > 0) return
+    let cancelled = false
+    const loadCatalog = async () => {
+      setCatalogLoading(true)
+      try {
+        const res = await apiFetch<{
+          items?: CatalogVoiceItem[]
+          voices?: CatalogVoiceItem[]
+          catalog?: CatalogVoiceItem[]
+        }>('GET', '/api/v1/voices/catalog?engine=all', undefined, true)
+        if (cancelled) return
+        const list = res.items ?? res.voices ?? res.catalog ?? []
+        setCatalogVoices(list.length > 0 ? list : FALLBACK_CATALOG_PRESETS)
+      } catch {
+        if (!cancelled) setCatalogVoices(FALLBACK_CATALOG_PRESETS)
+      } finally {
+        if (!cancelled) setCatalogLoading(false)
+      }
+    }
+    void loadCatalog()
+    return () => {
+      cancelled = true
+    }
+  }, [step, catalogVoices.length])
+
+  const recommendedPresets = useMemo(() => {
+    const src = catalogVoices.length > 0 ? catalogVoices : FALLBACK_CATALOG_PRESETS
+    const picked: CatalogVoiceItem[] = []
+    for (const ref of RECOMMENDED_SPEAKER_REFS) {
+      const hit = src.find((item) => item.speaker_ref.toLowerCase() === ref)
+      if (hit) picked.push(hit)
+    }
+    for (const item of src) {
+      if (picked.length >= 3) break
+      if (!picked.some((p) => p.catalog_key === item.catalog_key)) {
+        picked.push(item)
+      }
+    }
+    return picked.slice(0, 3)
+  }, [catalogVoices])
+
+  const playPreviewBlob = useCallback(
+    async (key: string, blob: Blob) => {
+      stopVoicePreview()
+      if (!mountedRef.current) return
+      const url = URL.createObjectURL(blob)
+      previewObjectUrlRef.current = url
+      const audio = new Audio(url)
+      previewAudioRef.current = audio
+      setPreviewAudioKey(key)
+      audio.onended = () => {
+        if (mountedRef.current) stopVoicePreview()
+      }
+      audio.onerror = () => {
+        if (mountedRef.current) {
+          stopVoicePreview()
+          setStepErr('浏览器未能播放试听音频，请检查扬声器设置')
+        }
+      }
+      await audio.play()
+    },
+    [stopVoicePreview],
+  )
+
+  const handlePreviewPreset = async (item: CatalogVoiceItem) => {
+    const key = `preset:${item.catalog_key}`
+    if (previewAudioKey === key) {
+      stopVoicePreview()
+      return
+    }
+    setStepErr('')
+    setPreviewAudioKey(`loading:${key}`)
+    try {
+      const { blob } = await fetchBlobWithPoP('POST', '/api/v1/voices/catalog/preview', {
+        engine_kind: item.engine_kind,
+        speaker_ref: item.speaker_ref,
+        text: item.sample_text || '您好，这里是机构智能语音坐席，很高兴为您服务。',
+      })
+      await playPreviewBlob(key, blob)
+    } catch (err) {
+      stopVoicePreview()
+      setStepErr(formatUserError(err, '预置音色试听失败，请确认语音引擎已就绪'))
+    }
+  }
+
+  const handleAdoptWizardPreset = async (item: CatalogVoiceItem) => {
+    setStepErr('')
+    if (item.adopted_voice_id) {
+      setSelectedVoiceId(item.adopted_voice_id)
+      setSelectedVoiceName(item.name)
+      notify('已选择 AI 坐席声音', `${item.name} 将自动用于第 4 步回环试拨`, 'success')
+      return
+    }
+    setAdoptingVoiceKey(item.catalog_key)
+    try {
+      const res = await apiFetch<{ id?: string; voice?: { id?: string; name?: string } }>(
+        'POST',
+        '/api/v1/voices/adopt-preset',
+        {
+          engine_kind: item.engine_kind,
+          speaker_ref: item.speaker_ref,
+          name: item.name,
+          gender: item.gender ?? 'female',
+          lang: item.lang ?? 'zh-CN',
+          tags: item.tags ?? [],
+          target_model: item.target_model ?? '',
+          preview_text: item.sample_text ?? '您好，这里是机构智能语音坐席，很高兴为您服务。',
+        },
+        true,
+      )
+      const vid = res.id ?? res.voice?.id ?? ''
+      if (vid) {
+        setSelectedVoiceId(vid)
+        setSelectedVoiceName(res.voice?.name ?? item.name)
+        setCatalogVoices((prev) =>
+          prev.map((c) => (c.catalog_key === item.catalog_key ? { ...c, adopted_voice_id: vid } : c)),
+        )
+        notify('官方预置音色已选用', `${item.name} 将用于第 4 步真机回环试拨`, 'success')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '选用官方预置音色失败，请稍后重试'))
+    } finally {
+      setAdoptingVoiceKey('')
+    }
+  }
+
+  const handleGenerateDesign = async () => {
+    setStepErr('')
+    if (!designPrompt.trim()) {
+      setStepErr('请填写音色风格描述后再生成候选声音')
+      return
+    }
+    setDesignBusy(true)
+    setDesignCandidates([])
+    setDesignToken('')
+    try {
+      const res = await apiFetch<{
+        design_token?: string
+        candidates?: VoiceDesignCandidate[]
+      }>(
+        'POST',
+        '/api/v1/voices/design',
+        {
+          engine_kind: designEngine,
+          voice_prompt: designPrompt.trim(),
+          preview_text: designPreviewText.trim() || '您好，这里是机构智能语音坐席，请问有什么可以帮您？',
+          lang: 'zh-CN',
+          candidates: 3,
+        },
+        true,
+      )
+      setDesignToken(res.design_token ?? '')
+      setDesignCandidates(res.candidates ?? [])
+      if (!res.candidates || res.candidates.length === 0) {
+        setStepErr('未生成可用候选声音，请调整描述或切换音色引擎后重试')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '生成定制声音失败，请确认音色设计引擎已就绪'))
+    } finally {
+      setDesignBusy(false)
+    }
+  }
+
+  const handlePreviewDesignCandidate = async (cand: VoiceDesignCandidate) => {
+    const key = `design:${cand.index}`
+    if (previewAudioKey === key) {
+      stopVoicePreview()
+      return
+    }
+    if (!cand.preview_wav_b64) {
+      setStepErr('该候选条目未包含可播放音频')
+      return
+    }
+    setStepErr('')
+    try {
+      const blob = decodeWavBase64(cand.preview_wav_b64)
+      await playPreviewBlob(key, blob)
+    } catch (err) {
+      stopVoicePreview()
+      setStepErr(formatUserError(err, '无法解码候选音色试听音频'))
+    }
+  }
+
+  const handleCommitDesignCandidate = async (cand: VoiceDesignCandidate) => {
+    if (!designToken) {
+      setStepErr('设计会话已失效，请重新生成候选声音')
+      return
+    }
+    setStepErr('')
+    setCommittingIdx(cand.index)
+    try {
+      const res = await apiFetch<{ id?: string; voice?: { id?: string; name?: string } }>(
+        'POST',
+        '/api/v1/voices/design/commit',
+        {
+          design_token: designToken,
+          candidate_index: cand.index,
+          name: designName.trim() || '机构定制坐席音色',
+          preview_text: designPreviewText.trim() || '您好，这里是机构智能语音坐席，请问有什么可以帮您？',
+        },
+        true,
+      )
+      const vid = res.id ?? res.voice?.id ?? ''
+      const vname = res.voice?.name ?? (designName.trim() || '机构定制坐席音色')
+      if (vid) {
+        setSelectedVoiceId(vid)
+        setSelectedVoiceName(vname)
+        setDesignOpen(false)
+        notify('专属声音已定稿保存', `${vname} 将直接用于第 4 步真机回环试拨`, 'success')
+      }
+    } catch (err) {
+      setStepErr(formatUserError(err, '保存定制声音失败，请稍后重试'))
+    } finally {
+      setCommittingIdx(null)
+    }
+  }
+
   // Step 3 action
   const handleApplyPack = async () => {
     setStepErr('')
     setBusy(true)
     try {
+      const payload: Record<string, unknown> = { pack_id: selectedPack }
+      if (selectedVoiceId) {
+        payload.voice_id = selectedVoiceId
+      }
       const res = await apiFetch<{
         applied?: boolean
         route?: { id?: string; name?: string }
@@ -555,7 +869,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
         route_name?: string
         kb_chunks?: number
         schema_fields?: number | Array<unknown>
-      }>('POST', '/api/v1/onboarding/quick-route', { pack_id: selectedPack }, true)
+      }>('POST', '/api/v1/onboarding/quick-route', payload, true)
       const tpl = PACK_TEMPLATES.find((p) => p.id === selectedPack)
       const resolvedRouteId = res.route_id ?? res.route?.id ?? ''
       const fieldCount = Array.isArray(res.schema_fields)
@@ -1130,6 +1444,195 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     </button>
                   )
                 })}
+              </div>
+
+              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold text-white">选择 AI 坐席声音</div>
+                    <div className="text-[11px] text-slate-400">
+                      无需录制真人声音，直接试听并选用官方推荐预置音色，或用一句话定制专属坐席声音
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setDesignOpen((prev) => !prev)}
+                    className="rounded-lg border border-violet-400/40 bg-violet-500/15 px-3 py-1.5 text-[11px] font-medium text-violet-200 hover:bg-violet-500/25"
+                  >
+                    {designOpen ? '收起定制面板' : '一句话定制专属声音'}
+                  </button>
+                </div>
+
+                {catalogLoading ? (
+                  <div className="py-3 text-center text-[11px] text-slate-400">正在加载推荐预置音色...</div>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {recommendedPresets.map((item) => {
+                      const isPlaying = previewAudioKey === `preset:${item.catalog_key}`
+                      const isLoading = previewAudioKey === `loading:preset:${item.catalog_key}`
+                      const isAdopting = adoptingVoiceKey === item.catalog_key
+                      const isSelected = Boolean(
+                        selectedVoiceId && item.adopted_voice_id && selectedVoiceId === item.adopted_voice_id,
+                      )
+                      return (
+                        <div
+                          key={item.catalog_key}
+                          className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition ${
+                            isSelected
+                              ? 'border-emerald-400/60 bg-emerald-500/15'
+                              : 'border-white/10 bg-white/[0.03]'
+                          }`}
+                        >
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="truncate font-medium text-white">{item.name}</span>
+                              {isSelected && (
+                                <span className="shrink-0 rounded-full bg-emerald-500/25 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                                  已选
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap gap-1 text-[10px] text-slate-300">
+                              <span className="rounded bg-white/10 px-1.5 py-0.5">
+                                {engineKindLabel(item.engine_kind)}
+                              </span>
+                              <span className="rounded bg-white/[0.06] px-1.5 py-0.5">
+                                {genderLabel(item.gender)}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="flex items-center justify-end gap-1.5">
+                            <button
+                              type="button"
+                              disabled={isLoading}
+                              onClick={() => void handlePreviewPreset(item)}
+                              className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-100 hover:bg-white/[0.12] disabled:opacity-50"
+                            >
+                              {isLoading ? '合成中...' : isPlaying ? '停止' : '试听'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isAdopting}
+                              onClick={() => void handleAdoptWizardPreset(item)}
+                              className={`rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50 ${
+                                isSelected ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-sky-600 hover:bg-sky-500'
+                              }`}
+                            >
+                              {isAdopting ? '选用中...' : isSelected ? '已选用' : '选用'}
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {designOpen && (
+                  <div className="space-y-3 rounded-xl border border-violet-400/30 bg-violet-950/20 p-3.5">
+                    <div className="font-medium text-violet-100">一句话定制专属声音</div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Field className="flex flex-col gap-1">
+                        <FieldLabel className="text-slate-300">音色设计引擎</FieldLabel>
+                        <select
+                          aria-label="音色设计引擎"
+                          value={designEngine}
+                          onChange={(e) => setDesignEngine(e.target.value)}
+                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-violet-400"
+                        >
+                          <option value="local_qwen3">本地千问音色设计</option>
+                          <option value="local_moss">本地开源音色生成</option>
+                          <option value="moss_cloud">云端拟真语音设计</option>
+                          <option value="bailian_cloud">云端标准语音设计</option>
+                        </select>
+                      </Field>
+                      <Field className="flex flex-col gap-1">
+                        <FieldLabel className="text-slate-300">专属音色名称</FieldLabel>
+                        <input
+                          aria-label="专属音色名称"
+                          value={designName}
+                          onChange={(e) => setDesignName(e.target.value)}
+                          className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                        />
+                      </Field>
+                    </div>
+                    <Field className="flex flex-col gap-1">
+                      <FieldLabel className="text-slate-300">音色风格描述（性别、年龄、口音、语速与情绪）</FieldLabel>
+                      <input
+                        aria-label="音色风格描述"
+                        value={designPrompt}
+                        onChange={(e) => setDesignPrompt(e.target.value)}
+                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                      />
+                    </Field>
+                    <Field className="flex flex-col gap-1">
+                      <FieldLabel className="text-slate-300">试听台词</FieldLabel>
+                      <input
+                        aria-label="试听台词"
+                        value={designPreviewText}
+                        onChange={(e) => setDesignPreviewText(e.target.value)}
+                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                      />
+                    </Field>
+                    <div className="flex justify-end">
+                      <button
+                        type="button"
+                        disabled={designBusy}
+                        onClick={() => void handleGenerateDesign()}
+                        className="rounded-lg bg-violet-600 px-3.5 py-1.5 font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+                      >
+                        {designBusy ? '正在生成候选...' : '生成 3 组候选试听'}
+                      </button>
+                    </div>
+
+                    {designCandidates.length > 0 && (
+                      <div className="grid grid-cols-3 gap-2">
+                        {designCandidates.map((cand) => {
+                          const playing = previewAudioKey === `design:${cand.index}`
+                          const committing = committingIdx === cand.index
+                          return (
+                            <div
+                              key={cand.index}
+                              className="flex flex-col justify-between gap-2 rounded-lg border border-white/10 bg-slate-950/70 p-2.5"
+                            >
+                              <div>
+                                <div className="font-medium text-white">候选方案 {cand.index + 1}</div>
+                                <div className="text-[10px] text-slate-400">
+                                  {typeof cand.duration_ms === 'number'
+                                    ? `时长 ${(cand.duration_ms / 1000).toFixed(1)} 秒`
+                                    : '带水印试听切片'}
+                                  {typeof cand.snr_db === 'number' ? ` · 清晰度 ${cand.snr_db.toFixed(1)} dB` : ''}
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => void handlePreviewDesignCandidate(cand)}
+                                  className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-100 hover:bg-white/[0.12]"
+                                >
+                                  {playing ? '停止' : '试听'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={committing}
+                                  onClick={() => void handleCommitDesignCandidate(cand)}
+                                  className="rounded-md bg-emerald-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                                >
+                                  {committing ? '保存中...' : '定稿选用'}
+                                </button>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {selectedVoiceId && (
+                  <div className="rounded-lg border border-emerald-400/30 bg-emerald-500/10 px-3 py-2 text-[11px] text-emerald-200">
+                    已选坐席声音：{selectedVoiceName || selectedVoiceId}（装配路由后，第 4 步回环试拨将立即使用该声音应答）
+                  </div>
+                )}
               </div>
 
               {packAppliedMsg && (

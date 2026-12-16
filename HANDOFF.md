@@ -1,14 +1,27 @@
-# HANDOFF.md — Vox 工程交付状态与 16 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 17 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 10 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 11 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/08-closeout.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/09-voices.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 10 全部闭环，16 道发布门禁全绿，12/12 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 11 全部闭环，17 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 10 闭环交付摘要（运行时总装合流、Caddy 全面替代、跨栈契约对齐与第 16 道门禁）
+### 1.0 Wave 11 闭环交付摘要（云端与开源双栈三模态音色工坊、51-bit 水印瞬态池、通话期跨引擎自愈与 Gate 17）
+1. **数据库无损扩列与默认种子（`migrations/008_voice_studio.sql`, `internal/store/{models,ops,auth,voices,voices_test}.go`, `internal/seed/voices.go`）**：
+   - 不新增业务表（保持 23 张强制 RLS 表基线），为 `public.voices` 无损扩展 `source_kind`（`preset`/`designed`/`cloned`）、`engine_kind`（6 引擎）、`target_model`、`voice_prompt`、`preview_text`、`ref_wav_path`、`ref_transcript`、`gender`、`lang`、`tags`、`fallback_id`、`meta` 与 `voices_source_integrity_chk`（放行无授权书的 `preset`/`designed`，强验 `cloned` `auth_doc_hash` + `snr_db >= 15.0`）。
+   - 落地 `store.GetVoice`、`store.AdoptPresetVoice`（按租户+引擎+音色标识幂等纳管）、`store.FindLocalFallbackVoice`（同性别+标签交集排序）与 `seed.DefaultPresetVoices()`。
+2. **开源与商业云双栈 6 引擎客户端及零磁盘 `VoiceRefCache`（`internal/speech/{tts_qwen3,tts_moss_oss,voice_cache,voice_cloud,voice_resolve,pipeline,rt_cascade}.go`）**：
+   - 落地 `Qwen3TTSClient`（9 款官方预置、`VoiceDesign` 多候选 + OpenAI `instruct` 回退、24kHz 流式合成）、`MOSSLocalClient`（`MOSS-VoiceGenerator` + `MOSS-TTS-Realtime`）、`CosyVoiceClient`（`sft`/`instruct`/`zero_shot` + 7 款预置目录）与 `VoiceRefCache`（128 条 / 32 MB LRU、SHA-256 `seal_hash` 校验、租户目录与符号链接隔离）。
+   - 落地 `CloudVoiceClient`（阿里百炼 `voice-enrollment`、火山豆包 `voice_design`、MOSS 云端 `MOSS-Voice-Design 2.0` + 持久化注册），在 `EDITION=onprem` 或 `VOX_NET_MODE=onprem` 下硬件级阻断公网调用（0 出网请求）。
+   - 落地 `VoiceResolver.ResolveCallVoice`（`routes.voice_id > task > speech_cfg > 首个启用音色 > 同性别本地预置`）与 `<100ms` 云降本四级自愈（本地备份 `ref_wav_path` `zero_shot` -> `fallback_id` -> `FindLocalFallbackVoice` -> 本地同性别预置），绝不把云端 `speaker_ref`/`target_model` 裸传给本地引擎；接入 `cmd/voxd/media_ws.go` 与 `internal/api/proxy.go`，同时扩展 `internal/llm/sniff.go` 探测 `:8002/:8003/:8004` 能力位。
+3. **统一音色工坊 REST API、51-bit BCH 盲水印与前端三模态工坊（`internal/api/{voices_api,admin,onboard,proxy}.go`, `ui/src/pages/admin/{voice_studio,speech,routes}.tsx`, `ui/src/components/voice_picker.tsx`, `ui/src/guide/quick-init.tsx`, `deploy/onprem/{compose.yaml,.env.example}`, `scripts/gate17_voices.sh`）**：
+   - 新增 `/api/v1/voices/{catalog,catalog/preview,adopt-preset,design,design/commit}` 并升级 `/{id}/preview`：预览音频强制通过 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 租户盲水印；未定稿原始干声仅存服务端 15 分钟租户隔离瞬态池；拦截路径穿越、名人仿冒与客户端伪造 `ref_wav_path`；`onboard.go` 兼容 `source_kind='preset'` 与第 3 步选定 `voice_id`。
+   - 前端懒加载三模态音色工坊（官方预置库、一句话设计三候选对比、真人授权克隆）、路由内联 `VoicePicker` 与 4 步向导免录音选音色/一句话定制直通第 4 步回环试拨；首屏入口 JS 维持 **`20,128 B`**（`<= 80 KB`），未登录首屏总 JS **`243,222 B (web)` / `243,219 B (desktop)`**（`<= 245,000 B`）。
+   - **Gate 17 实测全绿**：`./scripts/gate17_voices.sh` 全部 6 项检查一次通过，全仓 16 包 `-race` + Wails `-race` + Vitest 56/56 + `./scripts/lint.sh` 全绿，两轮红队审计共查出并清零 6 项真实安全/契约缺陷，终审 **13/13 APPROVE**。
+
+### 1.1 Wave 10 闭环交付摘要（运行时总装合流、Caddy 全面替代、跨栈契约对齐与第 16 道门禁）
 1. **全面拥抱 Caddy v2、彻底清退 Nginx 与单二进制 SPA 静态托管（`deploy/voxd.Dockerfile`, `deploy/onprem/{Caddyfile,compose.yaml,install.sh,trust-ca.sh}`, `deploy/cloud/{Caddyfile,compose.yaml}`, `internal/api/router.go`, `ui/vite.config.ts`）**：
    - 物理移除 `deploy/onprem/nginx.conf` 与 `deploy/cloud/nginx.conf`（`deploy/` 下 `nginx` 检索 `0` 命中），切换至 `caddy:2-alpine` + `Caddyfile`（内网 `:8443` `auto_https off` + `admin off` + TLS 1.2/1.3 + `flush_interval -1` 原生 WebSocket 透传 + `*.map` 404；云端 `{$VOX_PUBLIC_DOMAIN:localhost}` 自动 ACME + 封堵 `:8090`/`:17830`/`:18080` 与 `/mcp*`/`/v1/events*`/`/v1/groups*`/`/v1/bots*`/`*.map`）。
    - `deploy/onprem/compose.yaml` 与 `deploy/cloud/compose.yaml` 补齐 `VOX_SEAL_KEY`/`VOX_SEAL_KEY_PREV`、`VOX_CA_CERT_PATH`、`VOX_TLS_CERT_SHA256`、`VOX_SIP_REG_ADDR` 与持久化 `/var/lib/vox` 状态卷；`install.sh` 落盘 `0600` `vox.env`、签发 825 天叶证书并在 `<30` 天临期自动双指纹过渡（`[NEW_LEAF_PIN, PREV_LEAF_PIN, CA_PIN]`），新增 `deploy/onprem/trust-ca.sh` 客户端根证书一键信任脚本。

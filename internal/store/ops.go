@@ -405,7 +405,23 @@ func (s *Store) UpsertSpeechCfg(ctx context.Context, tenantID string, in SpeechC
 
 // UpsertVoice creates or updates a voice speaker reference row.
 func (s *Store) UpsertVoice(ctx context.Context, tenantID string, in Voice) (Voice, error) {
-	if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Name) == "" || strings.TrimSpace(in.SpeakerRef) == "" {
+	if strings.TrimSpace(in.ID) == "" || strings.TrimSpace(in.Name) == "" {
+		return Voice{}, fmt.Errorf("%w: voice id and name are required", ErrInvalidArgument)
+	}
+
+	sourceKind := strings.TrimSpace(in.SourceKind)
+	if sourceKind == "" {
+		if strings.TrimSpace(in.AuthDocHash) == "" && strings.TrimSpace(in.SpeakerRef) != "" {
+			sourceKind = "preset"
+		} else {
+			sourceKind = "cloned"
+		}
+	}
+	if sourceKind == "designed" {
+		if strings.TrimSpace(in.SpeakerRef) == "" && strings.TrimSpace(in.RefWAVPath) == "" {
+			return Voice{}, fmt.Errorf("%w: designed voice requires speaker_ref or ref_wav_path", ErrInvalidArgument)
+		}
+	} else if strings.TrimSpace(in.SpeakerRef) == "" {
 		return Voice{}, fmt.Errorf("%w: voice id, name, and speaker_ref are required", ErrInvalidArgument)
 	}
 
@@ -417,16 +433,40 @@ func (s *Store) UpsertVoice(ctx context.Context, tenantID string, in Voice) (Voi
 	if cosMin <= 0 {
 		cosMin = 0.78
 	}
+	engineKind := strings.TrimSpace(in.EngineKind)
+	if engineKind == "" {
+		engineKind = "local_cosy"
+	}
+	gender := strings.TrimSpace(in.Gender)
+	if gender == "" {
+		gender = "female"
+	}
+	lang := strings.TrimSpace(in.Lang)
+	if lang == "" {
+		lang = "zh-CN"
+	}
+	tags := in.Tags
+	if tags == nil {
+		tags = []string{}
+	}
+	metaJSON, err := normalizeJSONObject(in.Meta)
+	if err != nil {
+		return Voice{}, err
+	}
 
 	var out Voice
-	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
-		qErr := tx.QueryRow(ctx, `
+	err = s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
+		row := tx.QueryRow(ctx, `
 			INSERT INTO voices (
 				tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled,
-				role, embedding, cosine_min, auth_doc_hash
+				role, embedding, cosine_min, auth_doc_hash,
+				source_kind, engine_kind, target_model, voice_prompt, preview_text,
+				ref_wav_path, ref_transcript, gender, lang, tags, fallback_id, meta
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7::float8, $8,
-				$9, $10, $11, $12
+				$9, $10, $11, $12,
+				$13, $14, $15, $16, $17,
+				$18, $19, $20, $21, $22, $23, $24::text::jsonb
 			)
 			ON CONFLICT (tenant_id, id) DO UPDATE SET
 				name = EXCLUDED.name,
@@ -438,19 +478,30 @@ func (s *Store) UpsertVoice(ctx context.Context, tenantID string, in Voice) (Voi
 				role = EXCLUDED.role,
 				embedding = COALESCE(EXCLUDED.embedding, voices.embedding),
 				cosine_min = EXCLUDED.cosine_min,
-				auth_doc_hash = CASE WHEN EXCLUDED.auth_doc_hash <> '' THEN EXCLUDED.auth_doc_hash ELSE voices.auth_doc_hash END
-			RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
-			          role, embedding, cosine_min, auth_doc_hash, created_at
-		`, strings.TrimSpace(tenantID), in.ID, in.Name, in.SpeakerRef, in.Phrase, in.SealHash, in.SNRdB, in.Enabled,
+				auth_doc_hash = CASE WHEN EXCLUDED.auth_doc_hash <> '' THEN EXCLUDED.auth_doc_hash ELSE voices.auth_doc_hash END,
+				source_kind = EXCLUDED.source_kind,
+				engine_kind = EXCLUDED.engine_kind,
+				target_model = EXCLUDED.target_model,
+				voice_prompt = EXCLUDED.voice_prompt,
+				preview_text = EXCLUDED.preview_text,
+				ref_wav_path = EXCLUDED.ref_wav_path,
+				ref_transcript = EXCLUDED.ref_transcript,
+				gender = EXCLUDED.gender,
+				lang = EXCLUDED.lang,
+				tags = EXCLUDED.tags,
+				fallback_id = EXCLUDED.fallback_id,
+				meta = EXCLUDED.meta
+			RETURNING `+voiceSelectCols,
+			strings.TrimSpace(tenantID), in.ID, in.Name, in.SpeakerRef, in.Phrase, in.SealHash, in.SNRdB, in.Enabled,
 			role, in.Embedding, cosMin, in.AuthDocHash,
-		).Scan(
-			&out.TenantID, &out.ID, &out.Name, &out.SpeakerRef, &out.Phrase,
-			&out.SealHash, &out.SNRdB, &out.Enabled,
-			&out.Role, &out.Embedding, &out.CosineMin, &out.AuthDocHash, &out.CreatedAt,
+			sourceKind, engineKind, in.TargetModel, in.VoicePrompt, in.PreviewText,
+			in.RefWAVPath, in.RefTranscript, gender, lang, tags, in.FallbackID, metaJSON,
 		)
+		v, qErr := scanVoice(row)
 		if qErr != nil {
 			return fmt.Errorf("upsert voice: %w", qErr)
 		}
+		out = v
 		return nil
 	})
 	return out, err

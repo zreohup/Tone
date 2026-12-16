@@ -248,6 +248,7 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 		Template string `json:"template"`
 		DID      string `json:"did"`
 		TrunkID  string `json:"trunk_id"`
+		VoiceID  string `json:"voice_id"`
 	}
 	if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid onboarding pack json")
@@ -274,7 +275,7 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 		}
 	}
 
-	voiceID := "vc_tpl_" + tpl.Key
+	reqVoiceID := strings.TrimSpace(req.VoiceID)
 	scID := "sc_tpl_" + tpl.Key
 	schID := "sch_tpl_" + tpl.Key
 	kbID := "kb_tpl_" + tpl.Key
@@ -299,30 +300,64 @@ func (p *Portal) handleOnboardingPack(w http.ResponseWriter, r *http.Request, ac
 	var kbDoc store.KBDoc
 	var route store.Route
 
+	tplGender := "female"
+	tplSpeaker := "Serena"
+	if tpl.Key == "park_repair" {
+		tplGender = "male"
+		tplSpeaker = "Uncle_Fu"
+	}
+
 	err := p.store.WithTx(r.Context(), tid, func(tx pgx.Tx) error {
-		// 1. Upsert voice
-		if qErr := tx.QueryRow(r.Context(), `
-			INSERT INTO voices (
-				tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled,
-				role, embedding, cosine_min, auth_doc_hash
-			) VALUES (
-				$1, $2, $3, $4, $5, '', 0::float8, true,
-				'tts_clone', NULL, 0.78, ''
-			)
-			ON CONFLICT (tenant_id, id) DO UPDATE SET
-				name = EXCLUDED.name,
-				speaker_ref = EXCLUDED.speaker_ref,
-				phrase = EXCLUDED.phrase,
-				enabled = EXCLUDED.enabled,
-				role = EXCLUDED.role
-			RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
-			          role, embedding, cosine_min, auth_doc_hash, created_at
-		`, tid, voiceID, tpl.VoiceName, "builtin:"+tpl.Key, tpl.Greeting).Scan(
-			&voice.TenantID, &voice.ID, &voice.Name, &voice.SpeakerRef, &voice.Phrase,
-			&voice.SealHash, &voice.SNRdB, &voice.Enabled,
-			&voice.Role, &voice.Embedding, &voice.CosineMin, &voice.AuthDocHash, &voice.CreatedAt,
-		); qErr != nil {
-			return fmt.Errorf("upsert voice: %w", qErr)
+		// 1. Honor optional voice_id from Step 3, or upsert preset template voice.
+		useExisting := false
+		if reqVoiceID != "" {
+			if qErr := tx.QueryRow(r.Context(), `
+				SELECT tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
+				       role, embedding, cosine_min, auth_doc_hash, source_kind, engine_kind,
+				       target_model, gender, lang, created_at
+				FROM voices
+				WHERE tenant_id = $1 AND id = $2
+			`, tid, reqVoiceID).Scan(
+				&voice.TenantID, &voice.ID, &voice.Name, &voice.SpeakerRef, &voice.Phrase,
+				&voice.SealHash, &voice.SNRdB, &voice.Enabled,
+				&voice.Role, &voice.Embedding, &voice.CosineMin, &voice.AuthDocHash,
+				&voice.SourceKind, &voice.EngineKind, &voice.TargetModel, &voice.Gender, &voice.Lang,
+				&voice.CreatedAt,
+			); qErr == nil {
+				useExisting = true
+			}
+		}
+		if !useExisting {
+			if qErr := tx.QueryRow(r.Context(), `
+				INSERT INTO voices (
+					tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db, enabled,
+					role, embedding, cosine_min, auth_doc_hash,
+					source_kind, engine_kind, gender, lang
+				) VALUES (
+					$1, $2, $3, $4, $5, '', 0::float8, true,
+					'tts_clone', NULL, 0.78, '',
+					'preset', 'local_qwen3', $6, 'zh-CN'
+				)
+				ON CONFLICT (tenant_id, id) DO UPDATE SET
+					name = EXCLUDED.name,
+					speaker_ref = EXCLUDED.speaker_ref,
+					phrase = EXCLUDED.phrase,
+					enabled = EXCLUDED.enabled,
+					role = EXCLUDED.role,
+					source_kind = 'preset',
+					engine_kind = EXCLUDED.engine_kind
+				RETURNING tenant_id, id, name, speaker_ref, phrase, seal_hash, snr_db::float8, enabled,
+				          role, embedding, cosine_min, auth_doc_hash, source_kind, engine_kind,
+				          target_model, gender, lang, created_at
+			`, tid, "vc_tpl_"+tpl.Key, tpl.VoiceName, tplSpeaker, tpl.Greeting, tplGender).Scan(
+				&voice.TenantID, &voice.ID, &voice.Name, &voice.SpeakerRef, &voice.Phrase,
+				&voice.SealHash, &voice.SNRdB, &voice.Enabled,
+				&voice.Role, &voice.Embedding, &voice.CosineMin, &voice.AuthDocHash,
+				&voice.SourceKind, &voice.EngineKind, &voice.TargetModel, &voice.Gender, &voice.Lang,
+				&voice.CreatedAt,
+			); qErr != nil {
+				return fmt.Errorf("upsert voice: %w", qErr)
+			}
 		}
 
 		// 2. Upsert speech_cfg (clearing previous default)

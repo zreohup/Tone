@@ -292,19 +292,31 @@ type SpeechCfg struct {
 }
 
 type Voice struct {
-	TenantID    string    `json:"tenant_id"`
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	SpeakerRef  string    `json:"speaker_ref"`
-	Phrase      string    `json:"phrase"`
-	SealHash    string    `json:"seal_hash"`
-	SNRdB       float64   `json:"snr_db"`
-	Enabled     bool      `json:"enabled"`
-	Role        string    `json:"role,omitempty"`
-	Embedding   []byte    `json:"embedding,omitempty"`
-	CosineMin   float32   `json:"cosine_min,omitempty"`
-	AuthDocHash string    `json:"auth_doc_hash,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	TenantID      string          `json:"tenant_id"`
+	ID            string          `json:"id"`
+	Name          string          `json:"name"`
+	SpeakerRef    string          `json:"speaker_ref"`
+	Phrase        string          `json:"phrase"`
+	SealHash      string          `json:"seal_hash"`
+	SNRdB         float64         `json:"snr_db"`
+	Enabled       bool            `json:"enabled"`
+	Role          string          `json:"role,omitempty"`
+	Embedding     []byte          `json:"embedding,omitempty"`
+	CosineMin     float32         `json:"cosine_min,omitempty"`
+	AuthDocHash   string          `json:"auth_doc_hash,omitempty"`
+	SourceKind    string          `json:"source_kind"`
+	EngineKind    string          `json:"engine_kind"`
+	TargetModel   string          `json:"target_model,omitempty"`
+	VoicePrompt   string          `json:"voice_prompt,omitempty"`
+	PreviewText   string          `json:"preview_text,omitempty"`
+	RefWAVPath    string          `json:"ref_wav_path,omitempty"`
+	RefTranscript string          `json:"ref_transcript,omitempty"`
+	Gender        string          `json:"gender"`
+	Lang          string          `json:"lang"`
+	Tags          []string        `json:"tags"`
+	FallbackID    string          `json:"fallback_id,omitempty"`
+	Meta          json.RawMessage `json:"meta"`
+	CreatedAt     time.Time       `json:"created_at"`
 }
 
 type SchemaFieldSpec struct {

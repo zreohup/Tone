@@ -4,10 +4,18 @@ import { SliderField, SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
+import {
+  isVoiceEnabled,
+  normalizeSourceKind,
+  sourceBadgeClass,
+  sourceKindLabel,
+  VoicePicker,
+  type VoiceItemExt,
+} from '../../components/voice_picker'
 import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
-import type { RouteItem, TrunkItem, VoiceItem } from '../../lib/types'
+import type { RouteItem, TrunkItem } from '../../lib/types'
 
 const LazyVaultPanel = lazy(() => import('../../vault/vault-panel'))
 
@@ -35,17 +43,36 @@ interface TrunkExt extends TrunkItem {
   probe_detail?: string
 }
 
+interface RouteExt extends Partial<RouteItem> {
+  id: string
+  code?: string
+  name: string
+  direction: 'inbound' | 'outbound'
+  did?: string
+  didOrPrefix?: string
+  trunk_id?: string
+  speech_id?: string
+  voice_id?: string
+  schema_id?: string
+  group_id?: string
+  system_prompt?: string
+  soothing_text?: string
+  auto_extract?: boolean
+}
+
 export function RoutesPage() {
   const { session, notify } = useAppStore()
   const [trunks, setTrunks] = useState<TrunkExt[]>([])
-  const [routes, setRoutes] = useState<RouteItem[]>([])
+  const [routes, setRoutes] = useState<RouteExt[]>([])
   const [speechCfgs, setSpeechCfgs] = useState<SpeechCfgOpt[]>([])
-  const [voices, setVoices] = useState<VoiceItem[]>([])
+  const [voices, setVoices] = useState<VoiceItemExt[]>([])
   const [schemas, setSchemas] = useState<SchemaOpt[]>([])
   const [resources, setResources] = useState<ResourceOpt[]>([])
   const [sipMode, setSipMode] = useState<'ops_managed' | 'tenant_self'>('tenant_self')
 
   const [step, setStep] = useState(1)
+  const [editingRouteId, setEditingRouteId] = useState('')
+  const [editingRouteCode, setEditingRouteCode] = useState('')
   const [direction, setDirection] = useState<'inbound' | 'outbound'>('inbound')
   const [did, setDid] = useState('')
   const [selectedTrunkId, setSelectedTrunkId] = useState('')
@@ -88,9 +115,9 @@ export function RoutesPage() {
           undefined,
           true,
         ),
-        apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
+        apiFetch<{ items?: RouteExt[]; routes?: RouteExt[] }>('GET', '/api/v1/routes', undefined, true),
         apiFetch<{ configs?: SpeechCfgOpt[]; items?: SpeechCfgOpt[] }>('GET', '/api/v1/speech-configs', undefined, true),
-        apiFetch<{ items?: VoiceItem[]; voices?: VoiceItem[] }>('GET', '/api/v1/voices', undefined, true),
+        apiFetch<{ items?: VoiceItemExt[]; voices?: VoiceItemExt[] }>('GET', '/api/v1/voices', undefined, true),
         apiFetch<{ items?: SchemaOpt[]; schemas?: SchemaOpt[] }>('GET', '/api/v1/schemas', undefined, true),
         apiFetch<{ items?: ResourceOpt[]; resources?: ResourceOpt[] }>('GET', '/api/v1/resources', undefined, true),
       ])
@@ -113,7 +140,7 @@ export function RoutesPage() {
         const list = rtRes.value.routes ?? rtRes.value.items ?? []
         setRoutes(list)
         if (list.length > 0) {
-          setDid((prev) => prev || list[0].didOrPrefix || '')
+          setDid((prev) => prev || list[0].did || list[0].didOrPrefix || '')
         }
       }
 
@@ -124,7 +151,7 @@ export function RoutesPage() {
       }
 
       if (vcRes.status === 'fulfilled') {
-        const list = (vcRes.value.voices ?? vcRes.value.items ?? []).filter((v) => v.status !== 'revoked')
+        const list = (vcRes.value.voices ?? vcRes.value.items ?? []).filter(isVoiceEnabled)
         setVoices(list)
         if (list.length > 0) setSelectedVoiceId((prev) => prev || list[0].id)
       }
@@ -205,6 +232,30 @@ export function RoutesPage() {
     }
   }
 
+  const selectRouteForEdit = (r: RouteExt) => {
+    setEditingRouteId(r.id)
+    setEditingRouteCode(r.code ?? '')
+    setDirection(r.direction === 'outbound' ? 'outbound' : 'inbound')
+    setDid(r.did ?? r.didOrPrefix ?? '')
+    setSelectedTrunkId(r.trunk_id ?? r.trunkId ?? '')
+    setSelectedSpeechId(r.speech_id ?? r.speechCfgId ?? '')
+    setSelectedVoiceId(r.voice_id ?? r.voiceId ?? '')
+    setSelectedSchemaId(r.schema_id ?? r.schemaId ?? '')
+    setSelectedGroupId(r.group_id ?? '')
+    setRoutePrompt(r.system_prompt ?? '')
+    setRouteSoothing(r.soothing_text ?? '')
+    setAutoExtract(r.auto_extract !== false)
+  }
+
+  const resetRouteEditor = () => {
+    setEditingRouteId('')
+    setEditingRouteCode('')
+    setDid('')
+    setRoutePrompt('')
+    setRouteSoothing('')
+    setAutoExtract(true)
+  }
+
   const activateRoute = async () => {
     if (!did.trim()) {
       notify('请填写主叫或呼入号码', '用于匹配呼入来电或外呼主叫路由', 'error')
@@ -216,7 +267,7 @@ export function RoutesPage() {
     }
     try {
       const payload: Record<string, unknown> = {
-        code: `rte_${direction}_${Date.now().toString(36)}`,
+        code: editingRouteCode || `rte_${direction}_${Date.now().toString(36)}`,
         name: `${direction === 'inbound' ? '呼入' : '外呼'}路由 ${did.trim()}`,
         direction,
         did: did.trim(),
@@ -226,13 +277,18 @@ export function RoutesPage() {
         auto_extract: autoExtract,
         enabled: true,
       }
+      if (editingRouteId) payload.id = editingRouteId
       if (selectedSpeechId) payload.speech_id = selectedSpeechId
       if (selectedVoiceId) payload.voice_id = selectedVoiceId
       if (selectedSchemaId) payload.schema_id = selectedSchemaId
       if (selectedGroupId) payload.group_id = selectedGroupId
 
       await apiFetch('POST', '/api/v1/routes', payload, true)
-      notify('线路与路由已激活上线', `${did.trim()} 已完成真实资源装配并生效`, 'success')
+      notify(
+        editingRouteId ? '路由配置已更新生效' : '线路与路由已激活上线',
+        `${did.trim()} 已完成真实资源装配并生效`,
+        'success',
+      )
       await loadAll()
     } catch (err) {
       notify('路由激活失败', formatUserError(err, '路由保存未通过，请核对线路与绑定参数'), 'error')
@@ -329,14 +385,41 @@ export function RoutesPage() {
               </div>
             </button>
           ))}
-          {routes.map((r) => (
-            <div key={r.id} className="rounded-xl border border-white/10 bg-white/[0.03] p-3">
-              <div className="font-medium text-slate-100">{r.name}</div>
-              <div className="mt-1 font-mono text-[11px] text-slate-400">
-                {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.didOrPrefix}
-              </div>
-            </div>
-          ))}
+          {routes.map((r) => {
+            const boundVoiceId = r.voice_id ?? r.voiceId ?? ''
+            const boundVoice = voices.find((v) => v.id === boundVoiceId)
+            const isEditing = editingRouteId === r.id
+            return (
+              <button
+                key={r.id}
+                type="button"
+                onClick={() => selectRouteForEdit(r)}
+                className={`w-full rounded-xl border p-3 text-left transition ${
+                  isEditing
+                    ? 'border-emerald-400/60 bg-emerald-500/15'
+                    : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="truncate font-medium text-slate-100">{r.name}</span>
+                  <span className="shrink-0 text-[10px] text-sky-300">{isEditing ? '编辑中' : '点击编辑'}</span>
+                </div>
+                <div className="mt-1 font-mono text-[11px] text-slate-400">
+                  {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.did ?? r.didOrPrefix}
+                </div>
+                {boundVoice && (
+                  <div className="mt-1.5 flex items-center gap-1.5 text-[10px]">
+                    <span
+                      className={`rounded-full border px-1.5 py-0.5 ${sourceBadgeClass(normalizeSourceKind(boundVoice))}`}
+                    >
+                      {sourceKindLabel(normalizeSourceKind(boundVoice))}
+                    </span>
+                    <span className="truncate text-slate-300">{boundVoice.name}</span>
+                  </div>
+                )}
+              </button>
+            )
+          })}
 
           {session?.edition === 'onprem' && session.role !== 'agent' && (
             <div className="mt-4 space-y-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3">
@@ -394,6 +477,18 @@ export function RoutesPage() {
         </aside>
 
         <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5">
+          {editingRouteId && (
+            <div className="flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-100">
+              <span>正在编辑已上线路由（{did || editingRouteCode || editingRouteId}），可直接切换合成音色并保存</span>
+              <button
+                type="button"
+                onClick={resetRouteEditor}
+                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
+              >
+                切换为新建路由
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-4 text-xs">
             <GlassSelect
               label="路由方向"
@@ -450,22 +545,16 @@ export function RoutesPage() {
               </select>
             </Field>
 
-            <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">绑定合成音色</FieldLabel>
-              <select
-                aria-label="绑定合成音色"
-                value={selectedVoiceId}
-                onChange={(e) => setSelectedVoiceId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
-              >
-                <option value="">使用默认标准音色</option>
-                {voices.map((v) => (
-                  <option key={v.id} value={v.id}>
-                    {v.name}
-                  </option>
-                ))}
-              </select>
-            </Field>
+            <VoicePicker
+              className="col-span-2"
+              label="绑定合成音色"
+              emptyLabel="使用默认标准音色"
+              value={selectedVoiceId}
+              onChange={setSelectedVoiceId}
+              voices={voices}
+              onVoicesChanged={setVoices}
+              allowQuickAdopt
+            />
 
             <Field className="flex flex-col gap-1.5">
               <FieldLabel className="text-slate-300">绑定采集表单（选填）</FieldLabel>
@@ -588,12 +677,12 @@ export function RoutesPage() {
               size="md"
               material="tinted"
               className="bg-emerald-600 text-white"
-              pendingLabel="上线中"
-              successLabel="已上线"
+              pendingLabel={editingRouteId ? '保存中' : '上线中'}
+              successLabel={editingRouteId ? '已保存' : '已上线'}
               resetAfter={1200}
               onAction={activateRoute}
             >
-              激活上线
+              {editingRouteId ? '保存路由修改' : '激活上线'}
             </GlassActionButton>
           </div>
         </section>

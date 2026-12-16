@@ -9,8 +9,84 @@ import { formatUserError } from '../../err/biz-err'
 import { apiFetch, fetchBlobWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
 import type { GuardItem, VoiceItem } from '../../lib/types'
+import type { StudioVoiceItem, VoiceSourceKind } from './voice_studio'
 
 const LazyVaultPanel = lazy(() => import('../../vault/vault-panel'))
+const LazyVoiceStudio = lazy(() => import('./voice_studio'))
+
+type RawVoiceRow = Partial<VoiceItem> & {
+  source_kind?: string
+  engine_kind?: string
+  speaker_ref?: string
+  gender?: string
+  lang?: string
+  tags?: string[]
+  fallback_id?: string
+  snr_db?: number
+  wer_accuracy_pct?: number
+  auth_doc_hash?: string
+  enabled?: boolean
+}
+
+function normalizeVoiceRow(raw: RawVoiceRow): StudioVoiceItem {
+  const rawSource = raw.source_kind
+  const sourceKind: VoiceSourceKind =
+    rawSource === 'preset' || rawSource === 'designed' || rawSource === 'cloned'
+      ? rawSource
+      : 'cloned'
+  const status: StudioVoiceItem['status'] =
+    raw.status === 'revoked' || raw.enabled === false
+      ? 'revoked'
+      : raw.status === 'sampling'
+        ? 'sampling'
+        : 'ready'
+  return {
+    id: String(raw.id ?? ''),
+    name: String(raw.name ?? '未命名音色'),
+    role: raw.role === 'verify_subject' ? 'verify_subject' : 'tts_clone',
+    status,
+    sourceKind,
+    engineKind: String(raw.engine_kind ?? 'local_cosy'),
+    speakerRef: String(raw.speaker_ref ?? ''),
+    gender: String(raw.gender ?? 'female'),
+    lang: String(raw.lang ?? 'zh-CN'),
+    tags: Array.isArray(raw.tags) ? raw.tags.map(String) : [],
+    fallbackId: raw.fallback_id ? String(raw.fallback_id) : undefined,
+    snrDb: Number(raw.snrDb ?? raw.snr_db ?? 25),
+    werAccuracyPct: Number(raw.werAccuracyPct ?? raw.wer_accuracy_pct ?? 95),
+    authDocHash: String(raw.authDocHash ?? raw.auth_doc_hash ?? ''),
+    watermarkTag: String(raw.watermarkTag ?? '声纹保护水印'),
+  }
+}
+
+function voiceSourceBadge(kind: VoiceSourceKind): { label: string; cls: string } {
+  if (kind === 'preset') {
+    return { label: '预置', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' }
+  }
+  if (kind === 'designed') {
+    return { label: 'AI 设计', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30' }
+  }
+  return { label: '真人克隆', cls: 'bg-violet-500/20 text-violet-300 border-violet-400/30' }
+}
+
+function voiceEngineText(engineKind: string): string {
+  switch (engineKind) {
+    case 'local_qwen3':
+      return '本地千问语音'
+    case 'local_moss':
+      return '本地开源语音'
+    case 'local_cosy':
+      return '本地级联合成'
+    case 'bailian_cloud':
+      return '百炼云端语音'
+    case 'doubao_cloud':
+      return '豆包云端语音'
+    case 'moss_cloud':
+      return '云端实时语音'
+    default:
+      return engineKind || '本地合成'
+  }
+}
 
 function downsampleToInt16(chunks: Float32Array[], inRate: number, targetRate: number): Int16Array {
   let total = 0
@@ -68,7 +144,7 @@ function guardActionLabel(action: string): string {
 
 export function SpeechPage() {
   const { openModal, notify } = useAppStore()
-  const [voices, setVoices] = useState<VoiceItem[]>([])
+  const [voices, setVoices] = useState<StudioVoiceItem[]>([])
   const [guards, setGuards] = useState<GuardItem[]>([])
   const [challengePhrase, setChallengePhrase] = useState('点击开始后自动获取动态口令')
   const [isRecording10s, setIsRecording10s] = useState(false)
@@ -100,13 +176,28 @@ export function SpeechPage() {
   const capturedPcmRef = useRef<Int16Array | null>(null)
   const previewAudioRef = useRef<HTMLAudioElement | null>(null)
 
+  const refreshVoices = async () => {
+    try {
+      const vRes = await apiFetch<{ items?: RawVoiceRow[]; voices?: RawVoiceRow[] }>(
+        'GET',
+        '/api/v1/voices',
+        undefined,
+        true,
+      )
+      const list = (vRes.voices ?? vRes.items ?? []).map(normalizeVoiceRow)
+      setVoices(list)
+    } catch {
+      // keep existing voices state on background refresh error
+    }
+  }
+
   useEffect(() => {
     let cancelled = false
     const load = async () => {
       setLoadError('')
       try {
         const [vRes, gRes, cRes] = await Promise.allSettled([
-          apiFetch<{ items?: VoiceItem[]; voices?: VoiceItem[] }>('GET', '/api/v1/voices', undefined, true),
+          apiFetch<{ items?: RawVoiceRow[]; voices?: RawVoiceRow[] }>('GET', '/api/v1/voices', undefined, true),
           apiFetch<{ items?: GuardItem[]; guards?: GuardItem[] }>('GET', '/api/v1/guards', undefined, true),
           apiFetch<{
             configs?: Array<{
@@ -123,7 +214,7 @@ export function SpeechPage() {
         ])
         if (cancelled) return
         if (vRes.status === 'fulfilled') {
-          setVoices(vRes.value.voices ?? vRes.value.items ?? [])
+          setVoices((vRes.value.voices ?? vRes.value.items ?? []).map(normalizeVoiceRow))
         } else {
           setLoadError(formatUserError(vRes.reason, '音色列表加载失败，请稍后重试'))
         }
@@ -221,7 +312,7 @@ export function SpeechPage() {
     }
   }
 
-  const revokeVoice = (v: VoiceItem) => {
+  const revokeVoice = (v: StudioVoiceItem) => {
     openModal({
       kind: 'confirm_slide',
       title: `撤权并停用音色 ${v.name}`,
@@ -284,6 +375,12 @@ export function SpeechPage() {
           name: '新注册活体音色',
           role: 'tts_clone',
           status: 'ready',
+          sourceKind: 'cloned',
+          engineKind: 'local_cosy',
+          speakerRef: res.id || '',
+          gender: 'female',
+          lang: 'zh-CN',
+          tags: ['真人克隆'],
           snrDb: res.snr_db ?? snrDb,
           werAccuracyPct: res.wer_accuracy_pct ?? 95,
           authDocHash: 'verified',
@@ -486,13 +583,14 @@ export function SpeechPage() {
   }
 
   const activeVoices = voices.filter((v) => v.status !== 'revoked')
+  const selectedDefaultVoice = activeVoices.find((v) => v.id === cfgVoiceId)
   const visibleGuards = guards.filter((g) => !query || g.keyword.includes(query) || g.code.includes(query))
 
   return (
     <div data-testid="page-p4-3" className="grid grid-cols-12 gap-4">
       <div className="col-span-12 flex items-center justify-between">
         <div className="text-xs text-slate-400">
-          统一管理活体音色建档、敏感词转接规则、语音对话人设以及本机构模型与语音加密凭据
+          统一管理三模态音色工坊、默认坐席人设、活体声纹建档、敏感词转接规则以及本机构模型与语音加密凭据
         </div>
         <button
           type="button"
@@ -516,6 +614,142 @@ export function SpeechPage() {
           </Suspense>
         </div>
       )}
+
+      <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <div className="flex items-center justify-between">
+          <div>
+            <h2 className="text-sm font-semibold text-white">智能语音人设与首轮开场白</h2>
+            <p className="text-[11px] text-slate-400">实时通话接通后自动下发默认坐席音色、首轮开场白、业务目标与后台查询安抚语</p>
+          </div>
+          <button
+            type="button"
+            onClick={() => void saveSpeechConfig()}
+            className="h-9 rounded-full bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500"
+          >
+            保存人设配置
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">配置名称</FieldLabel>
+            <input
+              aria-label="配置名称"
+              value={cfgName}
+              onChange={(e) => setCfgName(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">默认坐席音色</FieldLabel>
+            <div className="flex items-center gap-2">
+              <select
+                aria-label="默认坐席音色"
+                value={cfgVoiceId}
+                onChange={(e) => setCfgVoiceId(e.target.value)}
+                className="h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">使用机构默认标准音色</option>
+                {activeVoices.map((v) => (
+                  <option key={v.id} value={v.id}>
+                    {`[${voiceSourceBadge(v.sourceKind).label}] ${v.name} · ${voiceEngineText(v.engineKind)}`}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                disabled={!selectedDefaultVoice || previewingId === selectedDefaultVoice.id}
+                onClick={() => {
+                  if (selectedDefaultVoice) {
+                    void previewVoiceWav(selectedDefaultVoice.id, selectedDefaultVoice.name)
+                  }
+                }}
+                className="h-9 shrink-0 rounded-lg border border-sky-400/40 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-40"
+              >
+                {selectedDefaultVoice && previewingId === selectedDefaultVoice.id ? '试听中' : '试听'}
+              </button>
+            </div>
+            {selectedDefaultVoice && (
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+                <span
+                  className={`rounded-full border px-1.5 py-0.5 text-[10px] ${voiceSourceBadge(selectedDefaultVoice.sourceKind).cls}`}
+                >
+                  {voiceSourceBadge(selectedDefaultVoice.sourceKind).label}
+                </span>
+                <span>{voiceEngineText(selectedDefaultVoice.engineKind)}</span>
+              </div>
+            )}
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">业务沟通目标</FieldLabel>
+            <input
+              aria-label="业务沟通目标"
+              value={cfgObjective}
+              onChange={(e) => setCfgObjective(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1 md:col-span-2">
+            <FieldLabel className="text-slate-300">系统人设提示词</FieldLabel>
+            <textarea
+              aria-label="系统人设提示词"
+              rows={2}
+              value={cfgPrompt}
+              onChange={(e) => setCfgPrompt(e.target.value)}
+              className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <div className="flex flex-col justify-between gap-2">
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">接通首轮开场白</FieldLabel>
+              <input
+                aria-label="接通首轮开场白"
+                value={cfgGreeting}
+                onChange={(e) => setCfgGreeting(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+            <Field className="flex flex-col gap-1">
+              <FieldLabel className="text-slate-300">后台查询安抚语</FieldLabel>
+              <input
+                aria-label="后台查询安抚语"
+                value={cfgSoothing}
+                onChange={(e) => setCfgSoothing(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+          </div>
+        </div>
+
+        <CheckboxField
+          label="高合规模式（强制本地语音级联，禁用云端直连）"
+          checked={strictCascade}
+          onCheckedChange={setStrictCascade}
+        />
+      </section>
+
+      <Suspense
+        fallback={
+          <div className="col-span-12 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+            正在加载三模态音色工坊...
+          </div>
+        }
+      >
+        <LazyVoiceStudio
+          voices={voices}
+          onVoicesRefresh={refreshVoices}
+          onVoiceAdded={(voice) => {
+            setVoices((prev) => {
+              if (prev.some((x) => x.id === voice.id)) {
+                return prev.map((x) => (x.id === voice.id ? voice : x))
+              }
+              return [voice, ...prev]
+            })
+          }}
+          onOpenVault={() => setShowVault(true)}
+          onSelectDefaultVoice={(voiceId) => setCfgVoiceId(voiceId)}
+        />
+      </Suspense>
 
       <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         <div className="flex items-center justify-between">
@@ -575,42 +809,48 @@ export function SpeechPage() {
               {loadError || '暂无已建档音色'}
             </div>
           ) : (
-            voices.map((v) => (
-              <div key={v.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
-                <div>
-                  <div className="flex items-center gap-2 font-medium text-white">
-                    <span>{v.name}</span>
-                    {v.status === 'revoked' && (
-                      <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">已撤权</span>
+            voices.map((v) => {
+              const badge = voiceSourceBadge(v.sourceKind)
+              return (
+                <div key={v.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
+                      <span>{v.name}</span>
+                      <span className={`rounded-full border px-1.5 py-0.5 text-[10px] ${badge.cls}`}>
+                        {badge.label}
+                      </span>
+                      {v.status === 'revoked' && (
+                        <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">已撤权</span>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-slate-400">
+                      {voiceEngineText(v.engineKind)} · 信噪比 {v.snrDb}dB · 声纹水印已启用
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    {v.status !== 'revoked' && (
+                      <>
+                        <button
+                          type="button"
+                          disabled={previewingId === v.id}
+                          onClick={() => void previewVoiceWav(v.id, v.name)}
+                          className="rounded border border-sky-400/40 px-2 py-1 text-sky-200 hover:bg-sky-500/15 disabled:opacity-50"
+                        >
+                          {previewingId === v.id ? '播放中' : '试听'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => revokeVoice(v)}
+                          className="rounded border border-rose-500/30 px-2 py-1 text-rose-300 hover:bg-rose-500/15"
+                        >
+                          撤权
+                        </button>
+                      </>
                     )}
                   </div>
-                  <div className="text-[11px] text-slate-400">
-                    信噪比 {v.snrDb}dB · 字准率 {v.werAccuracyPct}% · 声纹水印已启用
-                  </div>
                 </div>
-                <div className="flex items-center gap-1.5">
-                  {v.status !== 'revoked' && (
-                    <>
-                      <button
-                        type="button"
-                        disabled={previewingId === v.id}
-                        onClick={() => void previewVoiceWav(v.id, v.name)}
-                        className="rounded border border-sky-400/40 px-2 py-1 text-sky-200 hover:bg-sky-500/15 disabled:opacity-50"
-                      >
-                        {previewingId === v.id ? '播放中' : '试听'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => revokeVoice(v)}
-                        className="rounded border border-rose-500/30 px-2 py-1 text-rose-300 hover:bg-rose-500/15"
-                      >
-                        撤权
-                      </button>
-                    </>
-                  )}
-                </div>
-              </div>
-            ))
+              )
+            })
           )}
         </div>
       </section>
@@ -754,95 +994,6 @@ export function SpeechPage() {
             热更新发布规则
           </GlassActionButton>
         </div>
-      </section>
-
-      <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-        <div className="flex items-center justify-between">
-          <div>
-            <h2 className="text-sm font-semibold text-white">智能语音人设与首轮开场白</h2>
-            <p className="text-[11px] text-slate-400">实时通话接通后自动下发首轮开场白、业务目标与后台查询安抚语</p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void saveSpeechConfig()}
-            className="h-9 rounded-full bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500"
-          >
-            保存人设配置
-          </button>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
-          <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">配置名称</FieldLabel>
-            <input
-              aria-label="配置名称"
-              value={cfgName}
-              onChange={(e) => setCfgName(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
-            />
-          </Field>
-          <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">默认绑定音色</FieldLabel>
-            <select
-              aria-label="默认绑定音色"
-              value={cfgVoiceId}
-              onChange={(e) => setCfgVoiceId(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
-            >
-              <option value="">使用机构默认标准音色</option>
-              {activeVoices.map((v) => (
-                <option key={v.id} value={v.id}>
-                  {v.name}
-                </option>
-              ))}
-            </select>
-          </Field>
-          <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">业务沟通目标</FieldLabel>
-            <input
-              aria-label="业务沟通目标"
-              value={cfgObjective}
-              onChange={(e) => setCfgObjective(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
-            />
-          </Field>
-          <Field className="flex flex-col gap-1 md:col-span-2">
-            <FieldLabel className="text-slate-300">系统人设提示词</FieldLabel>
-            <textarea
-              aria-label="系统人设提示词"
-              rows={2}
-              value={cfgPrompt}
-              onChange={(e) => setCfgPrompt(e.target.value)}
-              className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
-            />
-          </Field>
-          <div className="flex flex-col justify-between gap-2">
-            <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">接通首轮开场白</FieldLabel>
-              <input
-                aria-label="接通首轮开场白"
-                value={cfgGreeting}
-                onChange={(e) => setCfgGreeting(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
-              />
-            </Field>
-            <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">后台查询安抚语</FieldLabel>
-              <input
-                aria-label="后台查询安抚语"
-                value={cfgSoothing}
-                onChange={(e) => setCfgSoothing(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
-              />
-            </Field>
-          </div>
-        </div>
-
-        <CheckboxField
-          label="高合规模式（强制本地语音级联，禁用云端直连）"
-          checked={strictCascade}
-          onCheckedChange={setStrictCascade}
-        />
       </section>
     </div>
   )

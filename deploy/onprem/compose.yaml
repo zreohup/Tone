@@ -100,6 +100,9 @@ services:
       VOX_LICENSE_PATH: ${VOX_LICENSE_PATH:-/var/lib/vox/license.lic}
       VOX_LICENSE_PUBKEY_HEX: ${VOX_LICENSE_PUBKEY_HEX:-}
       VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
+      VOX_QWEN3_TTS_URL: ${VOX_QWEN3_TTS_URL:-}
+      VOX_MOSS_LOCAL_TTS_URL: ${VOX_MOSS_LOCAL_TTS_URL:-}
+      VOX_COSY_TTS_URL: ${VOX_COSY_TTS_URL:-}
       VOX_AUDIO_DIR: /var/lib/vox/recordings
     ports:
       - "127.0.0.1:8081:8081"
@@ -137,6 +140,52 @@ services:
     networks:
       - lan_edge
       - airgap_core
+
+  qwen3-tts:
+    image: ${VOX_QWEN3_TTS_IMAGE:-vox/qwen3-tts:latest}
+    profiles:
+      - gpu-voice-design
+    restart: unless-stopped
+    environment:
+      MODEL_ID: Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice
+      VOICE_DESIGN_MODEL_ID: Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign
+      PORT: "8003"
+    expose:
+      - "8003"
+    volumes:
+      - ${VOX_STATE_DIR:-/var/lib/vox}/models/qwen3-tts:/models:ro
+    networks:
+      - airgap_core
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  moss-voice:
+    image: ${VOX_MOSS_VOICE_IMAGE:-vox/moss-voice:latest}
+    profiles:
+      - gpu-voice-design
+    restart: unless-stopped
+    environment:
+      MODEL_ID: OpenMOSS/MOSS-VoiceGenerator
+      REALTIME_MODEL_ID: OpenMOSS/MOSS-TTS-Realtime
+      PORT: "8004"
+    expose:
+      - "8004"
+    volumes:
+      - ${VOX_STATE_DIR:-/var/lib/vox}/models/moss-voice:/models:ro
+    networks:
+      - airgap_core
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
 
 volumes:
   pg_data:

@@ -3,6 +3,7 @@ package speech
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -17,10 +18,14 @@ const (
 	cascadeSilenceFlushCount = 12 // ~192ms @ 16ms frames triggers utterance finalization
 )
 
-// CascadeDriver runs the 100% air-gapped local ASR + LLM + CosyVoice3 cascade behind LiveDriver.
+// CascadeDriver runs the 100% air-gapped local ASR + LLM + multi-engine local TTS cascade behind LiveDriver.
 // Primary driver for EDITION=onprem and StrictCascade; Tier-4 fallback for EDITION=cloud.
 type CascadeDriver struct {
-	kbRetriever *kb.HybridRetriever
+	kbRetriever   *kb.HybridRetriever
+	Qwen3         *Qwen3TTSClient
+	MOSSLocal     *MOSSLocalClient
+	VoiceResolver *VoiceResolver
+	ResolvedVoice *ResolvedCallVoice
 }
 
 func NewCascadeDriver() *CascadeDriver { return &CascadeDriver{} }
@@ -34,15 +39,62 @@ func (d *CascadeDriver) WithHybridKB(r *kb.HybridRetriever) *CascadeDriver {
 	return d
 }
 
+// WithQwen3TTS attaches an optional local Qwen3-TTS client for local_qwen3 synthesis.
+func (d *CascadeDriver) WithQwen3TTS(c *Qwen3TTSClient) *CascadeDriver {
+	if d != nil {
+		d.Qwen3 = c
+	}
+	return d
+}
+
+// WithMOSSLocalTTS attaches an optional local OpenMOSS TTS client for local_moss synthesis.
+func (d *CascadeDriver) WithMOSSLocalTTS(c *MOSSLocalClient) *CascadeDriver {
+	if d != nil {
+		d.MOSSLocal = c
+	}
+	return d
+}
+
+// WithVoiceResolver attaches a VoiceResolver to resolve per-call voices at Dial time.
+func (d *CascadeDriver) WithVoiceResolver(r *VoiceResolver) *CascadeDriver {
+	if d != nil {
+		d.VoiceResolver = r
+	}
+	return d
+}
+
+// WithResolvedVoice pins an already-resolved call voice for sessions dialed by this driver.
+func (d *CascadeDriver) WithResolvedVoice(v *ResolvedCallVoice) *CascadeDriver {
+	if d != nil {
+		d.ResolvedVoice = v
+	}
+	return d
+}
+
 func (d *CascadeDriver) Kind() string { return DriverLocalCascade }
 
-func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, error) {
+func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, error) {
+	var resolved *ResolvedCallVoice
+	if d.ResolvedVoice != nil {
+		cp := *d.ResolvedVoice
+		resolved = &cp
+	} else if d.VoiceResolver != nil {
+		rv := d.VoiceResolver.ResolveCallVoice(ctx, VoiceResolveInput{
+			TenantID:     cfg.TenantID,
+			RouteVoiceID: cfg.VoiceID,
+			TargetEngine: DriverLocalCascade,
+		})
+		resolved = &rv
+	}
 	s := &cascadeSession{
-		cfg:         cfg,
-		kbRetriever: d.kbRetriever,
-		down24:      audio.NewDownResampler24to8(),
-		events:      make(chan LiveEvent, 128),
-		quit:        make(chan struct{}),
+		cfg:           cfg,
+		kbRetriever:   d.kbRetriever,
+		qwen3:         d.Qwen3,
+		mossLocal:     d.MOSSLocal,
+		resolvedVoice: resolved,
+		down24:        audio.NewDownResampler24to8(),
+		events:        make(chan LiveEvent, 128),
+		quit:          make(chan struct{}),
 	}
 	s.emit(LiveEvent{Kind: LiveEventState, State: "live"})
 	return s, nil
@@ -51,6 +103,9 @@ func (d *CascadeDriver) Dial(_ context.Context, cfg LiveConfig) (LiveSession, er
 type cascadeSession struct {
 	cfg           LiveConfig
 	kbRetriever   *kb.HybridRetriever
+	qwen3         *Qwen3TTSClient
+	mossLocal     *MOSSLocalClient
+	resolvedVoice *ResolvedCallVoice
 	down24        *audio.DownResampler24to8
 	downMu        sync.Mutex
 	events        chan LiveEvent
@@ -245,17 +300,13 @@ func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
 		TurnID:  turnID,
 		Final:   true,
 	})
-	if s.cfg.TTS == nil {
+	if s.cfg.TTS == nil && s.qwen3 == nil && s.mossLocal == nil {
 		return
 	}
 	downBuf := audio.AcquireFrame160()
 	defer audio.ReleaseFrame160(downBuf)
 	var chunkSeq int
-	_, _ = s.cfg.TTS.SynthesizeStream(ctx, TTSRequest{
-		Text:      text,
-		SpeakerID: s.cfg.VoiceID,
-		Mode:      "sft",
-	}, func(pcm24k []int16) error {
+	onChunk24k := func(pcm24k []int16) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -280,7 +331,164 @@ func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
 			ChunkID: fmt.Sprintf("%s_%d", turnID, chunkSeq),
 		})
 		return nil
-	})
+	}
+	if err := s.dispatchTTS(ctx, text, onChunk24k); err != nil && ctx.Err() == nil {
+		slog.Warn("cascade_tts_error", "call_id", s.cfg.CallID, "err", err)
+	}
+}
+
+func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24k func(pcm24k []int16) error) error {
+	rv := s.resolvedVoice
+	if rv == nil {
+		switch {
+		case s.cfg.TTS != nil:
+			_, err := s.cfg.TTS.SynthesizeStream(ctx, TTSRequest{
+				Text:      text,
+				SpeakerID: s.cfg.VoiceID,
+				Mode:      "sft",
+			}, onChunk24k)
+			return err
+		case s.qwen3 != nil:
+			_, err := s.qwen3.SynthesizeStream(ctx, Qwen3TTSRequest{
+				Mode:       "preset",
+				Text:       text,
+				SpeakerRef: s.cfg.VoiceID,
+			}, onChunk24k)
+			return err
+		case s.mossLocal != nil:
+			_, err := s.mossLocal.SynthesizeStream(ctx, MOSSLocalTTSRequest{
+				Text:       text,
+				SpeakerRef: s.cfg.VoiceID,
+			}, onChunk24k)
+			return err
+		default:
+			return nil
+		}
+	}
+
+	var lastErr error
+
+	// 1. Dispatch local_qwen3 when matched and client is configured.
+	if (rv.EngineKind == EngineLocalQwen3 || rv.Mode == "qwen3_preset" || rv.Mode == "qwen3_clone") && s.qwen3 != nil {
+		req := buildQwen3Request(text, rv)
+		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 2. Dispatch local_moss when matched and client is configured.
+	if (rv.EngineKind == EngineLocalMOSS || rv.Mode == "moss_preset" || rv.Mode == "moss_clone") && s.mossLocal != nil {
+		req := buildMOSSLocalRequest(text, rv)
+		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 3. Dispatch local_cosy (primary for local_cosy / zero_shot / instruct, or fallback when qwen3/moss client unavailable).
+	if s.cfg.TTS != nil {
+		req := buildCosyRequest(text, rv)
+		_, err := s.cfg.TTS.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+
+	// 4. Last-resort local fallback if CosyVoice client is nil.
+	if s.qwen3 != nil && rv.EngineKind != EngineLocalQwen3 {
+		req := buildQwen3Request(text, rv)
+		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+	if s.mossLocal != nil && rv.EngineKind != EngineLocalMOSS {
+		req := buildMOSSLocalRequest(text, rv)
+		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
+		if err == nil || ctx.Err() != nil {
+			return err
+		}
+		lastErr = err
+	}
+	return lastErr
+}
+
+func buildQwen3Request(text string, rv *ResolvedCallVoice) Qwen3TTSRequest {
+	req := Qwen3TTSRequest{
+		Text:         text,
+		Instructions: rv.VoicePrompt,
+	}
+	if rv.EngineKind == EngineLocalQwen3 {
+		req.Model = rv.TargetModel
+	}
+	if len(rv.PromptWAV) > 0 && (rv.Mode == "qwen3_clone" || rv.Mode == "zero_shot") {
+		req.Mode = "clone"
+		req.RefAudioWAV = rv.PromptWAV
+		req.RefText = rv.RefTranscript
+		return req
+	}
+	req.Mode = "preset"
+	if rv.EngineKind == EngineLocalQwen3 && rv.SpeakerRef != "" {
+		req.SpeakerRef = rv.SpeakerRef
+	} else {
+		req.SpeakerRef = defaultQwen3Speaker(normalizeVoiceGender(rv.Gender))
+	}
+	return req
+}
+
+func buildMOSSLocalRequest(text string, rv *ResolvedCallVoice) MOSSLocalTTSRequest {
+	req := MOSSLocalTTSRequest{
+		Text: text,
+	}
+	if rv.EngineKind == EngineLocalMOSS {
+		req.Model = rv.TargetModel
+	}
+	if len(rv.PromptWAV) > 0 && (rv.Mode == "moss_clone" || rv.Mode == "zero_shot") {
+		req.ReferenceAudio = rv.PromptWAV
+		req.ReferenceText = rv.RefTranscript
+		return req
+	}
+	if rv.EngineKind == EngineLocalMOSS && rv.SpeakerRef != "" {
+		req.SpeakerRef = rv.SpeakerRef
+	} else {
+		req.SpeakerRef = defaultMOSSSpeaker(normalizeVoiceGender(rv.Gender))
+	}
+	return req
+}
+
+func buildCosyRequest(text string, rv *ResolvedCallVoice) TTSRequest {
+	if len(rv.PromptWAV) > 0 && (rv.Mode == "zero_shot" || rv.Mode == "qwen3_clone" || rv.Mode == "moss_clone") {
+		return TTSRequest{
+			Text:       text,
+			Mode:       "zero_shot",
+			PromptWAV:  rv.PromptWAV,
+			PromptText: rv.RefTranscript,
+		}
+	}
+	spk := defaultCosySpeaker(normalizeVoiceGender(rv.Gender))
+	if rv.EngineKind == EngineLocalCosy && rv.SpeakerRef != "" {
+		spk = rv.SpeakerRef
+	}
+	if rv.Mode == "instruct" {
+		return TTSRequest{
+			Text:         text,
+			Mode:         "instruct",
+			SpeakerID:    spk,
+			InstructText: rv.VoicePrompt,
+			Instructions: rv.VoicePrompt,
+			VoicePrompt:  rv.VoicePrompt,
+		}
+	}
+	return TTSRequest{
+		Text:      text,
+		Mode:      "sft",
+		SpeakerID: spk,
+	}
 }
 
 func (s *cascadeSession) SendPlaybackReceipt(r PlaybackReceipt) error {

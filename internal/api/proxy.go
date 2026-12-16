@@ -24,6 +24,7 @@ import (
 
 	"vox/internal/kb"
 	"vox/internal/seal"
+	"vox/internal/speech"
 	"vox/internal/store"
 )
 
@@ -364,6 +365,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		CallID        string `json:"call_id"`
 		UserID        string `json:"user_id"`
 		RouteID       string `json:"route_id"`
+		VoiceID       string `json:"voice_id"`
 		ProviderHint  string `json:"provider_hint"`
 		StrictCascade bool   `json:"strict_cascade"`
 	}
@@ -402,7 +404,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	}
 
 	strictCascade := req.StrictCascade
-	var dynPrompt, dynGreeting, dynSoothing, dynVoiceID string
+	var dynPrompt, dynGreeting, dynSoothing, dynVoiceID, routeVoiceID string
 	if p.store != nil {
 		if sc, scErr := p.store.GetSpeechCfg(r.Context(), tenantID, ""); scErr == nil {
 			dynPrompt = strings.TrimSpace(sc.SystemPrompt)
@@ -423,6 +425,9 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 				}
 				if strings.TrimSpace(rt.SoothingText) != "" {
 					dynSoothing = strings.TrimSpace(rt.SoothingText)
+				}
+				if strings.TrimSpace(rt.VoiceID) != "" {
+					routeVoiceID = strings.TrimSpace(rt.VoiceID)
 				}
 			}
 		}
@@ -453,15 +458,22 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		defer provCfg.Clear()
+		rv := p.resolveDispatchVoice(r.Context(), tenantID, routeVoiceID, strings.TrimSpace(req.VoiceID), dynVoiceID, "local_cascade")
+		resolvedVoiceID := nonEmptyOr(rv.SpeakerRef, nonEmptyOr(routeVoiceID, nonEmptyOr(strings.TrimSpace(req.VoiceID), nonEmptyOr(dynVoiceID, provCfg.VoiceID))))
+		resolvedModel := nonEmptyOr(rv.TargetModel, provCfg.Model)
 		writeJSON(w, http.StatusOK, map[string]any{
 			"driver_kind":      "local_cascade",
 			"endpoint_url":     "",
-			"model":            provCfg.Model,
+			"model":            resolvedModel,
+			"target_model":     rv.TargetModel,
 			"ephemeral_auth":   ct.Ticket,
 			"system_prompt":    nonEmptyOr(dynPrompt, string(provCfg.SystemPrompt)),
 			"greeting":         dynGreeting,
 			"soothing_text":    dynSoothing,
-			"voice_id":         nonEmptyOr(dynVoiceID, provCfg.VoiceID),
+			"voice_id":         resolvedVoiceID,
+			"speaker_ref":      rv.SpeakerRef,
+			"voice_engine":     nonEmptyOr(rv.TargetEngine, rv.EngineKind),
+			"voice_mode":       rv.Mode,
 			"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
 			"reply_language":   provCfg.ReplyLanguage,
 			"idle_timeout_sec": provCfg.IdleTimeoutSec,
@@ -553,15 +565,23 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		endpointURL = relayBase + "/v1/voice/ws?" + q.Encode()
 	}
 
+	rv := p.resolveDispatchVoice(r.Context(), tenantID, routeVoiceID, strings.TrimSpace(req.VoiceID), dynVoiceID, driverKind)
+	resolvedVoiceID := nonEmptyOr(rv.SpeakerRef, nonEmptyOr(routeVoiceID, nonEmptyOr(strings.TrimSpace(req.VoiceID), nonEmptyOr(dynVoiceID, provCfg.VoiceID))))
+	resolvedModel := nonEmptyOr(rv.TargetModel, provCfg.Model)
+
 	writeJSON(w, http.StatusOK, map[string]any{
 		"driver_kind":      driverKind,
 		"endpoint_url":     endpointURL,
-		"model":            provCfg.Model,
+		"model":            resolvedModel,
+		"target_model":     rv.TargetModel,
 		"ephemeral_auth":   ct.Ticket,
 		"system_prompt":    nonEmptyOr(dynPrompt, string(provCfg.SystemPrompt)),
 		"greeting":         dynGreeting,
 		"soothing_text":    dynSoothing,
-		"voice_id":         nonEmptyOr(dynVoiceID, provCfg.VoiceID),
+		"voice_id":         resolvedVoiceID,
+		"speaker_ref":      rv.SpeakerRef,
+		"voice_engine":     nonEmptyOr(rv.TargetEngine, rv.EngineKind),
+		"voice_mode":       rv.Mode,
 		"scenario":         nonEmptyOr(provCfg.Scenario, "normal"),
 		"reply_language":   provCfg.ReplyLanguage,
 		"idle_timeout_sec": provCfg.IdleTimeoutSec,
@@ -570,6 +590,32 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 		"guard_rules":      provCfg.GuardRules,
 		"tools":            provCfg.Tools,
 		"expires_at":       ct.ExpiresAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (p *Portal) resolveDispatchVoice(ctx context.Context, tenantID, routeVoiceID, taskVoiceID, speechCfgVoiceID, driverKind string) speech.ResolvedCallVoice {
+	if p.store == nil {
+		return speech.ResolvedCallVoice{}
+	}
+	targetEngine := ""
+	dk := strings.ToLower(strings.TrimSpace(driverKind))
+	switch {
+	case dk == "local_cascade" || dk == "cascade":
+		targetEngine = "cascade"
+	case strings.Contains(dk, "bailian"):
+		targetEngine = "bailian_cloud"
+	case strings.Contains(dk, "doubao"):
+		targetEngine = "doubao_cloud"
+	case strings.Contains(dk, "moss"):
+		targetEngine = "moss_cloud"
+	}
+	resolver := speech.NewVoiceResolver(p.store, nil)
+	return resolver.ResolveCallVoice(ctx, speech.VoiceResolveInput{
+		TenantID:         tenantID,
+		RouteVoiceID:     routeVoiceID,
+		TaskVoiceID:      taskVoiceID,
+		SpeechCfgVoiceID: speechCfgVoiceID,
+		TargetEngine:     targetEngine,
 	})
 }
 

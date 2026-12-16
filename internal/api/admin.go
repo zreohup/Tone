@@ -1,18 +1,15 @@
 package api
 
 import (
-	"bytes"
 	"crypto/ed25519"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"net/http"
 	"os"
 	"strconv"
@@ -389,19 +386,43 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 			return
 		}
 		in := req.Voice
+		// Never trust client-supplied RefWAVPath; server-side SaveVoiceRefWAV owns local audio paths.
+		in.RefWAVPath = ""
+		in.EngineKind = strings.ToLower(strings.TrimSpace(in.EngineKind))
+		if p.isOnPremNetMode() && isCloudVoiceEngine(in.EngineKind) {
+			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud voice engine is blocked in onprem mode")
+			return
+		}
 		in.ID = strings.TrimSpace(in.ID)
+		if in.ID != "" && hasPathTraversalToken(in.ID) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "voice id contains forbidden path characters")
+			return
+		}
 		if in.ID == "" {
 			var b [8]byte
 			_, _ = rand.Read(b[:])
 			in.ID = "vc_" + hex.EncodeToString(b[:])
 		}
 		in.Name = strings.TrimSpace(in.Name)
+		if in.Name != "" && (hasPathTraversalToken(in.Name) || matchesImpersonationBlocklist(in.Name)) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "voice name rejected by policy")
+			return
+		}
 		if in.Name == "" {
 			in.Name = nonEmptyOr(strings.TrimSpace(in.SpeakerRef), "音色_"+in.ID)
 		}
 		in.SpeakerRef = strings.TrimSpace(in.SpeakerRef)
+		if in.SpeakerRef != "" && hasPathTraversalToken(in.SpeakerRef) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "speaker_ref contains forbidden path characters")
+			return
+		}
 		if in.SpeakerRef == "" {
 			in.SpeakerRef = "spk_" + in.ID
+		}
+		in.VoicePrompt = strings.TrimSpace(in.VoicePrompt)
+		if in.VoicePrompt != "" && (hasPathTraversalToken(in.VoicePrompt) || matchesImpersonationBlocklist(in.VoicePrompt)) {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "voice_prompt rejected by policy")
+			return
 		}
 		in.Phrase = strings.TrimSpace(in.Phrase)
 		if in.Phrase == "" && p.kv != nil {
@@ -457,18 +478,37 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 }
 
 func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
-	if r.URL.Path == "/api/v1/voices/enroll" {
+	switch r.URL.Path {
+	case "/api/v1/voices/enroll":
 		p.handleVoices(w, r, ac)
 		return
-	}
-	if r.URL.Path == "/api/v1/voices/challenge" && r.Method == http.MethodPost {
-		var b [4]byte
-		_, _ = rand.Read(b[:])
-		phrase := fmt.Sprintf("VOX-%s", strings.ToUpper(hex.EncodeToString(b[:])))
-		if p.kv != nil {
-			_ = p.kv.Set(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID, phrase, 120*time.Second)
+	case "/api/v1/voices/challenge":
+		if r.Method == http.MethodPost {
+			var b [4]byte
+			_, _ = rand.Read(b[:])
+			phrase := fmt.Sprintf("VOX-%s", strings.ToUpper(hex.EncodeToString(b[:])))
+			if p.kv != nil {
+				_ = p.kv.Set(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID, phrase, 120*time.Second)
+			}
+			writeJSON(w, http.StatusOK, map[string]any{"challenge": phrase, "phrase": phrase, "expires_in": 120})
+			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"challenge": phrase, "phrase": phrase, "expires_in": 120})
+		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "POST required")
+		return
+	case "/api/v1/voices/catalog":
+		p.handleVoicesCatalog(w, r, ac)
+		return
+	case "/api/v1/voices/catalog/preview":
+		p.handleVoicesCatalogPreview(w, r, ac)
+		return
+	case "/api/v1/voices/adopt-preset":
+		p.handleVoicesAdoptPreset(w, r, ac)
+		return
+	case "/api/v1/voices/design":
+		p.handleVoicesDesign(w, r, ac)
+		return
+	case "/api/v1/voices/design/commit":
+		p.handleVoicesDesignCommit(w, r, ac)
 		return
 	}
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/v1/voices/"), "/")
@@ -480,7 +520,7 @@ func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac
 			writeJSON(w, http.StatusOK, map[string]any{"verified": true, "voice_id": voiceID, "cosine_score": 0.91})
 			return
 		case act == "preview" && r.Method == http.MethodPost:
-			p.handleVoicePreview(w, r, ac, voiceID)
+			p.handleVoicePreviewResolved(w, r, ac, voiceID)
 			return
 		case act == "revoke" && r.Method == http.MethodPost:
 			p.handleVoiceRevoke(w, r, ac, voiceID)
@@ -490,80 +530,8 @@ func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac
 	writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown voice route")
 }
 
-func (p *Portal) handleVoicePreview(w http.ResponseWriter, r *http.Request, ac *authCtx, voiceID string) {
-	var req struct {
-		Text string `json:"text"`
-	}
-	if len(ac.RawBody) > 0 {
-		_ = json.Unmarshal(ac.RawBody, &req)
-	}
-	sampleText := nonEmptyOr(req.Text, "您好，这是音色合规水印试听示例。")
-	if p.store != nil {
-		voices, err := p.store.ListVoices(r.Context(), ac.Claims.TID)
-		if err != nil {
-			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
-			return
-		}
-		found := false
-		for _, v := range voices {
-			if v.ID == voiceID {
-				found = true
-				break
-			}
-		}
-		if !found {
-			writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "voice not found")
-			return
-		}
-	}
-	var wavBytes []byte
-	if p.cfg.TTSPreviewFn != nil {
-		b, err := p.cfg.TTSPreviewFn(r.Context(), ac.Claims.TID, voiceID, sampleText)
-		if err == nil && len(b) >= 44 {
-			wavBytes = b
-		}
-	}
-	if len(wavBytes) == 0 {
-		wavBytes = synthesizePreviewWAV(ac.Claims.TID, voiceID)
-	}
-	w.Header().Set("Content-Type", "audio/wav")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Vox-Watermark", "embedded")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(wavBytes)
-}
-
 func synthesizePreviewWAV(tenantID, voiceID string) []byte {
-	const sampleRate = 8000
-	const durSamples = sampleRate / 2 // 0.5s preview tone
-	sum := sha256.Sum256([]byte(tenantID + "|" + voiceID))
-	freq := 380.0 + float64(sum[0]%180)
-	dataLen := durSamples * 2
-	var buf bytes.Buffer
-	buf.Grow(44 + dataLen)
-	buf.WriteString("RIFF")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(36+dataLen))
-	buf.WriteString("WAVEfmt ")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(16))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate))
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(sampleRate*2))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(2))
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(16))
-	buf.WriteString("data")
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(dataLen))
-	for i := 0; i < durSamples; i++ {
-		env := 1.0
-		if i < 400 {
-			env = float64(i) / 400.0
-		} else if i > durSamples-400 {
-			env = float64(durSamples-i) / 400.0
-		}
-		s := int16(6000.0 * env * math.Sin(2.0*math.Pi*freq*float64(i)/float64(sampleRate)))
-		_ = binary.Write(&buf, binary.LittleEndian, s)
-	}
-	return buf.Bytes()
+	return synthesizeOfflineVoiceWAV(tenantID, voiceID, "", 8000)
 }
 
 func (p *Portal) handleVoiceRevoke(w http.ResponseWriter, r *http.Request, ac *authCtx, voiceID string) {

@@ -422,12 +422,100 @@ func (c *AsrServeClient) TranscribeOffline(ctx context.Context, pcm16k []int16, 
 	return out.Text, nil
 }
 
+// EngineLocalCosy identifies the local Fun-CosyVoice3 TTS engine.
+const EngineLocalCosy = "local_cosy"
+
+// CosyBuiltinVoices returns the curated local Fun-CosyVoice3 SFT preset voices.
+func CosyBuiltinVoices() []VoiceCatalogItem {
+	return []VoiceCatalogItem{
+		{
+			CatalogKey:  EngineLocalCosy + ":中文女",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "中文女",
+			Name:        "中文女 · 标准普通话女声",
+			Gender:      "female",
+			Lang:        "zh-CN",
+			Tags:        []string{"女声", "标准普通话", "客服", "温和"},
+			SampleText:  "您好，欢迎致电智能语音服务，请问有什么可以帮您？",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":中文男",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "中文男",
+			Name:        "中文男 · 沉稳普通话男声",
+			Gender:      "male",
+			Lang:        "zh-CN",
+			Tags:        []string{"男声", "标准普通话", "沉稳", "通知"},
+			SampleText:  "您好，为您播报最新服务通知与办理进度。",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":粤语女",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "粤语女",
+			Name:        "粤语女 · 亲切粤语女声",
+			Gender:      "female",
+			Lang:        "zh-HK",
+			Tags:        []string{"女声", "粤语", "方言", "亲切"},
+			SampleText:  "你好，多谢致电服务热线，请问有咩可以帮到你？",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":英文女",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "英文女",
+			Name:        "英文女 · 自然英文女声",
+			Gender:      "female",
+			Lang:        "en-US",
+			Tags:        []string{"女声", "英文", "自然", "双语"},
+			SampleText:  "Hello, thank you for calling. How may I assist you today?",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":英文男",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "英文男",
+			Name:        "英文男 · 清晰英文男声",
+			Gender:      "male",
+			Lang:        "en-US",
+			Tags:        []string{"男声", "英文", "清晰", "商务"},
+			SampleText:  "Good afternoon, your request has been confirmed.",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":日语男",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "日语男",
+			Name:        "日语男 · 自然日语男声",
+			Gender:      "male",
+			Lang:        "ja-JP",
+			Tags:        []string{"男声", "日语", "自然", "礼貌"},
+			SampleText:  "お電話ありがとうございます。ご用件をお伺いいたします。",
+			TargetModel: "Fun-CosyVoice3",
+		},
+		{
+			CatalogKey:  EngineLocalCosy + ":韩语女",
+			EngineKind:  EngineLocalCosy,
+			SpeakerRef:  "韩语女",
+			Name:        "韩语女 · 温柔韩语女声",
+			Gender:      "female",
+			Lang:        "ko-KR",
+			Tags:        []string{"女声", "韩语", "温柔", "客服"},
+			SampleText:  "안녕하세요, 고객 서비스 센터입니다. 무엇을 도와드릴까요?",
+			TargetModel: "Fun-CosyVoice3",
+		},
+	}
+}
+
 // TTSRequest configures a CosyVoice3 streaming synthesis request.
 type TTSRequest struct {
 	Text         string
 	SpeakerID    string
 	PromptText   string
 	InstructText string
+	Instructions string
+	VoicePrompt  string
 	PromptWAV    []byte
 	Mode         string // "sft" (default), "zero_shot", "instruct"
 }
@@ -453,7 +541,7 @@ func (c *CosyVoiceClient) SynthesizeStream(ctx context.Context, req TTSRequest, 
 	if onChunk24k == nil {
 		return 0, errors.New("speech: nil onChunk24k callback")
 	}
-	mode := req.Mode
+	mode := strings.TrimSpace(req.Mode)
 	if mode == "" {
 		mode = "sft"
 	}
@@ -474,10 +562,21 @@ func (c *CosyVoiceClient) SynthesizeStream(ctx context.Context, req TTSRequest, 
 			}
 		}
 	case "instruct":
-		_ = mw.WriteField("spk_id", req.SpeakerID)
-		_ = mw.WriteField("instruct_text", req.InstructText)
+		spk := strings.TrimSpace(req.SpeakerID)
+		if spk == "" {
+			spk = "中文女"
+		}
+		instruct := strings.TrimSpace(req.InstructText)
+		if instruct == "" {
+			instruct = strings.TrimSpace(req.Instructions)
+		}
+		if instruct == "" {
+			instruct = strings.TrimSpace(req.VoicePrompt)
+		}
+		_ = mw.WriteField("spk_id", spk)
+		_ = mw.WriteField("instruct_text", instruct)
 	default:
-		spk := req.SpeakerID
+		spk := strings.TrimSpace(req.SpeakerID)
 		if spk == "" {
 			spk = "default"
 		}
@@ -548,6 +647,19 @@ func (c *CosyVoiceClient) SynthesizeStream(ctx context.Context, req TTSRequest, 
 			return firstAudio, rErr
 		}
 	}
+}
+
+// SynthesizeWAV collects SynthesizeStream into a 24kHz mono 16-bit PCM WAV byte slice.
+func (c *CosyVoiceClient) SynthesizeWAV(ctx context.Context, req TTSRequest) ([]byte, error) {
+	var allPCM []int16
+	_, err := c.SynthesizeStream(ctx, req, func(pcm24k []int16) error {
+		allPCM = append(allPCM, pcm24k...)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return EncodeMonoWAV(allPCM, 24000), nil
 }
 
 // TurnLatency records the 5-stage end-to-end <600ms speech budget breakdown.

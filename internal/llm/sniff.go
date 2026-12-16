@@ -39,14 +39,15 @@ type SniffPortSpec struct {
 
 // SniffEndpoint describes a discovered local inference or speech service.
 type SniffEndpoint struct {
-	Category  string   `json:"category"`
-	Protocol  string   `json:"protocol"`
-	Name      string   `json:"name"`
-	BaseURL   string   `json:"base_url"`
-	Models    []string `json:"models,omitempty"`
-	Voices    []string `json:"voices,omitempty"`
-	LatencyMs int64    `json:"latency_ms"`
-	Reachable bool     `json:"reachable"`
+	Category     string   `json:"category"`
+	Protocol     string   `json:"protocol"`
+	Name         string   `json:"name"`
+	BaseURL      string   `json:"base_url"`
+	Models       []string `json:"models,omitempty"`
+	Voices       []string `json:"voices,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	LatencyMs    int64    `json:"latency_ms"`
+	Reachable    bool     `json:"reachable"`
 }
 
 func defaultSniffPorts() []SniffPortSpec {
@@ -54,12 +55,15 @@ func defaultSniffPorts() []SniffPortSpec {
 		{Port: 8000, Category: CategoryChat, Protocol: ProtocolStrataLocal, Name: "Strata"},
 		{Port: 11434, Category: CategoryChat, Protocol: ProtocolOpenAICompat, Name: "LocalInference"},
 		{Port: 8001, Category: CategoryASR, Protocol: "local_asr", Name: "LocalASR"},
-		{Port: 8002, Category: CategoryTTS, Protocol: "local_tts", Name: "LocalTTS"},
+		{Port: 8002, Category: CategoryTTS, Protocol: "local_tts", Name: "CosyVoice3"},
+		{Port: 8003, Category: CategoryTTS, Protocol: "local_qwen3", Name: "Qwen3-TTS"},
+		{Port: 8004, Category: CategoryTTS, Protocol: "local_moss", Name: "OpenMOSS"},
 	}
 }
 
 // SniffLocal probes local and admin-specified LAN hosts for Strata (:8000),
-// local inference (:11434), local ASR (:8001), and local TTS (:8002) services.
+// local inference (:11434), local ASR (:8001), CosyVoice3 (:8002),
+// Qwen3-TTS (:8003), and OpenMOSS (:8004) services.
 func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]SniffEndpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -245,18 +249,20 @@ func sniffOneEndpoint(ctx context.Context, client *http.Client, host string, spe
 		}, true
 
 	case CategoryTTS:
-		voices, ok := fetchTTSVoices(ctx, client, baseURL)
+		voices, declaredCaps, ok := fetchTTSVoices(ctx, client, baseURL)
 		if !ok {
 			return SniffEndpoint{}, false
 		}
+		caps := probeTTSCapabilities(ctx, client, baseURL, voices, declaredCaps)
 		return SniffEndpoint{
-			Category:  spec.Category,
-			Protocol:  spec.Protocol,
-			Name:      spec.Name,
-			BaseURL:   baseURL,
-			Voices:    voices,
-			LatencyMs: time.Since(start).Milliseconds(),
-			Reachable: true,
+			Category:     spec.Category,
+			Protocol:     spec.Protocol,
+			Name:         spec.Name,
+			BaseURL:      baseURL,
+			Voices:       voices,
+			Capabilities: caps,
+			LatencyMs:    time.Since(start).Milliseconds(),
+			Reachable:    true,
 		}, true
 
 	default:
@@ -318,7 +324,7 @@ func fetchLocalTags(ctx context.Context, client *http.Client, endpoint string) (
 	return models, true
 }
 
-func fetchTTSVoices(ctx context.Context, client *http.Client, baseURL string) ([]string, bool) {
+func fetchTTSVoices(ctx context.Context, client *http.Client, baseURL string) ([]string, []string, bool) {
 	paths := []string{"/v1/voices", "/speakers", "/health", "/"}
 	for _, p := range paths {
 		body, status, err := httpGetLimited(ctx, client, baseURL+p)
@@ -326,9 +332,67 @@ func fetchTTSVoices(ctx context.Context, client *http.Client, baseURL string) ([
 			continue
 		}
 		voices := parseVoiceList(body)
-		return voices, true
+		caps := parseCapabilityList(body)
+		return voices, caps, true
 	}
-	return nil, false
+	return nil, nil, false
+}
+
+func probeTTSCapabilities(ctx context.Context, client *http.Client, baseURL string, voices, declared []string) []string {
+	seen := make(map[string]struct{}, 4)
+	addCap := func(c string) {
+		c = strings.ToLower(strings.TrimSpace(c))
+		if c != "" {
+			seen[c] = struct{}{}
+		}
+	}
+	for _, c := range declared {
+		addCap(c)
+	}
+	if len(voices) > 0 {
+		addCap("preset")
+	}
+
+	probeCap := func(path string) bool {
+		pCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+		defer cancel()
+		_, status, err := httpGetLimited(pCtx, client, baseURL+path)
+		if err != nil {
+			return false
+		}
+		return status >= http.StatusOK && status < http.StatusInternalServerError && status != http.StatusNotFound
+	}
+
+	if _, ok := seen["voice_design"]; !ok {
+		if probeCap("/v1/voice-design") || probeCap("/v1/voice/generations") {
+			addCap("voice_design")
+		}
+	}
+	if _, ok := seen["zero_shot"]; !ok {
+		if probeCap("/inference_zero_shot") || probeCap("/v1/tts/zero_shot") {
+			addCap("zero_shot")
+		}
+	}
+
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func parseCapabilityList(body []byte) []string {
+	var obj struct {
+		Capabilities []string `json:"capabilities"`
+	}
+	if err := json.Unmarshal(body, &obj); err != nil || len(obj.Capabilities) == 0 {
+		return nil
+	}
+	return cleanStrings(obj.Capabilities)
 }
 
 func parseVoiceList(body []byte) []string {
@@ -336,27 +400,54 @@ func parseVoiceList(body []byte) []string {
 	if err := json.Unmarshal(body, &arr); err == nil && len(arr) > 0 {
 		return cleanStrings(arr)
 	}
+	var arrObj []struct {
+		ID         string `json:"id"`
+		Name       string `json:"name"`
+		SpeakerRef string `json:"speaker_ref"`
+	}
+	if err := json.Unmarshal(body, &arrObj); err == nil && len(arrObj) > 0 {
+		out := make([]string, 0, len(arrObj))
+		for _, item := range arrObj {
+			if id := strings.TrimSpace(item.ID); id != "" {
+				out = append(out, id)
+			} else if ref := strings.TrimSpace(item.SpeakerRef); ref != "" {
+				out = append(out, ref)
+			} else if name := strings.TrimSpace(item.Name); name != "" {
+				out = append(out, name)
+			}
+		}
+		if len(out) > 0 {
+			return out
+		}
+	}
 	var obj struct {
-		Voices   []string `json:"voices"`
-		Speakers []string `json:"speakers"`
+		Voices   json.RawMessage `json:"voices"`
+		Speakers json.RawMessage `json:"speakers"`
 		Data     []struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
+			ID         string `json:"id"`
+			Name       string `json:"name"`
+			SpeakerRef string `json:"speaker_ref"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &obj); err != nil {
 		return nil
 	}
 	if len(obj.Voices) > 0 {
-		return cleanStrings(obj.Voices)
+		if parsed := parseVoiceList(obj.Voices); len(parsed) > 0 {
+			return parsed
+		}
 	}
 	if len(obj.Speakers) > 0 {
-		return cleanStrings(obj.Speakers)
+		if parsed := parseVoiceList(obj.Speakers); len(parsed) > 0 {
+			return parsed
+		}
 	}
 	out := make([]string, 0, len(obj.Data))
 	for _, d := range obj.Data {
 		if id := strings.TrimSpace(d.ID); id != "" {
 			out = append(out, id)
+		} else if ref := strings.TrimSpace(d.SpeakerRef); ref != "" {
+			out = append(out, ref)
 		} else if name := strings.TrimSpace(d.Name); name != "" {
 			out = append(out, name)
 		}
