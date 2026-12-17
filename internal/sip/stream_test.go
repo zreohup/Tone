@@ -66,7 +66,7 @@ func TestBuildMediaStreamURL(t *testing.T) {
 		if q.Get("direction") != "outbound" {
 			t.Errorf("direction = %q, want outbound", q.Get("direction"))
 		}
-		for _, omitted := range []string{"caller", "callee", "route_id", "trunk_id", "entry_id", "batch_id", "media_token"} {
+		for _, omitted := range []string{"caller", "callee", "route_id", "trunk_id", "entry_id", "batch_id", "dept_id", "media_token"} {
 			if q.Has(omitted) {
 				t.Errorf("expected %q to be omitted, got %q", omitted, q.Get(omitted))
 			}
@@ -84,6 +84,7 @@ func TestBuildMediaStreamURL(t *testing.T) {
 			TrunkID:   "trk_01",
 			EntryID:   "ent_01",
 			BatchID:   "bat_01",
+			DeptID:    "dpt_01",
 			Token:     "tok_secret_xyz",
 		})
 		u, err := url.Parse(got)
@@ -101,6 +102,7 @@ func TestBuildMediaStreamURL(t *testing.T) {
 			"trunk_id":    "trk_01",
 			"entry_id":    "ent_01",
 			"batch_id":    "bat_01",
+			"dept_id":     "dpt_01",
 			"media_token": "tok_secret_xyz",
 		}
 		for k, w := range want {
@@ -171,6 +173,7 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 		TrunkID:  "trk_9",
 		EntryID:  "ent_9",
 		BatchID:  "bat_9",
+		DeptID:   "dpt_9",
 		Token:    "MediaSecretToken42",
 	}
 
@@ -191,6 +194,7 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 		"vox_trunk_id":     "trk_9",
 		"vox_entry_id":     "ent_9",
 		"vox_batch_id":     "bat_9",
+		"vox_dept_id":      "dpt_9",
 	}
 	for k, w := range wantVars {
 		if merged[k] != w {
@@ -199,6 +203,9 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 	}
 	if !strings.Contains(merged["api_on_answer"], "uuid_audio_stream 0193c5c0-4444-7000-8000-000000000444 start ") {
 		t.Fatalf("unexpected api_on_answer: %q", merged["api_on_answer"])
+	}
+	if !strings.Contains(merged["api_on_answer"], "dept_id=dpt_9") {
+		t.Fatalf("api_on_answer missing dept_id=dpt_9: %q", merged["api_on_answer"])
 	}
 
 	dialPrefix, err := FormatDialVars(merged)
@@ -216,8 +223,14 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 	if !strings.Contains(redacted, "route_id=rt_9") {
 		t.Fatalf("redaction truncated subsequent query params: %q", redacted)
 	}
+	if !strings.Contains(redacted, "vox_dept_id=dpt_9") || !strings.Contains(redacted, "dept_id=dpt_9") {
+		t.Fatalf("redaction dropped dept_id metadata: %q", redacted)
+	}
 
 	redactedVars := RedactDialVars(merged)
+	if redactedVars["vox_dept_id"] != "dpt_9" {
+		t.Fatalf("RedactDialVars altered vox_dept_id = %q, want dpt_9", redactedVars["vox_dept_id"])
+	}
 	if strings.Contains(redactedVars["api_on_answer"], "MediaSecretToken42") {
 		t.Fatalf("media_token leaked in RedactDialVars(api_on_answer): %q", redactedVars["api_on_answer"])
 	}
@@ -226,6 +239,21 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 	}
 	if !strings.Contains(redactedVars["api_on_answer"], "route_id=rt_9") {
 		t.Fatalf("RedactDialVars truncated subsequent query params: %q", redactedVars["api_on_answer"])
+	}
+	if !strings.Contains(redactedVars["api_on_answer"], "dept_id=dpt_9") {
+		t.Fatalf("RedactDialVars dropped dept_id from api_on_answer: %q", redactedVars["api_on_answer"])
+	}
+
+	noDept := BuildOutboundDialVars(nil, "", MediaStreamParams{
+		CallID:   "call-no-dept",
+		TenantID: "org_beta",
+		DeptID:   "   ",
+	})
+	if _, ok := noDept["vox_dept_id"]; ok {
+		t.Fatalf("expected vox_dept_id omitted for blank DeptID, got %q", noDept["vox_dept_id"])
+	}
+	if strings.Contains(noDept["api_on_answer"], "dept_id=") {
+		t.Fatalf("expected dept_id omitted from api_on_answer for blank DeptID: %q", noDept["api_on_answer"])
 	}
 }
 

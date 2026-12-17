@@ -1,9 +1,21 @@
+import type { Dispatch, SetStateAction } from 'react'
+import {
+  apiFetch,
+  clearMemoryDrafts,
+  clearWebAuthSession,
+  getWailsBridge,
+  popDraftFromHost,
+  setUrgentTopWindow,
+  stashDraftToHost,
+} from './bridge'
 import { recordDiagEvent, reportDiag } from './diag'
+import type { TopModalState } from './store'
 import type {
   CallSteeredEvent,
   CallTransferEvent,
   GuardAlertEvent,
   LiveCallItem,
+  SeatState,
   UtteranceItem,
   VoiceCallState,
 } from './types'
@@ -211,5 +223,231 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
 
   return () => {
     for (const off of offs) off?.()
+  }
+}
+
+export interface ControlMessageSink {
+  setVoiceCallState: Dispatch<SetStateAction<VoiceCallState>>
+  setTopModal: Dispatch<SetStateAction<TopModalState>>
+  notify: (title: string, description?: string, kind?: 'info' | 'success' | 'error') => void
+  appendUtterance: (item: UtteranceItem) => void
+  setAudioLevels: (levels: { ch0: number; ch1: number }) => void
+  setSeatState: (state: SeatState) => void
+  onForceLogout: () => void
+  setDiagAlerts: Dispatch<SetStateAction<DiagWsEvent[]>>
+  bumpDiagRefresh: () => void
+  getSessionRole: () => string
+  setDueReminders: Dispatch<SetStateAction<BriefReminderEvent[]>>
+  setActiveCalls: Dispatch<SetStateAction<Record<string, LiveCallItem>>>
+}
+
+export function dispatchControlMessage(msg: WsMessage, sink: ControlMessageSink): void {
+  switch (msg.type) {
+    case 'guard.alert': {
+      sink.setVoiceCallState('takeover')
+      void setUrgentTopWindow(true)
+      sink.setTopModal({ kind: 'redline', alert: msg.payload })
+      break
+    }
+    case 'guard.claimed': {
+      sink.setVoiceCallState('takeover')
+      sink.setTopModal((cur) => {
+        if (cur?.kind === 'redline' && cur.alert.callId === msg.payload.callId) {
+          void setUrgentTopWindow(false)
+          return null
+        }
+        return cur
+      })
+      sink.notify('紧急来电已接管', `接管专席 ${msg.payload.claimedBy}`)
+      break
+    }
+    case 'call.utterance': {
+      sink.appendUtterance(((msg as unknown as { payload?: UtteranceItem }).payload ?? msg) as UtteranceItem)
+      sink.setVoiceCallState((cur) => (cur === 'standby' ? 'live' : cur))
+      break
+    }
+    case 'call.voice_state': {
+      sink.setVoiceCallState(msg.payload.state)
+      break
+    }
+    case 'call.task_status': {
+      if (msg.payload.status === 'running') {
+        sink.setVoiceCallState((cur) => (cur === 'takeover' ? cur : 'task_running'))
+      } else {
+        sink.setVoiceCallState((cur) => (cur === 'task_running' ? 'live' : cur))
+      }
+      break
+    }
+    case 'call.level': {
+      sink.setAudioLevels({ ch0: msg.payload.ch0, ch1: msg.payload.ch1 })
+      break
+    }
+    case 'seat.promoted': {
+      sink.setSeatState('active_ready')
+      sink.notify('并发席位已转正', '当前工位已进入在线示闲状态', 'success')
+      break
+    }
+    case 'session.superseded':
+    case 'session.revoked': {
+      sink.notify('会话已失效', msg.payload.reason || '账号已在其他终端登录或被吊销', 'error')
+      sink.onForceLogout()
+      break
+    }
+    case 'diag.alert': {
+      const ev: DiagWsEvent = msg.payload ?? msg
+      sink.setDiagAlerts((prev) => [ev, ...prev].slice(0, 20))
+      sink.bumpDiagRefresh()
+      const role = sink.getSessionRole()
+      if (role === 'org_admin' || role === 'super_admin') {
+        sink.notify('系统自检告警', `${ev.component ?? 'system'}：${ev.summary ?? ev.error_code ?? '检测到异常'}`, 'error')
+      }
+      break
+    }
+    case 'diag.resolved': {
+      const ev: DiagWsEvent = msg.payload ?? msg
+      sink.bumpDiagRefresh()
+      const role = sink.getSessionRole()
+      if (role === 'org_admin' || role === 'super_admin') {
+        sink.notify('系统异常已自愈', `${ev.component ?? 'system'} 已恢复健康`, 'success')
+      }
+      break
+    }
+    case 'brief.reminder_due': {
+      const ev = (msg.payload ?? msg) as BriefReminderEvent
+      if (ev.brief_id) {
+        sink.setDueReminders((prev) => [ev, ...prev.filter((x) => x.brief_id !== ev.brief_id)].slice(0, 10))
+        sink.notify(
+          '待回访提醒已到点',
+          `${ev.title || ev.phone || ev.brief_id}：${ev.latest_note || '请及时跟进回拨'}`,
+          'info',
+        )
+      }
+      break
+    }
+    case 'call.steered':
+    case 'call.transfer': {
+      if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(msg.type, { detail: msg.payload ?? msg }))
+      }
+      break
+    }
+    default: {
+      const ev = msg as unknown as { type?: string; payload?: Record<string, unknown> } & Record<string, unknown>
+      const raw = (ev.payload ?? ev) as Record<string, unknown>
+      const cid = String(raw.call_id ?? raw.callId ?? '')
+      if (!cid) break
+      if (ev.type === 'call.active') {
+        sink.setActiveCalls((prev) => ({
+          ...prev,
+          [cid]: { ...prev[cid], ...raw, call_id: cid, last_utterances: prev[cid]?.last_utterances } as LiveCallItem,
+        }))
+      } else if (ev.type === 'call.ended') {
+        sink.setActiveCalls((prev) => {
+          if (!(cid in prev)) return prev
+          const next = { ...prev }
+          delete next[cid]
+          return next
+        })
+      }
+      break
+    }
+  }
+}
+
+export async function performLock(args: {
+  activeBriefId: string
+  draftText: string
+  zeroMemory: () => void
+  onLocked: () => void
+}): Promise<void> {
+  if (args.draftText.trim()) {
+    await stashDraftToHost(args.activeBriefId, args.draftText)
+  }
+  args.zeroMemory()
+  args.onLocked()
+  try {
+    await apiFetch('POST', '/api/v1/rtc/presence', { state: 'away_locked' }, true)
+  } catch {
+    // local lock stays enforced even if offline
+  }
+}
+
+export async function performUnlock(args: {
+  credentialKind: 'password' | 'shift_pin' | 'sso_ticket'
+  secret: string
+  activeBriefId: string
+  onUnlocked: (seatState: SeatState, restoredDraft: string) => void
+  notify: (title: string, description?: string, kind?: 'info' | 'success' | 'error') => void
+}): Promise<void> {
+  const bridge = getWailsBridge()
+  const res = bridge?.UnlockSession
+    ? await bridge.UnlockSession({ credential_kind: args.credentialKind, secret: args.secret })
+    : await apiFetch<{ unlocked: boolean; seat_state: SeatState }>(
+        'POST',
+        '/api/v1/auth/unlock',
+        { credential_kind: args.credentialKind, secret: args.secret },
+        true,
+      )
+  const seatState = res.seat_state || 'active_ready'
+  const restored = (await popDraftFromHost(args.activeBriefId)) || ''
+  args.onUnlocked(seatState, restored)
+  if (seatState === 'standby_queued') {
+    args.notify('已解锁并进入席位候补', '当前并发席位已满，可继续提交草稿与协同操作')
+  }
+}
+
+export async function performSwitchLogout(args: {
+  zeroMemory: () => void
+  onCleared: () => void
+}): Promise<void> {
+  args.zeroMemory()
+  clearMemoryDrafts()
+  const bridge = getWailsBridge()
+  try {
+    if (bridge?.SwitchAccount) {
+      await bridge.SwitchAccount()
+    } else {
+      await apiFetch('POST', '/api/v1/auth/logout', {}, true)
+    }
+  } catch {
+    // proceed to login screen
+  }
+  args.onCleared()
+  void clearWebAuthSession()
+}
+
+export function clearUrgentTop(): void {
+  void setUrgentTopWindow(false)
+}
+
+export function showToast(title: string, description?: string, kind: 'info' | 'success' | 'error' = 'info'): void {
+  void import('../components/liquid-glass/glass-toast')
+    .then(({ toast }) => {
+      if (kind === 'success') {
+        toast.success(title, description ? { description } : undefined)
+      } else if (kind === 'error') {
+        toast.error(title, description ? { description } : undefined)
+      } else {
+        toast(title, description ? { description } : undefined)
+      }
+    })
+    .catch(() => {})
+}
+
+export function startIdleLockTimer(idleTimeoutSec: number, onIdle: () => void): () => void {
+  let lastActivity = Date.now()
+  const bump = () => {
+    lastActivity = Date.now()
+  }
+  const events = ['pointerdown', 'keydown', 'mousemove'] as const
+  for (const ev of events) window.addEventListener(ev, bump, { passive: true })
+  const timer = setInterval(() => {
+    if (Date.now() - lastActivity >= idleTimeoutSec * 1000) {
+      onIdle()
+    }
+  }, 5000)
+  return () => {
+    clearInterval(timer)
+    for (const ev of events) window.removeEventListener(ev, bump)
   }
 }

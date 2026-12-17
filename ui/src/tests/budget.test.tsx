@@ -10,6 +10,7 @@ import { BootstrapPage } from '../pages/auth/bootstrap'
 import { ConnectPage } from '../pages/auth/connect'
 import { LoginPage } from '../pages/auth/login'
 import { CallsPage } from '../pages/admin/calls'
+import { DeptsPage } from '../pages/admin/depts'
 import { DevicesPage } from '../pages/admin/devices'
 import { DiagPage } from '../pages/admin/diag'
 import { RoutesPage } from '../pages/admin/routes'
@@ -45,6 +46,7 @@ describe('11-screen + L-Lock WebGL2 budget <= 10', () => {
     { name: 'P4-1 Users', node: <UsersPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P4-1 Devices', node: <DevicesPage />, shellContexts: 2, maxResident: 6 },
     { name: 'P4-2 Routes', node: <RoutesPage />, shellContexts: 2, maxResident: 6 },
+    { name: 'P4-2b Depts', node: <DeptsPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-3 Speech', node: <SpeechPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-4 Schemas', node: <SchemasPage />, shellContexts: 2, maxResident: 7 },
     { name: 'P4-5 Calls', node: <CallsPage />, shellContexts: 2, maxResident: 7 },

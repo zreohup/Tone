@@ -1044,8 +1044,13 @@ func TestUnansweredOutboundAutoRetrySchedulingPG(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListBriefsFiltered B: %v", err)
 	}
-	if len(briefsB) != 0 {
-		t.Fatalf("expected 0 retry briefs when attempt_no(3) > max_retries(2), got %d", len(briefsB))
+	for _, br := range briefsB {
+		if br.Status == "scheduled" || br.AutoCallback || br.RemindAt != nil {
+			t.Fatalf("expected 0 scheduled retry briefs when attempt_no(3) > max_retries(2), got %+v", br)
+		}
+	}
+	if len(briefsB) != 1 || briefsB[0].Status != "open" || briefsB[0].OutcomeTag != "retries_exhausted" {
+		t.Fatalf("expected 1 open retries_exhausted brief when retries exhausted, got %+v", briefsB)
 	}
 
 	// Path C: Aborted batch via AbortBatchCalls (stored as JSON array in tenants.meta["batches"])
@@ -1718,11 +1723,12 @@ func TestVoxQueueHubCallbackBriefAuditAndDialPoolPG(t *testing.T) {
 
 	// 4. Verify ListQueues returns trunks (with InboundResv) and dept queues (with live inbound count)
 	// AND strictly excludes foreign-tenant queues present in the shared DialPool.
+	foreignTID := "org_foreign_" + suffix
 	foreignDeptID := "dpt_foreign_" + suffix
 	foreignQueueKey := "dept:" + foreignDeptID
-	pool.PauseQueue(foreignQueueKey)
+	pool.PauseTenantQueue(foreignTID, foreignQueueKey)
 	if err := pool.Submit(ctx, trunk.DialTask{
-		TenantID: "org_foreign_" + suffix,
+		TenantID: foreignTID,
 		CallID:   "call_foreign_" + suffix,
 		DeptID:   foreignDeptID,
 		QueueKey: foreignQueueKey,
@@ -1753,7 +1759,7 @@ func TestVoxQueueHubCallbackBriefAuditAndDialPoolPG(t *testing.T) {
 			t.Fatalf("cross-tenant leak detected in ListQueues: %+v", q)
 		}
 	}
-	pool.ResumeQueue(foreignQueueKey)
+	pool.ResumeTenantQueue(foreignTID, foreignQueueKey)
 }
 
 func TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG(t *testing.T) {
@@ -1822,12 +1828,12 @@ func TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG(t *testing.T) {
 		},
 	}
 
-	snaps := live.QueueSnapshots()
+	snaps := live.QueueSnapshots(tid)
 	if len(snaps) != 2 {
 		t.Fatalf("QueueSnapshots len = %d, want 2", len(snaps))
 	}
-	live.PauseQueue("dept:dpt_a")
-	pausedSnaps := live.QueueSnapshots()
+	live.PauseQueue(tid, "dept:dpt_a")
+	pausedSnaps := live.QueueSnapshots(tid)
 	for _, s := range pausedSnaps {
 		if s.QueueKey == "dept:dpt_a" && !s.Paused {
 			t.Fatalf("expected dept:dpt_a to be paused: %+v", s)
@@ -1836,8 +1842,8 @@ func TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG(t *testing.T) {
 			t.Fatalf("expected dept:dpt_b to remain unpaused: %+v", s)
 		}
 	}
-	live.ResumeQueue("dept:dpt_a")
-	resumedSnaps := live.QueueSnapshots()
+	live.ResumeQueue(tid, "dept:dpt_a")
+	resumedSnaps := live.QueueSnapshots(tid)
 	for _, s := range resumedSnaps {
 		if s.QueueKey == "dept:dpt_a" && s.Paused {
 			t.Fatalf("expected dept:dpt_a to be resumed: %+v", s)
@@ -1880,5 +1886,411 @@ func TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG(t *testing.T) {
 	}
 	if gotQuota.MaxLines != 12 || gotQuota.InboundResv != 4 || gotQuota.MaxTrunkCPS != 6 {
 		t.Fatalf("propagated TrunkQuota = %+v, want MaxLines=12 InboundResv=4 MaxTrunkCPS=6", gotQuota)
+	}
+}
+
+func TestEscalationOnRetriesExhaustedActionableVsColdBatchPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "org_esc_" + suffix
+	deptGroupID := "grp_esc_dept_" + suffix
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Retries Exhausted Esc Org",
+		Edition:  "cloud",
+		Status:   "active",
+		GroupID:  "grp_esc_ten_" + suffix,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dept, err := pg.UpsertDept(ctx, tid, store.Dept{
+		ID:          "dpt_esc_" + suffix,
+		Code:        "followup_" + suffix,
+		Name:        "客户回访部",
+		SeatName:    "陈静",
+		SeatRole:    "回访专员",
+		GroupID:     deptGroupID,
+		IMPolicy:    "actionable",
+		MaxOutbound: 6,
+		Priority:    20,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:            "rt_esc_" + suffix,
+		Code:          "rt_esc_" + suffix,
+		Name:          "回访外呼路由",
+		Direction:     "outbound",
+		DID:           "01066669901",
+		DeptID:        dept.ID,
+		Enabled:       true,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	countEscalateOutbox := func(callID string) (int, string, outbox.EscalationEvent) {
+		var (
+			cnt     int
+			groupID string
+			raw     string
+		)
+		if qErr := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+			if err := tx.QueryRow(ctx, `
+				SELECT COUNT(*)
+				FROM outbox
+				WHERE tenant_id = $1 AND topic = $2 AND dedup_key = $3
+			`, tid, outbox.TopicCallEscalate, "im_esc:"+callID).Scan(&cnt); err != nil {
+				return err
+			}
+			if cnt == 0 {
+				return nil
+			}
+			return tx.QueryRow(ctx, `
+				SELECT COALESCE(group_id, ''), payload::text
+				FROM outbox
+				WHERE tenant_id = $1 AND topic = $2 AND dedup_key = $3
+				LIMIT 1
+			`, tid, outbox.TopicCallEscalate, "im_esc:"+callID).Scan(&groupID, &raw)
+		}); qErr != nil {
+			t.Fatalf("query call_escalate outbox for %s: %v", callID, qErr)
+		}
+		var ev outbox.EscalationEvent
+		if raw != "" {
+			if uErr := json.Unmarshal([]byte(raw), &ev); uErr != nil {
+				t.Fatalf("unmarshal EscalationEvent for %s: %v", callID, uErr)
+			}
+		}
+		return cnt, groupID, ev
+	}
+
+	// 1. Cold bulk batch (batchID != "", briefID == "", callbackReason == "") under "actionable"
+	// exhausting retries must NOT enqueue TopicCallEscalate (0 spam!).
+	bat, err := pg.CreateBatch(ctx, tid, store.BatchCreate{
+		Name:    "冷名单批量外呼",
+		Source:  "manual",
+		RouteID: rt.ID,
+		DeptID:  dept.ID,
+		Targets: []store.BatchTarget{
+			{Phone: "13800139001", Name: "冷名单客户甲"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateBatch: %v", err)
+	}
+	batCalls, err := pg.ListCalls(ctx, tid, store.CallFilter{BatchID: bat.ID, Limit: 5})
+	if err != nil || len(batCalls) != 1 {
+		t.Fatalf("ListCalls cold batch: err=%v len=%d", err, len(batCalls))
+	}
+	coldCall := batCalls[0]
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		_, uErr := tx.Exec(ctx, `UPDATE calls SET attempt_no = 3 WHERE tenant_id = $1 AND id = $2`, tid, coldCall.ID)
+		return uErr
+	}); err != nil {
+		t.Fatalf("update cold call attempt_no: %v", err)
+	}
+	settleUnansweredOutboundLeg(ctx, pg, tid, coldCall.ID, &sip.Event{
+		Headers: map[string]string{
+			"Caller-Destination-Number": "13800139001",
+			"Hangup-Cause":              "NO_ANSWER",
+			"variable_vox_batch_id":     bat.ID,
+			"variable_vox_route_id":     rt.ID,
+			"variable_vox_dept_id":      dept.ID,
+		},
+	}, nil)
+
+	if cnt, _, _ := countEscalateOutbox(coldCall.ID); cnt != 0 {
+		t.Fatalf("cold bulk batch under actionable must enqueue 0 call_escalate, got %d", cnt)
+	}
+	coldBriefs, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: coldCall.ID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered cold: %v", err)
+	}
+	if len(coldBriefs) != 0 {
+		t.Fatalf("cold bulk batch must not create escalation brief, got %+v", coldBriefs)
+	}
+
+	// 2. Actionable single callback (callbackReason != "", no existing brief) via settleUnansweredOutboundLeg
+	// exhausting retries MUST create an open retries_exhausted brief AND enqueue TopicCallEscalate.
+	actEnq, err := pg.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        "13800139002",
+		CustomerName: "高优客户乙",
+		RouteID:      rt.ID,
+		DeptID:       dept.ID,
+		Reason:       "核实订单改期时间",
+		AttemptNo:    3,
+		DedupKey:     "esc_act_single_" + suffix,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutboundCall actionable: %v", err)
+	}
+	settleUnansweredOutboundLeg(ctx, pg, tid, actEnq.CallID, &sip.Event{
+		Headers: map[string]string{
+			"Caller-Destination-Number": "13800139002",
+			"Hangup-Cause":              "NO_ANSWER",
+			"variable_vox_entry_id":     actEnq.EntryID,
+			"variable_vox_route_id":     rt.ID,
+			"variable_vox_dept_id":      dept.ID,
+		},
+	}, nil)
+
+	cnt1, grp1, ev1 := countEscalateOutbox(actEnq.CallID)
+	if cnt1 != 1 {
+		t.Fatalf("actionable callback expected 1 call_escalate, got %d", cnt1)
+	}
+	if grp1 != deptGroupID || ev1.GroupID != deptGroupID {
+		t.Fatalf("call_escalate group_id = %q/%q, want %q", grp1, ev1.GroupID, deptGroupID)
+	}
+	if ev1.TriggerKind != "retries_exhausted" || ev1.DeptID != dept.ID || ev1.DeptName != dept.Name || ev1.SeatName != dept.SeatName {
+		t.Fatalf("unexpected EscalationEvent: %+v", ev1)
+	}
+	if ev1.BriefID == "" {
+		t.Fatalf("expected created open brief_id in EscalationEvent, got %+v", ev1)
+	}
+	actBriefs, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: actEnq.CallID, Limit: 5})
+	if err != nil || len(actBriefs) != 1 {
+		t.Fatalf("ListBriefsFiltered actionable: err=%v briefs=%+v", err, actBriefs)
+	}
+	if actBriefs[0].ID != ev1.BriefID || actBriefs[0].Status != "open" || actBriefs[0].OutcomeTag != "retries_exhausted" || actBriefs[0].AutoCallback {
+		t.Fatalf("unexpected open escalation brief: %+v", actBriefs[0])
+	}
+
+	// 3. Actionable callback linked to an existing brief (even with batchID != "") via DialPool OnSettled
+	// MUST reuse the existing brief and enqueue TopicCallEscalate.
+	poolCall, err := pg.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        "13800139003",
+		CustomerName: "已建简报客户丙",
+		RouteID:      rt.ID,
+		DeptID:       dept.ID,
+		Reason:       "合同核对回访",
+		AttemptNo:    3,
+		DedupKey:     "esc_pool_brief_" + suffix,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutboundCall pool: %v", err)
+	}
+	existingBrief, err := pg.CreateBrief(ctx, tid, store.Brief{
+		ID:           "brf_exist_" + suffix,
+		CallID:       poolCall.CallID,
+		EntryID:      poolCall.EntryID,
+		DeptID:       dept.ID,
+		Kind:         "postcall",
+		Title:        "待确认跟进单",
+		Summary:      "客户预约回电核对合同",
+		Level:        "warn",
+		Status:       "scheduled",
+		AutoCallback: true,
+	})
+	if err != nil {
+		t.Fatalf("CreateBrief existing: %v", err)
+	}
+
+	pool := newRuntimeDialPool(dialPoolDeps{
+		PGStore: pg,
+		// MediaBridge nil forces Originate failure -> OnSettled unanswered path.
+	})
+	pCtx, pCancel := context.WithTimeout(ctx, 5*time.Second)
+	defer pCancel()
+	pool.Start(pCtx)
+	if err := pool.Submit(pCtx, trunk.DialTask{
+		TenantID:      tid,
+		BatchID:       "bat_with_brief_" + suffix,
+		CallID:        poolCall.CallID,
+		RouteID:       rt.ID,
+		EntryID:       poolCall.EntryID,
+		DeptID:        dept.ID,
+		Phone:         "13800139003",
+		Name:          "已建简报客户丙",
+		AttemptNo:     3,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+		Variables: map[string]string{
+			"brief_id":        existingBrief.ID,
+			"callback_reason": "合同核对回访",
+		},
+	}); err != nil {
+		t.Fatalf("pool.Submit: %v", err)
+	}
+	dCtx, dCancel := context.WithTimeout(ctx, 3*time.Second)
+	_ = pool.Drain(dCtx)
+	dCancel()
+
+	cnt2, grp2, ev2 := countEscalateOutbox(poolCall.CallID)
+	if cnt2 != 1 {
+		t.Fatalf("OnSettled actionable brief expected 1 call_escalate, got %d", cnt2)
+	}
+	if grp2 != deptGroupID || ev2.TriggerKind != "retries_exhausted" || ev2.BriefID != existingBrief.ID {
+		t.Fatalf("unexpected OnSettled EscalationEvent: grp=%q ev=%+v", grp2, ev2)
+	}
+	reusedList, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{Status: "open", Limit: 20})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered reused: %v", err)
+	}
+	foundReused := false
+	for _, b := range reusedList {
+		if b.ID == existingBrief.ID && b.OutcomeTag == "retries_exhausted" && !b.AutoCallback {
+			foundReused = true
+			break
+		}
+	}
+	if !foundReused {
+		t.Fatalf("expected existing brief %s to be reused as open retries_exhausted, got %+v", existingBrief.ID, reusedList)
+	}
+}
+
+func TestVoxQueueLiveDualTenantDefaultDeptIsolationPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tidA := "org_iso_a_" + suffix
+	tidB := "org_iso_b_" + suffix
+
+	for _, pair := range []struct {
+		tid  string
+		name string
+	}{
+		{tidA, "隔离租户甲"},
+		{tidB, "隔离租户乙"},
+	} {
+		if _, err := pg.UpsertTenant(ctx, store.Tenant{
+			TenantID: pair.tid,
+			Name:     pair.name,
+			Edition:  "cloud",
+			Status:   "active",
+		}); err != nil {
+			t.Fatalf("UpsertTenant %s: %v", pair.tid, err)
+		}
+		defDept, err := pg.EnsureDefaultDept(ctx, pair.tid)
+		if err != nil {
+			t.Fatalf("EnsureDefaultDept %s: %v", pair.tid, err)
+		}
+		if defDept.ID != "dpt_default" {
+			t.Fatalf("expected default dept id dpt_default for %s, got %q", pair.tid, defDept.ID)
+		}
+	}
+
+	var (
+		mu         sync.Mutex
+		originated = map[string]int{}
+		bDialed    = make(chan struct{}, 1)
+		aDialed    = make(chan struct{}, 1)
+	)
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{
+		Workers:     2,
+		QueueCap:    32,
+		BaseBackoff: 10 * time.Millisecond,
+		MaxBackoff:  30 * time.Millisecond,
+	}, trunk.DialHooks{
+		Originate: func(_ context.Context, task trunk.DialTask) error {
+			mu.Lock()
+			originated[task.TenantID]++
+			mu.Unlock()
+			if task.TenantID == tidB {
+				select {
+				case bDialed <- struct{}{}:
+				default:
+				}
+			}
+			if task.TenantID == tidA {
+				select {
+				case aDialed <- struct{}{}:
+				default:
+				}
+			}
+			return nil
+		},
+	})
+
+	live := &voxQueueLive{dialPool: pool}
+	qhub := &voxQueueHub{pgStore: pg, dialPool: pool}
+
+	// Pause Tenant A's dept:dpt_default before starting the shared pool.
+	live.PauseQueue(tidA, "dept:dpt_default")
+
+	if err := pool.Submit(ctx, trunk.DialTask{
+		TenantID: tidA,
+		CallID:   "call_iso_a_" + suffix,
+		DeptID:   "dpt_default",
+		QueueKey: "dept:dpt_default",
+		Priority: 10,
+		Phone:    "13800200001",
+	}); err != nil {
+		t.Fatalf("Submit tidA: %v", err)
+	}
+	if err := pool.Submit(ctx, trunk.DialTask{
+		TenantID: tidB,
+		CallID:   "call_iso_b_" + suffix,
+		DeptID:   "dpt_default",
+		QueueKey: "dept:dpt_default",
+		Priority: 10,
+		Phone:    "13800200002",
+	}); err != nil {
+		t.Fatalf("Submit tidB: %v", err)
+	}
+
+	// Verify voxQueueLive snapshots are strictly tenant-scoped.
+	snapsA := live.QueueSnapshots(tidA)
+	snapsB := live.QueueSnapshots(tidB)
+	if len(snapsA) != 1 || snapsA[0].TenantID != tidA || snapsA[0].QueueKey != "dept:dpt_default" || !snapsA[0].Paused || snapsA[0].Queued != 1 {
+		t.Fatalf("unexpected tidA snapshots: %+v", snapsA)
+	}
+	if len(snapsB) != 1 || snapsB[0].TenantID != tidB || snapsB[0].QueueKey != "dept:dpt_default" || snapsB[0].Paused || snapsB[0].Queued != 1 {
+		t.Fatalf("unexpected tidB snapshots: %+v", snapsB)
+	}
+
+	// Verify voxQueueHub.ListQueues for Tenant B sees unpaused dept:dpt_default with 0 leakage from Tenant A.
+	rawB, err := qhub.ListQueues(ctx, tidB)
+	if err != nil {
+		t.Fatalf("ListQueues tidB: %v", err)
+	}
+	mapB, _ := rawB.(map[string]any)
+	qsB, _ := mapB["queues"].([]api.DeptQueueStat)
+	if len(qsB) != 1 || qsB[0].QueueKey != "dept:dpt_default" || qsB[0].Paused || qsB[0].OutboundQueued != 1 {
+		t.Fatalf("unexpected ListQueues tidB: %+v", qsB)
+	}
+
+	// Start shared pool: Tenant B must dial while Tenant A remains paused.
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pool.Start(runCtx)
+
+	select {
+	case <-bDialed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Tenant B dept:dpt_default was blocked by Tenant A pause")
+	}
+
+	mu.Lock()
+	aCountWhilePaused := originated[tidA]
+	bCountWhilePaused := originated[tidB]
+	mu.Unlock()
+	if aCountWhilePaused != 0 || bCountWhilePaused != 1 {
+		t.Fatalf("expected tidA=0 tidB=1 while tidA paused, got tidA=%d tidB=%d", aCountWhilePaused, bCountWhilePaused)
+	}
+
+	// Resume Tenant A and confirm its queued task drains with 0 drops.
+	live.ResumeQueue(tidA, "dept:dpt_default")
+	select {
+	case <-aDialed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("Tenant A dept:dpt_default failed to drain after resume")
+	}
+
+	dCtx, dCancel := context.WithTimeout(ctx, 2*time.Second)
+	_ = pool.Drain(dCtx)
+	dCancel()
+
+	mu.Lock()
+	finalA := originated[tidA]
+	finalB := originated[tidB]
+	mu.Unlock()
+	if finalA != 1 || finalB != 1 {
+		t.Fatalf("expected final originated tidA=1 tidB=1, got tidA=%d tidB=%d", finalA, finalB)
 	}
 }

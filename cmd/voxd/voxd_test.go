@@ -1530,7 +1530,7 @@ func TestWave8CallPersistenceGreetingExtractAndDueBriefPatrol(t *testing.T) {
 		Name:         "Wave8 默认语音配置",
 		VoiceID:      "cosy_zh_female",
 		SystemPrompt: "你是专业客服助理，回答简明准确。",
-		Greeting:     "您好，这里是Wave8智能客服中心，请问有什么可以帮您？",
+		Greeting:     "您好，这里是Wave8政企服务中心，请问有什么可以帮您？",
 		SoothingText: "正在为您查询，请稍候。",
 		Objective:    "确认客户退费与预约需求",
 		IsDefault:    true,
@@ -1643,7 +1643,7 @@ func TestWave8CallPersistenceGreetingExtractAndDueBriefPatrol(t *testing.T) {
 
 	// Turn-0 greeting frame must be emitted automatically from speech_cfg.
 	_, greetPayload, err := readClientWSFrame(br)
-	if err != nil || !strings.Contains(string(greetPayload), "Wave8智能客服中心") {
+	if err != nil || !strings.Contains(string(greetPayload), "Wave8政企服务中心") {
 		t.Fatalf("expected Turn-0 greeting.sent from speech_cfg, got %s err=%v", string(greetPayload), err)
 	}
 

@@ -29,6 +29,7 @@ type MediaStreamParams struct {
 	TrunkID   string
 	EntryID   string
 	BatchID   string
+	DeptID    string
 	Token     string
 }
 
@@ -69,6 +70,7 @@ func BuildMediaStreamURL(baseWSURL string, p MediaStreamParams) string {
 	setIfNonEmpty(q, "trunk_id", p.TrunkID)
 	setIfNonEmpty(q, "entry_id", p.EntryID)
 	setIfNonEmpty(q, "batch_id", p.BatchID)
+	setIfNonEmpty(q, "dept_id", p.DeptID)
 	setIfNonEmpty(q, "media_token", p.Token)
 
 	encoded := q.Encode()
@@ -95,7 +97,7 @@ func BuildOutboundAnswerExec(baseWSURL string, p MediaStreamParams) string {
 // BuildOutboundDialVars merges outbound call metadata and api_on_answer media stream attachment
 // into a fresh channel variable map without mutating baseVars.
 func BuildOutboundDialVars(baseVars map[string]string, baseWSURL string, p MediaStreamParams) map[string]string {
-	out := make(map[string]string, len(baseVars)+10)
+	out := make(map[string]string, len(baseVars)+11)
 	for k, v := range baseVars {
 		out[k] = v
 	}
@@ -144,6 +146,9 @@ func BuildOutboundDialVars(baseVars map[string]string, baseWSURL string, p Media
 	}
 	if v := strings.TrimSpace(p.BatchID); v != "" {
 		out["vox_batch_id"] = v
+	}
+	if v := strings.TrimSpace(p.DeptID); v != "" {
+		out["vox_dept_id"] = v
 	}
 
 	execCmd := BuildOutboundAnswerExec(baseWSURL, p)

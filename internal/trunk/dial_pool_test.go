@@ -634,7 +634,7 @@ func TestDialPoolPauseResumeZeroDrop(t *testing.T) {
 
 	for i := 0; i < countA; i++ {
 		if err := pool.Submit(ctx, DialTask{
-			TenantID: "t-pr",
+			TenantID: "local",
 			DeptID:   "dept-a",
 			QueueKey: "qA",
 			Priority: 10,
@@ -646,7 +646,7 @@ func TestDialPoolPauseResumeZeroDrop(t *testing.T) {
 	}
 	for i := 0; i < countB; i++ {
 		if err := pool.Submit(ctx, DialTask{
-			TenantID: "t-pr",
+			TenantID: "local",
 			DeptID:   "dept-b",
 			QueueKey: "qB",
 			Priority: 10,
@@ -658,7 +658,7 @@ func TestDialPoolPauseResumeZeroDrop(t *testing.T) {
 	}
 	for i := 0; i < countC; i++ {
 		if err := pool.Submit(ctx, DialTask{
-			TenantID: "t-pr",
+			TenantID: "local",
 			DeptID:   "dept-c",
 			QueueKey: "qC",
 			Priority: 90,
@@ -848,5 +848,226 @@ func TestDialPoolDeptMaxOutboundAndSnapshots(t *testing.T) {
 	}
 	if fs := finalMap["dept:dept-free"]; fs.Originated != freeTasks || fs.Failed != 0 || fs.InFlight != 0 || fs.Queued != 0 {
 		t.Fatalf("final dept-free snapshot = %+v, want originated=%d failed=0 in_flight=0 queued=0", fs, freeTasks)
+	}
+}
+
+func TestDialPoolMultiTenantDefaultDeptIsolation(t *testing.T) {
+	const (
+		deptCap        = 2
+		alphaCount     = 6
+		betaWave1Count = 5
+		betaWave2Count = 4
+	)
+
+	var (
+		mu              sync.Mutex
+		origByTenant    = make(map[string]int)
+		activeByTenant  = make(map[string]int)
+		peakByTenant    = make(map[string]int)
+		betaWave1Done   = make(chan struct{})
+		betaWave1Once   sync.Once
+		holdWave2       atomic.Bool
+		betaWave2Enter  = make(chan struct{}, betaWave2Count)
+		alphaEnter      = make(chan struct{}, alphaCount)
+		releaseWave2    = make(chan struct{})
+	)
+
+	pool := NewDialPool(DialPoolConfig{
+		Workers:  6,
+		QueueCap: 64,
+	}, DialHooks{
+		Reserve: func(_ context.Context, _ DialTask) (Decision, error) {
+			return Decision{Allowed: true, Code: DenyNone}, nil
+		},
+		Originate: func(_ context.Context, task DialTask) error {
+			mu.Lock()
+			activeByTenant[task.TenantID]++
+			if activeByTenant[task.TenantID] > peakByTenant[task.TenantID] {
+				peakByTenant[task.TenantID] = activeByTenant[task.TenantID]
+			}
+			mu.Unlock()
+
+			if holdWave2.Load() {
+				if task.TenantID == "t_beta" {
+					betaWave2Enter <- struct{}{}
+				} else if task.TenantID == "t_alpha" {
+					alphaEnter <- struct{}{}
+				}
+				<-releaseWave2
+			}
+
+			mu.Lock()
+			activeByTenant[task.TenantID]--
+			origByTenant[task.TenantID]++
+			bCount := origByTenant["t_beta"]
+			mu.Unlock()
+
+			if bCount == betaWave1Count {
+				betaWave1Once.Do(func() { close(betaWave1Done) })
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Pause only t_alpha's default department queue before submitting tasks for both tenants.
+	pool.PauseTenantQueue("t_alpha", "dept:dpt_default")
+	pool.Start(ctx)
+
+	for i := 0; i < alphaCount; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID:        "t_alpha",
+			DeptID:          "dpt_default",
+			QueueKey:        "dept:dpt_default",
+			Priority:        10,
+			DeptMaxOutbound: deptCap,
+			CallID:          fmt.Sprintf("alpha-%02d", i),
+			Phone:           fmt.Sprintf("1311000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit t_alpha[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < betaWave1Count; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID:        "t_beta",
+			DeptID:          "dpt_default",
+			QueueKey:        "dept:dpt_default",
+			Priority:        10,
+			DeptMaxOutbound: deptCap,
+			CallID:          fmt.Sprintf("beta-w1-%02d", i),
+			Phone:           fmt.Sprintf("1321000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit t_beta wave1[%d]: %v", i, err)
+		}
+	}
+
+	// Phase 1: t_beta must complete wave 1 completely unblocked while t_alpha remains frozen.
+	select {
+	case <-betaWave1Done:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for t_beta wave 1 while t_alpha is paused")
+	}
+
+	// Wait briefly until t_beta in-flight settles to 0 via snapshot polling (no time.Sleep).
+	for {
+		betaSnaps := pool.TenantQueueSnapshots("t_beta")
+		if len(betaSnaps) == 1 && betaSnaps[0].InFlight == 0 && betaSnaps[0].Originated == betaWave1Count {
+			break
+		}
+		if ctx.Err() != nil {
+			t.Fatalf("timed out waiting for t_beta snapshot to settle: %+v", betaSnaps)
+		}
+		tm := time.NewTimer(5 * time.Millisecond)
+		select {
+		case <-tm.C:
+		case <-ctx.Done():
+			tm.Stop()
+			t.Fatalf("context canceled waiting for t_beta snapshot")
+		}
+		tm.Stop()
+	}
+
+	mu.Lock()
+	alphaOrigWhilePaused := origByTenant["t_alpha"]
+	mu.Unlock()
+	if alphaOrigWhilePaused != 0 {
+		t.Fatalf("t_alpha originated %d calls while paused, want 0", alphaOrigWhilePaused)
+	}
+
+	alphaSnaps := pool.TenantQueueSnapshots("t_alpha")
+	if len(alphaSnaps) != 1 {
+		t.Fatalf("TenantQueueSnapshots(t_alpha) len = %d, want 1 (%+v)", len(alphaSnaps), alphaSnaps)
+	}
+	if a := alphaSnaps[0]; a.TenantID != "t_alpha" || a.QueueKey != "dept:dpt_default" || a.DeptID != "dpt_default" ||
+		!a.Paused || a.Queued != alphaCount || a.InFlight != 0 || a.Originated != 0 {
+		t.Fatalf("paused t_alpha snapshot = %+v, want isolated paused queue with queued=%d", a, alphaCount)
+	}
+
+	betaSnaps := pool.TenantQueueSnapshots("t_beta")
+	if len(betaSnaps) != 1 {
+		t.Fatalf("TenantQueueSnapshots(t_beta) len = %d, want 1 (%+v)", len(betaSnaps), betaSnaps)
+	}
+	if b := betaSnaps[0]; b.TenantID != "t_beta" || b.QueueKey != "dept:dpt_default" || b.DeptID != "dpt_default" ||
+		b.Paused || b.Queued != 0 || b.InFlight != 0 || b.Originated != betaWave1Count {
+		t.Fatalf("t_beta wave1 snapshot = %+v, want isolated active queue with originated=%d", b, betaWave1Count)
+	}
+
+	// Phase 2: Prove DeptMaxOutbound=2 is isolated per tenant (t_beta holding 2 slots does NOT block t_alpha).
+	holdWave2.Store(true)
+	for i := 0; i < betaWave2Count; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID:        "t_beta",
+			DeptID:          "dpt_default",
+			QueueKey:        "dept:dpt_default",
+			Priority:        10,
+			DeptMaxOutbound: deptCap,
+			CallID:          fmt.Sprintf("beta-w2-%02d", i),
+			Phone:           fmt.Sprintf("1322000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit t_beta wave2[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < deptCap; i++ {
+		select {
+		case <-betaWave2Enter:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for t_beta wave2 slot %d", i)
+		}
+	}
+
+	// Resume t_alpha while t_beta occupies all 2 of its own DeptMaxOutbound slots.
+	pool.ResumeTenantQueue("t_alpha", "dept:dpt_default")
+	for i := 0; i < deptCap; i++ {
+		select {
+		case <-alphaEnter:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for t_alpha slot %d while t_beta holds %d slots (cross-tenant DeptMaxOutbound leak)", i, deptCap)
+		}
+	}
+
+	// Mid-flight snapshots must independently show in_flight=2 for both tenants on dept:dpt_default.
+	midAlpha := pool.TenantQueueSnapshots("t_alpha")
+	midBeta := pool.TenantQueueSnapshots("t_beta")
+	if len(midAlpha) != 1 || midAlpha[0].InFlight != deptCap || midAlpha[0].Paused {
+		t.Fatalf("mid-flight t_alpha snapshot = %+v, want in_flight=%d paused=false", midAlpha, deptCap)
+	}
+	if len(midBeta) != 1 || midBeta[0].InFlight != deptCap || midBeta[0].Paused {
+		t.Fatalf("mid-flight t_beta snapshot = %+v, want in_flight=%d paused=false", midBeta, deptCap)
+	}
+
+	// Release all held calls and drain to completion with zero drops.
+	holdWave2.Store(false)
+	close(releaseWave2)
+	if err := pool.Drain(ctx); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	mu.Lock()
+	peakAlpha := peakByTenant["t_alpha"]
+	peakBeta := peakByTenant["t_beta"]
+	origAlpha := origByTenant["t_alpha"]
+	origBeta := origByTenant["t_beta"]
+	mu.Unlock()
+
+	if peakAlpha > deptCap || peakBeta > deptCap {
+		t.Fatalf("per-tenant peak in-flight exceeded DeptMaxOutbound=%d: alpha=%d beta=%d", deptCap, peakAlpha, peakBeta)
+	}
+	if origAlpha != alphaCount || origBeta != betaWave1Count+betaWave2Count {
+		t.Fatalf("final originated counts alpha=%d beta=%d, want %d/%d", origAlpha, origBeta, alphaCount, betaWave1Count+betaWave2Count)
+	}
+
+	finalAlpha := pool.TenantQueueSnapshots("t_alpha")
+	if len(finalAlpha) != 1 || finalAlpha[0].Originated != alphaCount || finalAlpha[0].Queued != 0 || finalAlpha[0].InFlight != 0 {
+		t.Fatalf("final t_alpha snapshot = %+v, want originated=%d queued=0 in_flight=0", finalAlpha, alphaCount)
+	}
+	finalBeta := pool.TenantQueueSnapshots("t_beta")
+	if len(finalBeta) != 1 || finalBeta[0].Originated != betaWave1Count+betaWave2Count || finalBeta[0].Queued != 0 || finalBeta[0].InFlight != 0 {
+		t.Fatalf("final t_beta snapshot = %+v, want originated=%d queued=0 in_flight=0", finalBeta, betaWave1Count+betaWave2Count)
+	}
+	allSnaps := pool.QueueSnapshots()
+	if len(allSnaps) != 2 || allSnaps[0].TenantID != "t_alpha" || allSnaps[1].TenantID != "t_beta" {
+		t.Fatalf("QueueSnapshots() = %+v, want 2 sorted tenant-scoped entries", allSnaps)
 	}
 }

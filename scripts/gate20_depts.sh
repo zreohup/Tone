@@ -95,11 +95,12 @@ step "Check 3/10: RedisGate InboundResv anti-starvation and elastic burst"
 run_required_tests "Check 3/10" "./internal/trunk/..." '^(TestInboundReservationPreventsStarvationAndElasticBurst|TestDeptInboundCapReleaseAndResvClamping)$'
 pass "Check 3/10: RedisGate InboundResv anti-starvation and dept inbound cap passed"
 
-# Check 4/10: DialPool multi-queue DRR + priority>=50 express lane + PauseQueue/ResumeQueue zero-drop
-step "Check 4/10: DialPool multi-queue DRR, priority>=50 express lane, and PauseQueue/ResumeQueue zero-drop"
-run_required_tests "Check 4/10" "./internal/trunk/..." '^(TestDialPoolMultiQueuePriorityAndDRR|TestDialPoolPauseResumeZeroDrop|TestDialPoolDeptMaxOutboundAndSnapshots)$'
+# Check 4/10: DialPool multi-queue DRR + priority>=50 express lane + multi-tenant dpt_default isolation + due brief patrol Priority=60
+step "Check 4/10: DialPool multi-queue DRR, multi-tenant dpt_default isolation, and due brief patrol Priority=60"
+run_required_tests "Check 4/10" "./internal/trunk/..." '^(TestDialPoolMultiQueuePriorityAndDRR|TestDialPoolPauseResumeZeroDrop|TestDialPoolDeptMaxOutboundAndSnapshots|TestDialPoolMultiTenantDefaultDeptIsolation)$'
 go test -race -count=1 ./internal/trunk/...
-pass "Check 4/10: DialPool multi-queue DRR, express lane, and pause/resume zero-drop passed"
+run_required_tests "Check 4/10" "./cmd/voxd/..." '^TestRunDueBriefPatrolInheritsDeptAndPriority60PG$'
+pass "Check 4/10: DialPool multi-queue DRR, multi-tenant dpt_default isolation, and due brief patrol Priority=60 passed"
 
 # Check 5/10: 4-layer LoadSessionSpec + CompileRolePrompt full-duplex/cascade parity
 step "Check 5/10: 4-layer LoadSessionSpec and CompileRolePrompt full-duplex/cascade parity"
@@ -119,7 +120,13 @@ step "Check 7/10: 3 dialect modes, IdentityScrubber streaming variants, and zero
 run_required_tests "Check 7/10" "./internal/speech/..." '^TestLoadSessionSpecDialectModes$'
 run_required_tests "Check 7/10" "./internal/llm/..." '^TestIdentityScrubberStreamingCrossChunkVariants$'
 go test -race -count=1 ./internal/llm/...
-run_required_tests "Check 7/10" "./cmd/voxd/..." '^(TestMediaWSIdentityScrubberBeforeTTS|TestMediaWSEscalateHeavyAndIMEscalationPG)$'
+run_required_tests "Check 7/10" "./cmd/voxd/..." '^(TestMediaWSIdentityScrubberBeforeTTS|TestMediaWSEscalateHeavyAndIMEscalationPG|TestMediaWSGreetingAndSoothingIdentityScrub)$'
+
+SCRUB_BYPASS="$(grep -rn 'llm\.ScrubText' cmd/voxd/media_ws.go 2>/dev/null || true)"
+if [ -n "$SCRUB_BYPASS" ]; then
+  printf '%s\n' "$SCRUB_BYPASS" >&2
+  fail "Check 7/10: raw llm.ScrubText bypass found in cmd/voxd/media_ws.go (must use scrubIdentityText)"
+fi
 
 RESIDUAL_AI_COPY="$(grep -rnE '我是AI|智能语音回环试拨通道|AI 通话跟进简报' cmd internal ui/src \
   --exclude='*_test.go' \
@@ -132,16 +139,18 @@ if [ -n "$RESIDUAL_AI_COPY" ]; then
 fi
 pass "Check 7/10: 3 dialect modes, IdentityScrubber 12+ variants, and zero residual AI copy passed"
 
-# Check 8/10: ShouldEscalateToIM + TopicCallEscalate 5-line card + SetQueueHub (list_queues/queue_callback, untrusted lock, 10/15/18/20 tools)
-step "Check 8/10: IM escalation 5-line card, SetQueueHub (10/15/18/20 tools + untrusted lock), and API depts/queues/WS"
-run_required_tests "Check 8/10" "./internal/outbox/..." '^(TestShouldEscalateToIM|TestFormatEscalationCardIsolation|TestCallEscalateHandlerIngestEvent|TestCallOpsSkillUnmannedIMWorkflow)$'
+# Check 8/10: SIP dept_id/vox_dept_id + ShouldEscalateToIM/RetriesExhausted + SetQueueHub + dual-tenant dpt_default isolation
+step "Check 8/10: SIP dept_id passthrough, IM escalation & RetriesExhausted, SetQueueHub, and dual-tenant dpt_default isolation"
+run_required_tests "Check 8/10" "./internal/sip/..." '^(TestBuildMediaStreamURL|TestBuildOutboundDialVarsAndRedaction)$'
+go test -race -count=1 ./internal/sip/...
+run_required_tests "Check 8/10" "./internal/outbox/..." '^(TestShouldEscalateToIM|TestShouldFlagRetriesExhausted|TestFormatEscalationCardRetriesExhausted|TestFormatEscalationCardIsolation|TestCallEscalateHandlerIngestEvent|TestCallOpsSkillUnmannedIMWorkflow)$'
 go test -race -count=1 ./internal/outbox/...
 run_required_tests "Check 8/10" "./internal/mcp/..." '^(TestQueueToolsZeroTenantIDOnInputs|TestQueueHubOrthogonalCountsAndSecurityLock|TestAll10ToolsUnchangedAndCallHubAdds5Tools)$'
 go test -race -count=1 ./internal/mcp/...
-run_required_tests "Check 8/10" "./cmd/voxd/..." '^(TestVoxQueueHubCallbackBriefAuditAndDialPoolPG|TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG|TestMediaWSActiveCallsSnapshotTenantIsolation)$'
-run_required_tests "Check 8/10" "./internal/api/..." '^(TestDeptsCRUDConflictAndAudits|TestQueuesLivePauseResumeTrunksBatchesAndOpsOverview|TestWSHubCallActiveEndedAndUtteranceMeta)$'
+run_required_tests "Check 8/10" "./cmd/voxd/..." '^(TestVoxQueueHubCallbackBriefAuditAndDialPoolPG|TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG|TestMediaWSActiveCallsSnapshotTenantIsolation|TestEscalationOnRetriesExhaustedActionableVsColdBatchPG|TestVoxQueueLiveDualTenantDefaultDeptIsolationPG)$'
+run_required_tests "Check 8/10" "./internal/api/..." '^(TestDeptsCRUDConflictAndAudits|TestQueuesLivePauseResumeTrunksBatchesAndOpsOverview|TestWSHubCallActiveEndedAndUtteranceMeta|TestDualTenantDefaultDeptQueueIsolation)$'
 go test -race -count=1 ./internal/api/...
-pass "Check 8/10: IM escalation, SetQueueHub (10/15/18/20 tools), and API depts/queues/WS passed"
+pass "Check 8/10: SIP dept_id, IM escalation/RetriesExhausted, SetQueueHub, and dual-tenant dpt_default isolation passed"
 
 # Check 9/10: UI typecheck + Vitest (depts.test.tsx 4-call 0 cross-talk + 65+ tests) + 5D De-AI scan
 step "Check 9/10: UI typecheck, Vitest (depts.test.tsx + 65+ tests), and 5D De-AI scan"
@@ -243,7 +252,7 @@ for (const file of seen) {
   console.log(`  first-screen JS: ${path.basename(file)} = ${size} B`);
 }
 
-const firstScreenLimit = 245000;
+const firstScreenLimit = 236000;
 console.log(`  entry JS: ${path.basename(entryFile)} = ${entryBytes} B (limit <= ${entryLimit} B)`);
 console.log(`  first-screen total JS = ${firstScreenBytes} B (limit <= ${firstScreenLimit} B)`);
 

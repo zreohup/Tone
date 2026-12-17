@@ -2654,8 +2654,23 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 				latestNote := firstNonEmpty(marked.LatestNote, marked.Summary)
 				reason := firstNonEmpty(marked.LatestNote, marked.Summary, marked.Title)
 				nextAttempt := parseBriefNextAttempt(marked, prevCall)
+				deptID := firstNonEmpty(marked.DeptID, prevCall.DeptID)
+				if deptID == "" {
+					if routeLookupID := firstNonEmpty(outboundRouteID, prevCall.RouteID); routeLookupID != "" {
+						if route, rErr := rt.PGStore.GetRoute(ctx, tid, routeLookupID); rErr == nil {
+							deptID = strings.TrimSpace(route.DeptID)
+						}
+					}
+				}
+				queueKey := ""
+				if deptID != "" {
+					queueKey = "dept:" + deptID
+				}
 				vars := map[string]string{
 					"brief_id": marked.ID,
+				}
+				if deptID != "" {
+					vars["dept_id"] = deptID
 				}
 				if entryID != "" {
 					vars["entry_id"] = entryID
@@ -2679,6 +2694,9 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 					EntryID:      entryID,
 					RouteID:      outboundRouteID,
 					TrunkID:      outboundTrunkID,
+					DeptID:       deptID,
+					QueueKey:     queueKey,
+					Priority:     60,
 					BriefID:      marked.ID,
 					Reason:       reason,
 					AttemptNo:    nextAttempt,

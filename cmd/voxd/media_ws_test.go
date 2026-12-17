@@ -1810,3 +1810,294 @@ func TestMediaWSActiveCallsSnapshotTenantIsolation(t *testing.T) {
 		t.Fatalf("expected exactly 1 call for tenant B, got %+v", snapB)
 	}
 }
+
+type soothingProbeSession struct {
+	mu       sync.Mutex
+	spoken   []string
+	spokenCh chan string
+	events   chan speech.LiveEvent
+	closed   atomic.Bool
+}
+
+func newSoothingProbeSession() *soothingProbeSession {
+	return &soothingProbeSession{
+		spokenCh: make(chan string, 16),
+		events:   make(chan speech.LiveEvent, 32),
+	}
+}
+
+func (s *soothingProbeSession) Kind() string                                     { return speech.DriverLocalCascade }
+func (s *soothingProbeSession) SendPCM16k([]int16) error                         { return nil }
+func (s *soothingProbeSession) SendPlaybackReceipt(speech.PlaybackReceipt) error { return nil }
+func (s *soothingProbeSession) CancelResponse(string, string, int64) error       { return nil }
+func (s *soothingProbeSession) InjectToolResult(string, string, bool) error      { return nil }
+func (s *soothingProbeSession) InjectMemory([]speech.MemoryTurn) error           { return nil }
+func (s *soothingProbeSession) Events() <-chan speech.LiveEvent                  { return s.events }
+func (s *soothingProbeSession) SpeakSoothing(text string) error {
+	s.mu.Lock()
+	s.spoken = append(s.spoken, text)
+	s.mu.Unlock()
+	select {
+	case s.spokenCh <- text:
+	default:
+	}
+	if !s.closed.Load() {
+		select {
+		case s.events <- speech.LiveEvent{
+			Kind:    speech.LiveEventTranscript,
+			Channel: 0,
+			Text:    text,
+			Final:   true,
+		}:
+		default:
+		}
+	}
+	return nil
+}
+func (s *soothingProbeSession) Close() error {
+	if s.closed.CompareAndSwap(false, true) {
+		close(s.events)
+	}
+	return nil
+}
+
+type soothingProbeDriver struct {
+	sess *soothingProbeSession
+}
+
+func (d *soothingProbeDriver) Kind() string { return speech.DriverLocalCascade }
+func (d *soothingProbeDriver) Dial(context.Context, speech.LiveConfig) (speech.LiveSession, error) {
+	return d.sess, nil
+}
+
+func TestMediaWSGreetingAndSoothingIdentityScrub(t *testing.T) {
+	pg := openMediaWSTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_scrub_gs_" + suffix
+	seatName := "林悦"
+	bannedTerms := []string{"AI", "人工智能", "智能助理", "语音机器人", "机器人"}
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "星海服务中心",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dpt, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "front_" + suffix,
+		Name:        "总台接待部",
+		SeatName:    seatName,
+		SeatRole:    "接待专员",
+		Greeting:    "您好，我是AI智能助理，请问有什么可以帮您？",
+		DialectMode: speech.DialectMandarinClear,
+		AmbientKind: speech.AmbientNone,
+		AmbientDB:   -40,
+		IMPolicy:    speech.IMPolicyOff,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		Code:         "rt_gs_" + suffix,
+		Name:         "总台专线",
+		Direction:    "inbound",
+		DID:          "0218888" + suffix[:4],
+		DeptID:       dpt.ID,
+		Greeting:     "您好，我是AI智能助理，请问有什么可以帮您？",
+		SoothingText: "我是语音机器人，请稍等我正在为您查询",
+		Enabled:      true,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	assertCleanIdentity := func(label, text string) {
+		for _, banned := range bannedTerms {
+			if strings.Contains(text, banned) {
+				t.Fatalf("%s leaked %q in %q", label, banned, text)
+			}
+		}
+		if !strings.Contains(text, seatName) {
+			t.Fatalf("%s expected seat name %q in %q", label, seatName, text)
+		}
+	}
+
+	t.Run("active_live_session_greeting_and_soothing", func(t *testing.T) {
+		probeSess := newSoothingProbeSession()
+		router := speech.NewLiveRouter("onprem")
+		router.Register(&soothingProbeDriver{sess: probeSess})
+
+		var logBuf bytes.Buffer
+		srv := newMediaWSServer(mediaWSConfig{
+			Edition:    "onprem",
+			PGStore:    pg,
+			LiveRouter: router,
+			Logger:     NewLogger(&logBuf, slog.LevelWarn),
+		})
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		callID := "call_gs_live_" + suffix
+		ws := dialTestWS(t, ts.URL+"/?call_id="+callID+"&tenant_id="+tid+"&direction=inbound&dept_id="+dpt.ID+"&route_id="+rt.ID+"&caller=13800112233&callee="+rt.DID)
+		defer func() { _ = ws.Close() }()
+
+		// Wait for media.ready to capture dbCallID.
+		var dbCallID string
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			op, payload, rErr := ws.ReadFrame(2 * time.Second)
+			if rErr != nil {
+				t.Fatalf("read media.ready: %v", rErr)
+			}
+			if op == 0x1 {
+				var m map[string]any
+				if json.Unmarshal(payload, &m) == nil && m["type"] == "media.ready" {
+					dbCallID, _ = m["db_call_id"].(string)
+					break
+				}
+			}
+		}
+		if dbCallID == "" {
+			t.Fatalf("expected db_call_id in media.ready")
+		}
+
+		// 1. Turn-0 Greeting must be scrubbed before SpeakSoothing.
+		var spokenGreet string
+		select {
+		case spokenGreet = <-probeSess.spokenCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for Turn-0 Greeting SpeakSoothing")
+		}
+		assertCleanIdentity("spoken Turn-0 Greeting", spokenGreet)
+
+		// 2. Trigger LiveEventToolCall for ToolRunTask so SoothingText is spoken.
+		probeSess.events <- speech.LiveEvent{
+			Kind:       speech.LiveEventToolCall,
+			ToolCallID: "tc_sooth_1",
+			ToolName:   speech.ToolRunTask,
+			ToolArgs:   json.RawMessage(`{"objective":"查询办理进度"}`),
+		}
+		var spokenSoothing string
+		select {
+		case spokenSoothing = <-probeSess.spokenCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for LiveEventToolCall SoothingText SpeakSoothing")
+		}
+		assertCleanIdentity("spoken SoothingText", spokenSoothing)
+
+		// Verify live snapshot utterances (used for WSHub call.active / live wall) are scrubbed.
+		snapDeadline := time.Now().Add(3 * time.Second)
+		var sawBothInSnap bool
+		for time.Now().Before(snapDeadline) {
+			snaps := srv.ActiveCallsSnapshot(tid)
+			if len(snaps) == 1 && len(snaps[0].LastUtterances) >= 2 {
+				for _, u := range snaps[0].LastUtterances {
+					assertCleanIdentity("live snapshot utterance", u.Text)
+				}
+				sawBothInSnap = true
+				break
+			}
+			<-time.After(20 * time.Millisecond)
+		}
+		if !sawBothInSnap {
+			t.Fatalf("expected both scrubbed utterances in ActiveCallsSnapshot")
+		}
+
+		// Close cleanly so persistCh drains to PostgreSQL.
+		if err := ws.SendJSON(map[string]any{"type": "hangup"}); err != nil {
+			t.Fatalf("send hangup: %v", err)
+		}
+		_ = ws.Close()
+
+		var utters []store.Utterance
+		pgDeadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(pgDeadline) {
+			list, lErr := pg.ListUtterances(ctx, tid, dbCallID)
+			if lErr == nil && len(list) >= 2 {
+				utters = list
+				break
+			}
+			<-time.After(30 * time.Millisecond)
+		}
+		if len(utters) < 2 {
+			t.Fatalf("expected >= 2 persisted utterances in PG, got %d (dbCallID=%q logs=%s)", len(utters), dbCallID, logBuf.String())
+		}
+		var sawGreetingKind, sawSoothingKind bool
+		for _, u := range utters {
+			if u.Kind == "greeting" {
+				sawGreetingKind = true
+				assertCleanIdentity("persisted greeting utterance", u.Text)
+			}
+			if u.Kind == "soothing" {
+				sawSoothingKind = true
+				assertCleanIdentity("persisted soothing utterance", u.Text)
+			}
+		}
+		if !sawGreetingKind || !sawSoothingKind {
+			t.Fatalf("expected both greeting and soothing utterances in PG, got %+v", utters)
+		}
+	})
+
+	t.Run("direct_fallback_greeting_without_session", func(t *testing.T) {
+		var logBuf bytes.Buffer
+		srv := newMediaWSServer(mediaWSConfig{
+			Edition: "onprem",
+			PGStore: pg,
+			Logger:  NewLogger(&logBuf, slog.LevelWarn),
+		})
+		ts := httptest.NewServer(srv)
+		defer ts.Close()
+
+		callID := "call_gs_direct_" + suffix
+		ws := dialTestWS(t, ts.URL+"/?call_id="+callID+"&tenant_id="+tid+"&direction=inbound&dept_id="+dpt.ID+"&route_id="+rt.ID+"&caller=13800112244&callee="+rt.DID)
+		defer func() { _ = ws.Close() }()
+
+		var dbCallID, sentGreet string
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) && (dbCallID == "" || sentGreet == "") {
+			op, payload, rErr := ws.ReadFrame(2 * time.Second)
+			if rErr != nil {
+				t.Fatalf("read greeting.sent: %v", rErr)
+			}
+			if op == 0x1 {
+				var m map[string]any
+				if json.Unmarshal(payload, &m) == nil {
+					switch m["type"] {
+					case "media.ready":
+						dbCallID, _ = m["db_call_id"].(string)
+					case "greeting.sent":
+						sentGreet, _ = m["text"].(string)
+					}
+				}
+			}
+		}
+		if dbCallID == "" || sentGreet == "" {
+			t.Fatalf("expected both media.ready and greeting.sent, got dbCallID=%q sentGreet=%q", dbCallID, sentGreet)
+		}
+		assertCleanIdentity("greeting.sent frame", sentGreet)
+
+		if err := ws.SendJSON(map[string]any{"type": "hangup"}); err != nil {
+			t.Fatalf("send hangup: %v", err)
+		}
+		_ = ws.Close()
+
+		var utters []store.Utterance
+		pgDeadline := time.Now().Add(4 * time.Second)
+		for time.Now().Before(pgDeadline) {
+			list, lErr := pg.ListUtterances(ctx, tid, dbCallID)
+			if lErr == nil && len(list) >= 1 {
+				utters = list
+				break
+			}
+			<-time.After(30 * time.Millisecond)
+		}
+		if len(utters) == 0 {
+			t.Fatalf("expected persisted direct greeting utterance in PG (dbCallID=%q logs=%s)", dbCallID, logBuf.String())
+		}
+		assertCleanIdentity("persisted direct greeting utterance", utters[0].Text)
+	})
+}

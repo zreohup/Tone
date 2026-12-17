@@ -1425,7 +1425,7 @@ func (s *mediaWSServer) handleSession(
 			if strings.TrimSpace(reply) == "" {
 				return "后台协同任务已处理完成。", nil
 			}
-			return reply, nil
+			return scrubIdentityText(seatName, reply), nil
 		},
 	})
 	handle.tasks = taskRelay
@@ -1449,7 +1449,7 @@ func (s *mediaWSServer) handleSession(
 			return
 		}
 		handle.markAttention(false)
-		closing := speech.DialectEscalationClosing
+		closing := scrubIdentityText(seatName, speech.DialectEscalationClosing)
 		nowMS := int(time.Since(callStart).Milliseconds())
 		spoken := false
 		if sess := handle.getSession(); sess != nil {
@@ -1648,11 +1648,13 @@ func (s *mediaWSServer) handleSession(
 						s.emitCallUtteranceMeta(tenantID, callID, seq, 1, evalText, callSpeech.Spec)
 					}
 				case speech.LiveEventToolCall:
-					if ev.ToolName == speech.ToolRunTask && callSpeech.SoothingText != "" {
-						turnMu.Lock()
-						pendingAIKind = "soothing"
-						turnMu.Unlock()
-						_ = sess.SpeakSoothing(callSpeech.SoothingText)
+					if ev.ToolName == speech.ToolRunTask {
+						if soothing := scrubIdentityText(seatName, strings.TrimSpace(callSpeech.SoothingText)); soothing != "" {
+							turnMu.Lock()
+							pendingAIKind = "soothing"
+							turnMu.Unlock()
+							_ = sess.SpeakSoothing(soothing)
+						}
 					}
 					ack := taskRelay.HandleToolCall(ev.ToolCallID, ev.ToolName, ev.ToolArgs)
 					_ = sess.InjectToolResult(ev.ToolCallID, ack, false)
@@ -1941,9 +1943,9 @@ func (s *mediaWSServer) handleSession(
 	})
 
 	// Turn-0 Greeting: speak via active live session or emit/persist directly when configured.
-	greet := llm.ScrubText(strings.TrimSpace(callSpeech.Greeting))
+	greet := scrubIdentityText(seatName, strings.TrimSpace(callSpeech.Greeting))
 	if greet == "" && isLoopback && !speechGovernanceBlocked.Load() {
-		greet = "您好，这里是语音线路连通测试通道，请说出您的需求。"
+		greet = scrubIdentityText(seatName, "您好，这里是语音线路连通测试通道，请说出您的需求。")
 	}
 	if greet != "" {
 		if sess := handle.getSession(); sess != nil && (!isLoopback || sessionHasTTS.Load()) {
@@ -2063,7 +2065,7 @@ func (s *mediaWSServer) handleSession(
 						aSeq := utterSeq
 						turnMu.Unlock()
 						callerNote := "已收到语音输入"
-						replyText := buildOfflineLoopbackReply(callerNote)
+						replyText := scrubIdentityText(seatName, buildOfflineLoopbackReply(callerNote))
 						appendMemory("user", callerNote)
 						enqueueUtterance(cSeq, 1, nowMS, nowMS, callerNote, "speech", false)
 						emitLoopbackUtterance(cSeq, 1, callerNote)
@@ -2303,7 +2305,7 @@ func (s *mediaWSServer) handleSession(
 						}
 						cleanReply := scrubIdentityText(seatName, strings.TrimSpace(reply))
 						if cleanReply == "" {
-							cleanReply = buildOfflineLoopbackReply(textOut)
+							cleanReply = scrubIdentityText(seatName, buildOfflineLoopbackReply(textOut))
 						}
 						if cleanReply != "" {
 							turnMu.Lock()

@@ -3,9 +3,11 @@ package api
 import (
 	"bufio"
 	"context"
+	"crypto/ecdsa"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -46,29 +48,32 @@ func (f *testQueueLive) TrunkActiveCounts(_ context.Context, trunkID string) (to
 	return c[0], c[1], c[2]
 }
 
-func (f *testQueueLive) QueueSnapshots() []trunk.QueueStat {
+func (f *testQueueLive) QueueSnapshots(tenantID string) []trunk.QueueStat {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	out := make([]trunk.QueueStat, len(f.queueStats))
-	for i, q := range f.queueStats {
-		q.Paused = f.pausedKeys[q.QueueKey]
-		out[i] = q
+	out := make([]trunk.QueueStat, 0, len(f.queueStats))
+	for _, q := range f.queueStats {
+		if q.TenantID != "" && q.TenantID != tenantID {
+			continue
+		}
+		q.Paused = f.pausedKeys[tenantID+"\x00"+q.QueueKey]
+		out = append(out, q)
 	}
 	return out
 }
 
-func (f *testQueueLive) PauseQueue(queueKey string) {
+func (f *testQueueLive) PauseQueue(tenantID, queueKey string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pausedKeys[queueKey] = true
-	f.pauseCalls = append(f.pauseCalls, queueKey)
+	f.pausedKeys[tenantID+"\x00"+queueKey] = true
+	f.pauseCalls = append(f.pauseCalls, tenantID+":"+queueKey)
 }
 
-func (f *testQueueLive) ResumeQueue(queueKey string) {
+func (f *testQueueLive) ResumeQueue(tenantID, queueKey string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.pausedKeys[queueKey] = false
-	f.resumeCalls = append(f.resumeCalls, queueKey)
+	f.pausedKeys[tenantID+"\x00"+queueKey] = false
+	f.resumeCalls = append(f.resumeCalls, tenantID+":"+queueKey)
 }
 
 func (f *testQueueLive) ActiveCallsSnapshot(tenantID string) []LiveCallSnapshot {
@@ -444,6 +449,7 @@ func TestQueuesLivePauseResumeTrunksBatchesAndOpsOverview(t *testing.T) {
 	live.trunkCounts[trkOut.ID] = [3]int{5, 2, 3}
 	live.queueStats = []trunk.QueueStat{
 		{
+			TenantID:   tid,
 			QueueKey:   qkey,
 			DeptID:     dpt.ID,
 			Priority:   30,
@@ -453,6 +459,7 @@ func TestQueuesLivePauseResumeTrunksBatchesAndOpsOverview(t *testing.T) {
 			Failed:     1,
 		},
 		{
+			TenantID: "other_tenant",
 			QueueKey: "dept:other_tenant_dept",
 			DeptID:   "other_tenant_dept",
 			Priority: 10,
@@ -734,5 +741,286 @@ func TestWSHubCallActiveEndedAndUtteranceMeta(t *testing.T) {
 	}
 	if mEnded["type"] != "call.ended" || mEnded["call_id"] != callID {
 		t.Fatalf("unexpected call.ended payload: %+v", mEnded)
+	}
+}
+
+type poolQueueLive struct {
+	pool *trunk.DialPool
+}
+
+func (p *poolQueueLive) TrunkActiveCounts(_ context.Context, _ string) (total, inbound, outbound int) {
+	return 0, 0, 0
+}
+
+func (p *poolQueueLive) QueueSnapshots(tenantID string) []trunk.QueueStat {
+	return p.pool.TenantQueueSnapshots(tenantID)
+}
+
+func (p *poolQueueLive) PauseQueue(tenantID, queueKey string) {
+	p.pool.PauseTenantQueue(tenantID, queueKey)
+}
+
+func (p *poolQueueLive) ResumeQueue(tenantID, queueKey string) {
+	p.pool.ResumeTenantQueue(tenantID, queueKey)
+}
+
+func (p *poolQueueLive) ActiveCallsSnapshot(_ string) []LiveCallSnapshot {
+	return nil
+}
+
+type deptTestAuth struct {
+	tid         string
+	accessToken string
+	priv        *ecdsa.PrivateKey
+	connID      string
+}
+
+func setupDeptTestTenant(t *testing.T, st *store.Store, p *Portal, kv KVStore, tid, code, name string) deptTestAuth {
+	ctx := context.Background()
+	pwdHash, _ := p.auth.HashPassword("StrongPass#2026")
+	login := "adm_" + code
+	if _, err := st.ProvisionTenant(ctx, "init_"+code, store.Tenant{
+		TenantID:      tid,
+		Code:          code,
+		Name:          name,
+		Edition:       EditionCloud,
+		Tier:          "standard",
+		Status:        "active",
+		BalanceMicros: 1_000_000_000,
+	}, login, "Admin", pwdHash); err != nil {
+		t.Fatalf("ProvisionTenant %s: %v", tid, err)
+	}
+	if _, err := st.TopupTenant(ctx, tid, 1_000_000_000); err != nil {
+		t.Fatalf("TopupTenant %s: %v", tid, err)
+	}
+	users, err := st.ListUsers(ctx, tid, store.UserFilter{Limit: 10})
+	if err != nil || len(users) == 0 {
+		t.Fatalf("ListUsers %s: %v (len=%d)", tid, err, len(users))
+	}
+	u := users[0]
+	mustChange := false
+	if _, err := st.UpdateUser(ctx, tid, store.UserPatch{ID: u.ID, MustChangePwd: &mustChange}); err != nil {
+		t.Fatalf("clear must_change_pwd %s: %v", tid, err)
+	}
+	priv, pubDER, pubB64, fp := genDeviceKeypair(t)
+	chSig := signChallengeDER(t, priv, code+"|"+u.Login+"|"+fp)
+	rrLogin := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/auth/login", "", nil, "", map[string]any{
+		"tenant_code":        code,
+		"login":              u.Login,
+		"password":           "StrongPass#2026",
+		"client_mode":        "web_session",
+		"device_pub_der_b64": pubB64,
+		"fp_sha256_hex":      fp,
+		"challenge_sig_b64":  chSig,
+	}, nil)
+	if rrLogin.Code != http.StatusOK {
+		t.Fatalf("login %s status=%d body=%s", tid, rrLogin.Code, rrLogin.Body.String())
+	}
+	var loginResp struct {
+		AccessToken string `json:"access_token"`
+	}
+	if err := json.Unmarshal(rrLogin.Body.Bytes(), &loginResp); err != nil {
+		t.Fatalf("unmarshal login %s: %v", tid, err)
+	}
+	connID := "ws_" + code
+	if cl, cErr := p.auth.VerifyJWT(ctx, loginResp.AccessToken); cErr == nil {
+		_ = kv.Set(ctx, "vox:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, connID+"|", 60*time.Second)
+		_ = kv.Set(ctx, "vox:devpub:"+cl.TID+":"+cl.DID, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	}
+	return deptTestAuth{
+		tid:         tid,
+		accessToken: loginResp.AccessToken,
+		priv:        priv,
+		connID:      connID,
+	}
+}
+
+func TestDualTenantDefaultDeptQueueIsolation(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	st := openBizTestStore(t)
+	ctx := context.Background()
+
+	vault, err := seal.EnsureOrLoadVault(filepath.Join(t.TempDir(), "seal_secret"))
+	if err != nil {
+		t.Fatalf("EnsureOrLoadVault: %v", err)
+	}
+	kv := NewMemKV(time.Now)
+	p, err := NewPortal(Config{
+		Edition: EditionCloud,
+		Vault:   vault,
+		Store:   st,
+		KV:      kv,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	suffix := store.NewUUIDv7()[24:]
+	tidA := "t_alpha_" + suffix
+	tidB := "t_beta_" + suffix
+	authA := setupDeptTestTenant(t, st, p, kv, tidA, "alpha_"+suffix, "租户甲_"+suffix)
+	authB := setupDeptTestTenant(t, st, p, kv, tidB, "beta_"+suffix, "租户乙_"+suffix)
+
+	const (
+		defaultDeptID = "dpt_default"
+		defaultQKey   = "dept:" + defaultDeptID
+	)
+
+	// Ensure both tenants have the shared default department ID "dpt_default".
+	for _, au := range []deptTestAuth{authA, authB} {
+		rr := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/depts", au.accessToken, au.priv, au.connID, nil, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/depts (%s) status=%d body=%s", au.tid, rr.Code, rr.Body.String())
+		}
+		var resp struct {
+			Depts []store.Dept `json:"depts"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal depts (%s): %v", au.tid, err)
+		}
+		if len(resp.Depts) != 1 || resp.Depts[0].ID != defaultDeptID {
+			t.Fatalf("expected default dept %s for %s, got %+v", defaultDeptID, au.tid, resp.Depts)
+		}
+	}
+
+	alphaSettledCh := make(chan string, 16)
+	betaSettledCh := make(chan string, 16)
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{
+		Workers:     4,
+		QueueCap:    64,
+		BaseBackoff: 5 * time.Millisecond,
+		MaxBackoff:  20 * time.Millisecond,
+	}, trunk.DialHooks{
+		Reserve: func(_ context.Context, _ trunk.DialTask) (trunk.Decision, error) {
+			return trunk.Decision{Allowed: true}, nil
+		},
+		Originate: func(_ context.Context, _ trunk.DialTask) error {
+			return nil
+		},
+		OnSettled: func(_ context.Context, task trunk.DialTask, status trunk.DialStatus, _ string) {
+			if status != trunk.DialStatusOriginated {
+				return
+			}
+			switch task.TenantID {
+			case tidA:
+				alphaSettledCh <- task.CallID
+			case tidB:
+				betaSettledCh <- task.CallID
+			}
+		},
+	})
+	pool.Start(ctx)
+	defer func() {
+		drainCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = pool.Drain(drainCtx)
+	}()
+
+	p.SetQueueLiveProvider(&poolQueueLive{pool: pool})
+
+	// 1. Tenant A pauses dept:dpt_default via REST API.
+	rrPause := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/queues/"+defaultQKey+"/pause", authA.accessToken, authA.priv, authA.connID, map[string]any{}, nil)
+	if rrPause.Code != http.StatusOK {
+		t.Fatalf("Tenant A pause status=%d body=%s", rrPause.Code, rrPause.Body.String())
+	}
+
+	// 2. Enqueue 3 tasks for Tenant A and 3 tasks for Tenant B on the same queue key dept:dpt_default.
+	for i := range 3 {
+		if err := pool.Submit(ctx, trunk.DialTask{
+			TenantID:        tidA,
+			CallID:          fmt.Sprintf("call_a_%d_%s", i, suffix),
+			TrunkID:         "trk_a",
+			DeptID:          defaultDeptID,
+			QueueKey:        defaultQKey,
+			Priority:        10,
+			DeptMaxOutbound: 4,
+			Phone:           fmt.Sprintf("1380001000%d", i),
+		}); err != nil {
+			t.Fatalf("submit tenant A task %d: %v", i, err)
+		}
+		if err := pool.Submit(ctx, trunk.DialTask{
+			TenantID:        tidB,
+			CallID:          fmt.Sprintf("call_b_%d_%s", i, suffix),
+			TrunkID:         "trk_b",
+			DeptID:          defaultDeptID,
+			QueueKey:        defaultQKey,
+			Priority:        10,
+			DeptMaxOutbound: 4,
+			Phone:           fmt.Sprintf("1390001000%d", i),
+		}); err != nil {
+			t.Fatalf("submit tenant B task %d: %v", i, err)
+		}
+	}
+
+	// 3. Tenant B's 3 tasks must all dial and settle normally while Tenant A remains frozen.
+	for i := range 3 {
+		select {
+		case <-betaSettledCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for tenant B task %d/3 to settle", i+1)
+		}
+	}
+	select {
+	case cid := <-alphaSettledCh:
+		t.Fatalf("tenant A task %s dialed while dept:dpt_default was paused", cid)
+	case <-time.After(120 * time.Millisecond):
+	}
+
+	// 4. GET /api/v1/queues/live for Tenant A vs Tenant B must reflect isolated paused/queued/originated counts.
+	fetchDefaultQueue := func(au deptTestAuth) DeptQueueStat {
+		rr := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/queues/live", au.accessToken, au.priv, au.connID, nil, nil)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("GET /api/v1/queues/live (%s) status=%d body=%s", au.tid, rr.Code, rr.Body.String())
+		}
+		var snap struct {
+			Queues []DeptQueueStat `json:"queues"`
+		}
+		if err := json.Unmarshal(rr.Body.Bytes(), &snap); err != nil {
+			t.Fatalf("unmarshal live (%s): %v", au.tid, err)
+		}
+		for _, q := range snap.Queues {
+			if q.QueueKey == defaultQKey && q.DeptID == defaultDeptID {
+				return q
+			}
+		}
+		t.Fatalf("missing %s in live queues for %s: %+v", defaultQKey, au.tid, snap.Queues)
+		return DeptQueueStat{}
+	}
+
+	qA := fetchDefaultQueue(authA)
+	if !qA.Paused || qA.OutboundQueued != 3 || qA.Originated != 0 {
+		t.Fatalf("tenant A default queue mismatch: got %+v, want paused=true queued=3 originated=0", qA)
+	}
+	qB := fetchDefaultQueue(authB)
+	if qB.Paused || qB.OutboundQueued != 0 || qB.Originated != 3 {
+		t.Fatalf("tenant B default queue mismatch (possible cross-tenant leak): got %+v, want paused=false queued=0 originated=3", qB)
+	}
+
+	// 5. Ops overview computeOpsTenantQueueMetrics must have 0 cross-tenant count leakage.
+	mA := p.computeOpsTenantQueueMetrics(ctx, tidA)
+	mB := p.computeOpsTenantQueueMetrics(ctx, tidB)
+	if mA.ActiveQueues != 1 {
+		t.Fatalf("ops metrics tenant A ActiveQueues=%d, want 1 (3 queued tasks)", mA.ActiveQueues)
+	}
+	if mB.ActiveQueues != 0 {
+		t.Fatalf("ops metrics tenant B ActiveQueues=%d, want 0 (tenant A queued tasks leaked!)", mB.ActiveQueues)
+	}
+
+	// 6. Tenant A resumes dept:dpt_default and all 3 queued tasks drain with zero drops.
+	rrResume := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/queues/"+defaultQKey+"/resume", authA.accessToken, authA.priv, authA.connID, map[string]any{}, nil)
+	if rrResume.Code != http.StatusOK {
+		t.Fatalf("Tenant A resume status=%d body=%s", rrResume.Code, rrResume.Body.String())
+	}
+	for i := range 3 {
+		select {
+		case <-alphaSettledCh:
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for tenant A resumed task %d/3 to settle", i+1)
+		}
+	}
+	qAAfter := fetchDefaultQueue(authA)
+	if qAAfter.Paused || qAAfter.OutboundQueued != 0 || qAAfter.Originated != 3 {
+		t.Fatalf("tenant A after resume mismatch: got %+v, want paused=false queued=0 originated=3", qAAfter)
 	}
 }

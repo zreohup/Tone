@@ -742,6 +742,7 @@ func originateWithMedia(
 			TrunkID:   firstNonEmpty(task.TrunkID, sanitizeCode(routeRef)),
 			EntryID:   task.EntryID,
 			BatchID:   task.BatchID,
+			DeptID:    task.DeptID,
 			Token:     mediaToken,
 		}
 		vars := sip.BuildOutboundDialVars(map[string]string{
@@ -770,6 +771,7 @@ func originateWithMedia(
 		TrunkID:   snap.TrunkID,
 		EntryID:   task.EntryID,
 		BatchID:   task.BatchID,
+		DeptID:    task.DeptID,
 		Token:     mediaToken,
 	}
 
@@ -1015,21 +1017,43 @@ func newRuntimeDialPool(deps dialPoolDeps) *trunk.DialPool {
 			if status == trunk.DialStatusCanceled {
 				return
 			}
-			briefID, autoScheduledAt := scheduleUnansweredRetry(ctx, deps.PGStore, deps.KV, unansweredRetryInput{
-				TenantID:      task.TenantID,
-				CallID:        task.CallID,
-				EntryID:       task.EntryID,
-				BriefID:       task.Variables["brief_id"],
-				BatchID:       task.BatchID,
-				RouteID:       task.RouteID,
-				TrunkID:       task.TrunkID,
-				Phone:         task.Phone,
-				CustomerName:  task.Name,
-				Reason:        strings.TrimSpace(reason),
-				AttemptNo:     task.AttemptNo,
-				MaxRetries:    task.MaxRetries,
-				RetryDelaySec: task.RetryDelaySec,
+			retryRes := scheduleUnansweredRetry(ctx, deps.PGStore, deps.KV, unansweredRetryInput{
+				TenantID:       task.TenantID,
+				CallID:         task.CallID,
+				EntryID:        task.EntryID,
+				BriefID:        task.Variables["brief_id"],
+				BatchID:        task.BatchID,
+				RouteID:        task.RouteID,
+				TrunkID:        task.TrunkID,
+				DeptID:         task.DeptID,
+				Phone:          task.Phone,
+				CustomerName:   task.Name,
+				CallbackReason: task.Variables["callback_reason"],
+				Reason:         strings.TrimSpace(reason),
+				AttemptNo:      task.AttemptNo,
+				MaxRetries:     task.MaxRetries,
+				RetryDelaySec:  task.RetryDelaySec,
 			}, time.Now(), deps.Logger)
+			briefID := retryRes.BriefID
+			autoScheduledAt := retryRes.AutoScheduledAt
+			if autoScheduledAt == "" && retryRes.Exhausted && !retryRes.OptedOut && !retryRes.BatchAborted {
+				briefID = escalateExhaustedUnanswered(
+					ctx,
+					deps.PGStore,
+					task.TenantID,
+					task.CallID,
+					firstNonEmpty(retryRes.BatchID, task.BatchID),
+					briefID,
+					firstNonEmpty(retryRes.RouteID, task.RouteID),
+					firstNonEmpty(retryRes.DeptID, task.DeptID),
+					firstNonEmpty(retryRes.Phone, task.Phone),
+					firstNonEmpty(retryRes.CustomerName, task.Name),
+					firstNonEmpty(retryRes.CallbackReason, task.Variables["callback_reason"]),
+					retryRes.AttemptNo,
+					retryRes.MaxRetries,
+					deps.Logger,
+				)
+			}
 			evPayload, mErr := json.Marshal(outbox.CallCompletedEvent{
 				CallID:          task.CallID,
 				EntryID:         task.EntryID,
@@ -1274,22 +1298,44 @@ func settleUnansweredOutboundLeg(ctx context.Context, pgSt *store.Store, tenantI
 	batchID := strings.TrimSpace(ev.Header("variable_vox_batch_id"))
 	routeID := strings.TrimSpace(ev.Header("variable_vox_route_id"))
 	trunkID := strings.TrimSpace(ev.Header("variable_vox_trunk_id"))
+	deptID := strings.TrimSpace(ev.Header("variable_vox_dept_id"))
 	cause := strings.TrimSpace(ev.Header("Hangup-Cause"))
 	summary := "外呼未接通"
 	if cause != "" {
 		summary = "外呼未接通（" + cause + "）"
 	}
 
-	briefID, autoScheduledAt := scheduleUnansweredRetry(ctx, pgSt, nil, unansweredRetryInput{
+	retryRes := scheduleUnansweredRetry(ctx, pgSt, nil, unansweredRetryInput{
 		TenantID: tid,
 		CallID:   callID,
 		EntryID:  entryID,
 		BatchID:  batchID,
 		RouteID:  routeID,
 		TrunkID:  trunkID,
+		DeptID:   deptID,
 		Phone:    phone,
 		Reason:   summary,
 	}, time.Now(), logger)
+	briefID := retryRes.BriefID
+	autoScheduledAt := retryRes.AutoScheduledAt
+	if autoScheduledAt == "" && retryRes.Exhausted && !retryRes.OptedOut && !retryRes.BatchAborted {
+		briefID = escalateExhaustedUnanswered(
+			ctx,
+			pgSt,
+			tid,
+			callID,
+			firstNonEmpty(retryRes.BatchID, batchID),
+			briefID,
+			firstNonEmpty(retryRes.RouteID, routeID),
+			firstNonEmpty(retryRes.DeptID, deptID),
+			firstNonEmpty(retryRes.Phone, phone),
+			retryRes.CustomerName,
+			retryRes.CallbackReason,
+			retryRes.AttemptNo,
+			retryRes.MaxRetries,
+			logger,
+		)
+	}
 
 	payload, mErr := json.Marshal(outbox.CallCompletedEvent{
 		CallID:          callID,
@@ -1315,24 +1361,53 @@ func settleUnansweredOutboundLeg(ctx context.Context, pgSt *store.Store, tenantI
 }
 
 type unansweredRetryInput struct {
-	TenantID      string
-	CallID        string
-	EntryID       string
-	BriefID       string
-	BatchID       string
-	RouteID       string
-	TrunkID       string
-	Phone         string
-	CustomerName  string
-	Reason        string
-	AttemptNo     int
-	MaxRetries    int
-	RetryDelaySec int
+	TenantID       string
+	CallID         string
+	EntryID        string
+	BriefID        string
+	BatchID        string
+	RouteID        string
+	TrunkID        string
+	DeptID         string
+	Phone          string
+	CustomerName   string
+	CallbackReason string
+	Reason         string
+	AttemptNo      int
+	MaxRetries     int
+	RetryDelaySec  int
 }
 
-func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVStore, in unansweredRetryInput, now time.Time, logger *slog.Logger) (briefID string, autoScheduledAt string) {
+type unansweredRetryResult struct {
+	BriefID         string
+	AutoScheduledAt string
+	BatchID         string
+	RouteID         string
+	DeptID          string
+	Phone           string
+	CustomerName    string
+	CallbackReason  string
+	AttemptNo       int
+	MaxRetries      int
+	Exhausted       bool
+	BatchAborted    bool
+	OptedOut        bool
+}
+
+func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVStore, in unansweredRetryInput, now time.Time, logger *slog.Logger) unansweredRetryResult {
+	res := unansweredRetryResult{
+		BriefID:        strings.TrimSpace(in.BriefID),
+		BatchID:        strings.TrimSpace(in.BatchID),
+		RouteID:        strings.TrimSpace(in.RouteID),
+		DeptID:         strings.TrimSpace(in.DeptID),
+		Phone:          strings.TrimSpace(in.Phone),
+		CustomerName:   strings.TrimSpace(in.CustomerName),
+		CallbackReason: strings.TrimSpace(in.CallbackReason),
+		AttemptNo:      in.AttemptNo,
+		MaxRetries:     in.MaxRetries,
+	}
 	if pgSt == nil || strings.TrimSpace(in.CallID) == "" {
-		return strings.TrimSpace(in.BriefID), ""
+		return res
 	}
 	tid := strings.TrimSpace(in.TenantID)
 	if tid == "" {
@@ -1340,12 +1415,14 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 	}
 	cid := strings.TrimSpace(in.CallID)
 	entryID := strings.TrimSpace(in.EntryID)
-	briefID = strings.TrimSpace(in.BriefID)
-	batchID := strings.TrimSpace(in.BatchID)
-	routeID := strings.TrimSpace(in.RouteID)
+	briefID := res.BriefID
+	batchID := res.BatchID
+	routeID := res.RouteID
 	trunkID := strings.TrimSpace(in.TrunkID)
-	phone := strings.TrimSpace(in.Phone)
-	custName := strings.TrimSpace(in.CustomerName)
+	deptID := res.DeptID
+	phone := res.Phone
+	custName := res.CustomerName
+	callbackReason := res.CallbackReason
 	attemptNo := in.AttemptNo
 
 	// Enrich missing fields and authoritative attempt_no from public.calls.
@@ -1357,15 +1434,16 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 			dbTrunk   string
 			dbEntry   string
 			dbBatch   string
+			dbDept    string
 			dbCallee  string
 		)
 		if qErr := tx.QueryRow(ctx, `
 			SELECT COALESCE(attempt_no, 1), COALESCE(route_id, ''), COALESCE(trunk_id, ''),
-			       COALESCE(entry_id, ''), COALESCE(batch_id, ''), callee, meta::text
+			       COALESCE(entry_id, ''), COALESCE(batch_id, ''), COALESCE(dept_id, ''), callee, meta::text
 			FROM calls
 			WHERE tenant_id = $1 AND id = $2
 			LIMIT 1
-		`, tid, cid).Scan(&dbAttempt, &dbRoute, &dbTrunk, &dbEntry, &dbBatch, &dbCallee, &metaRaw); qErr != nil {
+		`, tid, cid).Scan(&dbAttempt, &dbRoute, &dbTrunk, &dbEntry, &dbBatch, &dbDept, &dbCallee, &metaRaw); qErr != nil {
 			return qErr
 		}
 		if attemptNo <= 0 && dbAttempt > 0 {
@@ -1383,6 +1461,9 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 		if batchID == "" {
 			batchID = strings.TrimSpace(dbBatch)
 		}
+		if deptID == "" {
+			deptID = strings.TrimSpace(dbDept)
+		}
 		if phone == "" {
 			phone = strings.TrimSpace(dbCallee)
 		}
@@ -1396,20 +1477,36 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 		if custName == "" && metaName != "" {
 			custName = metaName
 		}
+		if callbackReason == "" && vars["callback_reason"] != "" {
+			callbackReason = strings.TrimSpace(vars["callback_reason"])
+		}
+		if deptID == "" && vars["dept_id"] != "" {
+			deptID = strings.TrimSpace(vars["dept_id"])
+		}
 	}
 	if attemptNo <= 0 {
 		attemptNo = 1
 	}
+	res.BriefID = briefID
+	res.BatchID = batchID
+	res.RouteID = routeID
+	res.DeptID = deptID
+	res.Phone = phone
+	res.CustomerName = custName
+	res.CallbackReason = callbackReason
+	res.AttemptNo = attemptNo
 
 	// Guard 1: Check batch abort in Redis KV or tenants.meta.
 	if batchID != "" {
 		if kv != nil {
 			if val, ok, err := kv.Get(ctx, "vox:batch_abort:"+tid+":"+batchID); err == nil && ok && strings.TrimSpace(val) != "" {
-				return briefID, ""
+				res.BatchAborted = true
+				return res
 			}
 		}
 		if isBatchAbortedInDB(ctx, pgSt, tid, batchID) {
-			return briefID, ""
+			res.BatchAborted = true
+			return res
 		}
 	}
 
@@ -1453,7 +1550,8 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 		return nil
 	})
 	if optedOut {
-		return briefID, ""
+		res.OptedOut = true
+		return res
 	}
 
 	// Guard 3: Check route retry policy.
@@ -1464,8 +1562,10 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 	} else if retryDelaySec <= 0 {
 		_, retryDelaySec = loadRouteRetryPolicy(ctx, pgSt, tid, routeID)
 	}
+	res.MaxRetries = maxRetries
 	if maxRetries <= 0 || attemptNo > maxRetries {
-		return briefID, ""
+		res.Exhausted = true
+		return res
 	}
 
 	loc := loadRetryLocation(entryTimezone)
@@ -1502,13 +1602,16 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 			AutoCallback: &autoCB,
 		})
 		if uErr == nil {
-			return updated.ID, nextAtUTC.Format(time.RFC3339)
+			res.BriefID = updated.ID
+			res.AutoScheduledAt = nextAtUTC.Format(time.RFC3339)
+			return res
 		}
 		if !errors.Is(uErr, store.ErrNotFound) {
 			if logger != nil {
 				logger.Warn("update retry brief failed", slog.String("call_id", cid), slog.String("brief_id", briefID), slog.Any("err", uErr))
 			}
-			return briefID, ""
+			res.BriefID = briefID
+			return res
 		}
 	}
 
@@ -1517,6 +1620,7 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 		ID:           newBriefID,
 		CallID:       cid,
 		EntryID:      entryID,
+		DeptID:       deptID,
 		Kind:         "postcall",
 		Title:        "未接通自动重呼",
 		Summary:      retrySummary,
@@ -1532,9 +1636,202 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 		if logger != nil {
 			logger.Warn("create retry brief failed", slog.String("call_id", cid), slog.Any("err", cErr))
 		}
-		return "", ""
+		res.BriefID = ""
+		return res
 	}
-	return created.ID, nextAtUTC.Format(time.RFC3339)
+	res.BriefID = created.ID
+	res.AutoScheduledAt = nextAtUTC.Format(time.RFC3339)
+	return res
+}
+
+// escalateExhaustedUnanswered evaluates external IM escalation when an unanswered outbound call
+// exhausts its retry budget, ensuring actionable callbacks notify supervisors while cold bulk batches
+// under "actionable" policy do not spam IM.
+func escalateExhaustedUnanswered(
+	ctx context.Context,
+	pgSt *store.Store,
+	tid, callID, batchID, briefID, routeID, deptID, phone, customerName, callbackReason string,
+	attemptNo, maxRetries int,
+	logger *slog.Logger,
+) string {
+	if pgSt == nil || strings.TrimSpace(callID) == "" {
+		return strings.TrimSpace(briefID)
+	}
+	tid = strings.TrimSpace(tid)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	cid := strings.TrimSpace(callID)
+	batchID = strings.TrimSpace(batchID)
+	briefID = strings.TrimSpace(briefID)
+	routeID = strings.TrimSpace(routeID)
+	deptID = strings.TrimSpace(deptID)
+	phone = strings.TrimSpace(phone)
+	customerName = strings.TrimSpace(customerName)
+	callbackReason = strings.TrimSpace(callbackReason)
+
+	entryID := ""
+	if c, cErr := pgSt.GetCallByAnyID(ctx, tid, cid); cErr == nil {
+		entryID = strings.TrimSpace(c.EntryID)
+		if deptID == "" {
+			deptID = strings.TrimSpace(c.DeptID)
+		}
+		if routeID == "" {
+			routeID = strings.TrimSpace(c.RouteID)
+		}
+		if batchID == "" {
+			batchID = strings.TrimSpace(c.BatchID)
+		}
+		if phone == "" {
+			phone = resolveCallPhone(c)
+		}
+	}
+
+	var route store.Route
+	if routeID != "" {
+		if rt, rErr := pgSt.GetRoute(ctx, tid, routeID); rErr == nil {
+			route = rt
+			if deptID == "" {
+				deptID = strings.TrimSpace(rt.DeptID)
+			}
+		}
+	}
+
+	var dpt store.Dept
+	if deptID != "" {
+		if loaded, dErr := pgSt.GetDept(ctx, tid, deptID); dErr == nil {
+			dpt = loaded
+		}
+	}
+	if dpt.ID == "" {
+		if defDept, dErr := pgSt.EnsureDefaultDept(ctx, tid); dErr == nil {
+			dpt = defDept
+		}
+	}
+	if deptID == "" {
+		deptID = strings.TrimSpace(dpt.ID)
+	}
+
+	if !outbox.ShouldFlagRetriesExhausted(dpt.IMPolicy, briefID, callbackReason, batchID) {
+		return briefID
+	}
+
+	shouldEsc, triggerKind := outbox.ShouldEscalateToIM(outbox.EscalationInput{
+		IMPolicy:         dpt.IMPolicy,
+		Resolution:       "unanswered",
+		OutcomeTag:       "retries_exhausted",
+		RetriesExhausted: true,
+		Direction:        "outbound",
+		DurationSec:      0,
+	})
+	if !shouldEsc {
+		return briefID
+	}
+
+	groupID := firstNonEmpty(route.GroupID, dpt.GroupID)
+	if groupID == "" {
+		if ten, tErr := pgSt.GetTenant(ctx, tid); tErr == nil {
+			groupID = strings.TrimSpace(ten.GroupID)
+		}
+	}
+
+	if customerName == "" && entryID != "" {
+		entryByID := loadEntryIndex(ctx, pgSt, tid)
+		if ent, ok := entryByID[entryID]; ok {
+			customerName = strings.TrimSpace(ent.Name)
+			if phone == "" {
+				phone = strings.TrimSpace(ent.Phone)
+			}
+		}
+	}
+
+	attemptsText := fmt.Sprintf("已尝试 %d 次外呼（重呼上限 %d 次）仍未接通", attemptNo, maxRetries)
+	if attemptNo <= 0 {
+		attemptsText = "外呼重拨次数已耗尽仍未接通"
+	}
+	summary := attemptsText
+	if callbackReason != "" {
+		summary = callbackReason + "；" + attemptsText
+	}
+
+	if briefID == "" {
+		if existing, bErr := pgSt.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: cid, Limit: 1}); bErr == nil && len(existing) > 0 {
+			briefID = strings.TrimSpace(existing[0].ID)
+		}
+	}
+
+	autoCB := false
+	reused := false
+	if briefID != "" {
+		updated, uErr := pgSt.UpdateBriefFollowup(ctx, tid, briefID, store.BriefFollowupInput{
+			ActorID:      "vox-retry",
+			ActorName:    "重拨耗尽提醒",
+			Status:       "open",
+			OutcomeTag:   "retries_exhausted",
+			Note:         summary,
+			AutoCallback: &autoCB,
+		})
+		if uErr == nil {
+			briefID = updated.ID
+			reused = true
+		} else if !errors.Is(uErr, store.ErrNotFound) && logger != nil {
+			logger.Warn("update retries_exhausted brief failed", slog.String("call_id", cid), slog.String("brief_id", briefID), slog.Any("err", uErr))
+			reused = true
+		}
+	}
+	if !reused {
+		newBriefID := "brf_esc_" + cid
+		created, cErr := pgSt.CreateBrief(ctx, tid, store.Brief{
+			ID:           newBriefID,
+			CallID:       cid,
+			EntryID:      entryID,
+			DeptID:       deptID,
+			Kind:         "postcall",
+			Title:        "外呼重拨耗尽待跟进",
+			Summary:      summary,
+			Level:        "warn",
+			Tags:         []string{"retries_exhausted"},
+			Status:       "open",
+			OutcomeTag:   "retries_exhausted",
+			LatestNote:   summary,
+			AutoCallback: false,
+		})
+		if cErr == nil {
+			briefID = created.ID
+		} else if logger != nil {
+			logger.Warn("create retries_exhausted brief failed", slog.String("call_id", cid), slog.Any("err", cErr))
+		}
+	}
+
+	escEv := outbox.EscalationEvent{
+		CallID:       cid,
+		BriefID:      briefID,
+		DeptID:       deptID,
+		DeptName:     strings.TrimSpace(dpt.Name),
+		SeatName:     strings.TrimSpace(dpt.SeatName),
+		GroupID:      groupID,
+		CustomerName: customerName,
+		Phone:        phone,
+		Direction:    "outbound",
+		Purpose:      callbackReason,
+		Reason:       attemptsText,
+		TriggerKind:  triggerKind,
+		Summary:      summary,
+	}
+	if rawEsc, mErr := json.Marshal(escEv); mErr == nil {
+		if _, qErr := pgSt.EnqueueOutbox(ctx, tid, store.OutboxItem{
+			Topic:    outbox.TopicCallEscalate,
+			GroupID:  groupID,
+			DedupKey: "im_esc:" + cid,
+			Payload:  rawEsc,
+		}); qErr != nil && logger != nil {
+			logger.Warn("enqueue retries_exhausted call_escalate failed",
+				slog.String("call_id", cid),
+				slog.Any("err", qErr),
+			)
+		}
+	}
+	return briefID
 }
 
 func isBatchAbortedEntry(entry map[string]any) bool {
@@ -1901,25 +2198,25 @@ func (p *voxQueueLive) TrunkActiveCounts(ctx context.Context, trunkID string) (t
 	return p.trunkGate.TrunkActiveCounts(ctx, trunkID)
 }
 
-func (p *voxQueueLive) QueueSnapshots() []trunk.QueueStat {
+func (p *voxQueueLive) QueueSnapshots(tenantID string) []trunk.QueueStat {
 	if p == nil || p.dialPool == nil {
 		return []trunk.QueueStat{}
 	}
-	return p.dialPool.QueueSnapshots()
+	return p.dialPool.TenantQueueSnapshots(tenantID)
 }
 
-func (p *voxQueueLive) PauseQueue(queueKey string) {
+func (p *voxQueueLive) PauseQueue(tenantID, queueKey string) {
 	if p == nil || p.dialPool == nil {
 		return
 	}
-	p.dialPool.PauseQueue(queueKey)
+	p.dialPool.PauseTenantQueue(tenantID, queueKey)
 }
 
-func (p *voxQueueLive) ResumeQueue(queueKey string) {
+func (p *voxQueueLive) ResumeQueue(tenantID, queueKey string) {
 	if p == nil || p.dialPool == nil {
 		return
 	}
-	p.dialPool.ResumeQueue(queueKey)
+	p.dialPool.ResumeTenantQueue(tenantID, queueKey)
 }
 
 func (p *voxQueueLive) ActiveCallsSnapshot(tenantID string) []api.LiveCallSnapshot {
@@ -1985,7 +2282,7 @@ func (h *voxQueueHub) ListQueues(ctx context.Context, tenantID string) (any, err
 
 	poolSnaps := map[string]trunk.QueueStat{}
 	if h.dialPool != nil {
-		for _, qs := range h.dialPool.QueueSnapshots() {
+		for _, qs := range h.dialPool.TenantQueueSnapshots(tid) {
 			poolSnaps[qs.QueueKey] = qs
 		}
 	}

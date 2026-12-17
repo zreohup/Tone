@@ -30,6 +30,7 @@ const (
 	expressPriorityThreshold = 50
 	defaultQueuePriority     = 10
 	drrCost                  = 10
+	defaultTenantID          = "local"
 )
 
 // DialTask holds the outbound call metadata required to reserve capacity and originate a call.
@@ -54,6 +55,7 @@ type DialTask struct {
 
 // QueueStat reports live per-queue dispatch, concurrency, and outcome counters.
 type QueueStat struct {
+	TenantID   string `json:"tenant_id,omitempty"`
 	QueueKey   string `json:"queue_key"`
 	DeptID     string `json:"dept_id"`
 	Paused     bool   `json:"paused"`
@@ -96,12 +98,16 @@ type DialPoolStats struct {
 
 type dialItem struct {
 	task      DialTask
+	tenantID  string
 	qkey      string
+	skey      string
 	seq       uint64
 	deferrals int
 }
 
 type dialQueue struct {
+	skey        string
+	tenantID    string
 	key         string
 	deptID      string
 	priority    int
@@ -224,7 +230,9 @@ func (p *DialPool) Submit(ctx context.Context, task DialTask) error {
 		ctx = context.Background()
 	}
 	cloned := cloneDialTask(task)
+	tenantID := normalizeTenantID(cloned.TenantID)
 	qkey := resolveQueueKey(cloned)
+	skey := scopedQueueKey(tenantID, qkey)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -243,9 +251,11 @@ func (p *DialPool) Submit(ctx context.Context, task DialTask) error {
 		if p.queuedTotal < p.cfg.QueueCap {
 			p.nextSeq++
 			it := dialItem{
-				task: cloned,
-				qkey: qkey,
-				seq:  p.nextSeq,
+				task:     cloned,
+				tenantID: tenantID,
+				qkey:     qkey,
+				skey:     skey,
+				seq:      p.nextSeq,
 			}
 			p.enqueueLocked(it)
 			p.pending++
@@ -346,26 +356,27 @@ func (p *DialPool) Stats() DialPoolStats {
 	}
 }
 
-// PauseQueue pauses dispatch for queueKey while retaining all queued tasks with zero drops.
-func (p *DialPool) PauseQueue(queueKey string) {
+// PauseTenantQueue pauses dispatch for queueKey within tenantID while retaining all queued tasks with zero drops.
+func (p *DialPool) PauseTenantQueue(tenantID, queueKey string) {
 	qkey := strings.TrimSpace(queueKey)
 	if qkey == "" {
 		return
 	}
 	p.mu.Lock()
-	q := p.ensureQueueLocked(qkey)
+	q := p.ensureQueueLocked(tenantID, qkey)
 	q.paused = true
 	p.mu.Unlock()
 }
 
-// ResumeQueue resumes dispatch for queueKey and wakes workers immediately if tasks are ready.
-func (p *DialPool) ResumeQueue(queueKey string) {
+// ResumeTenantQueue resumes dispatch for queueKey within tenantID and wakes workers immediately if tasks are ready.
+func (p *DialPool) ResumeTenantQueue(tenantID, queueKey string) {
 	qkey := strings.TrimSpace(queueKey)
 	if qkey == "" {
 		return
 	}
+	skey := scopedQueueKey(tenantID, qkey)
 	p.mu.Lock()
-	q, ok := p.queues[qkey]
+	q, ok := p.queues[skey]
 	if !ok {
 		p.mu.Unlock()
 		return
@@ -379,24 +390,60 @@ func (p *DialPool) ResumeQueue(queueKey string) {
 	}
 }
 
+// PauseQueue pauses dispatch for queueKey in the default "local" tenant while retaining all queued tasks with zero drops.
+func (p *DialPool) PauseQueue(queueKey string) {
+	p.PauseTenantQueue(defaultTenantID, queueKey)
+}
+
+// ResumeQueue resumes dispatch for queueKey in the default "local" tenant and wakes workers immediately if tasks are ready.
+func (p *DialPool) ResumeQueue(queueKey string) {
+	p.ResumeTenantQueue(defaultTenantID, queueKey)
+}
+
+func queueStatFromQueue(q *dialQueue) QueueStat {
+	return QueueStat{
+		TenantID:   q.tenantID,
+		QueueKey:   q.key,
+		DeptID:     q.deptID,
+		Paused:     q.paused,
+		Priority:   q.priority,
+		Queued:     len(q.express) + len(q.normal),
+		InFlight:   q.inFlight,
+		Originated: q.originated,
+		Failed:     q.failed,
+	}
+}
+
+// TenantQueueSnapshots returns a deterministic sorted point-in-time snapshot of queues belonging to tenantID.
+func (p *DialPool) TenantQueueSnapshots(tenantID string) []QueueStat {
+	tid := normalizeTenantID(tenantID)
+	p.mu.Lock()
+	out := make([]QueueStat, 0, len(p.queues))
+	for _, q := range p.queues {
+		if q.tenantID != tid {
+			continue
+		}
+		out = append(out, queueStatFromQueue(q))
+	}
+	p.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].QueueKey < out[j].QueueKey
+	})
+	return out
+}
+
 // QueueSnapshots returns a deterministic sorted point-in-time snapshot of all known queues.
 func (p *DialPool) QueueSnapshots() []QueueStat {
 	p.mu.Lock()
 	out := make([]QueueStat, 0, len(p.queues))
 	for _, q := range p.queues {
-		out = append(out, QueueStat{
-			QueueKey:   q.key,
-			DeptID:     q.deptID,
-			Paused:     q.paused,
-			Priority:   q.priority,
-			Queued:     len(q.express) + len(q.normal),
-			InFlight:   q.inFlight,
-			Originated: q.originated,
-			Failed:     q.failed,
-		})
+		out = append(out, queueStatFromQueue(q))
 	}
 	p.mu.Unlock()
 	sort.Slice(out, func(i, j int) bool {
+		if out[i].TenantID != out[j].TenantID {
+			return out[i].TenantID < out[j].TenantID
+		}
 		return out[i].QueueKey < out[j].QueueKey
 	})
 	return out
@@ -439,18 +486,39 @@ func (p *DialPool) pop(ctx context.Context) (dialItem, bool) {
 	}
 }
 
-func (p *DialPool) ensureQueueLocked(qkey string) *dialQueue {
-	if q, ok := p.queues[qkey]; ok {
+func normalizeTenantID(tenantID string) string {
+	if t := strings.TrimSpace(tenantID); t != "" {
+		return t
+	}
+	return defaultTenantID
+}
+
+func scopedQueueKey(tenantID, queueKey string) string {
+	return normalizeTenantID(tenantID) + "\x00" + strings.TrimSpace(queueKey)
+}
+
+func scopedDeptKey(tenantID, deptID string) string {
+	return normalizeTenantID(tenantID) + "\x00" + strings.TrimSpace(deptID)
+}
+
+func (p *DialPool) ensureQueueLocked(tenantID, qkey string) *dialQueue {
+	tid := normalizeTenantID(tenantID)
+	skey := scopedQueueKey(tid, qkey)
+	if q, ok := p.queues[skey]; ok {
 		return q
 	}
-	q := &dialQueue{key: qkey}
-	p.queues[qkey] = q
-	p.ring = append(p.ring, qkey)
+	q := &dialQueue{
+		skey:     skey,
+		tenantID: tid,
+		key:      qkey,
+	}
+	p.queues[skey] = q
+	p.ring = append(p.ring, skey)
 	return q
 }
 
 func (p *DialPool) enqueueLocked(it dialItem) {
-	q := p.ensureQueueLocked(it.qkey)
+	q := p.ensureQueueLocked(it.tenantID, it.qkey)
 	if d := strings.TrimSpace(it.task.DeptID); d != "" {
 		q.deptID = d
 	}
@@ -477,7 +545,7 @@ func (p *DialPool) canDispatchLocked(q *dialQueue, task DialTask) bool {
 		return true
 	}
 	if d := strings.TrimSpace(task.DeptID); d != "" {
-		return p.deptInFlight[d] < lim
+		return p.deptInFlight[scopedDeptKey(q.tenantID, d)] < lim
 	}
 	return q.inFlight < lim
 }
@@ -500,7 +568,7 @@ func (p *DialPool) hasDispatchableLocked() bool {
 func (p *DialPool) markActiveLocked(q *dialQueue, it dialItem) {
 	q.inFlight++
 	if d := strings.TrimSpace(it.task.DeptID); d != "" {
-		p.deptInFlight[d]++
+		p.deptInFlight[scopedDeptKey(it.tenantID, d)]++
 	}
 	p.queuedTotal--
 }
@@ -825,7 +893,7 @@ func (p *DialPool) releaseActive(it dialItem) {
 func (p *DialPool) settleQueue(it dialItem, status DialStatus) {
 	p.mu.Lock()
 	p.releaseActiveLocked(it)
-	if q := p.queues[it.qkey]; q != nil {
+	if q := p.queues[it.skey]; q != nil {
 		switch status {
 		case DialStatusOriginated:
 			q.originated++
@@ -841,14 +909,15 @@ func (p *DialPool) settleQueue(it dialItem, status DialStatus) {
 }
 
 func (p *DialPool) releaseActiveLocked(it dialItem) {
-	if q := p.queues[it.qkey]; q != nil && q.inFlight > 0 {
+	if q := p.queues[it.skey]; q != nil && q.inFlight > 0 {
 		q.inFlight--
 	}
 	if d := strings.TrimSpace(it.task.DeptID); d != "" {
-		if p.deptInFlight[d] > 1 {
-			p.deptInFlight[d]--
+		dkey := scopedDeptKey(it.tenantID, d)
+		if p.deptInFlight[dkey] > 1 {
+			p.deptInFlight[dkey]--
 		} else {
-			delete(p.deptInFlight, d)
+			delete(p.deptInFlight, dkey)
 		}
 	}
 }

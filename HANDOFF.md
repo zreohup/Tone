@@ -6,9 +6,23 @@
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 14 全部闭环，20 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 14.1 全部闭环，20 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 14 组织部门四层人设、双向多队列并发调度、环境声学与外部 IM 无人值守闭环（`specs/12-dept-queues.md` + Gate 20 10/10 终审）
+### 1.0 Wave 14.1 五项跨泳道断层收口与首屏静态包瘦身（`specs/12-dept-queues.md` §8 + 硬化 Gate 20 10/10 终审）
+1. **共享 `DialPool` 多租户物理分桶与 `QueueLiveProvider` 租户作用域锁定（`internal/trunk/dial_pool.go`, `internal/api/depts.go`, `cmd/voxd/call_loop.go`）**：
+   - `QueueStat` 新增 `TenantID`，`DialPool` 内部 `queues`、`ring` 与 `deptInFlight` 全面升级为租户作用域复合键 `scopedQueueKey`/`scopedDeptKey`（空租户归一化为 `"local"`，对外 `QueueStat.QueueKey` 保持纯业务键 `dept:dpt_default`）；新增 `PauseTenantQueue`/`ResumeTenantQueue`/`TenantQueueSnapshots`。
+   - `api.QueueLiveProvider`、`voxQueueLive`、`voxQueueHub.ListQueues`、`handleQueuesLive`、`handleQueuesSubroute`、`queueKeyBelongsToTenant` 与 `computeOpsTenantQueueMetrics` 全部显式传入 `tenantID`，双租户同 `dept:dpt_default` 暂停/配额/快照/穿透 0 交叉污染。
+2. **未接通重拨耗尽高信噪比 IM 行动卡 & SIP `DeptID` 透传（`internal/sip/stream.go`, `internal/outbox/im_push.go`, `cmd/voxd/call_loop.go`）**：
+   - `sip.MediaStreamParams` 新增 `DeptID`，`BuildMediaStreamURL` 透传 `dept_id`，`BuildOutboundDialVars` 写入 `vox_dept_id`，`originateWithMedia` 全路径透传。
+   - `outbox.ShouldFlagRetriesExhausted` 实现高信噪比分级过滤（`actionable` 下冷名单批量未接通不刷屏，关联简报/带回访事由/单通专项外呼触发 `RetriesExhausted = true`）；`OnSettled` 与 `settleUnansweredOutboundLeg` 统一调用 `escalateExhaustedUnanswered` 自动补建/复用 `open` 简报并幂等投递 `outbox.TopicCallEscalate` 5 行行动卡（`dedup_key = "im_esc:" + callID`）。
+3. **到期自动回拨继承部门与 `Priority = 60` 快车道 & 全路径零自曝净词（`cmd/voxd/{main,media_ws}.go`, `ui/src/lib/store.tsx`）**：
+   - `RunDueBriefPatrolOnce` 按 `marked.DeptID -> prevCall.DeptID -> route.DeptID` 继承部门并写入 `QueueKey: "dept:" + deptID`、`Priority: 60` 与 `Variables["dept_id"]`。
+   - `cmd/voxd/media_ws.go` 中 Turn-0 `Greeting`、`LiveEventToolCall` `SoothingText`、离线回环与工具等待语 100% 强制经 `scrubIdentityText(seatName, ...)`（`0` 处绕过调用）；`ui/src/lib/store.tsx` 离线默认 `brandName` 净化为 `'企业语音协同工作台'`。
+4. **Web 未登录首屏静态总 JS 从 `244,168 B` 压降至 `234,156 B`（`ui/src/{App.tsx,components/auth-routes.tsx,lib/store.tsx,lib/ws.ts,tests/budget.test.tsx,tests/depts.test.tsx}`, `scripts/gate20_depts.sh`）**：
+   - 抽离已登录路由壳 `ui/src/components/auth-routes.tsx`（仅 `session != null` 懒加载 `LockScreen`/`AppShell`/14 后台路由），移除 `store.tsx` 顶层静态 `./diag` 与 `./bridge` 导入，将控制面 WS 多分支分发下沉至异步 `ui/src/lib/ws.ts`，并补齐 `P4-2b Depts` WebGL2 预算断言（常驻 `<= 7`、峰值 `<= 10`）。
+   - **终验铁证**：硬化后的 `./scripts/gate20_depts.sh` **10/10 PASS**（`4m34s`，实时 PG17 零跳过，级联 Gate 19/18/17 全绿，保持 11 迁移 / `24/24/24` RLS 与 `./ds-bot @ f45bf59` 零改动），Vitest `69/69` PASS，`VITE_TARGET=web` 入口 `index-W6cWLCF-.js = 11,062 B`（较 `21,074 B` 压降 `-10,012 B`）、`vendor-react = 223,094 B`、未登录首屏静态总 JS **`234,156 B`**（`<= 236,000 B` 新硬上限、`0 *.map`、`0` 软电话符号），终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 14 组织部门四层人设、双向多队列并发调度、环境声学与外部 IM 无人值守闭环（`specs/12-dept-queues.md` + Gate 20 10/10 终审）
 1. **第 24 张强制 RLS 表 `public.depts` 与多队列存储底座（`migrations/011_dept_queues.sql`, `internal/store/{depts,db,models,biz,ops,auth,vault,call_loop}.go`）**：
    - 新增 `migrations/011_dept_queues.sql`（11 个迁移，24/24/24 张强制 RLS 业务表）：落地 `public.depts`、`trunks.inbound_resv`、`routes.dept_id`、`calls.{dept_id,queue_key,priority}`、`briefs.dept_id`，同步纳入 `db.go` `EnsureAppRole` 授权清单；提供 `UpsertDept`/`GetDept`/`ListDepts`/`DeleteDept`（活跃路由占用返 `409 ErrDeptInUse` 中文详情）/`EnsureDefaultDept` 及按 `priority DESC, created_at ASC` 排序的 `ClaimQueuedCalls`。
 2. **中继呼入保底防饿死与多队列加权公平并发调度（`internal/trunk/{redis_gate,dial_pool}.go`）**：

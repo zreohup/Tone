@@ -87,6 +87,25 @@ func ShouldEscalateToIM(in EscalationInput) (bool, string) {
 	}
 }
 
+// ShouldFlagRetriesExhausted determines whether an unanswered outbound call whose automatic
+// retry budget is exhausted should set RetriesExhausted for IM escalation.
+// Under "all", every exhausted call is flagged. Under "actionable" (or empty default),
+// cold bulk batch calls without a linked brief or explicit callback reason are suppressed
+// so unanswered cold leads do not flood supervisors' IM. Under "urgent_only" or "off",
+// exhausted retries are never flagged.
+func ShouldFlagRetriesExhausted(imPolicy, briefID, callbackReason, batchID string) bool {
+	switch strings.ToLower(strings.TrimSpace(imPolicy)) {
+	case "all":
+		return true
+	case "urgent_only", "off":
+		return false
+	default:
+		return strings.TrimSpace(briefID) != "" ||
+			strings.TrimSpace(callbackReason) != "" ||
+			strings.TrimSpace(batchID) == ""
+	}
+}
+
 func matchUrgentTrigger(in EscalationInput) string {
 	if in.GuardHits > 0 {
 		return "guard_hit"
@@ -189,13 +208,14 @@ func formatEscalationCard(ev EscalationEvent) (body string, wrapped string, salt
 	line2 := "2. 联系对象：" + customerLine
 
 	reasonParts := make([]string, 0, 3)
-	if lbl := formatTriggerLabel(ev.TriggerKind); lbl != "" {
+	lbl := formatTriggerLabel(ev.TriggerKind)
+	if lbl != "" {
 		reasonParts = append(reasonParts, lbl)
 	}
-	if v := strings.TrimSpace(ev.Reason); v != "" {
+	if v := strings.TrimSpace(ev.Reason); v != "" && v != lbl {
 		reasonParts = append(reasonParts, v)
 	}
-	if v := strings.TrimSpace(ev.Purpose); v != "" {
+	if v := strings.TrimSpace(ev.Purpose); v != "" && v != lbl {
 		reasonParts = append(reasonParts, v)
 	}
 	line3 := "3. 介入事由：" + strings.Join(reasonParts, "｜")
@@ -248,7 +268,7 @@ func formatTriggerLabel(kind string) string {
 	case "dialect_unclear":
 		return "方言或噪音未听清"
 	case "retries_exhausted":
-		return "多次重拨未接通"
+		return "重拨耗尽未接通"
 	case "high_value_record":
 		return "高价值业务线索"
 	case "call_completed":

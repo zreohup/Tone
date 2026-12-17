@@ -243,4 +243,74 @@ CREATE INDEX IF NOT EXISTS idx_calls_tenant_queue
 7. **Check 7/10 · 三档方言策略与三层零自曝 AI 身份铁律穿刺**：验证 `mandarin_clear`、`match_dialect`（`Dialect` 透传 `cantonese`/`sichuan`）与 `escalate_heavy`（连续两轮低置信度打标 `dialect_unclear`）；向 `IdentityScrubber` 流式分片输入跨边界的 `"您好，我" + "是AI智能" + "助理，很高兴为您服务"` 等 12 种自曝变体，实测输出 `0` 处 `AI/人工智能/智能助理/语音机器人` 残留，全仓源码与语音默认提示 `0` 自曝文案。
 8. **Check 8/10 · 无人值守外部 IM 精准升级与手机回复紧急回访闭环**：常规办结通话不触发 `call.escalation`；命中红线、待拍板诉求或 `dialect_unclear` 时，真实向测试 `ds-bot` `/v1/events` 投递含 5 行行动卡与随机盐隔离信封的 `call.escalation`；随后模拟 `ds-bot` 收到负责人 IM 回复调用 `:8090/mcp` 的 `queue_callback`，实测单事务更新 `briefs` 时间轴并以 `priority = 90` 携最新批示秒级入池拨出（外部不可信语音轮次调用 `list_queues` / `queue_callback` 100% 物理拒绝）。
 9. **Check 9/10 · 双端多路并发字幕零串台与部门/实况墙前端 Vitest 实测**：模拟 3 个不同部门同时在线进行 2 路呼入 + 2 路外呼并高频交叉推送 `call.utterance`，实测 `store.tsx` 与 `live-wall.tsx`（在 `/admin/calls` 与 `/workspace/phone` 双端挂载）4 张在途卡片字幕 100% 按 `call_id` 隔离零串台，单队列暂停/恢复与 `/admin/depts` 保存回显测试全绿。
-10. **Check 10/10 · 全量历史门禁（Gate 17 / 18 / 19）与首屏体积零回归**：完整串行跑通 `./scripts/gate19_call_loop.sh`（内联跑通 `TestAll10ToolsUnchangedAndCallHubAdds5Tools`、Gate 18 与 Gate 17），`VITE_TARGET=web` 首屏总 JS `<= 245,000 B`、入口 JS `<= 80 KB`、`0 *.map`。
+10. **Check 10/10 · 全量历史门禁（Gate 17 / 18 / 19）与首屏体积零回归**：完整串行跑通 `./scripts/gate19_call_loop.sh`（内联跑通 `TestAll10ToolsUnchangedAndCallHubAdds5Tools`、Gate 18 与 Gate 17），`VITE_TARGET=web` 首屏总 JS `<= 236,000 B`（较 `245,000 B` 硬红线释放 `>= 9,000 B` 安全余量）、入口 JS `<= 80 KB`、`0 *.map`。
+
+## 8. Wave 14.1 专项收口契约：五项跨泳道断层修复与首屏静态包瘦身（基于 `main @ 00d916c`）
+
+针对 `main @ 00d916c` 全仓源码穿刺查实的 **5 处跨泳道拼接断层与首屏体积临界隐患（`244,168 B / 245,000 B` 仅剩 `832 B`）**，Wave 14.1 必须在**零新增数据库迁移文件（保持 `001`～`011` 与 `24/24/24` 强制 RLS 不变）、零触碰 `./ds-bot`（锁定 `f45bf59`）**的前提下，一次性完成以下 5 项生产级硬化收口：
+
+### 8.1 收口一（P0 多租户隔离红线）：共享 `DialPool` 租户级物理分桶与 `QueueLiveProvider` 租户作用域锁定
+1. **故障根因**：`EnsureDefaultDept` 为每个租户创建主键同为 `dpt_default` 的默认总台部门（业务队列键同为 `dept:dpt_default`），但 `cmd/voxd/main.go` 装配的是全局共享单实例 `DialPool`；当前 `internal/trunk/dial_pool.go` 的 `queues` 映射、`ring` 轮转环与 `deptInFlight` 在途计数均未拼入 `TenantID`，导致多租户共享 `MaxOutbound = 8` 配额、租户 A 调 `POST /api/v1/queues/dept:dpt_default/pause` 通过本租户归属校验后会一并冻结租户 B 的默认队列，且 `/api/v1/queues/live`、`list_queues` 与总后台单租户穿透统计跨租户串数。
+2. **强制接口与隔离契约**：
+   - `trunk.QueueStat` 新增 `TenantID string`（`json:"tenant_id,omitempty"`）；
+   - `DialPool` 内部将队列桶主键与部门在途计数键统一升级为租户作用域复合键 `scopedQueueKey(tenantID, queueKey)`（空 `tenantID` 归一化为 `"local"`）与 `scopedDeptKey(tenantID, deptID)`；`dialQueue` 持有所属 `tenantID` 与对外纯业务 `queueKey`（如 `dept:dpt_default`），使各租户的 `dpt_default` 独立排队、独立轮转、独立计算 `DeptMaxOutbound`；
+   - `DialPool` 新增显式带租户作用域的方法 **`PauseTenantQueue(tenantID, queueKey string)`**、**`ResumeTenantQueue(tenantID, queueKey string)`** 与 **`TenantQueueSnapshots(tenantID string) []QueueStat`**（原有无租户 `PauseQueue` / `ResumeQueue` / `QueueSnapshots` 内部委托默认 `"local"` 租户或返回带 `TenantID` 的全量快照以保持存量单测兼容）；
+   - **`api.QueueLiveProvider`（`internal/api/depts.go`）与 `voxQueueLive`（`cmd/voxd/call_loop.go`）统一升级为显式租户签名**：
+     ```go
+     type QueueLiveProvider interface {
+         TrunkActiveCounts(ctx context.Context, trunkID string) (total, inbound, outbound int)
+         QueueSnapshots(tenantID string) []trunk.QueueStat
+         PauseQueue(tenantID, queueKey string)
+         ResumeQueue(tenantID, queueKey string)
+         ActiveCallsSnapshot(tenantID string) []LiveCallSnapshot
+     }
+     ```
+   - `Portal.handleQueuesLive`、`Portal.handleQueuesSubroute`、`Portal.queueKeyBelongsToTenant`、`Portal.computeOpsTenantQueueMetrics` 以及 `voxQueueHub.ListQueues` 全部传入目标 `tenantID`，确保租户 A 暂停或压满 `dept:dpt_default` 时，租户 B 的 `dept:dpt_default` `100%` 正常出号、快照计数 `0` 交叉污染。
+
+### 8.2 收口二（P1 无人值守闭环焊通）：未接通外呼耗尽重拨时的 `RetriesExhausted` 外部 IM 行动卡触发与 `DeptID` 通道透传
+1. **故障根因**：`internal/outbox/im_push.go` 已定义 `EscalationInput.RetriesExhausted`（`trigger_kind = "retries_exhausted"`），但未接通外呼在 `DialPool` `OnSettled` 或 ESL `CHANNEL_HANGUP_COMPLETE`（`settleUnansweredOutboundLeg`）处直接结单，不会建连 `/internal/media/ws`，导致重拨次数耗尽后 `TopicCallEscalate` 永远不会入队。
+2. **强制闭环契约**：
+   - **SIP 媒体与通道变量补齐 `DeptID`（`internal/sip/stream.go` & `cmd/voxd/call_loop.go`）**：在 `sip.MediaStreamParams` 新增 `DeptID string`，`BuildMediaStreamURL` 写入非空查询参数 `dept_id`，`BuildOutboundDialVars` 写入通道变量 `vox_dept_id`；`originateWithMedia` 构造外呼参数时显式传入 `DeptID: task.DeptID`，使接通回连与未接通挂机事件均能零查表直取 `variable_vox_dept_id`；
+   - **未接通重拨耗尽统一升级评估（`cmd/voxd/call_loop.go` & `internal/outbox/im_push.go`）**：新增 `escalateExhaustedUnanswered`，在 `newRuntimeDialPool` 的 `OnSettled`（非 `DialStatusOriginated` 且非 `DialStatusCanceled`）与 `settleUnansweredOutboundLeg` 完成 `scheduleUnansweredRetry` 后统一调用：
+     - 仅当 **`autoScheduledAt == ""`**（确认不再安排下一次自动重呼，且客户未退订 `opt_out`、所属批次未被中止 `aborted`）时，解析该话单归属部门（`task.DeptID` / `variable_vox_dept_id` -> `call.DeptID` -> `route.DeptID` -> `EnsureDefaultDept`）的 `IMPolicy` 与归属 `GroupID`（`route.GroupID` -> `dpt.GroupID` -> `ten.GroupID`）；
+     - **高信噪比分级过滤**：当 `im_policy == "all"` 时所有重拨耗尽外呼均置 `RetriesExhausted = true`；当 `im_policy == "actionable"` 时，**仅对具备业务跟进脉络的外呼**（关联有跟进简报 `briefID != ""`、或携带明确回访事由 `callback_reason != ""`、或非批量冷名单的单通专项外呼 `batchID == ""`）置 `RetriesExhausted = true`，防止数千通批量冷名单空号刷屏负责人手机；`urgent_only` 与 `off` 不推送；
+     - 经 `outbox.ShouldEscalateToIM` 判定命中后，若尚无关联简报则自动创建或复用一条 `status = "open"`、`outcome_tag = "retries_exhausted"` 的待人工跟进简报，并以幂等键 `dedup_key = "im_esc:" + callID` 向 `public.outbox` 投递 `outbox.TopicCallEscalate` 5 行行动卡（含部门与专员名、客户姓名号码、重拨耗尽说明及 `call_id` / `brief_id`）。
+
+### 8.3 收口三（P1 预约回拨人设保真与快车道）：`RunDueBriefPatrolOnce` 自动回拨继承 `DeptID` 与 `Priority = 60`
+1. **故障根因**：`cmd/voxd/main.go` 的 `RunDueBriefPatrolOnce` 在 `marked.AutoCallback` 触发 `EnqueueOutboundCall` 时漏传了 `DeptID`、`QueueKey` 与 `Priority`，导致客户在呼入电话中口头约定的自动回拨丢失原接待部门人设、音色与底噪，且优先级跌回 `10` 被普通批量外呼阻塞。
+2. **强制修复契约**：
+   - 在 `RunDueBriefPatrolOnce` 中按 `firstNonEmpty(marked.DeptID, prevCall.DeptID)` 解析归属 `deptID`（若仍为空且 `outboundRouteID != ""`，从 `GetRoute` 补取 `route.DeptID`）；
+   - 调用 `EnqueueOutboundCall` 时显式写入 `DeptID: deptID`、`QueueKey: queueKey`（`deptID != ""` 时为 `"dept:" + deptID`）与 **`Priority: 60`**（进入 `DialPool` `>= 50` 高优快车道，且自然排在负责人手机 IM 紧急批示 `90` 之后），并在 `Variables["dept_id"]` 同步携带 `deptID`。
+
+### 8.4 收口四（P1 零自曝全路径封堵）：首句 `Greeting`、慢思考 `SoothingText` 强制经 `IdentityScrubber` 净词及前端兜底品牌净化
+1. **故障根因**：`cmd/voxd/media_ws.go` 中首句 `Greeting` 仅调用去厂商词的 `llm.ScrubText` 而未过 `scrubIdentityText(seatName, ...)`；`LiveEventToolCall` 播报慢工具等待语 `callSpeech.SoothingText` 时未过 `scrubIdentityText(seatName, ...)` 直接送入 `SpeakSoothing`；且 `ui/src/lib/store.tsx` 初始默认 `brandName` 仍硬编码 `'Vox 企业协同平台'`。
+2. **强制修复契约**：
+   - `cmd/voxd/media_ws.go` 中 Turn-0 `Greeting`、工具等待语 `SoothingText` 及离线回环文本在送入 `SpeakSoothing`、写入 `utterances` 及广播 WSS 之前，**100% 强制通过 `scrubIdentityText(seatName, ...)`**（内部串联品牌擦除与 13 类 AI/机器人身份自曝词改写为当班 `seatName`）；
+   - `ui/src/lib/store.tsx` 离线初始 `meta.brandName` 默认值统一改为中性政企中文 **`'企业语音协同工作台'`**（连上后端后由 `/api/v1/meta` 真实品牌名覆盖）。
+
+### 8.5 收口五（P1 首屏静态包体积回退）：未登录首屏静态总 JS 从 `244,168 B` 压降至 `<= 236,000 B`
+1. **故障根因**：实测 `VITE_TARGET=web` 产物中 `vendor-react`（`223,094 B`）+ `index`（`21,074 B`）合计 `244,168 B`，距 `245,000 B` 生死线仅余 `832 B`；其中 `index` 入口包把已登录态才需要的 14 个管理/工作台路由定义、诊断环形缓冲与正则脱敏器（`diag.ts`）、以及控制面全量 WebSocket 消息分发器静态捆绑在了未登录首屏。
+2. **强制分包瘦身契约（保持 `useAppStore()` 同步签名与存量 Vitest 测试 100% 零破坏）**：
+   - **抽离已登录路由壳 `ui/src/components/auth-routes.tsx`（基名 11 字符 `<= 20`）**：`ui/src/App.tsx` 首屏仅保留未登录态三页（`ConnectPage`、`LoginPage`、`BootstrapPage`）及按需挂载的 `ModalHost` / `GlassToaster`；将已登录态专属的 `LockScreen`、`AppShell` 与 14 个工作台/管理台/总控台 `lazy()` 页面路由表整体迁入懒加载组件 `auth-routes.tsx`，仅当 `session != null` 时动态加载；
+   - **解除 `diag.ts` 首屏静态导入**：`ui/src/lib/store.tsx` 删除顶层静态 `import { installGlobalDiagHooks, setDiagContext } from './diag'`，改为在 `useEffect` 内异步 `import('./diag')` 安装全局异常钩子并同步鉴权上下文，使 `diag.ts` 彻底移出首屏静态依赖图；
+   - **下沉控制面 WS 消息分发至 `ui/src/lib/ws.ts`**：将 `store.tsx` 中仅在已登录态连接控制面 WebSocket / Wails 事件后才会触发的重型 `handleControlMessage` 多分支分发逻辑下沉至原本已异步 `import('./ws')` 的 `ui/src/lib/ws.ts`（通过轻量状态回调接口驱动），使 `index-*.js` 入口包体积压降至 `<= 14,500 B`，**`VITE_TARGET=web` 未登录首屏静态总 JS 硬门禁从 `<= 245,000 B` 收紧至 `<= 236,000 B`（至少释放 `8,000`～`12,000 B` 净余量）**；
+   - 在 `ui/src/tests/budget.test.tsx` 补齐 `P4-2b Depts`（`<DeptsPage />`）WebGL2 上下文预算（常驻 `<= 7`、峰值 `<= 10`）断言，并在 `ui/src/tests/depts.test.tsx` 增加未登录首屏到已登录 `auth-routes` 懒加载切换回归断言。
+
+### 8.6 Wave 14.1 `1 + 12 = 13` 独占写白名单协同矩阵 ($W_i \cap W_j = \emptyset$)
+
+| 智能体角色 | 独占写盘白名单 ($W_i$，两两交集严格为空集) | Wave 14.1 核心收口职责 |
+| :--- | :--- | :--- |
+| **Agent-00** 主控总架构师 | `specs/12-dept-queues.md`, `specs/00-index.md`, `HANDOFF.md` | 开工前重述本质目标与五项跨泳道断层根因、锁死 `QueueLiveProvider` 租户级接口签名、主持两轮 `Review -> Debate -> Vote -> Optimize` 13 席记名投票与合流提交 |
+| **Agent-01** 多租户拨号池物理分桶专家 | `internal/trunk/{dial_pool.go,dial_pool_test.go}` | 为 `QueueStat` 增加 `TenantID`，将 `DialPool` 队列桶与 `deptInFlight` 升级为租户作用域复合键，实现 `PauseTenantQueue` / `ResumeTenantQueue` / `TenantQueueSnapshots` 及跨租户 `dpt_default` 并发隔离单测 |
+| **Agent-02** SIP 外呼部门通道透传专家 | `internal/sip/{stream.go,stream_test.go}` | 为 `MediaStreamParams` 增加 `DeptID`，在 `BuildMediaStreamURL` 与 `BuildOutboundDialVars` 透传 `dept_id` 与 `vox_dept_id` 并补齐单测 |
+| **Agent-03** 未接通耗尽 IM 分级判定专家 | `internal/outbox/{im_push.go,im_push_test.go}` | 硬化 `RetriesExhausted` 在 `actionable` / `all` / `urgent_only` / `off` 四档策略下的高信噪比判定与 5 行行动卡中文文案单测 |
+| **Agent-04** 外呼结单升级与租户队列桥接专家 | `cmd/voxd/{call_loop.go,call_loop_test.go}` | `originateWithMedia` 透传 `DeptID`；`voxQueueLive` 与 `voxQueueHub.ListQueues` 切换租户作用域快照与暂停；在 `OnSettled` 与 `settleUnansweredOutboundLeg` 焊通 `escalateExhaustedUnanswered` + PG17 实测 |
+| **Agent-05** 到期自动回拨部门继承与快车道专家 | `cmd/voxd/{main.go,main_test.go}` | 修复 `RunDueBriefPatrolOnce` 自动回拨继承 `marked.DeptID / prevCall.DeptID`、`QueueKey: "dept:" + deptID` 与 `Priority: 60` 快车道权重 + PG17 实测 |
+| **Agent-06** 媒体会话全路径身份净词专家 | `cmd/voxd/{media_ws.go,media_ws_test.go}` | 将 Turn-0 `Greeting`、慢工具 `SoothingText` 与回环兜底语 100% 纳入 `scrubIdentityText(seatName, ...)` 拦截改写 + 穿刺单测 |
+| **Agent-07** REST 队列与总后台穿透隔离专家 | `internal/api/{depts.go,depts_test.go}` | 升级 `QueueLiveProvider` 为显式 `tenantID` 签名，修复 `/api/v1/queues/live`、`/pause`、`/resume` 与总后台穿透跨租户串桶 + 双租户同 `dept:dpt_default` 对抗测试 |
+| **Agent-08** 已登录路由壳懒加载切分专家 | `ui/src/App.tsx`, `ui/src/components/auth-routes.tsx` | 将已登录态 `LockScreen`、`AppShell` 与 14 个后台路由抽离至懒加载 `auth-routes.tsx`，切断未登录首屏对后台路由表的静态打包 |
+| **Agent-09** 控制面事件下沉与首屏状态瘦身专家 | `ui/src/lib/{store.tsx,ws.ts}` | 移除 `store.tsx` 对 `./diag` 的静态导入（改为异步挂载），将控制面 WS 多分支分发下沉至 `ws.ts`，并将默认 `brandName` 净化为 `'企业语音协同工作台'` |
+| **Agent-10** 前端 WebGL 预算与懒路由回归专家 | `ui/src/tests/{depts.test.tsx,budget.test.tsx}` | 在 `budget.test.tsx` 增补 `DeptsPage` WebGL2 预算断言；在 `depts.test.tsx` 增补未登录至已登录 `auth-routes` 切换、锁屏与多路并发字幕零串台测试 |
+| **Agent-11** 红队跨泳道安全与五维去 AI 盲审官 | 只读全仓代码与 AST 审计（零业务文件写入） | 独立盲审 10 条实现泳道的写集正交性（$W_i \cap W_j = \emptyset$）、多租户 `dpt_default` 隔离闭环、全路径零自曝净词与五维去 AI 命名规范 |
+| **Agent-12** Gate 20 硬化门禁与首屏体积终审官 | `scripts/gate20_depts.sh` | 在 `gate20_depts.sh` 增补双租户 `dpt_default` 暂停零串桶、重拨耗尽 IM 升级、到期回拨继承部门快车道、首句问候净词断言，并将 Web 首屏静态总 JS 硬上限收紧至 `<= 236,000 B` |
+

@@ -45,9 +45,9 @@ type LiveCallSnapshot struct {
 // queue snapshots, per-queue pause/resume controls, and in-flight call snapshots.
 type QueueLiveProvider interface {
 	TrunkActiveCounts(ctx context.Context, trunkID string) (total, inbound, outbound int)
-	QueueSnapshots() []trunk.QueueStat
-	PauseQueue(queueKey string)
-	ResumeQueue(queueKey string)
+	QueueSnapshots(tenantID string) []trunk.QueueStat
+	PauseQueue(tenantID, queueKey string)
+	ResumeQueue(tenantID, queueKey string)
 	ActiveCallsSnapshot(tenantID string) []LiveCallSnapshot
 }
 
@@ -415,8 +415,14 @@ func (p *Portal) handleQueuesLive(w http.ResponseWriter, r *http.Request, ac *au
 
 			seenDept := make(map[string]bool, len(depts))
 			if prov != nil {
-				for _, qs := range prov.QueueSnapshots() {
+				for _, qs := range prov.QueueSnapshots(tid) {
+					if qtid := strings.TrimSpace(qs.TenantID); qtid != "" && qtid != tid {
+						continue
+					}
 					did := strings.TrimSpace(qs.DeptID)
+					if did == "" && strings.HasPrefix(strings.TrimSpace(qs.QueueKey), "dept:") {
+						did = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(qs.QueueKey), "dept:"))
+					}
 					dpt, ok := deptByID[did]
 					if !ok {
 						continue
@@ -526,9 +532,9 @@ func (p *Portal) handleQueuesSubroute(w http.ResponseWriter, r *http.Request, ac
 
 	if prov := p.getQueueLiveProvider(); prov != nil {
 		if paused {
-			prov.PauseQueue(qkey)
+			prov.PauseQueue(ac.Claims.TID, qkey)
 		} else {
-			prov.ResumeQueue(qkey)
+			prov.ResumeQueue(ac.Claims.TID, qkey)
 		}
 	}
 	if p.store != nil {
@@ -591,9 +597,16 @@ func (p *Portal) queueKeyBelongsToTenant(ctx context.Context, tid, qkey string) 
 		deptSet[d.ID] = struct{}{}
 	}
 	if prov := p.getQueueLiveProvider(); prov != nil {
-		for _, qs := range prov.QueueSnapshots() {
+		for _, qs := range prov.QueueSnapshots(tid) {
+			if qtid := strings.TrimSpace(qs.TenantID); qtid != "" && qtid != tid {
+				continue
+			}
 			if strings.TrimSpace(qs.QueueKey) == qkey {
-				if _, ok := deptSet[strings.TrimSpace(qs.DeptID)]; ok {
+				did := strings.TrimSpace(qs.DeptID)
+				if did == "" && strings.HasPrefix(strings.TrimSpace(qs.QueueKey), "dept:") {
+					did = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(qs.QueueKey), "dept:"))
+				}
+				if _, ok := deptSet[did]; ok {
 					return true, nil
 				}
 			}
@@ -653,12 +666,19 @@ func (p *Portal) computeOpsTenantQueueMetrics(ctx context.Context, targetTID str
 	}
 	if prov != nil {
 		activeDepts := make(map[string]struct{})
-		for _, qs := range prov.QueueSnapshots() {
-			if _, ok := deptIDs[qs.DeptID]; !ok {
+		for _, qs := range prov.QueueSnapshots(targetTID) {
+			if qtid := strings.TrimSpace(qs.TenantID); qtid != "" && qtid != targetTID {
+				continue
+			}
+			did := strings.TrimSpace(qs.DeptID)
+			if did == "" && strings.HasPrefix(strings.TrimSpace(qs.QueueKey), "dept:") {
+				did = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(qs.QueueKey), "dept:"))
+			}
+			if _, ok := deptIDs[did]; !ok {
 				continue
 			}
 			if qs.InFlight > 0 || qs.Queued > 0 {
-				activeDepts[qs.DeptID] = struct{}{}
+				activeDepts[did] = struct{}{}
 			}
 		}
 		calls := prov.ActiveCallsSnapshot(targetTID)

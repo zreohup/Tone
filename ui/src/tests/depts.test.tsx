@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { type ReactNode, useEffect } from 'react'
 import { afterEach, describe, expect, it } from 'vitest'
+import { App } from '../App'
 import { GlassEnvProvider } from '../components/controls-gate'
 import { LiveWall } from '../components/live-wall'
 import { AppStoreProvider, useAppStore } from '../lib/store'
@@ -12,14 +13,19 @@ import { PhonePage } from '../pages/work/phone'
 type BridgeReply = { status: number; body: string }
 type BridgeHandler = (method: string, path: string, body: string) => BridgeReply
 
-function installBridge(handler: BridgeHandler): () => void {
+function installBridge(
+  handler: BridgeHandler,
+  overrides: Record<string, unknown> = {},
+): () => void {
   const g = globalThis as unknown as {
     window?: Window & { go?: Record<string, unknown>; runtime?: Record<string, unknown> }
   }
   const prevGo = g.window?.go
   const bridge = {
     Discover: async () => ({}),
+    ProbeLANNodes: async () => [],
     SignIn: async () => ({ authenticated: false }),
+    UnlockSession: async () => ({ unlocked: true, seat_state: 'active_ready' as const }),
     GetDevicePubKey: async () => ({
       pub_der_b64: 'MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEtest',
       fp_sha256_hex: 'a'.repeat(64),
@@ -32,6 +38,7 @@ function installBridge(handler: BridgeHandler): () => void {
     StashLockDraft: async () => {},
     PopLockDraft: async () => '',
     SetUrgentTop: async () => {},
+    ...overrides,
   }
   if (g.window) {
     g.window.go = { main: { Bridge: bridge } }
@@ -619,6 +626,128 @@ describe('Wave 14 Gate 20 Check 9: LiveWall isolation, queue controls & DeptsPag
       if (g.window) {
         g.window.runtime = prevRuntime
       }
+    }
+  })
+
+  it('renders unauthenticated App views with neutral default brandName before session exists', async () => {
+    const prevHash = window.location.hash
+    const restoreBridge = installBridge(() => ({ status: 200, body: '{}' }))
+
+    try {
+      window.location.hash = ''
+      const first = render(<App />)
+      await waitFor(() => {
+        expect(screen.getByTestId('page-p1-connect')).toBeTruthy()
+      })
+      expect(screen.queryByLabelText('主工作区导航')).toBeNull()
+      expect(screen.queryByTestId('l-lock-overlay')).toBeNull()
+      first.unmount()
+
+      window.location.hash = '#/login'
+      const { container } = render(<App />)
+      await waitFor(() => {
+        expect(screen.getByTestId('page-p1-login')).toBeTruthy()
+      })
+      expect(container.textContent).toContain('企业语音协同工作台')
+      expect(screen.queryByLabelText('主工作区导航')).toBeNull()
+      expect(screen.queryByTestId('l-lock-overlay')).toBeNull()
+      assertCleanUi(container)
+    } finally {
+      window.location.hash = prevHash
+      restoreBridge()
+    }
+  })
+
+  it('lazily loads auth-routes (AppShell + pages) on sign-in and transitions cleanly through LockScreen', async () => {
+    const prevHash = window.location.hash
+    const restoreWs = installFakeWebSocket()
+    const restoreBridge = installBridge(
+      (method, path) => {
+        if (method === 'GET' && path === '/api/v1/auth/providers') {
+          return { status: 200, body: JSON.stringify({ oidc_enabled: false, providers: [] }) }
+        }
+        if (method === 'GET' && path === '/api/v1/onboarding/readiness') {
+          return { status: 200, body: JSON.stringify({ ready: true, has_route: true, has_cred: true }) }
+        }
+        if (method === 'GET' && path === '/api/v1/users') {
+          return { status: 200, body: JSON.stringify({ users: [] }) }
+        }
+        if (method === 'GET' && path === '/api/v1/depts') {
+          return { status: 200, body: JSON.stringify({ depts: [] }) }
+        }
+        if (method === 'GET' && path === '/api/v1/voices') {
+          return { status: 200, body: JSON.stringify({ voices: [] }) }
+        }
+        return { status: 200, body: '{}' }
+      },
+      {
+        SignIn: async () => ({
+          authenticated: true,
+          user: {
+            id: TEST_SESSION.userId,
+            login: TEST_SESSION.login,
+            display_name: TEST_SESSION.displayName,
+            role: TEST_SESSION.role,
+            tenant_id: TEST_SESSION.tenantId,
+            must_change_pwd: false,
+          },
+          tenant_name: TEST_SESSION.tenantName,
+          edition: TEST_SESSION.edition,
+          scope: 'full',
+          device_id: TEST_SESSION.deviceId,
+          device_kind: TEST_SESSION.deviceKind,
+          conn_id: TEST_SESSION.connId,
+          seat_state: TEST_SESSION.seatState,
+          licenseLevel: 'L0',
+          licenseDaysLeft: 365,
+          flagshipCollab: true,
+          mfaBound: false,
+        }),
+        UnlockSession: async () => ({ unlocked: true, seat_state: 'active_ready' as const }),
+      },
+    )
+
+    try {
+      window.location.hash = '#/login'
+      const { container } = render(<App />)
+
+      await waitFor(() => {
+        expect(screen.getByTestId('page-p1-login')).toBeTruthy()
+      })
+      expect(container.textContent).toContain('企业语音协同工作台')
+
+      fireEvent.change(screen.getByLabelText('机构工号'), { target: { value: 'admin' } })
+      fireEvent.change(screen.getByLabelText('登录口令'), { target: { value: 'Secret#123456' } })
+      fireEvent.click(screen.getByRole('button', { name: '安全登录' }))
+
+      await waitFor(() => {
+        expect(screen.getByLabelText('主工作区导航')).toBeTruthy()
+        expect(screen.getByRole('button', { name: '离席锁屏' })).toBeTruthy()
+      })
+      expect(container.textContent).toContain('测试机构')
+
+      // Lock session -> LockScreen unmounts AppShell business DOM
+      fireEvent.click(screen.getByRole('button', { name: '离席锁屏' }))
+      await waitFor(() => {
+        expect(screen.getByTestId('l-lock-overlay')).toBeTruthy()
+      })
+      expect(screen.queryByLabelText('主工作区导航')).toBeNull()
+
+      // Unlock session -> restores AppShell cleanly
+      const lockInput = screen.getByLabelText('账号口令或当班解锁码')
+      fireEvent.input(lockInput, { target: { value: 'Secret#123456' } })
+      fireEvent.change(lockInput, { target: { value: 'Secret#123456' } })
+      fireEvent.click(screen.getByRole('button', { name: '解锁工位' }))
+      await waitFor(() => {
+        expect(screen.queryByTestId('l-lock-overlay')).toBeNull()
+        expect(screen.getByLabelText('主工作区导航')).toBeTruthy()
+      })
+
+      assertCleanUi(container)
+    } finally {
+      window.location.hash = prevHash
+      restoreBridge()
+      restoreWs()
     }
   })
 })
