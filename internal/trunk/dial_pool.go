@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math/rand/v2"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -494,11 +495,15 @@ func normalizeTenantID(tenantID string) string {
 }
 
 func scopedQueueKey(tenantID, queueKey string) string {
-	return normalizeTenantID(tenantID) + "\x00" + strings.TrimSpace(queueKey)
+	tid := normalizeTenantID(tenantID)
+	qk := strings.TrimSpace(queueKey)
+	return strconv.Itoa(len(tid)) + ":" + tid + "|" + qk
 }
 
 func scopedDeptKey(tenantID, deptID string) string {
-	return normalizeTenantID(tenantID) + "\x00" + strings.TrimSpace(deptID)
+	tid := normalizeTenantID(tenantID)
+	did := strings.TrimSpace(deptID)
+	return strconv.Itoa(len(tid)) + ":" + tid + "|" + did
 }
 
 func (p *DialPool) ensureQueueLocked(tenantID, qkey string) *dialQueue {

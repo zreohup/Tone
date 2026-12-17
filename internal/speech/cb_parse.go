@@ -215,6 +215,8 @@ func parseSpokenTime(base time.Time, loc *time.Location, s string) (time.Time, b
 		// Same-day anchor (e.g. weekday matched today) already passed: roll 7d for weekday, or 1d otherwise.
 		if reWeekdayAnchor.MatchString(s) {
 			candidate = candidate.AddDate(0, 0, 7)
+		} else {
+			candidate = candidate.AddDate(0, 0, 1)
 		}
 	}
 

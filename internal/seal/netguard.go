@@ -160,7 +160,7 @@ func (p NetPolicy) CheckURL(rawURL string) error {
 		return fmt.Errorf("%w: unsupported scheme %q", ErrSchemeBlocked, scheme)
 	}
 
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" {
 		return fmt.Errorf("%w: empty host", ErrSSRFBlocked)
 	}
@@ -281,7 +281,7 @@ func (p NetPolicy) CheckLocalOmniURL(rawURL string) error {
 		return fmt.Errorf("%w: unsupported scheme %q", ErrSchemeBlocked, scheme)
 	}
 
-	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	host := strings.TrimRight(strings.ToLower(strings.TrimSpace(u.Hostname())), ".")
 	if host == "" {
 		return fmt.Errorf("%w: empty host", ErrSSRFBlocked)
 	}

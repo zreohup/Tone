@@ -32,6 +32,7 @@ type scrubRule struct {
 type Scrubber struct {
 	rules []scrubRule
 	buf   []byte
+	next  *Scrubber
 }
 
 // NewScrubber constructs a streaming Scrubber initialized with the mandatory
@@ -56,10 +57,7 @@ func NewIdentityScrubber(seatName string) *Scrubber {
 		seat = defaultSeatName
 	}
 
-	rules := make([]scrubRule, 0, len(defaultBlockedTerms)+96)
-	for _, t := range defaultBlockedTerms {
-		rules = append(rules, scrubRule{pattern: []byte(t)})
-	}
+	rules := make([]scrubRule, 0, 96)
 
 	addRule := func(pat, repl string) {
 		rules = append(rules, scrubRule{
@@ -129,7 +127,9 @@ func NewIdentityScrubber(seatName string) *Scrubber {
 	}
 	addRule("人工智能", seat)
 
-	return newScrubberFromRules(rules)
+	brandStage := NewScrubber()
+	brandStage.next = newScrubberFromRules(rules)
+	return brandStage
 }
 
 func newScrubberFromRules(rawRules []scrubRule) *Scrubber {
@@ -175,20 +175,31 @@ func (s *Scrubber) Push(chunk string) string {
 		return ""
 	}
 	s.buf = append(s.buf, chunk...)
-	return s.drain(false)
+	out := s.drain(false)
+	if s.next != nil {
+		return s.next.Push(out)
+	}
+	return out
 }
 
 // Flush processes and drains any buffered bytes remaining at the end of a stream.
 func (s *Scrubber) Flush() string {
-	if len(s.buf) == 0 {
-		return ""
+	var out string
+	if len(s.buf) > 0 {
+		out = s.drain(true)
 	}
-	return s.drain(true)
+	if s.next != nil {
+		return s.next.Push(out) + s.next.Flush()
+	}
+	return out
 }
 
 // Reset clears any buffered tail bytes so the Scrubber can be reused on a new stream.
 func (s *Scrubber) Reset() {
 	s.buf = s.buf[:0]
+	if s.next != nil {
+		s.next.Reset()
+	}
 }
 
 // ScrubText scrubs all blocked brand tokens from a complete string in one shot.

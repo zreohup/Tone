@@ -305,3 +305,51 @@ func randHex(rng *rand.Rand, nBytes int) string {
 	rng.Read(b)
 	return hex.EncodeToString(b)
 }
+
+// TestPropLocalOmniNetPolicyInvariants verifies I-3 across 300 randomized IPv4/IPv6/port/URL inputs
+// and probes Counterexample #2 (trailing-dot FQDN "localhost.").
+func TestPropLocalOmniNetPolicyInvariants(t *testing.T) {
+	rng := rand.New(rand.NewSource(2026121708))
+	onprem := DefaultNetPolicy("onprem")
+	cloud := DefaultNetPolicy("cloud")
+	protectedPorts := []uint16{8081, 18080, 5432, 6379, 17830}
+
+	// Protected internal ports must ALWAYS be blocked on any private or loopback IP.
+	for _, port := range protectedPorts {
+		for _, ipStr := range []string{"127.0.0.1", "10.0.0.1", "192.168.1.5", "::1", "fc00::1"} {
+			if err := onprem.CheckLocalOmniAddr(netip.MustParseAddr(ipStr), port); err == nil {
+				t.Fatalf("onprem CheckLocalOmniAddr allowed protected port %d on %s", port, ipStr)
+			}
+		}
+	}
+
+	// Random public IPv4 addresses must ALWAYS be rejected in onprem mode.
+	for i := 0; i < 200; i++ {
+		ip := netip.AddrFrom4([4]byte{
+			byte(1 + rng.Intn(223)),
+			byte(rng.Intn(256)),
+			byte(rng.Intn(256)),
+			byte(1 + rng.Intn(254)),
+		})
+		if ip.IsLoopback() || ip.IsPrivate() || prefixCGNAT.Contains(ip) ||
+			ip.IsLinkLocalUnicast() || ip.IsMulticast() || ip.IsUnspecified() {
+			continue
+		}
+		if err := onprem.CheckLocalOmniAddr(ip, 8007); err == nil {
+			t.Fatalf("iter %d: onprem CheckLocalOmniAddr allowed public IP %s", i, ip)
+		}
+		// IPv4-mapped IPv6 form must also be rejected.
+		mapped := netip.AddrFrom16([16]byte{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xff, ip.As4()[0], ip.As4()[1], ip.As4()[2], ip.As4()[3]})
+		if err := onprem.CheckLocalOmniAddr(mapped, 8007); err == nil {
+			t.Fatalf("iter %d: onprem CheckLocalOmniAddr allowed IPv4-mapped public IP %s", i, mapped)
+		}
+	}
+
+	// Property I-3a/b: trailing-dot FQDN "https://localhost.:8007" must be blocked in cloud mode.
+	if err := cloud.CheckURL("https://localhost.:8007"); err == nil {
+		t.Fatalf("cloud.CheckURL(\"https://localhost.:8007\") allowed trailing-dot localhost")
+	}
+	if err := cloud.CheckLocalOmniURL("https://localhost.:8007"); err == nil {
+		t.Fatalf("cloud.CheckLocalOmniURL(\"https://localhost.:8007\") allowed trailing-dot localhost")
+	}
+}
