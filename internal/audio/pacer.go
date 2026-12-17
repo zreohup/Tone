@@ -104,6 +104,7 @@ type PacerConfig struct {
 	EmitSilenceOnEmpty bool
 	SilenceByte        byte
 	SilenceLen         int
+	Ambient            *AmbientTrack
 	OnReset            func(epoch uint64)
 	OnChunkCompleted   func(receipt PlaybackReceipt)
 }
@@ -138,7 +139,11 @@ func NewPacer(cfg PacerConfig) *Pacer {
 		cfg.Interval = FrameDurationMS * time.Millisecond
 	}
 	if cfg.SilenceLen <= 0 || cfg.SilenceLen > 640 {
-		cfg.SilenceLen = FrameSamples20ms
+		if cfg.Ambient != nil {
+			cfg.SilenceLen = FrameSamples20ms * 2
+		} else {
+			cfg.SilenceLen = FrameSamples20ms
+		}
 	}
 	if cfg.TargetBufMS <= 0 {
 		cfg.TargetBufMS = 60
@@ -385,7 +390,11 @@ func (p *Pacer) Run(ctx context.Context, emit func(frame []byte, seq uint64, epo
 				item, ok := p.popFrame()
 				if ok {
 					seq++
-					err := emit(item.buf[:item.n], seq, epoch)
+					outFrame := item.buf[:item.n]
+					if p.cfg.Ambient != nil {
+						outFrame = p.cfg.Ambient.MixFrame(outFrame)
+					}
+					err := emit(outFrame, seq, epoch)
 					ReleaseFrame640(item.buf)
 					p.emitted.Add(1)
 					var receipt *PlaybackReceipt
@@ -419,7 +428,11 @@ func (p *Pacer) Run(ctx context.Context, emit func(frame []byte, seq uint64, epo
 				} else if p.cfg.EmitSilenceOnEmpty {
 					seq++
 					p.emitted.Add(1)
-					if err := emit(silenceBuf[:p.cfg.SilenceLen], seq, epoch); err != nil {
+					emptyFrame := silenceBuf[:p.cfg.SilenceLen]
+					if p.cfg.Ambient != nil {
+						emptyFrame = p.cfg.Ambient.NextFrameBytes(p.cfg.SilenceLen)
+					}
+					if err := emit(emptyFrame, seq, epoch); err != nil {
 						return err
 					}
 				}

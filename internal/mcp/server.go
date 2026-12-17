@@ -318,6 +318,7 @@ type Config struct {
 	Backend           Backend
 	VoiceHub          VoiceHub
 	CallHub           CallHub
+	QueueHub          QueueHub
 	HybridKB          *kb.HybridRetriever
 	TenantHeader      string
 	BearerToken       string
@@ -357,6 +358,7 @@ type Gateway struct {
 	voiceHubMu    sync.RWMutex
 	voiceHub      VoiceHub
 	callHub       CallHub
+	queueHub      QueueHub
 	localServer   *mcp.Server
 	tenantServers sync.Map // map[string]*mcp.Server
 	streamHandler *mcp.StreamableHTTPHandler
@@ -424,9 +426,10 @@ func NewGateway(cfg Config) (*Gateway, error) {
 		approvals:         make(map[string]*PendingApproval),
 		voiceHub:          cfg.VoiceHub,
 		callHub:           cfg.CallHub,
+		queueHub:          cfg.QueueHub,
 	}
 
-	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil, cfg.CallHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil, cfg.CallHub != nil, cfg.QueueHub != nil)
 	g.streamHandler = mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server {
 			tid := g.readTenant(r.Context(), "")
@@ -442,8 +445,9 @@ func NewGateway(cfg Config) (*Gateway, error) {
 			g.voiceHubMu.RLock()
 			hasVH := g.voiceHub != nil
 			hasCH := g.callHub != nil
+			hasQH := g.queueHub != nil
 			g.voiceHubMu.RUnlock()
-			created := g.buildMCPServer(tid, hasVH, hasCH)
+			created := g.buildMCPServer(tid, hasVH, hasCH, hasQH)
 			actual, _ := g.tenantServers.LoadOrStore(tid, created)
 			return actual.(*mcp.Server)
 		},
@@ -472,7 +476,7 @@ func (g *Gateway) SetVoiceHub(h VoiceHub) {
 	}
 	g.voiceHubMu.Lock()
 	g.voiceHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -488,7 +492,23 @@ func (g *Gateway) SetCallHub(h CallHub) {
 	}
 	g.voiceHubMu.Lock()
 	g.callHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
+	g.tenantServers.Range(func(key, _ any) bool {
+		g.tenantServers.Delete(key)
+		return true
+	})
+	g.voiceHubMu.Unlock()
+}
+
+// SetQueueHub attaches an optional QueueHub exposing list_queues and queue_callback.
+// Passing nil removes the queue tools while preserving any other attached hubs.
+func (g *Gateway) SetQueueHub(h QueueHub) {
+	if g == nil {
+		return
+	}
+	g.voiceHubMu.Lock()
+	g.queueHub = h
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -816,7 +836,7 @@ func isBatchSMS(in SendSMSInput) bool {
 	return false
 }
 
-func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub bool) *mcp.Server {
+func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub, withQueueHub bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "vox-mcp",
 		Version: "3.0.0",
@@ -1015,6 +1035,9 @@ func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub b
 	}
 	if withCallHub {
 		g.registerCallTools(srv, boundTenant)
+	}
+	if withQueueHub {
+		g.registerQueueTools(srv, boundTenant)
 	}
 
 	return srv
@@ -1225,6 +1248,16 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 			return "", fmt.Errorf("mcp: decode transfer_call: %w", err)
 		}
 		return marshalOut(g.execTransferCall(ctx, tid, in))
+
+	case "list_queues":
+		return marshalOut(g.execListQueues(ctx, tid))
+
+	case "queue_callback":
+		var in QueueCallbackRequest
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode queue_callback: %w", err)
+		}
+		return marshalOut(g.execQueueCallback(ctx, tid, in))
 
 	default:
 		return "", fmt.Errorf("mcp: unknown tool %q", toolName)

@@ -17,10 +17,11 @@ const LICENSE_LABELS: Record<string, string> = {
   L3: '已到期受限',
 }
 
-const DESKTOP_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
+const DESKTOP_TABS: Array<{ value: AppRoute | '/admin/depts'; label: string; roles: string[] }> = [
   { value: '/workspace/phone', label: '话务工作台', roles: ['agent', 'supervisor', 'org_admin'] },
   { value: '/workspace/collab', label: '多智能体协同', roles: ['agent', 'supervisor', 'org_admin', 'auditor'] },
   { value: '/admin/users', label: '成员与终端', roles: ['org_admin', 'supervisor', 'auditor'] },
+  { value: '/admin/depts', label: '部门与岗位', roles: ['org_admin', 'supervisor'] },
   { value: '/admin/routes', label: '线路与路由', roles: ['org_admin', 'supervisor'] },
   { value: '/admin/speech', label: '音色与红线', roles: ['org_admin', 'supervisor'] },
   { value: '/admin/schemas', label: '表单与排期', roles: ['org_admin', 'supervisor', 'auditor'] },

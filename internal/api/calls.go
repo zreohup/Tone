@@ -686,6 +686,8 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 		Phone          string            `json:"phone"`
 		RouteID        string            `json:"route_id"`
 		TrunkID        string            `json:"trunk_id"`
+		DeptID         string            `json:"dept_id"`
+		Priority       int               `json:"priority"`
 		CallbackReason string            `json:"callback_reason"`
 		Variables      map[string]string `json:"variables"`
 	}
@@ -704,6 +706,11 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 
 	routeID := strings.TrimSpace(req.RouteID)
 	trunkID := strings.TrimSpace(req.TrunkID)
+	deptID := strings.TrimSpace(req.DeptID)
+	priority := req.Priority
+	if priority <= 0 {
+		priority = 30
+	}
 	caller := "vox"
 
 	if p.store != nil {
@@ -733,6 +740,9 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 			if trunkID == "" && strings.TrimSpace(rt.TrunkID) != "" {
 				trunkID = strings.TrimSpace(rt.TrunkID)
 			}
+			if deptID == "" && strings.TrimSpace(rt.DeptID) != "" {
+				deptID = strings.TrimSpace(rt.DeptID)
+			}
 		} else if routes, rErr := p.store.ListRoutes(r.Context(), tid); rErr == nil {
 			for _, rt := range routes {
 				if rt.Enabled {
@@ -742,6 +752,9 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 					}
 					if trunkID == "" && strings.TrimSpace(rt.TrunkID) != "" {
 						trunkID = strings.TrimSpace(rt.TrunkID)
+					}
+					if deptID == "" && strings.TrimSpace(rt.DeptID) != "" {
+						deptID = strings.TrimSpace(rt.DeptID)
 					}
 					break
 				}
@@ -784,11 +797,18 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 			metaObj["callback_reason"] = callbackReason
 		}
 		metaBytes, _ := json.Marshal(metaObj)
+		qkey := ""
+		if deptID != "" {
+			qkey = "dept:" + deptID
+		}
 		created, cErr := p.store.CreateCall(r.Context(), tid, store.Call{
 			ID:        callID,
 			RouteID:   routeID,
 			TrunkID:   trunkID,
 			EntryID:   ent.ID,
+			DeptID:    deptID,
+			QueueKey:  qkey,
+			Priority:  priority,
 			Direction: "outbound",
 			Caller:    caller,
 			Callee:    callee,

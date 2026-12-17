@@ -23,6 +23,7 @@ import { installGlobalDiagHooks, setDiagContext } from './diag'
 import type {
   CallState,
   GuardAlertEvent,
+  LiveCallItem,
   McpApprovalItem,
   MetaView,
   SeatState,
@@ -41,6 +42,7 @@ export type AppRoute =
   | '/workspace/collab'
   | '/admin/users'
   | '/admin/devices'
+  | '/admin/depts'
   | '/admin/routes'
   | '/admin/speech'
   | '/admin/schemas'
@@ -144,6 +146,8 @@ interface StoreContextValue {
   wsConnected: boolean
   liveUtterances: UtteranceItem[]
   appendUtterance: (item: UtteranceItem) => void
+  activeCalls: Record<string, LiveCallItem>
+  callUtterances: Record<string, UtteranceItem[]>
   audioLevels: { ch0: number; ch1: number }
   topModal: TopModalState
   openModal: (modal: TopModalState) => void
@@ -216,6 +220,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   const [seatState, setSeatState] = useState<SeatState>('offline')
   const [wsConnected, setWsConnected] = useState(false)
   const [liveUtterances, setLiveUtterances] = useState<UtteranceItem[]>([])
+  const [activeCalls, setActiveCalls] = useState<Record<string, LiveCallItem>>({})
+  const [callUtterances, setCallUtterances] = useState<Record<string, UtteranceItem[]>>({})
   const [audioLevels, setAudioLevels] = useState({ ch0: 0.12, ch1: 0.08 })
   const [topModal, setTopModal] = useState<TopModalState>(null)
   const [draftText, setDraftText] = useState('')
@@ -289,7 +295,20 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const appendUtterance = useCallback((item: UtteranceItem) => {
-    setLiveUtterances((prev) => [...prev.slice(-199), item])
+    const r = item as UtteranceItem & { call_id?: string; start_ms?: number; end_ms?: number }
+    const cid = r.callId || r.call_id || ''
+    const u =
+      cid === r.callId && r.startMs !== undefined
+        ? r
+        : { ...r, callId: cid, startMs: r.startMs ?? r.start_ms ?? 0, endMs: r.endMs ?? r.end_ms ?? 0 }
+    setLiveUtterances((prev) => [...prev.slice(-199), u])
+    if (!cid) return
+    setCallUtterances((prev) => ({ ...prev, [cid]: [...(prev[cid] ?? []).slice(-59), u] }))
+    setActiveCalls((prev) =>
+      prev[cid]
+        ? { ...prev, [cid]: { ...prev[cid], last_utterances: [...(prev[cid].last_utterances ?? []).slice(-59), u] } }
+        : prev,
+    )
   }, [])
 
   const triggerLock = useCallback(async () => {
@@ -353,6 +372,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     setSeatState('offline')
     setVoiceCallState('standby')
     setDueReminders([])
+    setActiveCalls({})
+    setCallUtterances({})
     void clearWebAuthSession()
     setRoute('/login')
   }, [])
@@ -392,7 +413,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           break
         }
         case 'call.utterance': {
-          appendUtterance(msg.payload)
+          appendUtterance(((msg as unknown as { payload?: UtteranceItem }).payload ?? msg) as UtteranceItem)
           setVoiceCallState((cur) => (cur === 'standby' ? 'live' : cur))
           break
         }
@@ -458,6 +479,26 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         case 'call.transfer': {
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent(msg.type, { detail: msg.payload ?? msg }))
+          }
+          break
+        }
+        default: {
+          const ev = msg as unknown as { type?: string; payload?: Record<string, unknown> } & Record<string, unknown>
+          const raw = (ev.payload ?? ev) as Record<string, unknown>
+          const cid = String(raw.call_id ?? raw.callId ?? '')
+          if (!cid) break
+          if (ev.type === 'call.active') {
+            setActiveCalls((prev) => ({
+              ...prev,
+              [cid]: { ...prev[cid], ...raw, call_id: cid, last_utterances: prev[cid]?.last_utterances } as LiveCallItem,
+            }))
+          } else if (ev.type === 'call.ended') {
+            setActiveCalls((prev) => {
+              if (!(cid in prev)) return prev
+              const next = { ...prev }
+              delete next[cid]
+              return next
+            })
           }
           break
         }
@@ -545,6 +586,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       wsConnected,
       liveUtterances,
       appendUtterance,
+      activeCalls,
+      callUtterances,
       audioLevels,
       topModal,
       openModal,
@@ -582,6 +625,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       wsConnected,
       liveUtterances,
       appendUtterance,
+      activeCalls,
+      callUtterances,
       audioLevels,
       topModal,
       openModal,

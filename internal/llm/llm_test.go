@@ -953,3 +953,171 @@ func TestPlatformSourceStats(t *testing.T) {
 		t.Fatalf("Stats() = (%d, %d), want (3, 2)", reqs, errs)
 	}
 }
+
+func TestIdentityScrubberStreamingCrossChunkVariants(t *testing.T) {
+	forbiddenResiduals := []string{
+		"AI",
+		"ai",
+		"人工智能",
+		"智能语音助手",
+		"智能语音助理",
+		"智能助理",
+		"智能助手",
+		"语音机器人",
+		"电话机器人",
+		"智能客服",
+		"大语言模型",
+		"语言模型",
+		"机器人",
+		"DeepSeek",
+		"Qwen",
+		"通义千问",
+		"DS-Bot",
+		"DS Bot",
+		"DSH",
+		"MOSS",
+		"豆包",
+		"火山引擎",
+		"百炼",
+	}
+
+	cases := []struct {
+		name     string
+		seatName string
+		chunks   []string
+		want     string
+	}{
+		{
+			name:     "split_wo_shi_ai_zhineng_zhuli",
+			seatName: "林悦",
+			chunks:   []string{"您好，我", "是AI智能", "助理，很高兴为您服务"},
+			want:     "您好，我是林悦，很高兴为您服务",
+		},
+		{
+			name:     "split_lowercase_ai_default_seat",
+			seatName: "",
+			chunks:   []string{"你好，我", "是a", "i，请讲"},
+			want:     "你好，我是值班专员，请讲",
+		},
+		{
+			name:     "split_zuowei_ai",
+			seatName: "陈晨",
+			chunks:   []string{"作", "为Ai，", "我马上帮您核实"},
+			want:     "作为陈晨，我马上帮您核实",
+		},
+		{
+			name:     "split_wo_shi_rengongzhineng",
+			seatName: "林悦",
+			chunks:   []string{"我是人", "工智", "能，正在为您查询"},
+			want:     "我是林悦，正在为您查询",
+		},
+		{
+			name:     "split_zuowei_rengongzhineng",
+			seatName: "值班专员",
+			chunks:   []string{"作为", "人工", "智能客服，我来协助您"},
+			want:     "作为值班专员，我来协助您",
+		},
+		{
+			name:     "split_zhineng_yuyin_zhushou",
+			seatName: "林悦",
+			chunks:   []string{"您好，这里是", "智能语", "音助手为您回访"},
+			want:     "您好，这里是林悦为您回访",
+		},
+		{
+			name:     "split_zhineng_yuyin_zhuli",
+			seatName: "周宁",
+			chunks:   []string{"智能", "语音", "助理随时为您服务"},
+			want:     "周宁随时为您服务",
+		},
+		{
+			name:     "split_zhineng_zhushou_standalone",
+			seatName: "林悦",
+			chunks:   []string{"由智", "能助", "手跟进处理"},
+			want:     "由林悦跟进处理",
+		},
+		{
+			name:     "split_yuyin_jiqiren",
+			seatName: "林悦",
+			chunks:   []string{"我不是语", "音机", "器人，这边帮您登记"},
+			want:     "我不是林悦，这边帮您登记",
+		},
+		{
+			name:     "split_dianhua_jiqiren",
+			seatName: "陈晨",
+			chunks:   []string{"电话", "机器", "人已记录您的需求"},
+			want:     "陈晨已记录您的需求",
+		},
+		{
+			name:     "split_zhineng_kefu_standalone",
+			seatName: "林悦",
+			chunks:   []string{"这里是智", "能客", "服，请问怎么称呼？"},
+			want:     "这里是林悦，请问怎么称呼？",
+		},
+		{
+			name:     "split_da_yuyan_moxing",
+			seatName: "值班专员",
+			chunks:   []string{"大语", "言模", "型无法直接审批，我帮您转交"},
+			want:     "值班专员无法直接审批，我帮您转交",
+		},
+		{
+			name:     "split_yuyan_moxing",
+			seatName: "林悦",
+			chunks:   []string{"作为语", "言模", "型我先为您记录"},
+			want:     "作为林悦我先为您记录",
+		},
+		{
+			name:     "split_ai_zhushou_zhuli_kefu",
+			seatName: "林悦",
+			chunks:   []string{"a", "I助手与AI", "助理以及ai", "客服均由", "林悦统一受理"},
+			want:     "林悦与林悦以及林悦均由林悦统一受理",
+		},
+		{
+			name:     "split_brand_and_identity_mixed",
+			seatName: "林悦",
+			chunks:   []string{"Deep", "Seek提示：我", "是AI", "机器人，由通义", "千问支持"},
+			want:     "提示：我是林悦，由支持",
+		},
+		{
+			name:     "split_standalone_jiqiren_at_eof",
+			seatName: "林悦",
+			chunks:   []string{"请问您找机", "器人"},
+			want:     "请问您找林悦",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			sc := NewIdentityScrubber(tc.seatName)
+			var out strings.Builder
+			for _, ch := range tc.chunks {
+				out.WriteString(sc.Push(ch))
+			}
+			out.WriteString(sc.Flush())
+			got := out.String()
+			if got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			for _, bad := range forbiddenResiduals {
+				if strings.Contains(got, bad) {
+					t.Fatalf("residual forbidden token %q found in %q", bad, got)
+				}
+			}
+		})
+	}
+
+	// Normal human self-introduction and English words containing "ai" must not be corrupted.
+	sc := NewIdentityScrubber("林悦")
+	var normal strings.Builder
+	for _, ch := range []string{"您好，我", "是王明，请查收", "email detail", "，谢谢"} {
+		normal.WriteString(sc.Push(ch))
+	}
+	normal.WriteString(sc.Flush())
+	if got, want := normal.String(), "您好，我是王明，请查收email detail，谢谢"; got != want {
+		t.Fatalf("normal text corrupted: got %q, want %q", got, want)
+	}
+
+	// Verify existing NewScrubber() brand-only behavior remains unchanged.
+	if got := ScrubText("DeepSeek与Qwen和通义千问"); got != "与和" {
+		t.Fatalf("NewScrubber regression: got %q, want %q", got, "与和")
+	}
+}

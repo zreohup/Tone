@@ -225,6 +225,7 @@ export interface TrunkItem {
   lossPct: number
   tlsDaysLeft: number
   cpsLimit: number
+  inbound_resv?: number
   cooldownEnabled: boolean
   quietStart: string
   quietEnd: string
@@ -242,6 +243,7 @@ export interface RouteItem {
   schemaId: string
   guardGroupId: string
   collabGroupId: string
+  dept_id?: string
   reviewSig?: string
   cooldownUntil?: string
   max_retries?: number
@@ -549,4 +551,104 @@ export interface LoopbackTicketResponse {
 export interface CallDialResponse {
   call_id: string
   status: string
+}
+
+export type DialectMode = 'mandarin_clear' | 'match_dialect' | 'escalate_heavy'
+
+export type AmbientKind = 'none' | 'hall_soft' | 'office_desk' | 'room_warm'
+
+export type IMPolicy = 'off' | 'urgent_only' | 'actionable' | 'all'
+
+export interface DeptItem {
+  id: string
+  tenant_id?: string
+  code: string
+  name: string
+  seat_name: string
+  seat_role: string
+  persona: string
+  greeting: string
+  dialect_mode: DialectMode
+  hotwords: string[]
+  voice_id: string
+  ambient_kind: AmbientKind
+  ambient_db: number
+  kb_id: string
+  group_id: string
+  im_policy: IMPolicy
+  max_inbound: number
+  max_outbound: number
+  priority: number
+  enabled: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface DeptUpsertInput {
+  id?: string
+  code: string
+  name: string
+  seat_name?: string
+  seat_role?: string
+  persona?: string
+  greeting?: string
+  dialect_mode?: DialectMode
+  hotwords?: string[]
+  voice_id?: string
+  ambient_kind?: AmbientKind
+  ambient_db?: number
+  kb_id?: string
+  group_id?: string
+  im_policy?: IMPolicy
+  max_inbound?: number
+  max_outbound?: number
+  priority?: number
+  enabled?: boolean
+}
+
+export interface TrunkLiveStat {
+  trunk_id: string
+  name: string
+  max_lines: number
+  inbound_resv: number
+  inbound_active: number
+  outbound_active: number
+}
+
+export interface DeptQueueStat {
+  queue_key: string
+  dept_id: string
+  dept_name?: string
+  inbound_active: number
+  outbound_active: number
+  outbound_queued: number
+  max_inbound?: number
+  max_outbound?: number
+  paused: boolean
+  priority: number
+  originated?: number
+  failed?: number
+}
+
+export interface LiveCallItem {
+  call_id: string
+  direction: 'inbound' | 'outbound'
+  dept_id?: string
+  dept_name?: string
+  seat_name?: string
+  customer_name?: string
+  phone: string
+  purpose?: string
+  started_at?: string
+  duration_sec: number
+  last_utterances?: UtteranceItem[]
+  guard_hits?: number
+  needs_attention?: boolean
+}
+
+export interface QueuesLiveSnapshot {
+  trunks: TrunkLiveStat[]
+  queues: DeptQueueStat[]
+  active_calls: LiveCallItem[]
+  server_ts?: number
 }

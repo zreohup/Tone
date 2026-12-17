@@ -28,6 +28,9 @@ type QueuedCallItem struct {
 	RouteID   string          `json:"route_id,omitempty"`
 	TrunkID   string          `json:"trunk_id,omitempty"`
 	EntryID   string          `json:"entry_id,omitempty"`
+	DeptID    string          `json:"dept_id,omitempty"`
+	QueueKey  string          `json:"queue_key,omitempty"`
+	Priority  int             `json:"priority,omitempty"`
 	Caller    string          `json:"caller"`
 	Callee    string          `json:"callee"`
 	AttemptNo int             `json:"attempt_no"`
@@ -296,7 +299,7 @@ func (s *Store) ClaimQueuedCalls(ctx context.Context, tenantID string, limit int
 				WHERE tenant_id = $1
 				  AND direction = 'outbound'
 				  AND status = 'queued'
-				ORDER BY created_at ASC, id ASC
+				ORDER BY priority DESC, created_at ASC, id ASC
 				LIMIT $2
 				FOR UPDATE SKIP LOCKED
 			)
@@ -307,7 +310,8 @@ func (s *Store) ClaimQueuedCalls(ctx context.Context, tenantID string, limit int
 			WHERE c.tenant_id = p.tenant_id
 			  AND c.id = p.id
 			RETURNING c.tenant_id, c.id, c.batch_id, COALESCE(c.route_id, ''), COALESCE(c.trunk_id, ''),
-			          COALESCE(c.entry_id, ''), c.caller, c.callee, c.attempt_no, c.meta::text, c.created_at
+			          COALESCE(c.entry_id, ''), c.dept_id, c.queue_key, c.priority,
+			          c.caller, c.callee, c.attempt_no, c.meta::text, c.created_at
 		`, tid, limit)
 		if qErr != nil {
 			return fmt.Errorf("claim queued calls: %w", qErr)
@@ -322,7 +326,8 @@ func (s *Store) ClaimQueuedCalls(ctx context.Context, tenantID string, limit int
 			)
 			if sErr := rows.Scan(
 				&it.TenantID, &it.CallID, &it.BatchID, &it.RouteID, &it.TrunkID,
-				&it.EntryID, &it.Caller, &it.Callee, &it.AttemptNo, &metaRaw, &it.CreatedAt,
+				&it.EntryID, &it.DeptID, &it.QueueKey, &it.Priority,
+				&it.Caller, &it.Callee, &it.AttemptNo, &metaRaw, &it.CreatedAt,
 			); sErr != nil {
 				return fmt.Errorf("scan claimed call: %w", sErr)
 			}
@@ -400,16 +405,17 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 
 		routeID := strings.TrimSpace(req.RouteID)
 		trunkID := strings.TrimSpace(req.TrunkID)
+		deptID := strings.TrimSpace(req.DeptID)
 		caller := strings.TrimSpace(req.Caller)
 
 		if routeID != "" {
-			var rID, rTrunk, rDID string
+			var rID, rTrunk, rDID, rDept string
 			qErr := tx.QueryRow(ctx, `
-				SELECT id, COALESCE(trunk_id, ''), did
+				SELECT id, COALESCE(trunk_id, ''), did, dept_id
 				FROM routes
 				WHERE tenant_id = $1 AND (id = $2 OR code = $2)
 				LIMIT 1
-			`, tid, routeID).Scan(&rID, &rTrunk, &rDID)
+			`, tid, routeID).Scan(&rID, &rTrunk, &rDID, &rDept)
 			if qErr == nil {
 				routeID = rID
 				if trunkID == "" {
@@ -417,6 +423,9 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 				}
 				if caller == "" {
 					caller = strings.TrimSpace(rDID)
+				}
+				if deptID == "" {
+					deptID = strings.TrimSpace(rDept)
 				}
 			} else if errors.Is(qErr, pgx.ErrNoRows) {
 				routeID = ""
@@ -426,16 +435,16 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 		}
 
 		if routeID == "" {
-			var rID, rTrunk, rDID string
+			var rID, rTrunk, rDID, rDept string
 			qErr := tx.QueryRow(ctx, `
-				SELECT id, COALESCE(trunk_id, ''), did
+				SELECT id, COALESCE(trunk_id, ''), did, dept_id
 				FROM routes
 				WHERE tenant_id = $1
 				  AND enabled = true
 				  AND direction = 'outbound'
 				ORDER BY updated_at DESC, id ASC
 				LIMIT 1
-			`, tid).Scan(&rID, &rTrunk, &rDID)
+			`, tid).Scan(&rID, &rTrunk, &rDID, &rDept)
 			if qErr == nil {
 				routeID = rID
 				if trunkID == "" {
@@ -443,6 +452,9 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 				}
 				if caller == "" {
 					caller = strings.TrimSpace(rDID)
+				}
+				if deptID == "" {
+					deptID = strings.TrimSpace(rDept)
 				}
 			} else if !errors.Is(qErr, pgx.ErrNoRows) {
 				return fmt.Errorf("resolve default outbound route: %w", qErr)
@@ -492,6 +504,33 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 			caller = "outbound_pool"
 		}
 
+		priority := req.Priority
+		if priority <= 0 {
+			if batchID != "" {
+				if deptID != "" {
+					var dPrio int
+					if dErr := tx.QueryRow(ctx, `SELECT priority FROM depts WHERE tenant_id = $1 AND (id = $2 OR code = $2) LIMIT 1`, tid, deptID).Scan(&dPrio); dErr == nil && dPrio > 0 {
+						priority = dPrio
+					}
+				}
+				if priority <= 0 {
+					priority = 10
+				}
+			} else {
+				priority = 30
+			}
+		}
+		queueKey := strings.TrimSpace(req.QueueKey)
+		if queueKey == "" {
+			if deptID != "" {
+				queueKey = "dept:" + deptID
+			} else if batchID != "" {
+				queueKey = "batch:" + batchID
+			} else {
+				queueKey = "dept:default"
+			}
+		}
+
 		custName := strings.TrimSpace(req.CustomerName)
 		if custName == "" {
 			custName = ent.Name
@@ -517,6 +556,9 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 			"customer_name": custName,
 			"target_name":   custName,
 			"attempt_no":    attemptNo,
+			"dept_id":       deptID,
+			"queue_key":     queueKey,
+			"priority":      priority,
 		}
 		if batchID != "" {
 			metaObj["batch_id"] = batchID
@@ -541,13 +583,13 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 
 		if _, iErr := tx.Exec(ctx, `
 			INSERT INTO public.calls (
-				tenant_id, id, batch_id, route_id, trunk_id, entry_id,
+				tenant_id, id, batch_id, route_id, trunk_id, entry_id, dept_id, queue_key, priority,
 				direction, caller, callee, status, resolution, attempt_no, meta, wm_tag32, gate_state
 			) VALUES (
-				$1, $2, $3, $4, $5, $6,
-				'outbound', $7, $8, 'queued', 'ai_auto', $9, $10::text::jsonb, $11, 'open'
+				$1, $2, $3, $4, $5, $6, $7, $8, $9,
+				'outbound', $10, $11, 'queued', 'ai_auto', $12, $13::text::jsonb, $14, 'open'
 			)
-		`, tid, callID, batchID, nullIfEmpty(routeID), nullIfEmpty(trunkID), ent.ID,
+		`, tid, callID, batchID, nullIfEmpty(routeID), nullIfEmpty(trunkID), ent.ID, deptID, queueKey, priority,
 			caller, phone, attemptNo, string(metaBytes), wmTag); iErr != nil {
 			return fmt.Errorf("insert outbound call: %w", iErr)
 		}
@@ -571,6 +613,9 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 			"entry_id":        ent.ID,
 			"route_id":        routeID,
 			"trunk_id":        trunkID,
+			"dept_id":         deptID,
+			"queue_key":       queueKey,
+			"priority":        priority,
 			"caller":          caller,
 			"batch_id":        batchID,
 			"brief_id":        briefID,
@@ -610,11 +655,14 @@ func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req Ou
 		}
 
 		out = OutboundEnqueueResult{
-			CallID:  callID,
-			EntryID: ent.ID,
-			RouteID: routeID,
-			TrunkID: trunkID,
-			Caller:  caller,
+			CallID:   callID,
+			EntryID:  ent.ID,
+			RouteID:  routeID,
+			TrunkID:  trunkID,
+			DeptID:   deptID,
+			QueueKey: queueKey,
+			Priority: priority,
+			Caller:   caller,
 		}
 		return nil
 	})

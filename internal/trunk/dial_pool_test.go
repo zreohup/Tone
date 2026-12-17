@@ -478,3 +478,375 @@ func TestDialPoolDiskLowAndSubmitAfterDrain(t *testing.T) {
 		t.Fatalf("Submit after Drain err = %v, want ErrDialPoolClosed", err)
 	}
 }
+
+func TestDialPoolMultiQueuePriorityAndDRR(t *testing.T) {
+	const (
+		countA = 100
+		countB = 10
+		countC = 3
+		total  = countA + countB + countC
+	)
+
+	var mu sync.Mutex
+	order := make([]string, 0, total)
+	queues := make([]string, 0, total)
+
+	pool := NewDialPool(DialPoolConfig{
+		Workers:  1,
+		QueueCap: 256,
+	}, DialHooks{
+		Reserve: func(_ context.Context, _ DialTask) (Decision, error) {
+			return Decision{Allowed: true, Code: DenyNone}, nil
+		},
+		Originate: func(_ context.Context, task DialTask) error {
+			mu.Lock()
+			order = append(order, task.CallID)
+			queues = append(queues, task.QueueKey)
+			mu.Unlock()
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Submit 100 to qA (priority 10), then 10 to qB (priority 10), then 3 to qC (priority 90)
+	// before starting workers so all 113 tasks compete from the first pop.
+	for i := 0; i < countA; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-mq",
+			DeptID:   "dept-a",
+			QueueKey: "qA",
+			Priority: 10,
+			CallID:   fmt.Sprintf("a-%03d", i),
+			Phone:    fmt.Sprintf("1310000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qA[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < countB; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-mq",
+			DeptID:   "dept-b",
+			QueueKey: "qB",
+			Priority: 10,
+			CallID:   fmt.Sprintf("b-%02d", i),
+			Phone:    fmt.Sprintf("1320000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qB[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < countC; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-mq",
+			DeptID:   "dept-c",
+			QueueKey: "qC",
+			Priority: 90,
+			CallID:   fmt.Sprintf("c-%02d", i),
+			Phone:    fmt.Sprintf("1330000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qC[%d]: %v", i, err)
+		}
+	}
+
+	pool.Start(ctx)
+	if err := pool.Drain(ctx); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(order) != total {
+		t.Fatalf("originated len = %d, want %d", len(order), total)
+	}
+
+	// Queue C (priority 90) must dial strictly first in FIFO order.
+	for i := 0; i < countC; i++ {
+		wantID := fmt.Sprintf("c-%02d", i)
+		if order[i] != wantID || queues[i] != "qC" {
+			t.Fatalf("order[%d] = (%s, %s), want (%s, qC)", i, order[i], queues[i], wantID)
+		}
+	}
+
+	// Queue A and Queue B (both priority 10) must interleave fairly: all 10 of qB
+	// must complete within the first 20 normal dispatches (indices 3..22).
+	seenA, seenB := 0, 0
+	for i := countC; i < countC+countB*2; i++ {
+		switch queues[i] {
+		case "qA":
+			seenA++
+		case "qB":
+			seenB++
+		default:
+			t.Fatalf("unexpected queue %q at index %d", queues[i], i)
+		}
+	}
+	if seenA != countB || seenB != countB {
+		t.Fatalf("first %d normal dispatches had qA=%d qB=%d, want %d/%d fair interleaving",
+			countB*2, seenA, seenB, countB, countB)
+	}
+
+	stats := pool.Stats()
+	if stats.Originated != total || stats.Failed != 0 || stats.InFlight != 0 {
+		t.Fatalf("unexpected stats: %+v", stats)
+	}
+}
+
+func TestDialPoolPauseResumeZeroDrop(t *testing.T) {
+	const (
+		countA = 12
+		countB = 6
+		countC = 3
+	)
+
+	var (
+		mu         sync.Mutex
+		origByQ    = make(map[string]int)
+		bcDoneOnce sync.Once
+		bcDone     = make(chan struct{})
+	)
+
+	pool := NewDialPool(DialPoolConfig{
+		Workers:  4,
+		QueueCap: 64,
+	}, DialHooks{
+		Reserve: func(_ context.Context, _ DialTask) (Decision, error) {
+			return Decision{Allowed: true, Code: DenyNone}, nil
+		},
+		Originate: func(_ context.Context, task DialTask) error {
+			mu.Lock()
+			origByQ[task.QueueKey]++
+			bcTotal := origByQ["qB"] + origByQ["qC"]
+			mu.Unlock()
+			if bcTotal == countB+countC {
+				bcDoneOnce.Do(func() { close(bcDone) })
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Pause qA before starting workers; qB and qC must dial while qA retains all items.
+	pool.PauseQueue("qA")
+	pool.Start(ctx)
+
+	for i := 0; i < countA; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-pr",
+			DeptID:   "dept-a",
+			QueueKey: "qA",
+			Priority: 10,
+			CallID:   fmt.Sprintf("pa-%02d", i),
+			Phone:    fmt.Sprintf("1340000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qA[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < countB; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-pr",
+			DeptID:   "dept-b",
+			QueueKey: "qB",
+			Priority: 10,
+			CallID:   fmt.Sprintf("pb-%02d", i),
+			Phone:    fmt.Sprintf("1350000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qB[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < countC; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-pr",
+			DeptID:   "dept-c",
+			QueueKey: "qC",
+			Priority: 90,
+			CallID:   fmt.Sprintf("pc-%02d", i),
+			Phone:    fmt.Sprintf("1360000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit qC[%d]: %v", i, err)
+		}
+	}
+
+	select {
+	case <-bcDone:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for qB and qC to finish while qA is paused")
+	}
+
+	// Verify qA did not dial while paused and retains all queued items.
+	mu.Lock()
+	gotAWhilePaused := origByQ["qA"]
+	mu.Unlock()
+	if gotAWhilePaused != 0 {
+		t.Fatalf("qA originated %d calls while paused, want 0", gotAWhilePaused)
+	}
+
+	snaps := pool.QueueSnapshots()
+	snapMap := make(map[string]QueueStat, len(snaps))
+	for _, s := range snaps {
+		snapMap[s.QueueKey] = s
+	}
+	if qa := snapMap["qA"]; !qa.Paused || qa.Queued != countA || qa.InFlight != 0 || qa.Originated != 0 {
+		t.Fatalf("paused qA snapshot = %+v, want paused=true queued=%d in_flight=0 originated=0", qa, countA)
+	}
+
+	// Resume qA and verify all remaining items drain with zero drops.
+	pool.ResumeQueue("qA")
+	if err := pool.Drain(ctx); err != nil {
+		t.Fatalf("Drain after resume: %v", err)
+	}
+
+	finalSnaps := pool.QueueSnapshots()
+	if len(finalSnaps) != 3 {
+		t.Fatalf("QueueSnapshots len = %d, want 3", len(finalSnaps))
+	}
+	if finalSnaps[0].QueueKey != "qA" || finalSnaps[1].QueueKey != "qB" || finalSnaps[2].QueueKey != "qC" {
+		t.Fatalf("QueueSnapshots not sorted deterministically: %+v", finalSnaps)
+	}
+	if finalSnaps[0].Paused || finalSnaps[0].Queued != 0 || finalSnaps[0].InFlight != 0 || finalSnaps[0].Originated != countA {
+		t.Fatalf("final qA snapshot = %+v, want paused=false queued=0 in_flight=0 originated=%d", finalSnaps[0], countA)
+	}
+	if finalSnaps[1].Originated != countB || finalSnaps[2].Originated != countC {
+		t.Fatalf("final qB/qC snapshots = %+v / %+v", finalSnaps[1], finalSnaps[2])
+	}
+}
+
+func TestDialPoolDeptMaxOutboundAndSnapshots(t *testing.T) {
+	const (
+		deptCap   = 2
+		capTasks  = 6
+		freeTasks = 4
+	)
+
+	var (
+		mu            sync.Mutex
+		activeCap     int
+		peakCap       int
+		capEntered    = make(chan struct{}, capTasks)
+		releaseCap    = make(chan struct{})
+		freeDoneOnce  sync.Once
+		freeDone      = make(chan struct{})
+		freeCompleted int
+	)
+
+	pool := NewDialPool(DialPoolConfig{
+		Workers:  6,
+		QueueCap: 32,
+	}, DialHooks{
+		Reserve: func(_ context.Context, _ DialTask) (Decision, error) {
+			return Decision{Allowed: true, Code: DenyNone}, nil
+		},
+		Originate: func(_ context.Context, task DialTask) error {
+			if task.DeptID == "dept-cap" {
+				mu.Lock()
+				activeCap++
+				if activeCap > peakCap {
+					peakCap = activeCap
+				}
+				mu.Unlock()
+				capEntered <- struct{}{}
+				<-releaseCap
+				mu.Lock()
+				activeCap--
+				mu.Unlock()
+				if task.CallID == "cap-fail" {
+					return errors.New("NO_ANSWER")
+				}
+				return nil
+			}
+			mu.Lock()
+			freeCompleted++
+			done := freeCompleted == freeTasks
+			mu.Unlock()
+			if done {
+				freeDoneOnce.Do(func() { close(freeDone) })
+			}
+			return nil
+		},
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pool.Start(ctx)
+
+	for i := 0; i < capTasks; i++ {
+		cid := fmt.Sprintf("cap-%02d", i)
+		if i == capTasks-1 {
+			cid = "cap-fail"
+		}
+		if err := pool.Submit(ctx, DialTask{
+			TenantID:        "t-cap",
+			DeptID:          "dept-cap",
+			QueueKey:        "dept:dept-cap",
+			Priority:        20,
+			DeptMaxOutbound: deptCap,
+			CallID:          cid,
+			Phone:           fmt.Sprintf("1370000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit cap[%d]: %v", i, err)
+		}
+	}
+	for i := 0; i < freeTasks; i++ {
+		if err := pool.Submit(ctx, DialTask{
+			TenantID: "t-cap",
+			DeptID:   "dept-free",
+			QueueKey: "dept:dept-free",
+			Priority: 10,
+			CallID:   fmt.Sprintf("free-%02d", i),
+			Phone:    fmt.Sprintf("1380000%04d", i),
+		}); err != nil {
+			t.Fatalf("Submit free[%d]: %v", i, err)
+		}
+	}
+
+	// Wait for dept-cap to saturate at deptCap and for dept-free to finish unblocked.
+	for i := 0; i < deptCap; i++ {
+		select {
+		case <-capEntered:
+		case <-ctx.Done():
+			t.Fatalf("timed out waiting for dept-cap slot %d", i)
+		}
+	}
+	select {
+	case <-freeDone:
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for dept-free to finish while dept-cap is capped")
+	}
+
+	// Mid-flight snapshot must show dept-cap at in_flight==deptCap and queued==capTasks-deptCap.
+	midSnaps := pool.QueueSnapshots()
+	midMap := make(map[string]QueueStat, len(midSnaps))
+	for _, s := range midSnaps {
+		midMap[s.QueueKey] = s
+	}
+	if cs := midMap["dept:dept-cap"]; cs.DeptID != "dept-cap" || cs.Priority != 20 || cs.InFlight != deptCap || cs.Queued != capTasks-deptCap {
+		t.Fatalf("mid-flight dept-cap snapshot = %+v, want in_flight=%d queued=%d", cs, deptCap, capTasks-deptCap)
+	}
+
+	// Release all blocked dept-cap calls and drain.
+	close(releaseCap)
+	if err := pool.Drain(ctx); err != nil {
+		t.Fatalf("Drain: %v", err)
+	}
+
+	mu.Lock()
+	gotPeak := peakCap
+	mu.Unlock()
+	if gotPeak > deptCap {
+		t.Fatalf("dept-cap peak concurrent in-flight = %d, exceeds DeptMaxOutbound=%d", gotPeak, deptCap)
+	}
+
+	finalSnaps := pool.QueueSnapshots()
+	finalMap := make(map[string]QueueStat, len(finalSnaps))
+	for _, s := range finalSnaps {
+		finalMap[s.QueueKey] = s
+	}
+	if cs := finalMap["dept:dept-cap"]; cs.Originated != capTasks-1 || cs.Failed != 1 || cs.InFlight != 0 || cs.Queued != 0 {
+		t.Fatalf("final dept-cap snapshot = %+v, want originated=%d failed=1 in_flight=0 queued=0", cs, capTasks-1)
+	}
+	if fs := finalMap["dept:dept-free"]; fs.Originated != freeTasks || fs.Failed != 0 || fs.InFlight != 0 || fs.Queued != 0 {
+		t.Fatalf("final dept-free snapshot = %+v, want originated=%d failed=0 in_flight=0 queued=0", fs, freeTasks)
+	}
+}

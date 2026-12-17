@@ -508,13 +508,20 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 		}
 		stats, _ := p.buildEnrichedCallStats(r.Context(), targetTID, nil, nil)
 		voicesSummary, _, _, _ := p.buildOpsVoicesView(r.Context(), targetTID, masked)
+		qm := p.computeOpsTenantQueueMetrics(r.Context(), targetTID)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"tenant_id":      targetTID,
-			"masked":         masked,
-			"grant_active":   grantActive,
-			"tenant":         t,
-			"stats":          stats,
-			"voices_summary": voicesSummary,
+			"tenant_id":             targetTID,
+			"masked":                masked,
+			"grant_active":          grantActive,
+			"tenant":                t,
+			"stats":                 stats,
+			"voices_summary":        voicesSummary,
+			"dept_count":            qm.DeptCount,
+			"active_queues":         qm.ActiveQueues,
+			"queue_utilization":     qm.QueueUtilizationPct,
+			"queue_utilization_pct": qm.QueueUtilizationPct,
+			"im_escalations":        qm.IMEscalations,
+			"im_escalation_count":   qm.IMEscalations,
 			"outbound_summary": map[string]int64{
 				"batches":        stats.BatchCount,
 				"queued":         stats.QueuedCalls,

@@ -1,14 +1,28 @@
-# HANDOFF.md — Vox 工程交付状态与 19 道发布门禁闭环基线
+# HANDOFF.md — Vox 工程交付状态与 20 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 13 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 14 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/11-call-loop.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/12-dept-queues.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 13.1 全部闭环，19 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 14 全部闭环，20 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 13.1 生产真机九项跨泳道断链收口（`specs/11-call-loop.md` + 硬化 Gate 19 9/9 终审）
+### 1.0 Wave 14 组织部门四层人设、双向多队列并发调度、环境声学与外部 IM 无人值守闭环（`specs/12-dept-queues.md` + Gate 20 10/10 终审）
+1. **第 24 张强制 RLS 表 `public.depts` 与多队列存储底座（`migrations/011_dept_queues.sql`, `internal/store/{depts,db,models,biz,ops,auth,vault,call_loop}.go`）**：
+   - 新增 `migrations/011_dept_queues.sql`（11 个迁移，24/24/24 张强制 RLS 业务表）：落地 `public.depts`、`trunks.inbound_resv`、`routes.dept_id`、`calls.{dept_id,queue_key,priority}`、`briefs.dept_id`，同步纳入 `db.go` `EnsureAppRole` 授权清单；提供 `UpsertDept`/`GetDept`/`ListDepts`/`DeleteDept`（活跃路由占用返 `409 ErrDeptInUse` 中文详情）/`EnsureDefaultDept` 及按 `priority DESC, created_at ASC` 排序的 `ClaimQueuedCalls`。
+2. **中继呼入保底防饿死与多队列加权公平并发调度（`internal/trunk/{redis_gate,dial_pool}.go`）**：
+   - `RedisGate` 扩展 `InboundResv` 呼入保底预留线（外呼硬顶 `MaxLines - InboundResv`，呼入空闲弹性用满 `MaxLines`）及 `ReserveInbound` 部门级呼入并发门控与 `TrunkActiveCounts`。
+   - `DialPool` 升级为按 `QueueKey` 分桶的多队列加权 DRR + `Priority >= 50` 高优快车道调度器，支持部门级 `DeptMaxOutbound`、`PauseQueue`/`ResumeQueue` 零丢号热控与 `QueueSnapshots()`。
+3. **20ms 自然空间底噪混音、四层角色管道、三档方言与零自曝护栏（`internal/audio/{ambient,pacer}.go`, `internal/llm/scrub.go`, `internal/speech/call_pipe.go`, `cmd/voxd/media_ws.go`）**：
+   - `internal/audio/ambient.go` 预构建 `hall_soft`/`office_desk`/`room_warm` 3 套 4.0s 电话频带自然空间循环底噪环（零单频正弦波、零咔哒过零衔接），`Pacer` 在说话时饱和混音、聆听空窗期持续输出环境底噪并在打断冲刷时不断相，左声道 51-bit BCH 水印原声 100% 零污染。
+   - `internal/speech/call_pipe.go` 实现 `LoadSessionSpec`（`Tenant -> Dept -> Route -> PerCall`）与 `CompileRolePrompt`（全双工与级联同源共享），支持 `mandarin_clear`/`match_dialect`/`escalate_heavy` 三档方言策略；`llm.NewIdentityScrubber` 流式跨分片擦除改写 16 种自曝变体，清零 `media_ws.go` 残余内部测试自曝文案。
+4. **无人值守外部 IM 精准升级、正交 `SetQueueHub` 与双端并发实况监控墙（`internal/outbox/im_push.go`, `internal/mcp/queues.go`, `cmd/voxd/{main,call_loop}.go`, `internal/api/depts.go`, `ui/src/**`, `scripts/gate20_depts.sh`）**：
+   - `ShouldEscalateToIM` 与 `TopicCallEscalate` 命中 5 类人工介入条件时向 `ds-bot` 投递含随机盐信封的 5 行 `call.escalation` 行动卡；`:8090/mcp` 经正交 `SetQueueHub` 挂载 `list_queues` 与 `queue_callback`（`priority = 90`，外部不可信语音轮次 100% 拒绝，`All10Tools()`/`SetCallHub` 10/15/18/20 工具零回归），并升级 `packs/default/skills/call-ops/SKILL.md`。
+   - 前端新增独立懒加载 `ui/src/lib/depts-api.ts`、`/admin/depts` 配置页与零软电话依赖的 `ui/src/components/live-wall.tsx`（同时挂载于 `/admin/calls` 与 `/workspace/phone`），`store.tsx` 与 `ws.ts` 按 `call_id` 隔离多路并发字幕并贯通浏览器与 Wails 双端 `call.active`/`call.ended` 事件；首轮红队查杀并原地修复 3 项 P0/P1 缺陷（跨租户队列暂停/恢复越权、MCP `ListQueues` 跨租户泄漏、Wails 桌面事件漏接）。
+   - **终验铁证**：`./scripts/gate20_depts.sh` **10/10 PASS**（实时 PG17 零跳过，级联 Gate 19/18/17 全绿），Vitest `66/66` PASS，`VITE_TARGET=web` 入口 `21,074 B` / 未登录首屏总 JS `244,168 B`（`<= 245,000 B`、`0 *.map`、`0` 软电话符号），终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 13.1 生产真机九项跨泳道断链收口（`specs/11-call-loop.md` + 硬化 Gate 19 9/9 终审）
 1. **单事务原子入队与 CAS 防双拨（`internal/store/{call_loop,models,biz,ops,auth}.go`, `cmd/voxd/{main,store,call_loop}.go`）**：
    - 新增 `store.EnqueueOutboundCall` 单 RLS 事务完成 `ensureEntryTx`（拦截 `opt_out`）、补齐默认外呼路由/线路/主叫、插入带合法 UUIDv7 `call_id` 与 `attempt_no` 的 `calls(queued)` 与 `outbox(call_queue)` + `pg_notify`；`RunDueBriefPatrolOnce` 与 `pgStore.QueueCalls` 全部切换至该单事务路径，彻底根除到期自动回拨无 `call_id` 拒拨与非事务孤儿单。
    - 新增 `store.ClaimCallForDial` 原子 CAS（`queued -> dialing`），`enqueueCallQueueIntoDialPool` 入池前先抢占，彻底消除 `outbox.Relay` 与 `recoverQueuedCalls` 重启并发双拨并实时点亮管理台 `dialing_count`。

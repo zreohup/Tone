@@ -343,6 +343,7 @@ func (p *Portal) handleRoutes(w http.ResponseWriter, r *http.Request, ac *authCt
 			return
 		}
 		in := req.Route
+		in.DeptID = strings.TrimSpace(in.DeptID)
 		if req.MaxRetries == nil {
 			in.MaxRetries = 2
 		} else {
@@ -1251,6 +1252,9 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		Source         string            `json:"source"`
 		RouteID        string            `json:"route_id"`
 		TrunkID        string            `json:"trunk_id"`
+		DeptID         string            `json:"dept_id"`
+		QueueKey       string            `json:"queue_key"`
+		Priority       int               `json:"priority"`
 		Targets        []json.RawMessage `json:"targets"`
 		NumbersText    string            `json:"numbers_text"`
 		EntryTag       string            `json:"entry_tag"`
@@ -1395,6 +1399,9 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 			Source:    source,
 			RouteID:   strings.TrimSpace(req.RouteID),
 			TrunkID:   strings.TrimSpace(req.TrunkID),
+			DeptID:    strings.TrimSpace(req.DeptID),
+			QueueKey:  strings.TrimSpace(req.QueueKey),
+			Priority:  req.Priority,
 			CreatedBy: ac.Claims.UID,
 			Variables: batchVars,
 			Targets:   batchTargets,

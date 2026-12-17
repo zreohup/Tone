@@ -26,6 +26,10 @@ interface OpsTenantRow extends TenantItem {
   outboundCallCount: number
   recordCount: number
   openBriefCount: number
+  deptCount?: number
+  activeQueueCalls?: number
+  queueUtilizationPct?: number
+  imEscalationCount?: number
   sipMode: 'ops_managed' | 'tenant_self'
   modelMode: 'ops_managed' | 'tenant_self'
   allowGlobalFallback: boolean
@@ -58,9 +62,19 @@ interface OpsAuditRow {
   created_at?: string
 }
 
+function optNum(val: unknown): number | undefined {
+  if (val === undefined || val === null || val === '') return undefined
+  const n = Number(val)
+  return Number.isFinite(n) ? n : undefined
+}
+
 function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
   const sipMode = raw.sip_mode === 'ops_managed' ? 'ops_managed' : 'tenant_self'
   const modelMode = raw.model_mode === 'ops_managed' ? 'ops_managed' : 'tenant_self'
+  const deptCount = optNum(raw.dept_count ?? raw.dept_cnt)
+  const activeQueueCalls = optNum(raw.active_queue_calls ?? raw.live_call_count ?? raw.queue_active)
+  const queueUtilizationPct = optNum(raw.queue_utilization_pct ?? raw.queue_util_pct)
+  const imEscalationCount = optNum(raw.im_escalation_count ?? raw.im_escalations ?? raw.escalation_count)
   return {
     id: String(raw.tenant_id ?? raw.id ?? ''),
     name: String(raw.name ?? ''),
@@ -85,6 +99,10 @@ function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
     outboundCallCount: Number(raw.outbound_call_count ?? raw.outbound_cnt ?? 0),
     recordCount: Number(raw.record_count ?? raw.record_cnt ?? 0),
     openBriefCount: Number(raw.open_brief_count ?? raw.open_brief_cnt ?? 0),
+    deptCount,
+    activeQueueCalls,
+    queueUtilizationPct,
+    imEscalationCount,
     sipMode,
     modelMode,
     allowGlobalFallback: raw.allow_global_fallback === undefined ? true : Boolean(raw.allow_global_fallback),
@@ -121,6 +139,12 @@ export function TenantsPage() {
   const [audits, setAudits] = useState<OpsAuditRow[]>([])
   const [auditsLoading, setAuditsLoading] = useState(false)
   const [auditsErr, setAuditsErr] = useState('')
+  const [drillOpsStats, setDrillOpsStats] = useState<{
+    deptCount?: number
+    queueUtilizationPct?: number
+    activeQueueCalls?: number
+    imEscalationCount?: number
+  } | null>(null)
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -209,6 +233,43 @@ export function TenantsPage() {
     if (subView === 'reviews') void loadReviews()
     if (subView === 'audits') void loadAudits()
   }, [subView, loadReviews, loadAudits])
+
+  useEffect(() => {
+    if (subView !== 'drilldown' || !selectedId) {
+      setDrillOpsStats(null)
+      return
+    }
+    let active = true
+    void apiFetch<Record<string, unknown>>(
+      'GET',
+      `/api/v1/ops/tenants/${encodeURIComponent(selectedId)}/overview`,
+      undefined,
+      true,
+    )
+      .then((ov) => {
+        if (!active || !ov) return
+        const deptCount = optNum(ov.dept_count ?? ov.dept_cnt)
+        const activeQueueCalls = optNum(ov.active_queue_calls ?? ov.live_call_count ?? ov.queue_active)
+        const queueUtilizationPct = optNum(ov.queue_utilization_pct ?? ov.queue_util_pct)
+        const imEscalationCount = optNum(ov.im_escalation_count ?? ov.im_escalations ?? ov.escalation_count)
+        if (
+          deptCount !== undefined ||
+          activeQueueCalls !== undefined ||
+          queueUtilizationPct !== undefined ||
+          imEscalationCount !== undefined
+        ) {
+          setDrillOpsStats({ deptCount, activeQueueCalls, queueUtilizationPct, imEscalationCount })
+        } else {
+          setDrillOpsStats(null)
+        }
+      })
+      .catch(() => {
+        if (active) setDrillOpsStats(null)
+      })
+    return () => {
+      active = false
+    }
+  }, [subView, selectedId])
 
   const filtered = useMemo(() => {
     return tenants.filter(
@@ -480,7 +541,9 @@ export function TenantsPage() {
               <>
                 <div className="rounded-xl border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-300">
                   当前选中：<span className="font-semibold text-white">{selected.name}</span>（路由 {selected.routeCount} · 知识库{' '}
-                  {selected.kbDocCount} · 待跟进 {selected.openBriefCount}）
+                  {selected.kbDocCount} · 待跟进 {selected.openBriefCount}
+                  {selected.deptCount !== undefined ? ` · 部门 ${selected.deptCount}` : ''}
+                  {selected.imEscalationCount !== undefined ? ` · 人工介入推送 ${selected.imEscalationCount}` : ''}）
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -632,22 +695,68 @@ export function TenantsPage() {
       )}
 
       {subView === 'drilldown' && selected && (
-        <Suspense
-          fallback={
-            <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-6 text-center text-xs text-slate-400">
-              正在加载组织结构化穿透视图...
-            </div>
-          }
-        >
-          <OrgDetailPanel
-            tenantId={selected.id}
-            tenantName={selected.name}
-            tenantCode={selected.shortCode}
-            sipMode={selected.sipMode}
-            modelMode={selected.modelMode}
-            allowGlobalFallback={selected.allowGlobalFallback}
-          />
-        </Suspense>
+        <div className="space-y-3">
+          {(() => {
+            const deptCount = drillOpsStats?.deptCount ?? selected.deptCount
+            const activeCalls = drillOpsStats?.activeQueueCalls ?? selected.activeQueueCalls
+            const utilPct =
+              drillOpsStats?.queueUtilizationPct ??
+              selected.queueUtilizationPct ??
+              (activeCalls !== undefined && selected.maxLines > 0
+                ? Math.min(100, Math.round((activeCalls / selected.maxLines) * 100))
+                : undefined)
+            const imEsc = drillOpsStats?.imEscalationCount ?? selected.imEscalationCount
+            if (deptCount === undefined && utilPct === undefined && imEsc === undefined) {
+              return null
+            }
+            return (
+              <div
+                data-testid="ops-tenant-dept-summary"
+                className="grid grid-cols-3 gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs"
+              >
+                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+                  <div className="text-slate-400">部门建制数</div>
+                  <div className="mt-1 text-base font-semibold tabular-nums text-white">
+                    {deptCount !== undefined ? `${deptCount} 个` : '—'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+                  <div className="text-slate-400">实时队列并发利用率</div>
+                  <div className="mt-1 text-base font-semibold tabular-nums text-sky-300">
+                    {utilPct !== undefined ? `${utilPct}%` : '—'}
+                    {activeCalls !== undefined ? (
+                      <span className="ml-2 text-xs font-normal text-slate-400">
+                        在途 {activeCalls} 路
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+                  <div className="text-slate-400">外部即时消息介入次数</div>
+                  <div className="mt-1 text-base font-semibold tabular-nums text-amber-300">
+                    {imEsc !== undefined ? `${imEsc} 次` : '—'}
+                  </div>
+                </div>
+              </div>
+            )
+          })()}
+          <Suspense
+            fallback={
+              <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-6 text-center text-xs text-slate-400">
+                正在加载组织结构化穿透视图...
+              </div>
+            }
+          >
+            <OrgDetailPanel
+              tenantId={selected.id}
+              tenantName={selected.name}
+              tenantCode={selected.shortCode}
+              sipMode={selected.sipMode}
+              modelMode={selected.modelMode}
+              allowGlobalFallback={selected.allowGlobalFallback}
+            />
+          </Suspense>
+        </div>
       )}
 
       {subView === 'reviews' && (

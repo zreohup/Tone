@@ -1028,6 +1028,7 @@ type trunkUpsertReq struct {
 	Region      string          `json:"region"`
 	CPSLimit    int             `json:"cps_limit"`
 	MaxLines    int             `json:"max_lines"`
+	InboundResv *int            `json:"inbound_resv"`
 	RetryCap24h int             `json:"retry_cap_24h"`
 	NullCoolSec int             `json:"null_cool_sec"`
 	QuietHours  json.RawMessage `json:"quiet_hours"`
@@ -1075,6 +1076,7 @@ func (p *Portal) upsertTrunkForTenant(w http.ResponseWriter, r *http.Request, ac
 		in.Mode = "static"
 		in.Port = 5060
 		in.Transport = "udp"
+		in.InboundResv = 4
 		in.Enabled = true
 	}
 	if strings.TrimSpace(req.Name) != "" {
@@ -1106,6 +1108,14 @@ func (p *Portal) upsertTrunkForTenant(w http.ResponseWriter, r *http.Request, ac
 	if req.MaxLines > 0 {
 		in.MaxLines = req.MaxLines
 	}
+	if req.InboundResv != nil {
+		if *req.InboundResv < 0 {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "inbound_resv must be >= 0")
+			return
+		}
+		in.InboundResv = *req.InboundResv
+	}
+	in.InboundResv = clampInboundResv(in.InboundResv, in.MaxLines)
 	if req.RetryCap24h > 0 {
 		in.RetryCap24h = req.RetryCap24h
 	}

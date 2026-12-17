@@ -17,6 +17,7 @@ const CollabPage = lazy(() => import('./pages/work/collab').then((m) => ({ defau
 const UsersPage = lazy(() => import('./pages/admin/users').then((m) => ({ default: m.UsersPage })))
 const DevicesPage = lazy(() => import('./pages/admin/devices').then((m) => ({ default: m.DevicesPage })))
 const RoutesPage = lazy(() => import('./pages/admin/routes').then((m) => ({ default: m.RoutesPage })))
+const DeptsPage = lazy(() => import('./pages/admin/depts'))
 const SpeechPage = lazy(() => import('./pages/admin/speech').then((m) => ({ default: m.SpeechPage })))
 const SchemasPage = lazy(() => import('./pages/admin/schemas').then((m) => ({ default: m.SchemasPage })))
 const CallsPage = lazy(() => import('./pages/admin/calls').then((m) => ({ default: m.CallsPage })))
@@ -83,7 +84,7 @@ function VoxRouter() {
   }
 
   const renderPage = () => {
-    switch (route) {
+    switch (route as string) {
       case '/workspace/phone':
         return isDesktopTarget() ? <PhonePage /> : <CollabPage />
       case '/workspace/collab':
@@ -92,6 +93,8 @@ function VoxRouter() {
         return <UsersPage />
       case '/admin/devices':
         return <DevicesPage />
+      case '/admin/depts':
+        return <DeptsPage />
       case '/admin/routes':
         return <RoutesPage />
       case '/admin/speech':

@@ -499,14 +499,95 @@ func (h *WSHub) EmitGuardClaimed(tenantID, callID, claimedBy string) {
 	})
 }
 
+// CallUtteranceMeta carries optional department, seat, and direction metadata for call.utterance frames.
+type CallUtteranceMeta struct {
+	DeptID    string
+	DeptName  string
+	SeatName  string
+	Direction string
+}
+
 func (h *WSHub) EmitCallUtterance(tenantID, callID string, seq int, channel int16, text string) {
-	h.broadcastTenant(tenantID, map[string]any{
+	h.EmitCallUtteranceWithMeta(tenantID, callID, seq, channel, text, CallUtteranceMeta{})
+}
+
+// EmitCallUtteranceWithMeta broadcasts call.utterance with optional department, seat, and direction metadata.
+func (h *WSHub) EmitCallUtteranceWithMeta(tenantID, callID string, seq int, channel int16, text string, meta CallUtteranceMeta) {
+	if h == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(callID) == "" {
+		return
+	}
+	payload := map[string]any{
 		"type":      "call.utterance",
 		"call_id":   callID,
 		"seq":       seq,
 		"channel":   channel,
 		"text":      text,
 		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	if v := strings.TrimSpace(meta.DeptID); v != "" {
+		payload["dept_id"] = v
+	}
+	if v := strings.TrimSpace(meta.DeptName); v != "" {
+		payload["dept_name"] = v
+	}
+	if v := strings.TrimSpace(meta.SeatName); v != "" {
+		payload["seat_name"] = v
+	}
+	if v := strings.TrimSpace(meta.Direction); v != "" {
+		payload["direction"] = v
+	}
+	h.broadcastTenant(tenantID, payload)
+}
+
+// EmitCallActive broadcasts an in-flight call snapshot (call.active) to tenant seats and fans out via Pub/Sub.
+func (h *WSHub) EmitCallActive(tenantID string, snap LiveCallSnapshot) {
+	if h == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(snap.CallID) == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":            "call.active",
+		"call_id":         snap.CallID,
+		"direction":       snap.Direction,
+		"dept_id":         snap.DeptID,
+		"dept_name":       snap.DeptName,
+		"seat_name":       snap.SeatName,
+		"customer_name":   snap.CustomerName,
+		"phone":           snap.Phone,
+		"purpose":         snap.Purpose,
+		"duration_sec":    snap.DurationSec,
+		"guard_hits":      snap.GuardHits,
+		"needs_attention": snap.NeedsAttention,
+		"server_ts":       h.nowFn().UTC().UnixMilli(),
+	}
+	if !snap.StartedAt.IsZero() {
+		payload["started_at"] = snap.StartedAt.UTC().Format(time.RFC3339)
+	}
+	if len(snap.LastUtterances) > 0 {
+		payload["last_utterances"] = snap.LastUtterances
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
+// EmitCallEnded broadcasts call.ended for a finished call to tenant seats and fans out via Pub/Sub.
+func (h *WSHub) EmitCallEnded(tenantID, callID string) {
+	if h == nil || strings.TrimSpace(tenantID) == "" || strings.TrimSpace(callID) == "" {
+		return
+	}
+	payload := map[string]any{
+		"type":      "call.ended",
+		"call_id":   callID,
+		"server_ts": h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
 	})
 }
 

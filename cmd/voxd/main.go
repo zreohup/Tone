@@ -703,6 +703,10 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		return nil, fmt.Errorf("voxd: init outbox relay: %w", err)
 	}
 
+	if botCli != nil {
+		relay.RegisterTopic(outbox.TopicCallEscalate, outbox.NewCallEscalateHandler(botCli, groupResolver))
+	}
+
 	// Seed encrypted .voxpack in-memory via KPack if configured, else directory seed.
 	var diagBotSpec outbox.EnsureGroupSpec
 	if !deps.SkipAutoSeed {
@@ -1144,6 +1148,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	mediaWS := newMediaWSServer(mediaWSConfig{
 		Edition:       cfg.Edition,
 		Bridge:        mediaBridge,
+		TrunkGate:     trunkGate,
 		InferPool:     inferPool,
 		Guard:         defaultGuard,
 		LiveRouter:    liveRouter,
@@ -1313,12 +1318,24 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		return nil, fmt.Errorf("voxd: init portal: %w", err)
 	}
 	mediaBridge.AttachHub(portal.Hub())
+	portal.SetQueueLiveProvider(&voxQueueLive{
+		trunkGate: trunkGate,
+		dialPool:  dialPool,
+		mediaWS:   mediaWS,
+	})
 	mcpGW.SetCallHub(&voxCallHub{
 		pgStore: pgSt,
 		mediaWS: mediaWS,
 		bridge:  mediaBridge,
 		hub:     portal.Hub(),
 		logger:  logger,
+	})
+	mcpGW.SetQueueHub(&voxQueueHub{
+		pgStore:   pgSt,
+		dialPool:  dialPool,
+		trunkGate: trunkGate,
+		mediaWS:   mediaWS,
+		logger:    logger,
 	})
 	diagDeps.EnsureDiagGroup = portal.EnsureSysDiagGroup
 	diagDeps.TenantID = portal.OpsTenantID()

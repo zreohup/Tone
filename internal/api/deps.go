@@ -271,6 +271,7 @@ type Config struct {
 	DiagBotSpec             outbox.EnsureGroupSpec
 	DiagGroupProvider       func(context.Context, string) (string, error)
 	DiagRunner              func(context.Context, string) (DiagRunResult, error)
+	QueueLive               QueueLiveProvider
 	Now                     func() time.Time
 }
 
@@ -350,6 +351,8 @@ type Portal struct {
 	diagLastProbes  map[string][]DiagProbe
 	diagLastCheck   map[string]time.Time
 	diagMem         *memDiagStore
+	queueLiveMu     sync.RWMutex
+	queueLive       QueueLiveProvider
 	mainMux         http.Handler
 	opsMux          http.Handler
 	proxyMux        http.Handler
@@ -643,6 +646,10 @@ func NewPortal(cfg Config) (*Portal, error) {
 		sb := NewSandboxAuth(cfg.LLM, cfg.Store)
 		sb.SetKV(kv)
 		p.sandbox = sb
+	}
+
+	if cfg.QueueLive != nil {
+		p.queueLive = cfg.QueueLive
 	}
 
 	p.mainMux = p.buildMainHandler()

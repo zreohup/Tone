@@ -1,6 +1,7 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField, SwitchField, useGlassEnv } from '../../components/controls-gate'
+import { LiveWall } from '../../components/live-wall'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassCard } from '../../components/liquid-glass/glass-card'
@@ -13,6 +14,7 @@ import type {
   CallSteeredEvent,
   CallTransferEvent,
   GateState,
+  LiveCallItem,
   RecordFieldItem,
   RouteItem,
   UtteranceItem,
@@ -501,10 +503,27 @@ export function PhonePage() {
     }
   }
 
+  const handleWallTakeover = async (call: LiveCallItem) => {
+    try {
+      await apiFetch('POST', `/api/v1/calls/${encodeURIComponent(call.call_id)}/claim`, {}, true)
+      if (incomingCall && !incomingCall.autoAnswered) {
+        await softphoneRef.current?.answerIncoming()
+        setIncomingCall(null)
+      }
+      setCallState('IN_CALL')
+      setVoiceCallState('takeover')
+      notify('已抢单接管通话', `${call.customer_name || call.phone} 已切换至本机耳麦`, 'success')
+    } catch (err) {
+      notify('耳麦抢单接管失败', formatUserError(err, '当前通话已结束或已被其他专席接管'), 'error')
+    }
+  }
+
   const activeBrief = briefs.find((b) => b.id === selectedBriefId) ?? briefs[0]
 
   return (
-    <div data-testid="page-p2" className="grid grid-cols-12 gap-4">
+    <div data-testid="page-p2" className="space-y-4">
+      <LiveWall onTakeover={handleWallTakeover} />
+      <div className="grid grid-cols-12 gap-4">
       <section className="col-span-3 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
         {dueReminders.length > 0 && (
           <div data-testid="due-reminders-panel" className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 p-2.5 text-xs">
@@ -1081,6 +1100,7 @@ export function PhonePage() {
           </div>
         )}
       </section>
+      </div>
     </div>
   )
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"math/rand/v2"
+	"sort"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -24,20 +26,42 @@ const (
 	DialStatusUnanswered DialStatus = "unanswered"
 )
 
+const (
+	expressPriorityThreshold = 50
+	defaultQueuePriority     = 10
+	drrCost                  = 10
+)
+
 // DialTask holds the outbound call metadata required to reserve capacity and originate a call.
 type DialTask struct {
-	TenantID      string
-	BatchID       string
-	CallID        string
-	RouteID       string
-	TrunkID       string
-	EntryID       string
-	Phone         string
-	Name          string
-	AttemptNo     int
-	MaxRetries    int
-	RetryDelaySec int
-	Variables     map[string]string
+	TenantID        string
+	BatchID         string
+	CallID          string
+	RouteID         string
+	TrunkID         string
+	EntryID         string
+	DeptID          string
+	QueueKey        string
+	Priority        int
+	DeptMaxOutbound int
+	Phone           string
+	Name            string
+	AttemptNo       int
+	MaxRetries      int
+	RetryDelaySec   int
+	Variables       map[string]string
+}
+
+// QueueStat reports live per-queue dispatch, concurrency, and outcome counters.
+type QueueStat struct {
+	QueueKey   string `json:"queue_key"`
+	DeptID     string `json:"dept_id"`
+	Paused     bool   `json:"paused"`
+	Priority   int    `json:"priority"`
+	Queued     int    `json:"queued"`
+	InFlight   int    `json:"in_flight"`
+	Originated int64  `json:"originated"`
+	Failed     int64  `json:"failed"`
 }
 
 // DialHooks wires DialPool to trunk quota checks, batch abort/opt-out guards, ESL originate, and settlement.
@@ -72,7 +96,23 @@ type DialPoolStats struct {
 
 type dialItem struct {
 	task      DialTask
+	qkey      string
+	seq       uint64
 	deferrals int
+}
+
+type dialQueue struct {
+	key         string
+	deptID      string
+	priority    int
+	maxOutbound int
+	paused      bool
+	deficit     int
+	express     []dialItem
+	normal      []dialItem
+	inFlight    int
+	originated  int64
+	failed      int64
 }
 
 // IsTransientDeny reports whether a trunk reservation denial is a short-lived
@@ -86,20 +126,26 @@ func IsTransientDeny(code DenyCode) bool {
 	}
 }
 
-// DialPool executes bounded concurrent outbound dialing with token-bucket backoff,
-// opt-out interception, disk-low deferral, and batch-abort cancellation.
+// DialPool executes bounded concurrent outbound dialing with multi-queue weighted DRR,
+// high-priority express lane, per-dept concurrency caps, pause/resume controls,
+// token-bucket backoff, opt-out interception, disk-low deferral, and batch-abort cancellation.
 type DialPool struct {
 	cfg   DialPoolConfig
 	hooks DialHooks
 
-	mu        sync.Mutex
-	queue     []dialItem
-	started   bool
-	draining  bool
-	closed    bool
-	pending   int64
-	runCtx    context.Context
-	runCancel context.CancelFunc
+	mu           sync.Mutex
+	queues       map[string]*dialQueue
+	ring         []string
+	rrCursor     int
+	deptInFlight map[string]int
+	queuedTotal  int
+	nextSeq      uint64
+	started      bool
+	draining     bool
+	closed       bool
+	pending      int64
+	runCtx       context.Context
+	runCancel    context.CancelFunc
 
 	notify  chan struct{}
 	space   chan struct{}
@@ -136,12 +182,14 @@ func NewDialPool(cfg DialPoolConfig, hooks DialHooks) *DialPool {
 		cfg.MaxDeferrals = 0
 	}
 	return &DialPool{
-		cfg:     cfg,
-		hooks:   hooks,
-		notify:  make(chan struct{}, 1),
-		space:   make(chan struct{}, 1),
-		empty:   make(chan struct{}, 1),
-		drainCh: make(chan struct{}),
+		cfg:          cfg,
+		hooks:        hooks,
+		queues:       make(map[string]*dialQueue),
+		deptInFlight: make(map[string]int),
+		notify:       make(chan struct{}, 1),
+		space:        make(chan struct{}, 1),
+		empty:        make(chan struct{}, 1),
+		drainCh:      make(chan struct{}),
 	}
 }
 
@@ -158,14 +206,14 @@ func (p *DialPool) Start(ctx context.Context) {
 	p.started = true
 	p.runCtx, p.runCancel = context.WithCancel(ctx)
 	runCtx := p.runCtx
-	hasQueued := len(p.queue) > 0
+	hasReady := p.hasDispatchableLocked()
 	p.mu.Unlock()
 
 	for i := 0; i < p.cfg.Workers; i++ {
 		p.wg.Add(1)
 		go p.worker(runCtx)
 	}
-	if hasQueued {
+	if hasReady {
 		p.signalNotify()
 	}
 }
@@ -175,6 +223,8 @@ func (p *DialPool) Submit(ctx context.Context, task DialTask) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	cloned := cloneDialTask(task)
+	qkey := resolveQueueKey(cloned)
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -190,13 +240,22 @@ func (p *DialPool) Submit(ctx context.Context, task DialTask) error {
 			p.mu.Unlock()
 			return err
 		}
-		if len(p.queue) < p.cfg.QueueCap {
-			p.queue = append(p.queue, dialItem{task: cloneDialTask(task)})
+		if p.queuedTotal < p.cfg.QueueCap {
+			p.nextSeq++
+			it := dialItem{
+				task: cloned,
+				qkey: qkey,
+				seq:  p.nextSeq,
+			}
+			p.enqueueLocked(it)
 			p.pending++
 			p.submitted.Add(1)
 			p.inFlight.Add(1)
+			ready := p.hasDispatchableLocked()
 			p.mu.Unlock()
-			p.signalNotify()
+			if ready {
+				p.signalNotify()
+			}
 			return nil
 		}
 		p.mu.Unlock()
@@ -287,6 +346,62 @@ func (p *DialPool) Stats() DialPoolStats {
 	}
 }
 
+// PauseQueue pauses dispatch for queueKey while retaining all queued tasks with zero drops.
+func (p *DialPool) PauseQueue(queueKey string) {
+	qkey := strings.TrimSpace(queueKey)
+	if qkey == "" {
+		return
+	}
+	p.mu.Lock()
+	q := p.ensureQueueLocked(qkey)
+	q.paused = true
+	p.mu.Unlock()
+}
+
+// ResumeQueue resumes dispatch for queueKey and wakes workers immediately if tasks are ready.
+func (p *DialPool) ResumeQueue(queueKey string) {
+	qkey := strings.TrimSpace(queueKey)
+	if qkey == "" {
+		return
+	}
+	p.mu.Lock()
+	q, ok := p.queues[qkey]
+	if !ok {
+		p.mu.Unlock()
+		return
+	}
+	wasPaused := q.paused
+	q.paused = false
+	ready := wasPaused && p.hasDispatchableLocked()
+	p.mu.Unlock()
+	if ready {
+		p.signalNotify()
+	}
+}
+
+// QueueSnapshots returns a deterministic sorted point-in-time snapshot of all known queues.
+func (p *DialPool) QueueSnapshots() []QueueStat {
+	p.mu.Lock()
+	out := make([]QueueStat, 0, len(p.queues))
+	for _, q := range p.queues {
+		out = append(out, QueueStat{
+			QueueKey:   q.key,
+			DeptID:     q.deptID,
+			Paused:     q.paused,
+			Priority:   q.priority,
+			Queued:     len(q.express) + len(q.normal),
+			InFlight:   q.inFlight,
+			Originated: q.originated,
+			Failed:     q.failed,
+		})
+	}
+	p.mu.Unlock()
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].QueueKey < out[j].QueueKey
+	})
+	return out
+}
+
 func (p *DialPool) worker(ctx context.Context) {
 	defer p.wg.Done()
 	for {
@@ -301,14 +416,8 @@ func (p *DialPool) worker(ctx context.Context) {
 func (p *DialPool) pop(ctx context.Context) (dialItem, bool) {
 	for {
 		p.mu.Lock()
-		if len(p.queue) > 0 {
-			it := p.queue[0]
-			p.queue[0] = dialItem{}
-			p.queue = p.queue[1:]
-			if len(p.queue) == 0 {
-				p.queue = nil
-			}
-			more := len(p.queue) > 0
+		if it, ok := p.popNextLocked(); ok {
+			more := p.hasDispatchableLocked()
 			p.mu.Unlock()
 			p.signalSpace()
 			if more {
@@ -330,9 +439,224 @@ func (p *DialPool) pop(ctx context.Context) (dialItem, bool) {
 	}
 }
 
+func (p *DialPool) ensureQueueLocked(qkey string) *dialQueue {
+	if q, ok := p.queues[qkey]; ok {
+		return q
+	}
+	q := &dialQueue{key: qkey}
+	p.queues[qkey] = q
+	p.ring = append(p.ring, qkey)
+	return q
+}
+
+func (p *DialPool) enqueueLocked(it dialItem) {
+	q := p.ensureQueueLocked(it.qkey)
+	if d := strings.TrimSpace(it.task.DeptID); d != "" {
+		q.deptID = d
+	}
+	if it.task.Priority > 0 {
+		q.priority = it.task.Priority
+	}
+	if it.task.DeptMaxOutbound > 0 {
+		q.maxOutbound = it.task.DeptMaxOutbound
+	}
+	if it.task.Priority >= expressPriorityThreshold {
+		q.express = insertExpress(q.express, it)
+	} else {
+		q.normal = append(q.normal, it)
+	}
+	p.queuedTotal++
+}
+
+func (p *DialPool) canDispatchLocked(q *dialQueue, task DialTask) bool {
+	lim := task.DeptMaxOutbound
+	if lim <= 0 {
+		lim = q.maxOutbound
+	}
+	if lim <= 0 {
+		return true
+	}
+	if d := strings.TrimSpace(task.DeptID); d != "" {
+		return p.deptInFlight[d] < lim
+	}
+	return q.inFlight < lim
+}
+
+func (p *DialPool) hasDispatchableLocked() bool {
+	for _, q := range p.queues {
+		if q.paused {
+			continue
+		}
+		if len(q.express) > 0 && p.canDispatchLocked(q, q.express[0].task) {
+			return true
+		}
+		if len(q.normal) > 0 && p.canDispatchLocked(q, q.normal[0].task) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *DialPool) markActiveLocked(q *dialQueue, it dialItem) {
+	q.inFlight++
+	if d := strings.TrimSpace(it.task.DeptID); d != "" {
+		p.deptInFlight[d]++
+	}
+	p.queuedTotal--
+}
+
+func (p *DialPool) popNextLocked() (dialItem, bool) {
+	if it, ok := p.popExpressLocked(); ok {
+		return it, true
+	}
+	return p.popNormalLocked()
+}
+
+func (p *DialPool) popExpressLocked() (dialItem, bool) {
+	var bestQ *dialQueue
+	for _, qkey := range p.ring {
+		q := p.queues[qkey]
+		if q == nil || q.paused || len(q.express) == 0 {
+			continue
+		}
+		head := q.express[0]
+		if !p.canDispatchLocked(q, head.task) {
+			continue
+		}
+		if bestQ == nil ||
+			head.task.Priority > bestQ.express[0].task.Priority ||
+			(head.task.Priority == bestQ.express[0].task.Priority && head.seq < bestQ.express[0].seq) {
+			bestQ = q
+		}
+	}
+	if bestQ == nil {
+		return dialItem{}, false
+	}
+	it := bestQ.express[0]
+	bestQ.express[0] = dialItem{}
+	bestQ.express = bestQ.express[1:]
+	if len(bestQ.express) == 0 {
+		bestQ.express = nil
+	}
+	p.markActiveLocked(bestQ, it)
+	return it, true
+}
+
+func (p *DialPool) popNormalLocked() (dialItem, bool) {
+	n := len(p.ring)
+	if n == 0 {
+		return dialItem{}, false
+	}
+	if p.rrCursor >= n {
+		p.rrCursor = 0
+	}
+
+	eligible := false
+	for _, qkey := range p.ring {
+		q := p.queues[qkey]
+		if q == nil {
+			continue
+		}
+		if len(q.normal) == 0 {
+			q.deficit = 0
+			continue
+		}
+		if !q.paused && p.canDispatchLocked(q, q.normal[0].task) {
+			eligible = true
+		}
+	}
+	if !eligible {
+		return dialItem{}, false
+	}
+
+	// Continue current queue's burst if it still has enough deficit from its quantum.
+	if cur := p.queues[p.ring[p.rrCursor]]; cur != nil &&
+		!cur.paused && len(cur.normal) > 0 &&
+		cur.deficit >= drrCost &&
+		p.canDispatchLocked(cur, cur.normal[0].task) {
+		it := popNormalHead(cur)
+		cur.deficit -= drrCost
+		if cur.deficit < drrCost || len(cur.normal) == 0 {
+			p.rrCursor = (p.rrCursor + 1) % n
+		}
+		p.markActiveLocked(cur, it)
+		return it, true
+	}
+
+	// Deficit Round-Robin: at most drrCost full passes guarantees any eligible queue (quantum >= 1) pops.
+	maxSteps := n * drrCost
+	for step := 0; step < maxSteps; step++ {
+		q := p.queues[p.ring[p.rrCursor]]
+		if q != nil && !q.paused && len(q.normal) > 0 && p.canDispatchLocked(q, q.normal[0].task) {
+			q.deficit += queueQuantum(q.priority)
+			if q.deficit >= drrCost {
+				it := popNormalHead(q)
+				q.deficit -= drrCost
+				if q.deficit < drrCost || len(q.normal) == 0 {
+					p.rrCursor = (p.rrCursor + 1) % n
+				}
+				p.markActiveLocked(q, it)
+				return it, true
+			}
+		} else if q != nil && len(q.normal) == 0 {
+			q.deficit = 0
+		}
+		p.rrCursor = (p.rrCursor + 1) % n
+	}
+	return dialItem{}, false
+}
+
+func popNormalHead(q *dialQueue) dialItem {
+	it := q.normal[0]
+	q.normal[0] = dialItem{}
+	q.normal = q.normal[1:]
+	if len(q.normal) == 0 {
+		q.normal = nil
+	}
+	return it
+}
+
+func queueQuantum(priority int) int {
+	if priority <= 0 {
+		return defaultQueuePriority
+	}
+	if priority >= expressPriorityThreshold {
+		return expressPriorityThreshold - 1
+	}
+	return priority
+}
+
+func insertExpress(items []dialItem, it dialItem) []dialItem {
+	idx := len(items)
+	for i, existing := range items {
+		if it.task.Priority > existing.task.Priority ||
+			(it.task.Priority == existing.task.Priority && it.seq < existing.seq) {
+			idx = i
+			break
+		}
+	}
+	items = append(items, dialItem{})
+	copy(items[idx+1:], items[idx:])
+	items[idx] = it
+	return items
+}
+
+func resolveQueueKey(task DialTask) string {
+	if k := strings.TrimSpace(task.QueueKey); k != "" {
+		return k
+	}
+	if d := strings.TrimSpace(task.DeptID); d != "" {
+		return "dept:" + d
+	}
+	if b := strings.TrimSpace(task.BatchID); b != "" {
+		return "batch:" + b
+	}
+	return "default"
+}
+
 func (p *DialPool) process(ctx context.Context, it dialItem) {
 	if ctx.Err() != nil {
-		p.finishTask()
+		p.abortActive(it)
 		return
 	}
 
@@ -346,12 +670,12 @@ func (p *DialPool) process(ctx context.Context, it dialItem) {
 	if p.hooks.IsBatchAborted != nil {
 		aborted, err := p.hooks.IsBatchAborted(ctx, it.task.TenantID, it.task.BatchID)
 		if aborted {
-			p.settle(ctx, it.task, DialStatusCanceled, "batch_aborted")
+			p.settle(ctx, it, DialStatusCanceled, "batch_aborted")
 			return
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				p.finishTask()
+				p.abortActive(it)
 				return
 			}
 			p.deferItem(ctx, it, 0, "batch_abort_check_error")
@@ -363,12 +687,12 @@ func (p *DialPool) process(ctx context.Context, it dialItem) {
 	if p.hooks.IsOptOut != nil {
 		optedOut, err := p.hooks.IsOptOut(ctx, it.task.TenantID, it.task.EntryID, it.task.Phone)
 		if optedOut {
-			p.settle(ctx, it.task, DialStatusCanceled, "opt_out")
+			p.settle(ctx, it, DialStatusCanceled, "opt_out")
 			return
 		}
 		if err != nil {
 			if ctx.Err() != nil {
-				p.finishTask()
+				p.abortActive(it)
 				return
 			}
 			p.deferItem(ctx, it, 0, "opt_out_check_error")
@@ -381,10 +705,10 @@ func (p *DialPool) process(ctx context.Context, it dialItem) {
 		dec, err := p.hooks.Reserve(ctx, it.task)
 		if err != nil {
 			if ctx.Err() != nil {
-				p.finishTask()
+				p.abortActive(it)
 				return
 			}
-			p.settle(ctx, it.task, DialStatusFailed, err.Error())
+			p.settle(ctx, it, DialStatusFailed, err.Error())
 			return
 		}
 		if !dec.Allowed {
@@ -396,7 +720,7 @@ func (p *DialPool) process(ctx context.Context, it dialItem) {
 			if reason == "" {
 				reason = "denied"
 			}
-			p.settle(ctx, it.task, DialStatusFailed, reason)
+			p.settle(ctx, it, DialStatusFailed, reason)
 			return
 		}
 	}
@@ -415,24 +739,25 @@ func (p *DialPool) process(ctx context.Context, it dialItem) {
 					relCancel()
 				}
 				if relErr != nil {
-					p.settle(ctx, it.task, DialStatusUnanswered, err.Error()+"; release: "+relErr.Error())
+					p.settle(ctx, it, DialStatusUnanswered, err.Error()+"; release: "+relErr.Error())
 					return
 				}
 			}
-			p.settle(ctx, it.task, DialStatusUnanswered, err.Error())
+			p.settle(ctx, it, DialStatusUnanswered, err.Error())
 			return
 		}
 	}
 
-	p.settle(ctx, it.task, DialStatusOriginated, "")
+	p.settle(ctx, it, DialStatusOriginated, "")
 }
 
 func (p *DialPool) deferItem(ctx context.Context, it dialItem, retryAfter time.Duration, reason string) {
 	it.deferrals++
 	if p.cfg.MaxDeferrals > 0 && it.deferrals > p.cfg.MaxDeferrals {
-		p.settle(ctx, it.task, DialStatusFailed, reason)
+		p.settle(ctx, it, DialStatusFailed, reason)
 		return
 	}
+	p.releaseActive(it)
 	p.deferred.Add(1)
 	wait := p.computeBackoff(it.deferrals, retryAfter)
 
@@ -458,12 +783,15 @@ func (p *DialPool) requeue(it dialItem) {
 		p.finishTask()
 		return
 	}
-	p.queue = append(p.queue, it)
+	p.enqueueLocked(it)
+	ready := p.hasDispatchableLocked()
 	p.mu.Unlock()
-	p.signalNotify()
+	if ready {
+		p.signalNotify()
+	}
 }
 
-func (p *DialPool) settle(ctx context.Context, task DialTask, status DialStatus, reason string) {
+func (p *DialPool) settle(ctx context.Context, it dialItem, status DialStatus, reason string) {
 	switch status {
 	case DialStatusOriginated:
 		p.originated.Add(1)
@@ -472,10 +800,57 @@ func (p *DialPool) settle(ctx context.Context, task DialTask, status DialStatus,
 	case DialStatusFailed, DialStatusUnanswered:
 		p.failed.Add(1)
 	}
+	p.settleQueue(it, status)
 	if p.hooks.OnSettled != nil {
-		p.hooks.OnSettled(ctx, task, status, reason)
+		p.hooks.OnSettled(ctx, it.task, status, reason)
 	}
 	p.finishTask()
+}
+
+func (p *DialPool) abortActive(it dialItem) {
+	p.releaseActive(it)
+	p.finishTask()
+}
+
+func (p *DialPool) releaseActive(it dialItem) {
+	p.mu.Lock()
+	p.releaseActiveLocked(it)
+	ready := p.hasDispatchableLocked()
+	p.mu.Unlock()
+	if ready {
+		p.signalNotify()
+	}
+}
+
+func (p *DialPool) settleQueue(it dialItem, status DialStatus) {
+	p.mu.Lock()
+	p.releaseActiveLocked(it)
+	if q := p.queues[it.qkey]; q != nil {
+		switch status {
+		case DialStatusOriginated:
+			q.originated++
+		case DialStatusFailed, DialStatusUnanswered:
+			q.failed++
+		}
+	}
+	ready := p.hasDispatchableLocked()
+	p.mu.Unlock()
+	if ready {
+		p.signalNotify()
+	}
+}
+
+func (p *DialPool) releaseActiveLocked(it dialItem) {
+	if q := p.queues[it.qkey]; q != nil && q.inFlight > 0 {
+		q.inFlight--
+	}
+	if d := strings.TrimSpace(it.task.DeptID); d != "" {
+		if p.deptInFlight[d] > 1 {
+			p.deptInFlight[d]--
+		} else {
+			delete(p.deptInFlight, d)
+		}
+	}
 }
 
 func (p *DialPool) finishTask() {

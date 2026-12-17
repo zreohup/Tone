@@ -78,6 +78,7 @@ type Trunk struct {
 	Region        string          `json:"region"`
 	CPSLimit      int             `json:"cps_limit"`
 	MaxLines      int             `json:"max_lines"`
+	InboundResv   int             `json:"inbound_resv"`
 	RetryCap24h   int             `json:"retry_cap_24h"`
 	NullCoolSec   int             `json:"null_cool_sec"`
 	QuietHours    json.RawMessage `json:"quiet_hours"`
@@ -359,6 +360,31 @@ type Guard struct {
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
+type Dept struct {
+	TenantID    string    `json:"tenant_id"`
+	ID          string    `json:"id"`
+	Code        string    `json:"code"`
+	Name        string    `json:"name"`
+	SeatName    string    `json:"seat_name"`
+	SeatRole    string    `json:"seat_role"`
+	Persona     string    `json:"persona"`
+	Greeting    string    `json:"greeting"`
+	DialectMode string    `json:"dialect_mode"`
+	Hotwords    []string  `json:"hotwords"`
+	VoiceID     string    `json:"voice_id"`
+	AmbientKind string    `json:"ambient_kind"`
+	AmbientDB   int       `json:"ambient_db"`
+	KBID        string    `json:"kb_id"`
+	GroupID     string    `json:"group_id"`
+	IMPolicy    string    `json:"im_policy"`
+	MaxInbound  int       `json:"max_inbound"`
+	MaxOutbound int       `json:"max_outbound"`
+	Priority    int       `json:"priority"`
+	Enabled     bool      `json:"enabled"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
 type Route struct {
 	TenantID      string     `json:"tenant_id"`
 	ID            string     `json:"id"`
@@ -367,6 +393,7 @@ type Route struct {
 	Direction     string     `json:"direction"`
 	DID           string     `json:"did"`
 	TrunkID       string     `json:"trunk_id"`
+	DeptID        string     `json:"dept_id,omitempty"`
 	SpeechID      string     `json:"speech_id"`
 	SchemaID      string     `json:"schema_id"`
 	VoiceID       string     `json:"voice_id"`
@@ -460,6 +487,9 @@ type Call struct {
 	RouteID        string          `json:"route_id"`
 	TrunkID        string          `json:"trunk_id"`
 	EntryID        string          `json:"entry_id"`
+	DeptID         string          `json:"dept_id,omitempty"`
+	QueueKey       string          `json:"queue_key,omitempty"`
+	Priority       int             `json:"priority,omitempty"`
 	Direction      string          `json:"direction"`
 	Caller         string          `json:"caller"`
 	Callee         string          `json:"callee"`
@@ -554,6 +584,7 @@ type Brief struct {
 	CallID        string         `json:"call_id"`
 	EntryID       string         `json:"entry_id,omitempty"`
 	RecordID      string         `json:"record_id,omitempty"`
+	DeptID        string         `json:"dept_id,omitempty"`
 	Kind          string         `json:"kind,omitempty"`
 	Title         string         `json:"title"`
 	Summary       string         `json:"summary"`
@@ -989,6 +1020,9 @@ type BatchCreate struct {
 	Source    string            `json:"source"`
 	RouteID   string            `json:"route_id,omitempty"`
 	TrunkID   string            `json:"trunk_id,omitempty"`
+	DeptID    string            `json:"dept_id,omitempty"`
+	QueueKey  string            `json:"queue_key,omitempty"`
+	Priority  int               `json:"priority,omitempty"`
 	Caller    string            `json:"caller,omitempty"`
 	CreatedBy string            `json:"created_by,omitempty"`
 	Variables map[string]string `json:"variables,omitempty"`
@@ -1001,6 +1035,9 @@ type Batch struct {
 	Source        string    `json:"source"`
 	RouteID       string    `json:"route_id,omitempty"`
 	TrunkID       string    `json:"trunk_id,omitempty"`
+	DeptID        string    `json:"dept_id,omitempty"`
+	QueueKey      string    `json:"queue_key,omitempty"`
+	Priority      int       `json:"priority,omitempty"`
 	CreatedBy     string    `json:"created_by,omitempty"`
 	Status        string    `json:"status,omitempty"`
 	CreatedAt     time.Time `json:"created_at"`
@@ -1019,6 +1056,9 @@ type OutboundEnqueueReq struct {
 	EntryID      string            `json:"entry_id,omitempty"`
 	RouteID      string            `json:"route_id,omitempty"`
 	TrunkID      string            `json:"trunk_id,omitempty"`
+	DeptID       string            `json:"dept_id,omitempty"`
+	QueueKey     string            `json:"queue_key,omitempty"`
+	Priority     int               `json:"priority,omitempty"`
 	Caller       string            `json:"caller,omitempty"`
 	BatchID      string            `json:"batch_id,omitempty"`
 	BriefID      string            `json:"brief_id,omitempty"`
@@ -1033,6 +1073,9 @@ type OutboundEnqueueResult struct {
 	EntryID       string `json:"entry_id,omitempty"`
 	RouteID       string `json:"route_id,omitempty"`
 	TrunkID       string `json:"trunk_id,omitempty"`
+	DeptID        string `json:"dept_id,omitempty"`
+	QueueKey      string `json:"queue_key,omitempty"`
+	Priority      int    `json:"priority,omitempty"`
 	Caller        string `json:"caller,omitempty"`
 	SkippedOptOut bool   `json:"skipped_opt_out,omitempty"`
 }

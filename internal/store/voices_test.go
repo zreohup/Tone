@@ -21,13 +21,13 @@ func TestVoiceStudioMigrationAndIntegrityConstraint(t *testing.T) {
 	}
 	defer adminPool.Close()
 
-	// Verify 10 migrations and index existence.
+	// Verify 11 migrations and index existence.
 	var migCnt int
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 10 {
-		t.Fatalf("expected 10 migrations, got %d", migCnt)
+	if migCnt != 11 {
+		t.Fatalf("expected 11 migrations, got %d", migCnt)
 	}
 
 	var idxExists bool

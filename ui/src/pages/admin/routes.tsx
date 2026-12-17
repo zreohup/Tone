@@ -14,8 +14,9 @@ import {
 } from '../../components/voice_picker'
 import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
+import { listDepts } from '../../lib/depts-api'
 import { useAppStore } from '../../lib/store'
-import type { RouteItem, TrunkItem } from '../../lib/types'
+import type { DeptItem, RouteItem, TrunkItem } from '../../lib/types'
 
 const LazyVaultPanel = lazy(() => import('../../vault/vault-panel'))
 
@@ -91,6 +92,7 @@ export function RoutesPage() {
   const [voices, setVoices] = useState<VoiceItemExt[]>([])
   const [schemas, setSchemas] = useState<SchemaOpt[]>([])
   const [resources, setResources] = useState<ResourceOpt[]>([])
+  const [depts, setDepts] = useState<DeptItem[]>([])
   const [sipMode, setSipMode] = useState<'ops_managed' | 'tenant_self'>('tenant_self')
 
   const [step, setStep] = useState(1)
@@ -99,6 +101,7 @@ export function RoutesPage() {
   const [direction, setDirection] = useState<'inbound' | 'outbound'>('inbound')
   const [did, setDid] = useState('')
   const [selectedTrunkId, setSelectedTrunkId] = useState('')
+  const [selectedDeptId, setSelectedDeptId] = useState('')
   const [selectedSpeechId, setSelectedSpeechId] = useState('')
   const [selectedVoiceId, setSelectedVoiceId] = useState('')
   const [selectedSchemaId, setSelectedSchemaId] = useState('')
@@ -133,7 +136,7 @@ export function RoutesPage() {
     if (!mountedRef.current) return
     setLoadError('')
     try {
-      const [trRes, rtRes, spRes, vcRes, scRes, rsRes] = await Promise.allSettled([
+      const [trRes, rtRes, spRes, vcRes, scRes, rsRes, dpRes] = await Promise.allSettled([
         apiFetch<{ items?: TrunkExt[]; trunks?: TrunkExt[]; sip_mode?: 'ops_managed' | 'tenant_self' }>(
           'GET',
           '/api/v1/trunks',
@@ -145,6 +148,7 @@ export function RoutesPage() {
         apiFetch<{ items?: VoiceItemExt[]; voices?: VoiceItemExt[] }>('GET', '/api/v1/voices', undefined, true),
         apiFetch<{ items?: SchemaOpt[]; schemas?: SchemaOpt[] }>('GET', '/api/v1/schemas', undefined, true),
         apiFetch<{ items?: ResourceOpt[]; resources?: ResourceOpt[] }>('GET', '/api/v1/resources', undefined, true),
+        listDepts(),
       ])
       if (!mountedRef.current) return
 
@@ -189,6 +193,10 @@ export function RoutesPage() {
       if (rsRes.status === 'fulfilled') {
         const list = rsRes.value.resources ?? rsRes.value.items ?? []
         setResources(list)
+      }
+
+      if (dpRes.status === 'fulfilled') {
+        setDepts(dpRes.value)
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -263,6 +271,7 @@ export function RoutesPage() {
     setDirection(r.direction === 'outbound' ? 'outbound' : 'inbound')
     setDid(r.did ?? r.didOrPrefix ?? '')
     setSelectedTrunkId(r.trunk_id ?? r.trunkId ?? '')
+    setSelectedDeptId(r.dept_id ?? '')
     setSelectedSpeechId(r.speech_id ?? r.speechCfgId ?? '')
     setSelectedVoiceId(r.voice_id ?? r.voiceId ?? '')
     setSelectedSchemaId(r.schema_id ?? r.schemaId ?? '')
@@ -282,6 +291,7 @@ export function RoutesPage() {
     setEditingRouteId('')
     setEditingRouteCode('')
     setDid('')
+    setSelectedDeptId('')
     setRoutePrompt('')
     setRouteSoothing('')
     setAutoExtract(true)
@@ -311,6 +321,7 @@ export function RoutesPage() {
         enabled: true,
       }
       if (editingRouteId) payload.id = editingRouteId
+      if (selectedDeptId) payload.dept_id = selectedDeptId
       if (selectedSpeechId) payload.speech_id = selectedSpeechId
       if (selectedVoiceId) payload.voice_id = selectedVoiceId
       if (selectedSchemaId) payload.schema_id = selectedSchemaId
@@ -425,6 +436,7 @@ export function RoutesPage() {
           {routes.map((r) => {
             const boundVoiceId = r.voice_id ?? r.voiceId ?? ''
             const boundVoice = voices.find((v) => v.id === boundVoiceId)
+            const boundDept = r.dept_id ? depts.find((d) => d.id === r.dept_id) : undefined
             const isEditing = editingRouteId === r.id
             return (
               <button
@@ -444,6 +456,11 @@ export function RoutesPage() {
                 <div className="mt-1 font-mono text-[11px] text-slate-400">
                   {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.did ?? r.didOrPrefix}
                 </div>
+                {boundDept && (
+                  <div className="mt-1 text-[11px] text-sky-200">
+                    归属部门：{boundDept.name}（{boundDept.seat_name || '值班专员'}）
+                  </div>
+                )}
                 {r.direction === 'outbound' && (
                   <div className="mt-1 text-[11px] text-slate-400">
                     未接自动重拨 {typeof r.max_retries === 'number' ? r.max_retries : 2} 次 · 间隔{' '}
@@ -566,6 +583,23 @@ export function RoutesPage() {
                 {trunks.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field className="flex flex-col gap-1.5">
+              <FieldLabel className="text-slate-300">归属部门</FieldLabel>
+              <select
+                aria-label="归属部门"
+                value={selectedDeptId}
+                onChange={(e) => setSelectedDeptId(e.target.value)}
+                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+              >
+                <option value="">默认总台部门</option>
+                {depts.map((d) => (
+                  <option key={d.id} value={d.id}>
+                    {d.name}（{d.seat_name || '值班专员'}）
                   </option>
                 ))}
               </select>

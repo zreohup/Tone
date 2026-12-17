@@ -21,8 +21,9 @@ import (
 )
 
 const (
-	DenyMaxLines      DenyCode = "MAX_LINES_LIMIT"
-	DenyRouteCooldown DenyCode = "ROUTE_COOLDOWN"
+	DenyMaxLines       DenyCode = "MAX_LINES_LIMIT"
+	DenyRouteCooldown  DenyCode = "ROUTE_COOLDOWN"
+	DenyDeptInboundCap DenyCode = "DEPT_INBOUND_LIMIT"
 
 	defaultLeaseTTL   = 30 * time.Minute
 	defaultWindowSize = 30
@@ -36,7 +37,7 @@ var (
 
 // Single atomic Lua script keyed under {trunk:<id>} Hash Tag.
 // KEYS: [1] lines ZSET, [2] trunk 1s CPS ZSET, [3] number 1s CPS ZSET, [4] number 24h ZSET, [5] route cooldown STRING
-// ARGV: [1] nowMs, [2] leaseExpireMs, [3] callID, [4] maxLines, [5] maxTrunkCPS, [6] maxNumberCPS, [7] max24h, [8] minGapMs
+// ARGV: [1] nowMs, [2] leaseExpireMs, [3] callID, [4] maxLines, [5] maxTrunkCPS, [6] maxNumberCPS, [7] max24h, [8] minGapMs, [9] inboundResv
 const luaAcquireTrunkSlot = `
 local nowMs = tonumber(ARGV[1])
 local expMs = tonumber(ARGV[2])
@@ -46,10 +47,23 @@ local maxTCPS = tonumber(ARGV[5])
 local maxNCPS = tonumber(ARGV[6])
 local max24h = tonumber(ARGV[7])
 local minGapMs = tonumber(ARGV[8])
+local inboundResv = tonumber(ARGV[9]) or 0
+
+local effectiveMax = maxLines
+if maxLines > 0 then
+	local resv = inboundResv
+	if resv < 0 then
+		resv = 0
+	end
+	if resv >= maxLines then
+		resv = maxLines - 1
+	end
+	effectiveMax = maxLines - resv
+end
 
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
 local activeLines = redis.call('ZCARD', KEYS[1])
-if maxLines > 0 and activeLines >= maxLines then
+if effectiveMax > 0 and activeLines >= effectiveMax then
 	return {0, 'MAX_LINES_LIMIT', activeLines, 0}
 end
 
@@ -102,8 +116,68 @@ redis.call('PEXPIRE', KEYS[4], 86460000)
 return {1, 'OK', activeLines + 1, n24 + 1}
 `
 
+// KEYS: [1] lines ZSET, [2] inbound lines ZSET, [3] inbound call->dept HASH, [4] per-dept inbound ZSET
+// ARGV: [1] nowMs, [2] leaseExpireMs, [3] callID, [4] maxLines, [5] deptMaxInbound, [6] deptID
+const luaAcquireInboundSlot = `
+local nowMs = tonumber(ARGV[1])
+local expMs = tonumber(ARGV[2])
+local callID = ARGV[3]
+local maxLines = tonumber(ARGV[4])
+local deptMax = tonumber(ARGV[5])
+local deptID = ARGV[6]
+
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
+local activeLines = redis.call('ZCARD', KEYS[1])
+if maxLines > 0 and activeLines >= maxLines then
+	return {0, 'MAX_LINES_LIMIT', activeLines, 0}
+end
+
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', nowMs)
+redis.call('ZREMRANGEBYSCORE', KEYS[4], '-inf', nowMs)
+local deptActive = redis.call('ZCARD', KEYS[4])
+if deptMax > 0 and deptActive >= deptMax then
+	return {0, 'DEPT_INBOUND_LIMIT', activeLines, deptActive}
+end
+
+redis.call('ZADD', KEYS[1], expMs, callID)
+redis.call('ZADD', KEYS[2], expMs, callID)
+redis.call('ZADD', KEYS[4], expMs, callID)
+redis.call('HSET', KEYS[3], callID, deptID)
+redis.call('PEXPIRE', KEYS[1], 7200000)
+redis.call('PEXPIRE', KEYS[2], 7200000)
+redis.call('PEXPIRE', KEYS[3], 7200000)
+redis.call('PEXPIRE', KEYS[4], 7200000)
+
+return {1, 'OK', activeLines + 1, deptActive + 1}
+`
+
+// KEYS: [1] lines ZSET, [2] inbound lines ZSET, [3] inbound call->dept HASH
+// ARGV: [1] callID, [2] deptInPrefix ({trunk:<id>}:dept_in:)
 const luaReleaseTrunkSlot = `
-return redis.call('ZREM', KEYS[1], ARGV[1])
+local callID = ARGV[1]
+local deptPrefix = ARGV[2]
+local removed = redis.call('ZREM', KEYS[1], callID)
+redis.call('ZREM', KEYS[2], callID)
+local deptID = redis.call('HGET', KEYS[3], callID)
+if deptID and deptID ~= '' then
+	redis.call('ZREM', deptPrefix .. deptID, callID)
+	redis.call('HDEL', KEYS[3], callID)
+end
+return removed
+`
+
+// KEYS: [1] lines ZSET, [2] inbound lines ZSET
+// ARGV: [1] nowMs
+const luaTrunkActiveCounts = `
+local nowMs = tonumber(ARGV[1])
+redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', nowMs)
+redis.call('ZREMRANGEBYSCORE', KEYS[2], '-inf', nowMs)
+local total = redis.call('ZCARD', KEYS[1])
+local inbound = redis.call('ZCARD', KEYS[2])
+if inbound > total then
+	inbound = total
+end
+return {total, inbound, total - inbound}
 `
 
 const luaHealTrunkLines = `
@@ -344,11 +418,22 @@ func readRESP(br *bufio.Reader) (respVal, error) {
 // TrunkQuota configures Redis single-Lua {trunk:<id>} rate & concurrency limits.
 type TrunkQuota struct {
 	MaxLines       int
+	InboundResv    int
 	MaxTrunkCPS    int
 	MaxNumberCPS   int
 	MaxAttempts24h int
 	MinRedialGap   time.Duration
 	LeaseTTL       time.Duration
+}
+
+func clampInboundResv(maxLines, inboundResv int) int {
+	if maxLines <= 0 || inboundResv <= 0 {
+		return 0
+	}
+	if inboundResv >= maxLines {
+		return maxLines - 1
+	}
+	return inboundResv
 }
 
 // ActiveCallLease represents a dialing/active PG call record used to self-heal Redis ZSET leases after restart.
@@ -360,19 +445,23 @@ type ActiveCallLease struct {
 // RedisGate enforces atomic multi-instance trunk line leases, dual-layer 1s CPS buckets, 24h retry cap,
 // and route cooldowns via a single {trunk:<id>} Hash-Tag Lua script.
 type RedisGate struct {
-	client     *RESPClient
-	acquireSHA string
-	releaseSHA string
-	healSHA    string
+	client       *RESPClient
+	acquireSHA   string
+	acquireInSHA string
+	releaseSHA   string
+	healSHA      string
+	countsSHA    string
 }
 
 // NewRedisGate constructs a RedisGate backed by client.
 func NewRedisGate(client *RESPClient) *RedisGate {
 	return &RedisGate{
-		client:     client,
-		acquireSHA: sha1Hex(luaAcquireTrunkSlot),
-		releaseSHA: sha1Hex(luaReleaseTrunkSlot),
-		healSHA:    sha1Hex(luaHealTrunkLines),
+		client:       client,
+		acquireSHA:   sha1Hex(luaAcquireTrunkSlot),
+		acquireInSHA: sha1Hex(luaAcquireInboundSlot),
+		releaseSHA:   sha1Hex(luaReleaseTrunkSlot),
+		healSHA:      sha1Hex(luaHealTrunkLines),
+		countsSHA:    sha1Hex(luaTrunkActiveCounts),
 	}
 }
 
@@ -408,6 +497,7 @@ func (rg *RedisGate) ReserveOutbound(ctx context.Context, trunkID, routeID, call
 	}
 	nowMs := now.UnixMilli()
 	expMs := now.Add(ttl).UnixMilli()
+	resv := clampInboundResv(q.MaxLines, q.InboundResv)
 	args := []string{
 		strconv.FormatInt(nowMs, 10),
 		strconv.FormatInt(expMs, 10),
@@ -417,6 +507,7 @@ func (rg *RedisGate) ReserveOutbound(ctx context.Context, trunkID, routeID, call
 		strconv.Itoa(q.MaxNumberCPS),
 		strconv.Itoa(q.MaxAttempts24h),
 		strconv.FormatInt(q.MinRedialGap.Milliseconds(), 10),
+		strconv.Itoa(resv),
 	}
 
 	val, err := rg.client.EvalSHA(ctx, rg.acquireSHA, luaAcquireTrunkSlot, keys, args)
@@ -451,14 +542,91 @@ func (rg *RedisGate) ReserveOutbound(ctx context.Context, trunkID, routeID, call
 	}, nil
 }
 
-// ReleaseCall removes callID from the {trunk:<id>}:lines ZSET on hangup.
+// ReserveInbound atomically checks total trunk line capacity and per-dept inbound cap,
+// registering the inbound lease so ReleaseCall frees both the trunk slot and dept inbound slot.
+func (rg *RedisGate) ReserveInbound(ctx context.Context, trunkID, deptID, callID string, maxLines, deptMaxInbound int, now time.Time) (Decision, error) {
+	if rg == nil || rg.client == nil {
+		return Decision{}, ErrRedisClosed
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	cid := strings.TrimSpace(callID)
+	deptKey := strings.TrimSpace(deptID)
+	if deptKey == "" {
+		deptKey = "default"
+	}
+	tag := trunkHashTag(trunkID)
+	keys := []string{
+		tag + ":lines",
+		tag + ":in_lines",
+		tag + ":in_dept",
+		tag + ":dept_in:" + deptKey,
+	}
+	nowMs := now.UnixMilli()
+	expMs := now.Add(defaultLeaseTTL).UnixMilli()
+	args := []string{
+		strconv.FormatInt(nowMs, 10),
+		strconv.FormatInt(expMs, 10),
+		cid,
+		strconv.Itoa(maxLines),
+		strconv.Itoa(deptMaxInbound),
+		deptKey,
+	}
+
+	val, err := rg.client.EvalSHA(ctx, rg.acquireInSHA, luaAcquireInboundSlot, keys, args)
+	if err != nil {
+		return Decision{}, err
+	}
+	if val.kind != '*' || len(val.arr) < 4 {
+		return Decision{}, ErrRedisProtocol
+	}
+	allowed := val.arr[0].num == 1
+	code := DenyCode(val.arr[1].str)
+	if allowed {
+		code = DenyNone
+	}
+	return Decision{
+		Allowed: allowed,
+		Code:    code,
+	}, nil
+}
+
+// ReleaseCall removes callID from {trunk:<id>}:lines and any inbound/dept tracking sets on hangup.
 func (rg *RedisGate) ReleaseCall(ctx context.Context, trunkID, callID string) error {
 	if rg == nil || rg.client == nil {
 		return ErrRedisClosed
 	}
-	keys := []string{trunkHashTag(trunkID) + ":lines"}
-	_, err := rg.client.EvalSHA(ctx, rg.releaseSHA, luaReleaseTrunkSlot, keys, []string{strings.TrimSpace(callID)})
+	tag := trunkHashTag(trunkID)
+	keys := []string{
+		tag + ":lines",
+		tag + ":in_lines",
+		tag + ":in_dept",
+	}
+	args := []string{
+		strings.TrimSpace(callID),
+		tag + ":dept_in:",
+	}
+	_, err := rg.client.EvalSHA(ctx, rg.releaseSHA, luaReleaseTrunkSlot, keys, args)
 	return err
+}
+
+// TrunkActiveCounts returns real-time active line occupancy (total, inbound, outbound) for trunkID.
+func (rg *RedisGate) TrunkActiveCounts(ctx context.Context, trunkID string) (totalActive int, inboundActive int, outboundActive int) {
+	if rg == nil || rg.client == nil {
+		return 0, 0, 0
+	}
+	tag := trunkHashTag(trunkID)
+	keys := []string{
+		tag + ":lines",
+		tag + ":in_lines",
+	}
+	nowMs := time.Now().UnixMilli()
+	val, err := rg.client.EvalSHA(ctx, rg.countsSHA, luaTrunkActiveCounts, keys, []string{strconv.FormatInt(nowMs, 10)})
+	if err != nil || val.kind != '*' || len(val.arr) < 3 {
+		return 0, 0, 0
+	}
+	return int(val.arr[0].num), int(val.arr[1].num), int(val.arr[2].num)
 }
 
 // SetRouteCooldown sets the route cooldown key in Redis so all instances stop routing to routeID until until.

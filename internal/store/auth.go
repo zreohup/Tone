@@ -1340,6 +1340,7 @@ func (s *Store) GetCall(ctx context.Context, tenantID, callID string) (Call, err
 			var metaRaw, protRaw, sealRaw string
 			qErr := tx.QueryRow(ctx, query, args...).Scan(
 				&out.TenantID, &out.ID, &out.ExtCallID, &out.BatchID, &out.RouteID, &out.TrunkID, &out.EntryID,
+				&out.DeptID, &out.QueueKey, &out.Priority,
 				&out.Direction, &out.Caller, &out.Callee, &out.Status, &out.Resolution, &out.GuardHits,
 				&out.AITurns, &out.CustTurns, &out.Summary,
 				&out.StartedAt, &out.AnsweredAt, &out.EndedAt, &out.DurationSec,
@@ -1358,6 +1359,7 @@ func (s *Store) GetCall(ctx context.Context, tenantID, callID string) (Call, err
 
 		const selectCols = `
 			SELECT tenant_id, id, ext_call_id, batch_id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
+			       dept_id, queue_key, priority,
 			       direction, caller, callee, status, resolution, guard_hits, ai_turns, cust_turns, summary,
 			       started_at, answered_at, ended_at, duration_sec,
 			       wav_path, seal_hash, hangup_cause, meta::text,
@@ -1402,6 +1404,7 @@ func (s *Store) FindCallsByWMTag(ctx context.Context, tenantID string, wmTag32 i
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, COALESCE(route_id, ''), COALESCE(trunk_id, ''), COALESCE(entry_id, ''),
+			       dept_id, queue_key, priority,
 			       direction, caller, callee, status, started_at, answered_at, ended_at,
 			       duration_sec, wav_path, seal_hash, hangup_cause, meta::text,
 			       wm_tag32, gate_state, protected_meta::text, lease_id, reserved_micros, cost_micros, seal_bits, seal_manifest::text,
@@ -1425,6 +1428,7 @@ func (s *Store) FindCallsByWMTag(ctx context.Context, tenantID string, wmTag32 i
 			)
 			if sErr := rows.Scan(
 				&item.TenantID, &item.ID, &item.RouteID, &item.TrunkID, &item.EntryID,
+				&item.DeptID, &item.QueueKey, &item.Priority,
 				&item.Direction, &item.Caller, &item.Callee, &item.Status,
 				&item.StartedAt, &item.AnsweredAt, &item.EndedAt, &item.DurationSec,
 				&item.WAVPath, &item.SealHash, &item.HangupCause, &metaRaw,
@@ -1579,7 +1583,7 @@ func (s *Store) ListBriefs(ctx context.Context, tenantID, level string) ([]Brief
 	var list []Brief
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
-			SELECT tenant_id, id, call_id, COALESCE(entry_id, ''), record_id, kind, title, summary, level,
+			SELECT tenant_id, id, call_id, COALESCE(entry_id, ''), record_id, dept_id, kind, title, summary, level,
 			       tags::text, group_id, status, outcome_tag, latest_note, notes_log::text,
 			       remind_at, remind_fired_at, auto_callback,
 			       COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at, updated_at
@@ -1620,10 +1624,10 @@ func (s *Store) ClaimBrief(ctx context.Context, tenantID, briefID, agentID strin
 			WHERE tenant_id = $1 AND id = $2
 			  AND resolved_at IS NULL
 			  AND (claimed_by IS NULL OR claimed_by = '' OR claimed_by = $3 OR claimed_until < NOW())
-			RETURNING tenant_id, id, call_id, COALESCE(entry_id, ''), kind, title, summary, level,
+			RETURNING tenant_id, id, call_id, COALESCE(entry_id, ''), dept_id, kind, title, summary, level,
 			          tags::text, group_id, COALESCE(claimed_by, ''), claimed_until, resolved_at, created_at
 		`, strings.TrimSpace(tenantID), strings.TrimSpace(briefID), strings.TrimSpace(agentID), ttl.Milliseconds()).Scan(
-			&out.TenantID, &out.ID, &out.CallID, &out.EntryID, &out.Kind, &out.Title, &out.Summary,
+			&out.TenantID, &out.ID, &out.CallID, &out.EntryID, &out.DeptID, &out.Kind, &out.Title, &out.Summary,
 			&out.Level, &tagsRaw, &out.GroupID, &out.ClaimedBy, &out.ClaimedUntil, &out.ResolvedAt, &out.CreatedAt,
 		)
 		if errors.Is(qErr, pgx.ErrNoRows) {
@@ -1684,7 +1688,7 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, code, name, direction, did,
-			       COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
+			       COALESCE(trunk_id, ''), dept_id, COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
 			       kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract,
 			       enabled, did_verified, daily_limit, cooldown_until, max_retries, retry_delay_sec, created_at, updated_at
 			FROM routes WHERE tenant_id = $1 ORDER BY code ASC
@@ -1698,7 +1702,7 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 			var r Route
 			if sErr := rows.Scan(
 				&r.TenantID, &r.ID, &r.Code, &r.Name, &r.Direction, &r.DID,
-				&r.TrunkID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
+				&r.TrunkID, &r.DeptID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
 				&r.KBID, &r.GroupID, &r.Greeting, &r.SystemPrompt, &r.SoothingText, &r.AutoExtract,
 				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.MaxRetries, &r.RetryDelaySec, &r.CreatedAt, &r.UpdatedAt,
 			); sErr != nil {
@@ -1717,7 +1721,7 @@ func (s *Store) ListTrunks(ctx context.Context, tenantID string) ([]Trunk, error
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		rows, qErr := tx.Query(ctx, `
 			SELECT tenant_id, id, name, mode, host, port, transport, callers::text,
-			       region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours::text,
+			       region, cps_limit, max_lines, inbound_resv, retry_cap_24h, null_cool_sec, quiet_hours::text,
 			       enabled, COALESCE(auth_user, ''),
 			       (secret_enc IS NOT NULL AND octet_length(secret_enc) > 0) AS has_secret,
 			       secret_hint, managed_by,

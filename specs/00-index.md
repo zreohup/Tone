@@ -24,6 +24,7 @@
 | `specs/09-voices.md` | Wave 11 云端三商与开源四引擎（含蚂蚁百灵 `Ming-3.0-tts`）三模态音色工坊、总后台音色与模型台账穿透、51-bit 水印瞬态池、跨引擎自愈与 Gate 17 契约 | **Wave 11 全体 1+12 智能体** | `migrations/008_voice_studio.sql`, `internal/{store,seed,speech,llm,api}/*`, `cmd/voxd/media_ws.go`, `ui/src/**`, `deploy/onprem/*`, `scripts/gate17_voices.sh` |
 | `specs/10-voice-hub.md` | 2026 五开源（`VoxCPM2` + `Ming-3.0`）四云（`MiniMax`）一标准语音槽、净底噪归一化、总后台穿透、`voice-studio` 受控技能与七环全产品周期闭环 | **全体 1+12 智能体** | `migrations/009_voice_hub.sql`, `internal/{store,seed,speech,llm,api,mcp}/*`, `cmd/voxd/main.go`, `packs/default/skills/voice-studio/*`, `ui/src/**`, `deploy/onprem/*`, `scripts/gate18_voice_hub.sh` |
 | `specs/11-call-loop.md` | 呼入应答驻留与主被叫透传、令牌桶外呼池与 CAS 防双拨、千人千面注入与级联多轮记忆、真名养成与未接自动重排、双通道 ID 真人桥接及三源批次闭环 | **全体 1+12 智能体** | `migrations/010_call_loop.sql`, `deploy/**`, `internal/{store,trunk,sip,speech,mcp,outbox,api}/*`, `cmd/voxd/*`, `packs/**`, `ui/src/**`, `scripts/gate19_call_loop.sh` |
+| `specs/12-dept-queues.md` | 组织部门四层人设、呼入保底与多队列加权公平并发调度、接通瞬时认知与 20ms 环境声学装载、三档方言与零自曝护栏、并发在途实况墙及外部 IM 双向反控闭环 | **全体 1+12 智能体** | `migrations/011_dept_queues.sql`, `internal/{store,trunk,audio,llm,speech,outbox,mcp,api}/*`, `cmd/voxd/*`, `packs/**`, `ui/src/**`, `scripts/gate20_depts.sh` |
 
 ---
 

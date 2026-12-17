@@ -1,6 +1,7 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField } from '../../components/controls-gate'
+import { LiveWall } from '../../components/live-wall'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
@@ -730,6 +731,9 @@ export function CallsPage() {
           </div>
         ))}
       </section>
+
+      {/* Dual-platform multi-queue & concurrent live call wall */}
+      <LiveWall />
 
       {/* Batch Builder + Active Batches */}
       <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">

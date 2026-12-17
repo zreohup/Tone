@@ -32,8 +32,8 @@ func TestCallLoopMigrationAndRLSInvariants(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 10 {
-		t.Fatalf("expected 10 migrations, got %d", migCnt)
+	if migCnt != 11 {
+		t.Fatalf("expected 11 migrations, got %d", migCnt)
 	}
 	if err := adminPool.QueryRow(ctx, `
 		SELECT
@@ -46,8 +46,8 @@ func TestCallLoopMigrationAndRLSInvariants(t *testing.T) {
 	`).Scan(&pubTables, &rlsEnabled, &rlsForced); err != nil {
 		t.Fatalf("inspect rls tables: %v", err)
 	}
-	if pubTables != 23 || rlsEnabled != 23 || rlsForced != 23 {
-		t.Fatalf("expected 23/23/23 RLS tables, got %d/%d/%d", pubTables, rlsEnabled, rlsForced)
+	if pubTables != 24 || rlsEnabled != 24 || rlsForced != 24 {
+		t.Fatalf("expected 24/24/24 RLS tables, got %d/%d/%d", pubTables, rlsEnabled, rlsForced)
 	}
 
 	var idxExists bool

@@ -3,6 +3,7 @@ import type {
   CallSteeredEvent,
   CallTransferEvent,
   GuardAlertEvent,
+  LiveCallItem,
   UtteranceItem,
   VoiceCallState,
 } from './types'
@@ -38,6 +39,8 @@ export type WsMessage =
   | { type: 'guard.alert'; payload: GuardAlertEvent }
   | { type: 'guard.claimed'; payload: { callId: string; claimedBy: string } }
   | { type: 'call.utterance'; payload: UtteranceItem }
+  | ({ type: 'call.active'; payload?: Partial<LiveCallItem> } & Partial<LiveCallItem>)
+  | ({ type: 'call.ended'; payload?: { call_id?: string; callId?: string } } & { call_id?: string; callId?: string })
   | { type: 'call.level'; payload: { callId: string; ch0: number; ch1: number } }
   | { type: 'call.voice_state'; payload: { callId?: string; state: VoiceCallState } }
   | { type: 'call.task_status'; payload: { callId?: string; status: 'running' | 'completed' | 'cancelled' | 'failed'; summary?: string } }
@@ -180,6 +183,8 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
       [
         'guard.alert',
         'guard.claimed',
+        'call.active',
+        'call.ended',
         'call.utterance',
         'call.voice_state',
         'call.task_status',

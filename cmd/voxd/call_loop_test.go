@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vox/internal/api"
 	"vox/internal/mcp"
 	"vox/internal/outbox"
 	"vox/internal/sip"
@@ -1492,4 +1493,392 @@ func itoaTest(n int) string {
 		n /= 10
 	}
 	return string(digits[i:])
+}
+
+type memLiveCallSnapProvider struct {
+	calls map[string][]api.LiveCallSnapshot
+}
+
+func (m *memLiveCallSnapProvider) ActiveCallsSnapshot(tenantID string) []api.LiveCallSnapshot {
+	if m == nil {
+		return nil
+	}
+	return m.calls[tenantID]
+}
+
+type captureQuotaGate struct {
+	mu    sync.Mutex
+	quota trunk.TrunkQuota
+	calls int
+}
+
+func (g *captureQuotaGate) ReserveOutbound(_ context.Context, _, _, _, _ string, q trunk.TrunkQuota, _ time.Time) (trunk.Decision, error) {
+	g.mu.Lock()
+	g.quota = q
+	g.calls++
+	g.mu.Unlock()
+	return trunk.Decision{Allowed: true}, nil
+}
+
+func (g *captureQuotaGate) ReleaseCall(_ context.Context, _, _ string) error {
+	return nil
+}
+
+func TestVoxQueueHubCallbackBriefAuditAndDialPoolPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "org_qcb_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Queue Callback Test Org",
+		Edition:  "cloud",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	dept, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "aftersales_" + suffix,
+		Name:        "售后保障部",
+		SeatName:    "林悦",
+		SeatRole:    "售后专员",
+		DialectMode: "mandarin_clear",
+		AmbientKind: "office_desk",
+		AmbientDB:   -40,
+		IMPolicy:    "actionable",
+		MaxInbound:  4,
+		MaxOutbound: 5,
+		Priority:    20,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+
+	trunkID := "trk_qcb_" + suffix
+	if _, err := pg.UpsertTrunk(ctx, tid, store.Trunk{
+		ID:          trunkID,
+		Name:        "测试外线中继",
+		Mode:        "register",
+		Host:        "sip.example.test",
+		Port:        5060,
+		Transport:   "udp",
+		Callers:     []string{"01088881234"},
+		CPSLimit:    8,
+		MaxLines:    10,
+		InboundResv: 3,
+		RetryCap24h: 3,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("UpsertTrunk: %v", err)
+	}
+
+	if _, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:        "rt_qcb_" + suffix,
+		Code:      "rt_qcb_" + suffix,
+		Name:      "售后外呼路由",
+		Direction: "outbound",
+		DID:       "01088881234",
+		TrunkID:   trunkID,
+		DeptID:    dept.ID,
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	entryID := "ent_qcb_" + suffix
+	if _, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:    entryID,
+		Name:  "赵先生",
+		Phone: "13800138999",
+	}); err != nil {
+		t.Fatalf("UpsertEntry: %v", err)
+	}
+
+	origCallID := store.NewUUIDv7()
+	briefID := "brf_qcb_" + suffix
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO public.calls (tenant_id, id, route_id, trunk_id, entry_id, dept_id, direction, caller, callee, status, resolution)
+			VALUES ($1, $2, $3, $4, $5, $6, 'inbound', '13800138999', '01088881234', 'ended', 'human_takeover')
+		`, tid, origCallID, "rt_qcb_"+suffix, trunkID, entryID, dept.ID); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `
+			INSERT INTO public.briefs (tenant_id, id, call_id, entry_id, dept_id, title, summary, level, status)
+			VALUES ($1, $2, $3, $4, $5, '客户改期申请', '客户申请将服务改期至明早九点', 'warn', 'open')
+		`, tid, briefID, origCallID, entryID, dept.ID)
+		return err
+	}); err != nil {
+		t.Fatalf("seed call & brief: %v", err)
+	}
+
+	dispatchedCh := make(chan trunk.DialTask, 4)
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{
+		Workers:     2,
+		QueueCap:    16,
+		BaseBackoff: 10 * time.Millisecond,
+		MaxBackoff:  50 * time.Millisecond,
+	}, trunk.DialHooks{
+		Reserve: func(_ context.Context, _ trunk.DialTask) (trunk.Decision, error) {
+			return trunk.Decision{Allowed: true}, nil
+		},
+		Originate: func(_ context.Context, task trunk.DialTask) error {
+			dispatchedCh <- task
+			return nil
+		},
+	})
+	poolCtx, poolCancel := context.WithCancel(ctx)
+	defer poolCancel()
+	pool.Start(poolCtx)
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer dCancel()
+		_ = pool.Drain(dCtx)
+	}()
+
+	qhub := &voxQueueHub{
+		pgStore:  pg,
+		dialPool: pool,
+		mediaWS: &memLiveCallSnapProvider{
+			calls: map[string][]api.LiveCallSnapshot{
+				tid: {
+					{CallID: origCallID, Direction: "inbound", DeptID: dept.ID, DeptName: dept.Name, SeatName: dept.SeatName},
+				},
+			},
+		},
+	}
+
+	directive := "同意改期到明早九点，请立即回电告知携带原件"
+	rawRes, err := qhub.QueueCallback(ctx, tid, mcp.QueueCallbackRequest{
+		BriefID:   briefID,
+		EntryID:   entryID,
+		DeptID:    dept.ID,
+		Directive: directive,
+	})
+	if err != nil {
+		t.Fatalf("QueueCallback: %v", err)
+	}
+	resMap, ok := rawRes.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected QueueCallback result type: %T", rawRes)
+	}
+	if resMap["queued"] != true || resMap["priority"] != mcp.DefaultCallbackPriority {
+		t.Fatalf("unexpected QueueCallback result: %+v", resMap)
+	}
+	newCallID, _ := resMap["call_id"].(string)
+	if newCallID == "" {
+		t.Fatalf("expected non-empty call_id in result: %+v", resMap)
+	}
+
+	// 1. Verify DialPool dispatched the priority=90 callback task with dept metadata & callback_reason.
+	select {
+	case task := <-dispatchedCh:
+		if task.CallID != newCallID {
+			t.Fatalf("dispatched CallID = %q, want %q", task.CallID, newCallID)
+		}
+		if task.Priority != 90 {
+			t.Fatalf("dispatched Priority = %d, want 90", task.Priority)
+		}
+		if task.DeptID != dept.ID || task.QueueKey != "dept:"+dept.ID {
+			t.Fatalf("dispatched DeptID=%q QueueKey=%q, want %q / %q", task.DeptID, task.QueueKey, dept.ID, "dept:"+dept.ID)
+		}
+		if task.DeptMaxOutbound != 5 {
+			t.Fatalf("dispatched DeptMaxOutbound = %d, want 5", task.DeptMaxOutbound)
+		}
+		if task.Variables["callback_reason"] != directive {
+			t.Fatalf("dispatched callback_reason = %q, want %q", task.Variables["callback_reason"], directive)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for DialPool to dispatch queue_callback task")
+	}
+
+	// 2. Verify briefs timeline was updated with supervisor directive.
+	briefs, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{EntryID: entryID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered: %v", err)
+	}
+	if len(briefs) == 0 || briefs[0].LatestNote != directive || briefs[0].Status != "in_progress" {
+		t.Fatalf("brief not updated as expected: %+v", briefs)
+	}
+
+	// 3. Verify public.audits recorded queue.callback.
+	var auditCount int
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT COUNT(*) FROM public.audits WHERE tenant_id = $1 AND action = 'queue.callback' AND target_id = $2
+		`, tid, newCallID).Scan(&auditCount)
+	}); err != nil {
+		t.Fatalf("query queue.callback audit: %v", err)
+	}
+	if auditCount != 1 {
+		t.Fatalf("queue.callback audit count = %d, want 1", auditCount)
+	}
+
+	// 4. Verify ListQueues returns trunks (with InboundResv) and dept queues (with live inbound count)
+	// AND strictly excludes foreign-tenant queues present in the shared DialPool.
+	foreignDeptID := "dpt_foreign_" + suffix
+	foreignQueueKey := "dept:" + foreignDeptID
+	pool.PauseQueue(foreignQueueKey)
+	if err := pool.Submit(ctx, trunk.DialTask{
+		TenantID: "org_foreign_" + suffix,
+		CallID:   "call_foreign_" + suffix,
+		DeptID:   foreignDeptID,
+		QueueKey: foreignQueueKey,
+		Priority: 10,
+		Phone:    "13900990000",
+	}); err != nil {
+		t.Fatalf("submit foreign queue task: %v", err)
+	}
+
+	listRaw, err := qhub.ListQueues(ctx, tid)
+	if err != nil {
+		t.Fatalf("ListQueues: %v", err)
+	}
+	listMap, ok := listRaw.(map[string]any)
+	if !ok {
+		t.Fatalf("unexpected ListQueues type: %T", listRaw)
+	}
+	trunksList, _ := listMap["trunks"].([]api.TrunkLiveStat)
+	if len(trunksList) != 1 || trunksList[0].InboundResv != 3 || trunksList[0].MaxLines != 10 {
+		t.Fatalf("unexpected ListQueues trunks: %+v", trunksList)
+	}
+	queuesList, _ := listMap["queues"].([]api.DeptQueueStat)
+	if len(queuesList) != 1 || queuesList[0].DeptID != dept.ID || queuesList[0].InboundActive != 1 {
+		t.Fatalf("unexpected ListQueues queues (foreign leak check): %+v", queuesList)
+	}
+	for _, q := range queuesList {
+		if q.DeptID == foreignDeptID || q.QueueKey == foreignQueueKey {
+			t.Fatalf("cross-tenant leak detected in ListQueues: %+v", q)
+		}
+	}
+	pool.ResumeQueue(foreignQueueKey)
+}
+
+func TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "org_qlv_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Queue Live Test Org",
+		Edition:  "cloud",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	trunkID := "trk_qlv_" + suffix
+	if _, err := pg.UpsertTrunk(ctx, tid, store.Trunk{
+		ID:          trunkID,
+		Name:        "预留测试中继",
+		Mode:        "register",
+		Host:        "sip.example.test",
+		Port:        5060,
+		Transport:   "udp",
+		Callers:     []string{"02166668888"},
+		CPSLimit:    6,
+		MaxLines:    12,
+		InboundResv: 4,
+		RetryCap24h: 3,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("UpsertTrunk: %v", err)
+	}
+
+	// 1. Verify voxQueueLive exposes QueueSnapshots, PauseQueue/ResumeQueue, and ActiveCallsSnapshot.
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{Workers: 1, QueueCap: 16}, trunk.DialHooks{})
+	if err := pool.Submit(ctx, trunk.DialTask{
+		TenantID: tid,
+		CallID:   "call_a_1",
+		DeptID:   "dpt_a",
+		QueueKey: "dept:dpt_a",
+		Priority: 10,
+		Phone:    "13800001111",
+	}); err != nil {
+		t.Fatalf("Submit dpt_a: %v", err)
+	}
+	if err := pool.Submit(ctx, trunk.DialTask{
+		TenantID: tid,
+		CallID:   "call_b_1",
+		DeptID:   "dpt_b",
+		QueueKey: "dept:dpt_b",
+		Priority: 20,
+		Phone:    "13800002222",
+	}); err != nil {
+		t.Fatalf("Submit dpt_b: %v", err)
+	}
+
+	live := &voxQueueLive{
+		dialPool: pool,
+		mediaWS: &memLiveCallSnapProvider{
+			calls: map[string][]api.LiveCallSnapshot{
+				tid: {
+					{CallID: "call_live_1", Direction: "inbound", DeptID: "dpt_a", Phone: "13900001111"},
+				},
+			},
+		},
+	}
+
+	snaps := live.QueueSnapshots()
+	if len(snaps) != 2 {
+		t.Fatalf("QueueSnapshots len = %d, want 2", len(snaps))
+	}
+	live.PauseQueue("dept:dpt_a")
+	pausedSnaps := live.QueueSnapshots()
+	for _, s := range pausedSnaps {
+		if s.QueueKey == "dept:dpt_a" && !s.Paused {
+			t.Fatalf("expected dept:dpt_a to be paused: %+v", s)
+		}
+		if s.QueueKey == "dept:dpt_b" && s.Paused {
+			t.Fatalf("expected dept:dpt_b to remain unpaused: %+v", s)
+		}
+	}
+	live.ResumeQueue("dept:dpt_a")
+	resumedSnaps := live.QueueSnapshots()
+	for _, s := range resumedSnaps {
+		if s.QueueKey == "dept:dpt_a" && s.Paused {
+			t.Fatalf("expected dept:dpt_a to be resumed: %+v", s)
+		}
+	}
+
+	activeCalls := live.ActiveCallsSnapshot(tid)
+	if len(activeCalls) != 1 || activeCalls[0].CallID != "call_live_1" {
+		t.Fatalf("unexpected ActiveCallsSnapshot: %+v", activeCalls)
+	}
+
+	// 2. Verify newRuntimeDialPool propagates Trunk.InboundResv into TrunkQuota on ReserveOutbound.
+	qGate := &captureQuotaGate{}
+	rtPool := newRuntimeDialPool(dialPoolDeps{
+		PGStore:    pg,
+		TrunkTable: sip.NewTrunkTable(nil),
+		leaseGate:  qGate,
+	})
+	rtCtx, rtCancel := context.WithCancel(ctx)
+	defer rtCancel()
+	rtPool.Start(rtCtx)
+	if err := rtPool.Submit(ctx, trunk.DialTask{
+		TenantID: tid,
+		CallID:   "call_resv_" + suffix,
+		TrunkID:  trunkID,
+		Phone:    "13800003333",
+	}); err != nil {
+		t.Fatalf("rtPool.Submit: %v", err)
+	}
+	dCtx, dCancel := context.WithTimeout(ctx, 2*time.Second)
+	defer dCancel()
+	_ = rtPool.Drain(dCtx)
+
+	qGate.mu.Lock()
+	gotQuota := qGate.quota
+	gotCalls := qGate.calls
+	qGate.mu.Unlock()
+	if gotCalls == 0 {
+		t.Fatal("expected ReserveOutbound to be called")
+	}
+	if gotQuota.MaxLines != 12 || gotQuota.InboundResv != 4 || gotQuota.MaxTrunkCPS != 6 {
+		t.Fatalf("propagated TrunkQuota = %+v, want MaxLines=12 InboundResv=4 MaxTrunkCPS=6", gotQuota)
+	}
 }

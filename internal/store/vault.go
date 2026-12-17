@@ -770,7 +770,7 @@ func scanTrunkPublic(sc trunkScanner) (Trunk, error) {
 	)
 	if err := sc.Scan(
 		&t.TenantID, &t.ID, &t.Name, &t.Mode, &t.Host, &t.Port, &t.Transport, &cRaw,
-		&t.Region, &t.CPSLimit, &t.MaxLines, &t.RetryCap24h, &t.NullCoolSec, &qRaw,
+		&t.Region, &t.CPSLimit, &t.MaxLines, &t.InboundResv, &t.RetryCap24h, &t.NullCoolSec, &qRaw,
 		&t.Enabled, &t.AuthUser, &t.HasSecret, &t.SecretHint, &t.ManagedBy,
 		&t.ProbeStatus, &t.ProbeRTTMS, &t.ProbeDetail, &t.ProbeAt,
 		&t.RegSourceAddr, &t.RegContactURI, &t.RegUserAgent, &t.LastRegAt, &t.RegExpiresAt,
@@ -793,7 +793,7 @@ func (s *Store) GetTrunk(ctx context.Context, tenantID, trunkID string) (Trunk, 
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
 		row := tx.QueryRow(ctx, `
 			SELECT tenant_id, id, name, mode, host, port, transport, callers::text,
-			       region, cps_limit, max_lines, retry_cap_24h, null_cool_sec, quiet_hours::text,
+			       region, cps_limit, max_lines, inbound_resv, retry_cap_24h, null_cool_sec, quiet_hours::text,
 			       enabled, COALESCE(auth_user, ''),
 			       (secret_enc IS NOT NULL AND octet_length(secret_enc) > 0) AS has_secret,
 			       secret_hint, managed_by,

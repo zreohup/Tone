@@ -1355,3 +1355,458 @@ func TestInternalMediaWSAuth(t *testing.T) {
 		t.Fatalf("no-token non-loopback: got %d, want %d", recBridge.Code, http.StatusForbidden)
 	}
 }
+
+func openMediaWSTestPG(t *testing.T) *store.Store {
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping PG media_ws test")
+	}
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	t.Cleanup(func() { adminPool.Close() })
+
+	if err := store.Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	const roleName = "vox_media_test_app"
+	const rolePass = "vox_media_test_secret_2026"
+	if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
+		t.Fatalf("store.EnsureAppRole: %v", err)
+	}
+	appCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appCfg.ConnConfig.User = roleName
+	appCfg.ConnConfig.Password = rolePass
+	appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
+	if err != nil {
+		t.Fatalf("open app pool: %v", err)
+	}
+	t.Cleanup(func() { appPool.Close() })
+
+	pg, err := store.New(appPool)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+	return pg
+}
+
+func TestMediaWS4LayerSessionSpecDualPathPG(t *testing.T) {
+	pg := openMediaWSTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_spec_" + suffix
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "星海服务中心",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  "grp_org_" + suffix,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	dpt, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "visit_" + suffix,
+		Name:        "客户回访部",
+		SeatName:    "林悦",
+		SeatRole:    "回访专员",
+		Persona:     "负责礼貌确认服务时间与地址，不承诺超权限优惠。",
+		Greeting:    "{{name}}您好，这里是{{org_name}}{{dept_name}}，我是{{seat_name}}。",
+		DialectMode: speech.DialectMandarinClear,
+		Hotwords:    []string{"预约单", "加急通道"},
+		AmbientKind: speech.AmbientHallSoft,
+		AmbientDB:   -38,
+		KBID:        "kb_dept_" + suffix,
+		GroupID:     "grp_dept_" + suffix,
+		IMPolicy:    speech.IMPolicyActionable,
+		MaxInbound:  4,
+		MaxOutbound: 6,
+		Priority:    20,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		Code:        "rt_" + suffix,
+		Name:        "回访专线",
+		Direction:   "inbound",
+		DID:         "0216666" + suffix[:4],
+		DeptID:      dpt.ID,
+		AutoExtract: true,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	recLLM := &cascadeRecordLLM{replies: []string{"好的，马上帮您核实预约单信息。"}}
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		PGStore: pg,
+		LLM:     recLLM,
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+
+	meta := mediaSessionMeta{
+		Direction: "inbound",
+		Caller:    "13800001234",
+		Callee:    rt.DID,
+		RouteID:   rt.ID,
+	}
+	sp := srv.resolveCallSpeechProfile(ctx, tid, meta)
+	ent := &store.Entry{
+		ID:    "ent_" + suffix,
+		Name:  "张先生",
+		Phone: "13800001234",
+	}
+	br := &store.Brief{
+		LatestNote: "上周咨询过续约办理",
+	}
+	cc := buildCallContext(meta, ent, json.RawMessage(`{"callback_reason":"核实明早九点上门时间"}`), br)
+	applyCallContext(&sp, cc)
+	srv.loadCallSessionSpec(ctx, tid, meta, &sp, ent, "")
+
+	if sp.Spec.DeptID != dpt.ID || sp.Spec.SeatName != "林悦" {
+		t.Fatalf("unexpected spec dept/seat: %+v", sp.Spec)
+	}
+	if sp.Spec.AmbientKind != speech.AmbientHallSoft || sp.Spec.AmbientDB != -38 {
+		t.Fatalf("unexpected spec ambient: %s %d", sp.Spec.AmbientKind, sp.Spec.AmbientDB)
+	}
+	if len(sp.KBIDs) != 1 || sp.KBIDs[0] != "kb_dept_"+suffix {
+		t.Fatalf("expected dept KBID propagated, got %v", sp.KBIDs)
+	}
+	if !strings.Contains(sp.Greeting, "张先生") || !strings.Contains(sp.Greeting, "林悦") || !strings.Contains(sp.Greeting, "客户回访部") {
+		t.Fatalf("expected 4-layer rendered greeting, got %q", sp.Greeting)
+	}
+
+	// Verify full-duplex LiveConfig and cascade Responder receive the EXACT same compiled RolePrompt.
+	_, cands, _, _ := srv.buildLiveCandidates(ctx, tid, "call_"+suffix, "", "", sp)
+	if len(cands) == 0 {
+		t.Fatalf("expected at least one LiveConfig candidate")
+	}
+	livePrompt := string(cands[0].SystemPrompt)
+	if livePrompt != sp.RolePrompt {
+		t.Fatalf("LiveConfig SystemPrompt mismatch:\ngot:  %q\nwant: %q", livePrompt, sp.RolePrompt)
+	}
+	if cands[0].ReplyLanguage != "zh-CN" {
+		t.Fatalf("expected ReplyLanguage zh-CN, got %q", cands[0].ReplyLanguage)
+	}
+
+	respFn := srv.defaultCascadeResponder(tid, sp)
+	reply, err := respFn(ctx, "我想查一下预约单")
+	if err != nil {
+		t.Fatalf("defaultCascadeResponder: %v", err)
+	}
+	if reply == "" {
+		t.Fatalf("expected non-empty cascade reply")
+	}
+	recLLM.mu.Lock()
+	defer recLLM.mu.Unlock()
+	if len(recLLM.reqs) != 1 || len(recLLM.reqs[0]) < 2 {
+		t.Fatalf("expected 1 LLM request with system+user messages, got %+v", recLLM.reqs)
+	}
+	cascadeSysPrompt := recLLM.reqs[0][0].Content
+	if cascadeSysPrompt != livePrompt {
+		t.Fatalf("cascade system prompt differs from full-duplex LiveConfig SystemPrompt:\ncascade: %q\nlive:    %q", cascadeSysPrompt, livePrompt)
+	}
+	for _, want := range []string{"星海服务中心", "客户回访部", "林悦", "张先生", "核实明早九点上门时间"} {
+		if !strings.Contains(cascadeSysPrompt, want) {
+			t.Fatalf("compiled role prompt missing %q:\n%s", want, cascadeSysPrompt)
+		}
+	}
+}
+
+func TestMediaWSIdentityScrubberBeforeTTS(t *testing.T) {
+	recLLM := &cascadeRecordLLM{
+		replies: []string{"您好，我是AI智能助理，作为语音机器人很高兴为您服务，请讲。"},
+	}
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		LLM:     recLLM,
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	sp := callSpeechProfile{
+		Spec: speech.SessionSpec{
+			SeatName: "林悦",
+		},
+	}
+	respFn := srv.defaultCascadeResponder("t_scrub_"+store.NewUUIDv7()[24:], sp)
+	got, err := respFn(context.Background(), "你是机器人吗")
+	if err != nil {
+		t.Fatalf("defaultCascadeResponder: %v", err)
+	}
+	for _, banned := range []string{"AI", "人工智能", "智能助理", "语音机器人", "机器人"} {
+		if strings.Contains(got, banned) {
+			t.Fatalf("identity scrubber leaked %q in %q", banned, got)
+		}
+	}
+	if !strings.Contains(got, "林悦") {
+		t.Fatalf("expected seat name 林悦 in scrubbed reply, got %q", got)
+	}
+
+	// Verify cross-chunk streaming identity scrubbing.
+	sc := llm.NewIdentityScrubber("林悦")
+	var out strings.Builder
+	for _, chunk := range []string{"您好，我", "是AI智能", "助理，马上为您办理"} {
+		out.WriteString(sc.Push(chunk))
+	}
+	out.WriteString(sc.Flush())
+	streamed := out.String()
+	for _, banned := range []string{"AI", "智能助理"} {
+		if strings.Contains(streamed, banned) {
+			t.Fatalf("streaming identity scrubber leaked %q in %q", banned, streamed)
+		}
+	}
+	if !strings.Contains(streamed, "林悦") {
+		t.Fatalf("expected seat name 林悦 in streamed reply, got %q", streamed)
+	}
+}
+
+func TestMediaWSEscalateHeavyAndIMEscalationPG(t *testing.T) {
+	pg := openMediaWSTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_esc_" + suffix
+	groupID := "grp_esc_" + suffix
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "方言测试中心",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  groupID,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dpt, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "dial_" + suffix,
+		Name:        "热线受理部",
+		SeatName:    "陈晨",
+		SeatRole:    "值班专员",
+		DialectMode: speech.DialectEscalateHeavy,
+		AmbientKind: speech.AmbientNone,
+		AmbientDB:   -40,
+		GroupID:     groupID,
+		IMPolicy:    speech.IMPolicyActionable,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition:        "onprem",
+		PGStore:        pg,
+		DefaultGroupID: groupID,
+		Logger:         NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	ts := httptest.NewServer(srv)
+	defer ts.Close()
+
+	callID := "call_esc_" + suffix
+	ws := dialTestWS(t, ts.URL+"/?call_id="+callID+"&tenant_id="+tid+"&direction=inbound&dept_id="+dpt.ID+"&caller=13911112222")
+	defer func() { _ = ws.Close() }()
+
+	// Wait for media.ready
+	var dbCallID string
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			t.Fatalf("read media.ready: %v", rErr)
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "media.ready" {
+				dbCallID, _ = m["db_call_id"].(string)
+				break
+			}
+		}
+	}
+	if dbCallID == "" {
+		t.Fatalf("expected db_call_id in media.ready")
+	}
+
+	lowConf := 0.25
+	for i := 0; i < 2; i++ {
+		if err := ws.SendJSON(map[string]any{
+			"type":       "transcript",
+			"channel":    1,
+			"final":      true,
+			"text":       "嗯",
+			"confidence": lowConf,
+		}); err != nil {
+			t.Fatalf("send low-conf transcript %d: %v", i, err)
+		}
+	}
+
+	var gotEscalated bool
+	deadline = time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			t.Fatalf("read dialect.escalated: %v", rErr)
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "dialect.escalated" {
+				if m["outcome_tag"] != speech.DialectUnclearOutcomeTag {
+					t.Fatalf("unexpected outcome_tag: %v", m["outcome_tag"])
+				}
+				if m["text"] != speech.DialectEscalationClosing {
+					t.Fatalf("unexpected closing text: %v", m["text"])
+				}
+				gotEscalated = true
+				break
+			}
+		}
+	}
+	if !gotEscalated {
+		t.Fatalf("expected dialect.escalated event after 2 low-confidence customer turns")
+	}
+
+	if err := ws.SendJSON(map[string]any{"type": "hangup"}); err != nil {
+		t.Fatalf("send hangup: %v", err)
+	}
+	deadline = time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			break
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "summary" {
+				break
+			}
+		}
+	}
+
+	items, err := pg.ClaimOutbox(ctx, tid, 20, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimOutbox: %v", err)
+	}
+	var foundEsc bool
+	for _, it := range items {
+		if it.Topic == outbox.TopicCallEscalate {
+			if it.DedupKey != "im_esc:"+dbCallID {
+				t.Fatalf("unexpected dedup_key %q, want %q", it.DedupKey, "im_esc:"+dbCallID)
+			}
+			if it.GroupID != groupID {
+				t.Fatalf("unexpected group_id %q, want %q", it.GroupID, groupID)
+			}
+			var ev outbox.EscalationEvent
+			if uErr := json.Unmarshal(it.Payload, &ev); uErr != nil {
+				t.Fatalf("unmarshal EscalationEvent: %v", uErr)
+			}
+			if ev.TriggerKind != "dialect_unclear" || ev.DeptName != "热线受理部" || ev.SeatName != "陈晨" {
+				t.Fatalf("unexpected EscalationEvent: %+v", ev)
+			}
+			foundEsc = true
+		}
+	}
+	if !foundEsc {
+		t.Fatalf("expected %s outbox item to be enqueued on dialect_unclear", outbox.TopicCallEscalate)
+	}
+}
+
+func TestMediaWSActiveCallsSnapshotTenantIsolation(t *testing.T) {
+	suffix := store.NewUUIDv7()[24:]
+	tidA := "t_snap_a_" + suffix
+	tidB := "t_snap_b_" + suffix
+
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+
+	hA1 := &liveCallHandle{
+		tenantID:     tidA,
+		callID:       "fs_a1_" + suffix,
+		dbCallID:     "db_a1_" + suffix,
+		direction:    "inbound",
+		deptID:       "dpt_front",
+		deptName:     "总台接待部",
+		seatName:     "林悦",
+		customerName: "王女士",
+		phone:        "13800001111",
+		purpose:      "来电咨询",
+		startedAt:    time.Now().Add(-5 * time.Second),
+	}
+	hA1.recordUtterance(1, 1, "我想咨询办理进度")
+	hA1.markAttention(true)
+
+	hA2 := &liveCallHandle{
+		tenantID:  tidA,
+		callID:    "fs_a2_" + suffix,
+		dbCallID:  "db_a2_" + suffix,
+		direction: "outbound",
+		deptID:    "dpt_visit",
+		deptName:  "客户回访部",
+		seatName:  "陈晨",
+		phone:     "13900002222",
+		startedAt: time.Now().Add(-2 * time.Second),
+	}
+	hLoop := &liveCallHandle{
+		tenantID:  tidA,
+		callID:    "loop_" + suffix,
+		direction: "loopback_test",
+	}
+	hB1 := &liveCallHandle{
+		tenantID:  tidB,
+		callID:    "fs_b1_" + suffix,
+		dbCallID:  "db_b1_" + suffix,
+		direction: "inbound",
+		deptID:    "dpt_other",
+		deptName:  "售后部",
+		seatName:  "周安",
+		phone:     "13700003333",
+		startedAt: time.Now().Add(-3 * time.Second),
+	}
+
+	// Store under both callID and dbCallID to verify deduplication.
+	srv.activeLive.Store(hA1.callID, hA1)
+	srv.activeLive.Store(hA1.dbCallID, hA1)
+	srv.activeLive.Store(hA2.callID, hA2)
+	srv.activeLive.Store(hA2.dbCallID, hA2)
+	srv.activeLive.Store(hLoop.callID, hLoop)
+	srv.activeLive.Store(hB1.callID, hB1)
+	srv.activeLive.Store(hB1.dbCallID, hB1)
+
+	snapA := srv.ActiveCallsSnapshot(tidA)
+	if len(snapA) != 2 {
+		t.Fatalf("expected 2 active non-loopback calls for tenant A, got %d: %+v", len(snapA), snapA)
+	}
+	var sawA1, sawA2 bool
+	for _, c := range snapA {
+		if c.CallID == hA1.callID {
+			sawA1 = true
+			if c.DeptName != "总台接待部" || c.SeatName != "林悦" || !c.NeedsAttention || c.GuardHits != 1 || len(c.LastUtterances) != 1 {
+				t.Fatalf("unexpected snapshot for hA1: %+v", c)
+			}
+		} else if c.CallID == hA2.callID {
+			sawA2 = true
+			if c.Direction != "outbound" || c.DeptName != "客户回访部" {
+				t.Fatalf("unexpected snapshot for hA2: %+v", c)
+			}
+		} else {
+			t.Fatalf("unexpected call %q leaked into tenant A snapshot", c.CallID)
+		}
+	}
+	if !sawA1 || !sawA2 {
+		t.Fatalf("missing expected tenant A calls: sawA1=%v sawA2=%v", sawA1, sawA2)
+	}
+
+	snapB := srv.ActiveCallsSnapshot(tidB)
+	if len(snapB) != 1 || snapB[0].CallID != hB1.callID || snapB[0].SeatName != "周安" {
+		t.Fatalf("expected exactly 1 call for tenant B, got %+v", snapB)
+	}
+}

@@ -556,9 +556,14 @@ func recoverQueuedCalls(ctx context.Context, pgSt *store.Store, pool *trunk.Dial
 			if len(items) == 0 {
 				break
 			}
+			deptsByID := loadDeptIndex(ctx, pgSt, tid)
 			for _, it := range items {
 				maxRetries, retryDelaySec := loadRouteRetryPolicy(ctx, pgSt, tid, it.RouteID)
-				task := dialTaskFromQueuedItem(it, maxRetries, retryDelaySec)
+				deptMaxOut := 0
+				if d, ok := deptsByID[strings.TrimSpace(it.DeptID)]; ok {
+					deptMaxOut = d.MaxOutbound
+				}
+				task := dialTaskFromQueuedItem(it, maxRetries, retryDelaySec, deptMaxOut)
 				if sErr := pool.Submit(ctx, task); sErr != nil {
 					if logger != nil {
 						logger.Warn("submit recovered queued call failed",
@@ -579,7 +584,7 @@ func recoverQueuedCalls(ctx context.Context, pgSt *store.Store, pool *trunk.Dial
 	return recovered, nil
 }
 
-func dialTaskFromQueuedItem(it store.QueuedCallItem, maxRetries, retryDelaySec int) trunk.DialTask {
+func dialTaskFromQueuedItem(it store.QueuedCallItem, maxRetries, retryDelaySec, deptMaxOutbound int) trunk.DialTask {
 	if maxRetries < 0 {
 		maxRetries = 2
 	}
@@ -591,19 +596,31 @@ func dialTaskFromQueuedItem(it store.QueuedCallItem, maxRetries, retryDelaySec i
 		attemptNo = 1
 	}
 	vars, custName := extractMetaVariables(it.Meta)
+	deptID := strings.TrimSpace(it.DeptID)
+	if deptID == "" && vars["dept_id"] != "" {
+		deptID = strings.TrimSpace(vars["dept_id"])
+	}
+	queueKey := strings.TrimSpace(it.QueueKey)
+	if queueKey == "" && deptID != "" {
+		queueKey = "dept:" + deptID
+	}
 	return trunk.DialTask{
-		TenantID:      strings.TrimSpace(it.TenantID),
-		BatchID:       strings.TrimSpace(it.BatchID),
-		CallID:        strings.TrimSpace(it.CallID),
-		RouteID:       strings.TrimSpace(it.RouteID),
-		TrunkID:       strings.TrimSpace(it.TrunkID),
-		EntryID:       strings.TrimSpace(it.EntryID),
-		Phone:         strings.TrimSpace(it.Callee),
-		Name:          custName,
-		AttemptNo:     attemptNo,
-		MaxRetries:    maxRetries,
-		RetryDelaySec: retryDelaySec,
-		Variables:     vars,
+		TenantID:        strings.TrimSpace(it.TenantID),
+		BatchID:         strings.TrimSpace(it.BatchID),
+		CallID:          strings.TrimSpace(it.CallID),
+		RouteID:         strings.TrimSpace(it.RouteID),
+		TrunkID:         strings.TrimSpace(it.TrunkID),
+		EntryID:         strings.TrimSpace(it.EntryID),
+		DeptID:          deptID,
+		QueueKey:        queueKey,
+		Priority:        it.Priority,
+		DeptMaxOutbound: deptMaxOutbound,
+		Phone:           strings.TrimSpace(it.Callee),
+		Name:            custName,
+		AttemptNo:       attemptNo,
+		MaxRetries:      maxRetries,
+		RetryDelaySec:   retryDelaySec,
+		Variables:       vars,
 	}
 }
 
@@ -911,6 +928,9 @@ func newRuntimeDialPool(deps dialPoolDeps) *trunk.DialPool {
 			if hasSnap && trMeta.MaxLines > 0 {
 				quota.MaxLines = trMeta.MaxLines
 			}
+			if hasSnap && trMeta.InboundResv > 0 {
+				quota.InboundResv = trMeta.InboundResv
+			}
 			if hasSnap && trMeta.CPSLimit > 0 {
 				quota.MaxTrunkCPS = trMeta.CPSLimit
 			}
@@ -1043,6 +1063,9 @@ type callQueuePayload struct {
 	BatchID        string                  `json:"batch_id"`
 	TrunkID        string                  `json:"trunk_id"`
 	RouteID        string                  `json:"route_id"`
+	DeptID         string                  `json:"dept_id"`
+	QueueKey       string                  `json:"queue_key"`
+	Priority       int                     `json:"priority"`
 	AttemptNo      int                     `json:"attempt_no"`
 	Targets        []callQueueTargetRecord `json:"targets"`
 }
@@ -1051,6 +1074,9 @@ type callQueueTargetRecord struct {
 	CallID    string         `json:"call_id"`
 	EntryID   string         `json:"entry_id"`
 	BriefID   string         `json:"brief_id"`
+	DeptID    string         `json:"dept_id"`
+	QueueKey  string         `json:"queue_key"`
+	Priority  int            `json:"priority"`
 	Name      string         `json:"name"`
 	Phone     string         `json:"phone"`
 	AttemptNo int            `json:"attempt_no"`
@@ -1090,6 +1116,7 @@ func enqueueCallQueueIntoDialPool(ctx context.Context, rec outbox.Record, pgSt *
 		}
 	}
 	maxRetries, retryDelaySec := loadRouteRetryPolicy(ctx, pgSt, tid, firstNonEmpty(route.ID, routeRef))
+	deptsByID := loadDeptIndex(ctx, pgSt, tid)
 
 	for idx, tgt := range batch.Targets {
 		phone := strings.TrimSpace(tgt.Phone)
@@ -1169,19 +1196,51 @@ func enqueueCallQueueIntoDialPool(ctx context.Context, rec outbox.Record, pgSt *
 			}
 		}
 
+		deptID := firstNonEmpty(tgt.DeptID, batch.DeptID, route.DeptID, strVars["dept_id"])
+		queueKey := firstNonEmpty(tgt.QueueKey, batch.QueueKey, strVars["queue_key"])
+		if queueKey == "" {
+			if deptID != "" {
+				queueKey = "dept:" + deptID
+			} else if batchID != "" {
+				queueKey = "batch:" + batchID
+			}
+		}
+		priority := tgt.Priority
+		if priority <= 0 {
+			priority = batch.Priority
+		}
+		if priority <= 0 && strVars["priority"] != "" {
+			if parsed, pErr := strconv.Atoi(strVars["priority"]); pErr == nil && parsed > 0 {
+				priority = parsed
+			}
+		}
+		deptMaxOut := 0
+		if deptID != "" {
+			if d, ok := deptsByID[deptID]; ok {
+				deptMaxOut = d.MaxOutbound
+				if priority <= 0 && d.Priority > 0 {
+					priority = d.Priority
+				}
+			}
+		}
+
 		task := trunk.DialTask{
-			TenantID:      tid,
-			BatchID:       batchID,
-			CallID:        callID,
-			RouteID:       routeRef,
-			TrunkID:       reqTrunkID,
-			EntryID:       entryID,
-			Phone:         phone,
-			Name:          strings.TrimSpace(tgt.Name),
-			AttemptNo:     attemptNo,
-			MaxRetries:    maxRetries,
-			RetryDelaySec: retryDelaySec,
-			Variables:     strVars,
+			TenantID:        tid,
+			BatchID:         batchID,
+			CallID:          callID,
+			RouteID:         routeRef,
+			TrunkID:         reqTrunkID,
+			EntryID:         entryID,
+			DeptID:          deptID,
+			QueueKey:        queueKey,
+			Priority:        priority,
+			DeptMaxOutbound: deptMaxOut,
+			Phone:           phone,
+			Name:            strings.TrimSpace(tgt.Name),
+			AttemptNo:       attemptNo,
+			MaxRetries:      maxRetries,
+			RetryDelaySec:   retryDelaySec,
+			Variables:       strVars,
 		}
 		if err := pool.Submit(ctx, task); err != nil {
 			return fmt.Errorf("submit dial task %s: %w", callID, err)
@@ -1821,4 +1880,367 @@ func digitsOnly(raw string) string {
 		}
 	}
 	return b.String()
+}
+
+type liveCallSnapshotProvider interface {
+	ActiveCallsSnapshot(tenantID string) []api.LiveCallSnapshot
+}
+
+// voxQueueLive implements api.QueueLiveProvider by aggregating RedisGate trunk occupancy,
+// DialPool queue snapshots/controls, and active mediaWS call snapshots.
+type voxQueueLive struct {
+	trunkGate *trunk.RedisGate
+	dialPool  *trunk.DialPool
+	mediaWS   liveCallSnapshotProvider
+}
+
+func (p *voxQueueLive) TrunkActiveCounts(ctx context.Context, trunkID string) (total, inbound, outbound int) {
+	if p == nil || p.trunkGate == nil {
+		return 0, 0, 0
+	}
+	return p.trunkGate.TrunkActiveCounts(ctx, trunkID)
+}
+
+func (p *voxQueueLive) QueueSnapshots() []trunk.QueueStat {
+	if p == nil || p.dialPool == nil {
+		return []trunk.QueueStat{}
+	}
+	return p.dialPool.QueueSnapshots()
+}
+
+func (p *voxQueueLive) PauseQueue(queueKey string) {
+	if p == nil || p.dialPool == nil {
+		return
+	}
+	p.dialPool.PauseQueue(queueKey)
+}
+
+func (p *voxQueueLive) ResumeQueue(queueKey string) {
+	if p == nil || p.dialPool == nil {
+		return
+	}
+	p.dialPool.ResumeQueue(queueKey)
+}
+
+func (p *voxQueueLive) ActiveCallsSnapshot(tenantID string) []api.LiveCallSnapshot {
+	if p == nil || p.mediaWS == nil {
+		return []api.LiveCallSnapshot{}
+	}
+	return p.mediaWS.ActiveCallsSnapshot(tenantID)
+}
+
+// voxQueueHub implements mcp.QueueHub for tenant-isolated live queue inspection
+// and high-priority IM supervisor callback dispatch.
+type voxQueueHub struct {
+	pgStore   *store.Store
+	dialPool  *trunk.DialPool
+	trunkGate *trunk.RedisGate
+	mediaWS   liveCallSnapshotProvider
+	logger    *slog.Logger
+}
+
+func (h *voxQueueHub) ListQueues(ctx context.Context, tenantID string) (any, error) {
+	if h == nil || h.pgStore == nil {
+		return nil, errors.New("voxd: postgres store unavailable")
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+
+	trunksOut := []api.TrunkLiveStat{}
+	if trList, err := h.pgStore.ListTrunks(ctx, tid); err == nil {
+		for _, tr := range trList {
+			var inAct, outAct int
+			if h.trunkGate != nil {
+				_, inAct, outAct = h.trunkGate.TrunkActiveCounts(ctx, tr.ID)
+			}
+			trunksOut = append(trunksOut, api.TrunkLiveStat{
+				TrunkID:        tr.ID,
+				Name:           tr.Name,
+				MaxLines:       tr.MaxLines,
+				InboundResv:    tr.InboundResv,
+				InboundActive:  inAct,
+				OutboundActive: outAct,
+			})
+		}
+	}
+
+	depts, err := h.pgStore.ListDepts(ctx, tid)
+	if err != nil {
+		return nil, err
+	}
+	inByDept := make(map[string]int)
+	if h.mediaWS != nil {
+		for _, ac := range h.mediaWS.ActiveCallsSnapshot(tid) {
+			if strings.EqualFold(strings.TrimSpace(ac.Direction), "inbound") {
+				did := strings.TrimSpace(ac.DeptID)
+				if did == "" {
+					did = "default"
+				}
+				inByDept[did]++
+			}
+		}
+	}
+
+	poolSnaps := map[string]trunk.QueueStat{}
+	if h.dialPool != nil {
+		for _, qs := range h.dialPool.QueueSnapshots() {
+			poolSnaps[qs.QueueKey] = qs
+		}
+	}
+
+	seenKeys := make(map[string]struct{}, len(depts)+len(poolSnaps))
+	deptByID := make(map[string]store.Dept, len(depts))
+	queuesOut := make([]api.DeptQueueStat, 0, len(depts))
+	for _, d := range depts {
+		deptByID[d.ID] = d
+		qkey := "dept:" + d.ID
+		seenKeys[qkey] = struct{}{}
+		qs := poolSnaps[qkey]
+		prio := d.Priority
+		if qs.Priority > 0 {
+			prio = qs.Priority
+		}
+		queuesOut = append(queuesOut, api.DeptQueueStat{
+			QueueKey:       qkey,
+			DeptID:         d.ID,
+			DeptName:       d.Name,
+			InboundActive:  inByDept[d.ID],
+			OutboundActive: qs.InFlight,
+			OutboundQueued: qs.Queued,
+			MaxInbound:     d.MaxInbound,
+			MaxOutbound:    d.MaxOutbound,
+			Paused:         qs.Paused,
+			Priority:       prio,
+			Originated:     qs.Originated,
+			Failed:         qs.Failed,
+		})
+	}
+	for qkey, qs := range poolSnaps {
+		if _, exists := seenKeys[qkey]; exists {
+			continue
+		}
+		d, owned := deptByID[strings.TrimSpace(qs.DeptID)]
+		if !owned {
+			continue
+		}
+		queuesOut = append(queuesOut, api.DeptQueueStat{
+			QueueKey:       qkey,
+			DeptID:         d.ID,
+			DeptName:       d.Name,
+			InboundActive:  inByDept[d.ID],
+			OutboundActive: qs.InFlight,
+			OutboundQueued: qs.Queued,
+			MaxInbound:     d.MaxInbound,
+			MaxOutbound:    d.MaxOutbound,
+			Paused:         qs.Paused,
+			Priority:       qs.Priority,
+			Originated:     qs.Originated,
+			Failed:         qs.Failed,
+		})
+	}
+
+	return map[string]any{
+		"trunks": trunksOut,
+		"queues": queuesOut,
+	}, nil
+}
+
+func (h *voxQueueHub) QueueCallback(ctx context.Context, tenantID string, req mcp.QueueCallbackRequest) (any, error) {
+	if h == nil || h.pgStore == nil {
+		return nil, errors.New("voxd: postgres store unavailable")
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	directive := strings.TrimSpace(req.Directive)
+	if directive == "" {
+		return nil, errors.New("voxd: directive is required")
+	}
+	priority := req.Priority
+	if priority <= 0 {
+		priority = mcp.DefaultCallbackPriority
+	} else if priority > 100 {
+		priority = 100
+	}
+
+	briefID := strings.TrimSpace(req.BriefID)
+	entryID := strings.TrimSpace(req.EntryID)
+	phone := strings.TrimSpace(req.Phone)
+	deptID := strings.TrimSpace(req.DeptID)
+	customerName := ""
+
+	if briefID != "" {
+		updated, uErr := h.pgStore.UpdateBriefFollowup(ctx, tid, briefID, store.BriefFollowupInput{
+			ActorID:   "ds-bot",
+			ActorName: "值班主管批示",
+			Status:    "in_progress",
+			Note:      directive,
+		})
+		if uErr != nil {
+			return nil, fmt.Errorf("voxd: update brief followup: %w", uErr)
+		}
+		if entryID == "" {
+			entryID = strings.TrimSpace(updated.EntryID)
+		}
+		if deptID == "" {
+			deptID = strings.TrimSpace(updated.DeptID)
+		}
+		if phone == "" && strings.TrimSpace(updated.CallID) != "" {
+			if c, cErr := h.pgStore.GetCallByAnyID(ctx, tid, updated.CallID); cErr == nil {
+				phone = resolveCallPhone(c)
+				if entryID == "" {
+					entryID = strings.TrimSpace(c.EntryID)
+				}
+			}
+		}
+	}
+
+	if entryID != "" && (phone == "" || customerName == "") {
+		entryByID := loadEntryIndex(ctx, h.pgStore, tid)
+		if ent, ok := entryByID[entryID]; ok {
+			if phone == "" {
+				phone = strings.TrimSpace(ent.Phone)
+			}
+			if customerName == "" {
+				customerName = strings.TrimSpace(ent.Name)
+			}
+		}
+	}
+	if phone == "" {
+		return nil, errors.New("voxd: phone is required for queue_callback")
+	}
+
+	deptMaxOut := 0
+	if deptID == "" {
+		if defDept, dErr := h.pgStore.EnsureDefaultDept(ctx, tid); dErr == nil {
+			deptID = strings.TrimSpace(defDept.ID)
+			deptMaxOut = defDept.MaxOutbound
+		}
+	} else if d, dErr := h.pgStore.GetDept(ctx, tid, deptID); dErr == nil {
+		deptID = strings.TrimSpace(d.ID)
+		deptMaxOut = d.MaxOutbound
+	}
+	if deptID == "" {
+		deptID = "default"
+	}
+	queueKey := "dept:" + deptID
+
+	vars := map[string]string{
+		"callback_reason": directive,
+		"dept_id":         deptID,
+	}
+	if briefID != "" {
+		vars["brief_id"] = briefID
+	}
+
+	enqRes, err := h.pgStore.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        phone,
+		CustomerName: customerName,
+		EntryID:      entryID,
+		DeptID:       deptID,
+		QueueKey:     queueKey,
+		Priority:     priority,
+		BriefID:      briefID,
+		Reason:       directive,
+		Variables:    vars,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	submittedNow := false
+	if h.dialPool != nil && !enqRes.SkippedOptOut && strings.TrimSpace(enqRes.CallID) != "" {
+		claimed, cErr := h.pgStore.ClaimCallForDial(ctx, tid, enqRes.CallID)
+		if cErr == nil && claimed {
+			maxRetries, retryDelaySec := loadRouteRetryPolicy(ctx, h.pgStore, tid, enqRes.RouteID)
+			task := trunk.DialTask{
+				TenantID:        tid,
+				CallID:          enqRes.CallID,
+				RouteID:         enqRes.RouteID,
+				TrunkID:         enqRes.TrunkID,
+				EntryID:         enqRes.EntryID,
+				DeptID:          deptID,
+				QueueKey:        queueKey,
+				Priority:        priority,
+				DeptMaxOutbound: deptMaxOut,
+				Phone:           phone,
+				Name:            customerName,
+				AttemptNo:       1,
+				MaxRetries:      maxRetries,
+				RetryDelaySec:   retryDelaySec,
+				Variables:       vars,
+			}
+			if sErr := h.dialPool.Submit(ctx, task); sErr != nil {
+				if h.logger != nil {
+					h.logger.Warn("immediate dial pool submit for queue_callback failed",
+						slog.String("call_id", enqRes.CallID),
+						slog.Any("err", sErr),
+					)
+				}
+			} else {
+				submittedNow = true
+			}
+		}
+	}
+
+	auditDetail, mErr := json.Marshal(map[string]any{
+		"brief_id":        briefID,
+		"entry_id":        enqRes.EntryID,
+		"dept_id":         deptID,
+		"queue_key":       queueKey,
+		"priority":        priority,
+		"directive":       directive,
+		"skipped_opt_out": enqRes.SkippedOptOut,
+		"submitted_now":   submittedNow,
+	})
+	if mErr == nil {
+		if aErr := h.pgStore.AppendAudit(ctx, tid, store.AuditEntry{
+			ActorID:    "ds-bot",
+			ActorRole:  "bot",
+			AuthFactor: "mcp",
+			Action:     "queue.callback",
+			TargetKind: "call",
+			TargetID:   firstNonEmpty(enqRes.CallID, briefID),
+			Detail:     auditDetail,
+		}); aErr != nil && h.logger != nil {
+			h.logger.Warn("append queue.callback audit failed",
+				slog.String("call_id", enqRes.CallID),
+				slog.Any("err", aErr),
+			)
+		}
+	}
+
+	return map[string]any{
+		"queued":          !enqRes.SkippedOptOut,
+		"skipped_opt_out": enqRes.SkippedOptOut,
+		"submitted_now":   submittedNow,
+		"call_id":         enqRes.CallID,
+		"brief_id":        briefID,
+		"entry_id":        enqRes.EntryID,
+		"dept_id":         deptID,
+		"queue_key":       queueKey,
+		"priority":        priority,
+		"directive":       directive,
+	}, nil
+}
+
+func loadDeptIndex(ctx context.Context, pgSt *store.Store, tenantID string) map[string]store.Dept {
+	idx := make(map[string]store.Dept)
+	if pgSt == nil {
+		return idx
+	}
+	depts, err := pgSt.ListDepts(ctx, tenantID)
+	if err != nil {
+		return idx
+	}
+	for _, d := range depts {
+		idx[d.ID] = d
+		if d.Code != "" {
+			idx[d.Code] = d
+		}
+	}
+	return idx
 }
