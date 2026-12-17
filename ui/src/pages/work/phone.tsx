@@ -2,6 +2,7 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField, SwitchField, useGlassEnv } from '../../components/controls-gate'
 import { LiveWall } from '../../components/live-wall'
+import { ToneAura, type ToneAuraState } from '../../components/tone-aura'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassCard } from '../../components/liquid-glass/glass-card'
@@ -149,6 +150,36 @@ const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string
   },
 }
 
+function derivePhoneAuraState(opts: {
+  callState: string
+  voiceCallState: VoiceCallState
+  hasTransferPending: boolean
+  hasIncomingRinging: boolean
+  audioLevels: { ch0: number; ch1: number }
+  utterances: UtteranceItem[]
+}): ToneAuraState {
+  if (opts.hasTransferPending || opts.hasIncomingRinging || opts.callState === 'RINGING') {
+    return 'attention'
+  }
+  const active =
+    opts.callState === 'IN_CALL' ||
+    opts.voiceCallState === 'live' ||
+    opts.voiceCallState === 'takeover' ||
+    opts.voiceCallState === 'task_running'
+  if (!active) return 'idle'
+  if (opts.audioLevels.ch0 > opts.audioLevels.ch1 && opts.audioLevels.ch0 > 0.08) {
+    return 'speaking'
+  }
+  if (opts.audioLevels.ch1 > opts.audioLevels.ch0 && opts.audioLevels.ch1 > 0.08) {
+    return 'listening'
+  }
+  const last = opts.utterances.length > 0 ? opts.utterances[opts.utterances.length - 1] : undefined
+  if (last?.channel === 0) return 'speaking'
+  if (last?.channel === 1) return 'listening'
+  if (opts.voiceCallState === 'takeover') return 'speaking'
+  return 'listening'
+}
+
 export function PhonePage() {
   const {
     callState,
@@ -167,7 +198,7 @@ export function PhonePage() {
     dueReminders,
     dismissReminder,
   } = useAppStore()
-  const { liteMode, setLiteMode } = useGlassEnv()
+  const { liteMode, fallbackActive, setLiteMode } = useGlassEnv()
 
   const softphoneRef = useRef<SoftphoneController | null>(null)
   const [dialQuery, setDialQuery] = useState('')
@@ -302,6 +333,18 @@ export function PhonePage() {
   const utterances = liveUtterances
   const activeCallId = utterances[0]?.callId ?? briefs.find((b) => b.id === selectedBriefId)?.callId ?? ''
   const isCallActive = callState === 'IN_CALL' || callState === 'RINGING'
+  const phoneAuraState = useMemo(
+    () =>
+      derivePhoneAuraState({
+        callState,
+        voiceCallState,
+        hasTransferPending: transferCard !== null,
+        hasIncomingRinging: Boolean(incomingCall && !incomingCall.autoAnswered),
+        audioLevels,
+        utterances,
+      }),
+    [callState, voiceCallState, transferCard, incomingCall, audioLevels, utterances],
+  )
 
   // Dynamically bind route_schema_id whenever activeCallId changes
   useEffect(() => {
@@ -740,7 +783,15 @@ export function PhonePage() {
         </button>
       </section>
 
-      <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section
+        data-testid="phone-active-panel"
+        className="relative col-span-5 flex flex-col gap-3 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424] p-4"
+      >
+        <ToneAura
+          scope="panel"
+          state={phoneAuraState}
+          liteMode={liteMode || fallbackActive}
+        />
         <div className="flex items-center justify-between gap-2">
           <h2 className="text-sm font-semibold text-white">通话实时声波与双轨字幕</h2>
           <div className="flex items-center gap-2">

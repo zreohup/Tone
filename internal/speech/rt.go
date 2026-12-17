@@ -138,15 +138,16 @@ type LiveRouter struct {
 	drivers map[string]LiveDriver
 }
 
-// NewLiveRouter creates a LiveRouter registered with all 4 native Go realtime voice drivers.
+// NewLiveRouter creates a LiveRouter registered with all 5 native Go realtime voice drivers.
 func NewLiveRouter(edition string) *LiveRouter {
 	r := &LiveRouter{
 		edition: strings.ToLower(strings.TrimSpace(edition)),
-		drivers: make(map[string]LiveDriver, 4),
+		drivers: make(map[string]LiveDriver, 5),
 	}
 	r.Register(NewMOSSDriver())
 	r.Register(NewDoubaoDriver())
 	r.Register(NewBailianDriver())
+	r.Register(NewLocalOmniDriver())
 	r.Register(NewCascadeDriver())
 	return r
 }
@@ -162,16 +163,21 @@ func (r *LiveRouter) Register(d LiveDriver) {
 }
 
 // Open dials the first available candidate tier and replays warmMemory if non-empty.
-// On EDITION=onprem or when StrictCascade is enabled, Open strictly forces local_cascade.
+// When StrictCascade is enabled, Open strictly forces local_cascade.
+// On EDITION=onprem, Open blocks public cloud realtime drivers while allowing local_omni
+// and falling back to local_cascade.
 func (r *LiveRouter) Open(ctx context.Context, candidates []LiveConfig, warmMemory []MemoryTurn) (LiveSession, string, error) {
-	forceCascade := r.edition == "onprem"
+	strictCascade := false
+	hasLocalOmni := false
 	for _, c := range candidates {
 		if c.StrictCascade {
-			forceCascade = true
-			break
+			strictCascade = true
+		}
+		if c.DriverKind == DriverLocalOmni {
+			hasLocalOmni = true
 		}
 	}
-	if forceCascade {
+	if strictCascade || (r.edition == "onprem" && !hasLocalOmni) {
 		var cascadeCfg LiveConfig
 		for _, c := range candidates {
 			if c.DriverKind == DriverLocalCascade {
@@ -186,6 +192,9 @@ func (r *LiveRouter) Open(ctx context.Context, candidates []LiveConfig, warmMemo
 
 	var lastErr error
 	for _, c := range candidates {
+		if r.edition == "onprem" && c.DriverKind != DriverLocalOmni && c.DriverKind != DriverLocalCascade {
+			continue
+		}
 		sess, kind, err := r.dialOne(ctx, c, warmMemory)
 		if err == nil {
 			return sess, kind, nil

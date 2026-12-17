@@ -1787,7 +1787,14 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 				writeError(w, r, http.StatusNotFound, ErrCodeNotFound, err.Error())
 				return
 			}
-			writeJSON(w, http.StatusOK, t)
+			type tenantWithVoiceMode struct {
+				store.Tenant
+				VoiceEngineMode string `json:"voice_engine_mode"`
+			}
+			writeJSON(w, http.StatusOK, tenantWithVoiceMode{
+				Tenant:          t,
+				VoiceEngineMode: p.inspectTenantVoiceEngine(r.Context(), t.TenantID).Mode,
+			})
 			return
 		}
 		list, err := p.store.OpsListTenants(r.Context())
@@ -1795,10 +1802,18 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
-		if list == nil {
-			list = []store.OpsTenantSummary{}
+		type opsTenantWithVoiceMode struct {
+			store.OpsTenantSummary
+			VoiceEngineMode string `json:"voice_engine_mode"`
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"tenants": list})
+		enriched := make([]opsTenantWithVoiceMode, 0, len(list))
+		for _, item := range list {
+			enriched = append(enriched, opsTenantWithVoiceMode{
+				OpsTenantSummary: item,
+				VoiceEngineMode:  p.inspectTenantVoiceEngine(r.Context(), item.TenantID).Mode,
+			})
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"tenants": enriched})
 
 	case rest == "tenants" && r.Method == http.MethodPost:
 		var req struct {

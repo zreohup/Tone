@@ -21,13 +21,13 @@ func TestVoiceStudioMigrationAndIntegrityConstraint(t *testing.T) {
 	}
 	defer adminPool.Close()
 
-	// Verify 11 migrations and index existence.
+	// Verify 12 migrations and index existence.
 	var migCnt int
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 11 {
-		t.Fatalf("expected 11 migrations, got %d", migCnt)
+	if migCnt != 12 {
+		t.Fatalf("expected 12 migrations, got %d", migCnt)
 	}
 
 	var idxExists bool
@@ -398,7 +398,7 @@ func TestVoiceHub10Engines14ProtocolsAndFallbackRefs(t *testing.T) {
 		t.Fatalf("expected voices_engine_kind_chk error, got: %v", err)
 	}
 
-	// 2. Verify all 14 provider_creds.protocol values are accepted.
+	// 2. Verify all 15 provider_creds.protocol values are accepted.
 	protocols := []struct {
 		cat  string
 		prot string
@@ -417,6 +417,7 @@ func TestVoiceHub10Engines14ProtocolsAndFallbackRefs(t *testing.T) {
 		{"tts", "local_ming"},
 		{"tts", "local_voxcpm"},
 		{"tts", "openai_tts"},
+		{"realtime", ProtocolLocalOmni},
 	}
 	for _, p := range protocols {
 		cred, err := st.UpsertProviderCred(ctx, "org_alpha", ProviderCred{

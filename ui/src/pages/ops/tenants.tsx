@@ -5,7 +5,7 @@ import { GlassActionButton } from '../../components/liquid-glass/glass-action-bu
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
 import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import { formatUserError } from '../../err/biz-err'
-import { apiFetch, formatYuan } from '../../lib/bridge'
+import { apiFetch } from '../../lib/bridge'
 import { formatRoleLabel } from '../../lib/roles'
 import { useAppStore } from '../../lib/store'
 import type { TenantItem } from '../../lib/types'
@@ -34,6 +34,36 @@ interface OpsTenantRow extends TenantItem {
   modelMode: 'ops_managed' | 'tenant_self'
   allowGlobalFallback: boolean
   credEpoch: number
+  voiceEngineMode?: string
+  creditLimitMicros?: number
+  monthlyCapMicros?: number
+  monthCostMicros?: number
+}
+
+function formatRmb(micros: number): string {
+  const safe = Number.isFinite(micros) ? micros : 0
+  const yuan = safe / 1_000_000
+  return `¥${yuan.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+}
+
+function tenantVoiceEngineLabel(raw?: string): string {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'local_omni_native':
+    case 'local_omni':
+    case 'native_audio':
+      return '全模态直通'
+    case 'local_omni_hybrid':
+    case 'hybrid_tts':
+      return '音色联动'
+    case 'local_cascade':
+    case 'cascade':
+      return '级联保底'
+    case 'cloud_realtime':
+    case 'cloud_rt':
+      return '云端实时'
+    default:
+      return ''
+  }
 }
 
 interface OpsReviewItem {
@@ -75,6 +105,11 @@ function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
   const activeQueueCalls = optNum(raw.active_queue_calls ?? raw.live_call_count ?? raw.queue_active)
   const queueUtilizationPct = optNum(raw.queue_utilization_pct ?? raw.queue_util_pct)
   const imEscalationCount = optNum(raw.im_escalation_count ?? raw.im_escalations ?? raw.escalation_count)
+  const rawEngineMode = raw.voice_engine_mode ?? raw.engine_mode ?? raw.speech_mode ?? raw.voice_mode
+  const voiceEngineMode = typeof rawEngineMode === 'string' && rawEngineMode.trim() ? rawEngineMode.trim() : undefined
+  const creditLimitMicros = optNum(raw.credit_limit_micros ?? raw.creditLimitMicros)
+  const monthlyCapMicros = optNum(raw.monthly_cap_micros ?? raw.monthlyCapMicros)
+  const monthCostMicros = optNum(raw.month_cost_micros ?? raw.monthly_cost_micros ?? raw.cost_micros)
   return {
     id: String(raw.tenant_id ?? raw.id ?? ''),
     name: String(raw.name ?? ''),
@@ -107,6 +142,10 @@ function normalizeTenantRow(raw: Record<string, unknown>): OpsTenantRow {
     modelMode,
     allowGlobalFallback: raw.allow_global_fallback === undefined ? true : Boolean(raw.allow_global_fallback),
     credEpoch: Number(raw.cred_epoch ?? 1),
+    voiceEngineMode,
+    creditLimitMicros,
+    monthlyCapMicros,
+    monthCostMicros,
   }
 }
 
@@ -144,6 +183,10 @@ export function TenantsPage() {
     queueUtilizationPct?: number
     activeQueueCalls?: number
     imEscalationCount?: number
+    voiceEngineMode?: string
+    creditLimitMicros?: number
+    monthlyCapMicros?: number
+    monthCostMicros?: number
   } | null>(null)
   const mountedRef = useRef(true)
 
@@ -252,13 +295,31 @@ export function TenantsPage() {
         const activeQueueCalls = optNum(ov.active_queue_calls ?? ov.live_call_count ?? ov.queue_active)
         const queueUtilizationPct = optNum(ov.queue_utilization_pct ?? ov.queue_util_pct)
         const imEscalationCount = optNum(ov.im_escalation_count ?? ov.im_escalations ?? ov.escalation_count)
+        const rawMode = ov.voice_engine_mode ?? ov.engine_mode ?? ov.speech_mode ?? ov.voice_mode
+        const voiceEngineMode = typeof rawMode === 'string' && rawMode.trim() ? rawMode.trim() : undefined
+        const creditLimitMicros = optNum(ov.credit_limit_micros ?? ov.creditLimitMicros)
+        const monthlyCapMicros = optNum(ov.monthly_cap_micros ?? ov.monthlyCapMicros)
+        const monthCostMicros = optNum(ov.month_cost_micros ?? ov.monthly_cost_micros ?? ov.cost_micros)
         if (
           deptCount !== undefined ||
           activeQueueCalls !== undefined ||
           queueUtilizationPct !== undefined ||
-          imEscalationCount !== undefined
+          imEscalationCount !== undefined ||
+          voiceEngineMode !== undefined ||
+          creditLimitMicros !== undefined ||
+          monthlyCapMicros !== undefined ||
+          monthCostMicros !== undefined
         ) {
-          setDrillOpsStats({ deptCount, activeQueueCalls, queueUtilizationPct, imEscalationCount })
+          setDrillOpsStats({
+            deptCount,
+            activeQueueCalls,
+            queueUtilizationPct,
+            imEscalationCount,
+            voiceEngineMode,
+            creditLimitMicros,
+            monthlyCapMicros,
+            monthCostMicros,
+          })
         } else {
           setDrillOpsStats(null)
         }
@@ -503,13 +564,20 @@ export function TenantsPage() {
                         终端 {t.maxDevices} · 席位 {t.maxSeats}
                       </td>
                       <td className="px-3 text-[11px] text-slate-300">
-                        {t.sipMode === 'ops_managed' ? '线路托管' : '线路自管'} ·{' '}
-                        {t.modelMode === 'ops_managed' ? '模型托管' : '模型自管'}
+                        <div>
+                          {t.sipMode === 'ops_managed' ? '线路托管' : '线路自管'} ·{' '}
+                          {t.modelMode === 'ops_managed' ? '模型托管' : '模型自管'}
+                        </div>
+                        {tenantVoiceEngineLabel(t.voiceEngineMode) && (
+                          <span className="mt-0.5 inline-block rounded-full border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-200">
+                            {tenantVoiceEngineLabel(t.voiceEngineMode)}
+                          </span>
+                        )}
                       </td>
                       {!isOnprem ? (
                         <>
-                          <td className="px-3 tabular-nums font-mono text-emerald-300">{formatYuan(t.balanceMicros)}</td>
-                          <td className="px-3 tabular-nums font-mono text-amber-300">{formatYuan(t.frozenMicros)}</td>
+                          <td className="px-3 tabular-nums font-mono text-emerald-300">{formatRmb(t.balanceMicros)}</td>
+                          <td className="px-3 tabular-nums font-mono text-amber-300">{formatRmb(t.frozenMicros)}</td>
                         </>
                       ) : (
                         <>
@@ -540,10 +608,40 @@ export function TenantsPage() {
             {selected ? (
               <>
                 <div className="rounded-xl border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-300">
-                  当前选中：<span className="font-semibold text-white">{selected.name}</span>（路由 {selected.routeCount} · 知识库{' '}
-                  {selected.kbDocCount} · 待跟进 {selected.openBriefCount}
-                  {selected.deptCount !== undefined ? ` · 部门 ${selected.deptCount}` : ''}
-                  {selected.imEscalationCount !== undefined ? ` · 人工介入推送 ${selected.imEscalationCount}` : ''}）
+                  <div>
+                    当前选中：<span className="font-semibold text-white">{selected.name}</span>（路由 {selected.routeCount} · 知识库{' '}
+                    {selected.kbDocCount} · 待跟进 {selected.openBriefCount}
+                    {selected.deptCount !== undefined ? ` · 部门 ${selected.deptCount}` : ''}
+                    {selected.imEscalationCount !== undefined ? ` · 人工介入推送 ${selected.imEscalationCount}` : ''}）
+                  </div>
+                  {(tenantVoiceEngineLabel(selected.voiceEngineMode) ||
+                    (!isOnprem &&
+                      (selected.creditLimitMicros !== undefined ||
+                        selected.monthlyCapMicros !== undefined ||
+                        selected.monthCostMicros !== undefined))) && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                      {tenantVoiceEngineLabel(selected.voiceEngineMode) && (
+                        <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                          语音引擎：{tenantVoiceEngineLabel(selected.voiceEngineMode)}
+                        </span>
+                      )}
+                      {!isOnprem && selected.creditLimitMicros !== undefined && (
+                        <span className="font-mono tabular-nums text-sky-200">
+                          信用额度 {formatRmb(selected.creditLimitMicros)}
+                        </span>
+                      )}
+                      {!isOnprem && selected.monthlyCapMicros !== undefined && (
+                        <span className="font-mono tabular-nums text-amber-200">
+                          月度封顶 {formatRmb(selected.monthlyCapMicros)}
+                        </span>
+                      )}
+                      {!isOnprem && selected.monthCostMicros !== undefined && (
+                        <span className="font-mono tabular-nums text-slate-200">
+                          本月消耗 {formatRmb(selected.monthCostMicros)}
+                        </span>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-3 gap-2">
@@ -640,7 +738,7 @@ export function TenantsPage() {
                               x.id === selected.id ? { ...x, balanceMicros: x.balanceMicros + addMicros } : x,
                             ),
                           )
-                          notify('充值入账成功', `新增 ${formatYuan(addMicros)}`, 'success')
+                          notify('充值入账成功', `新增 ${formatRmb(addMicros)}`, 'success')
                         } catch (err) {
                           notify('充值失败', formatUserError(err, '充值未能入账，请稍后重试'), 'error')
                         }
@@ -706,13 +804,25 @@ export function TenantsPage() {
                 ? Math.min(100, Math.round((activeCalls / selected.maxLines) * 100))
                 : undefined)
             const imEsc = drillOpsStats?.imEscalationCount ?? selected.imEscalationCount
-            if (deptCount === undefined && utilPct === undefined && imEsc === undefined) {
+            const engineLabel = tenantVoiceEngineLabel(drillOpsStats?.voiceEngineMode ?? selected.voiceEngineMode)
+            const creditLimit = drillOpsStats?.creditLimitMicros ?? selected.creditLimitMicros
+            const monthlyCap = drillOpsStats?.monthlyCapMicros ?? selected.monthlyCapMicros
+            const monthCost = drillOpsStats?.monthCostMicros ?? selected.monthCostMicros
+            if (
+              deptCount === undefined &&
+              utilPct === undefined &&
+              imEsc === undefined &&
+              !engineLabel &&
+              creditLimit === undefined &&
+              monthlyCap === undefined &&
+              monthCost === undefined
+            ) {
               return null
             }
             return (
               <div
                 data-testid="ops-tenant-dept-summary"
-                className="grid grid-cols-3 gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs"
+                className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4"
               >
                 <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
                   <div className="text-slate-400">部门建制数</div>
@@ -736,6 +846,19 @@ export function TenantsPage() {
                   <div className="mt-1 text-base font-semibold tabular-nums text-amber-300">
                     {imEsc !== undefined ? `${imEsc} 次` : '—'}
                   </div>
+                </div>
+                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
+                  <div className="text-slate-400">生效语音引擎</div>
+                  <div className="mt-1 text-base font-semibold text-emerald-300">
+                    {engineLabel || '—'}
+                  </div>
+                  {!isOnprem && (creditLimit !== undefined || monthlyCap !== undefined || monthCost !== undefined) && (
+                    <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-400">
+                      {monthCost !== undefined ? `本月 ${formatRmb(monthCost)}` : ''}
+                      {monthlyCap !== undefined ? ` · 封顶 ${formatRmb(monthlyCap)}` : ''}
+                      {creditLimit !== undefined ? ` · 额度 ${formatRmb(creditLimit)}` : ''}
+                    </div>
+                  )}
                 </div>
               </div>
             )

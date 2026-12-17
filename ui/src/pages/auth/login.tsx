@@ -4,6 +4,7 @@ import { CheckboxField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
+import { ToneMark } from '../../components/tone-mark'
 import { formatUserError } from '../../err/auth-err'
 import {
   ApiError,
@@ -126,12 +127,15 @@ export function LoginPage() {
   return (
     <div data-testid="page-p1-login" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4">
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between">
-          <div>
-            <h1 className="text-lg font-semibold text-white">机构成员统一登录</h1>
-            <p className="text-xs text-slate-400">
-              {meta?.brandName ?? 'Vox'} · {isDesktopTarget() ? '桌面客户端' : '网页管理端'}
-            </p>
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <ToneMark size={36} status={insecureBrowserHttp ? 'offline' : 'ready'} />
+            <div>
+              <h1 className="text-lg font-semibold text-white">机构成员统一登录</h1>
+              <p className="text-xs text-slate-400">
+                {meta?.brandName ?? 'Tone 企业语音协同工作台'} · {isDesktopTarget() ? '桌面客户端' : '网页管理端'}
+              </p>
+            </div>
           </div>
           <GlassBadge tint={0.5}>加密通道</GlassBadge>
         </div>

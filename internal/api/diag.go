@@ -18,7 +18,9 @@ import (
 	"sync"
 	"time"
 
+	"vox/internal/llm"
 	"vox/internal/outbox"
+	"vox/internal/speech"
 	"vox/internal/store"
 )
 
@@ -1373,12 +1375,14 @@ func (p *Portal) handleDiagIncidents(w http.ResponseWriter, r *http.Request, ac 
 	if until, active := p.diagSilencedUntil(r.Context(), ac.Claims.TID); active {
 		silencedUntilStr = until.Format(time.RFC3339)
 	}
+	voiceState := p.inspectTenantVoiceEngine(r.Context(), ac.Claims.TID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"incidents":       incidents,
-		"probes":          probes,
-		"diag_group_id":   diagGID,
-		"last_checked_at": lastCheckedStr,
-		"silenced_until":  silencedUntilStr,
+		"incidents":         incidents,
+		"probes":            probes,
+		"diag_group_id":     diagGID,
+		"last_checked_at":   lastCheckedStr,
+		"silenced_until":    silencedUntilStr,
+		"voice_engine_mode": voiceState.Mode,
 	})
 }
 
@@ -1513,11 +1517,13 @@ func (p *Portal) handleDiagRun(w http.ResponseWriter, r *http.Request, ac *authC
 			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 			return
 		}
+		voiceState := p.inspectTenantVoiceEngine(r.Context(), ac.Claims.TID)
 		writeJSON(w, http.StatusOK, map[string]any{
-			"checked_at":    p.nowFn().UTC().Format(time.RFC3339),
-			"scope":         "tenant",
-			"probes":        probes,
-			"diag_group_id": diagGID,
+			"checked_at":        p.nowFn().UTC().Format(time.RFC3339),
+			"scope":             "tenant",
+			"probes":            probes,
+			"diag_group_id":     diagGID,
+			"voice_engine_mode": voiceState.Mode,
 		})
 		return
 	}
@@ -1552,12 +1558,103 @@ func (p *Portal) handleDiagRun(w http.ResponseWriter, r *http.Request, ac *authC
 	if runRes.Probes == nil {
 		runRes.Probes = []DiagProbe{}
 	}
+	voiceState := p.inspectTenantVoiceEngine(r.Context(), ac.Claims.TID)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"checked_at":    runRes.CheckedAt.UTC().Format(time.RFC3339),
-		"scope":         "host",
-		"probes":        runRes.Probes,
-		"diag_group_id": runRes.DiagGroupID,
+		"checked_at":        runRes.CheckedAt.UTC().Format(time.RFC3339),
+		"scope":             "host",
+		"probes":            runRes.Probes,
+		"diag_group_id":     runRes.DiagGroupID,
+		"voice_engine_mode": voiceState.Mode,
 	})
+}
+
+type tenantVoiceEngineState struct {
+	Mode           string
+	HasLocalOmni   bool
+	HasRealtime    bool
+	HasASR         bool
+	HasTTS         bool
+	HasCustomVoice bool
+	VoiceReady     bool
+}
+
+func (p *Portal) inspectTenantVoiceEngine(ctx context.Context, tenantID string) tenantVoiceEngineState {
+	state := tenantVoiceEngineState{
+		Mode: "local_cascade",
+	}
+	if p == nil || p.store == nil || strings.TrimSpace(tenantID) == "" {
+		return state
+	}
+	creds, err := p.store.ListProviderCreds(ctx, tenantID, "")
+	if err != nil {
+		return state
+	}
+	voices, _ := p.store.ListVoices(ctx, tenantID)
+	for _, v := range voices {
+		if v.Enabled {
+			state.HasCustomVoice = true
+			break
+		}
+	}
+
+	var localOmniCred *store.ProviderCred
+	hasCloudRealtime := false
+	for i := range creds {
+		c := creds[i]
+		if !c.Enabled {
+			continue
+		}
+		cat := strings.ToLower(strings.TrimSpace(c.Category))
+		proto := strings.ToLower(strings.TrimSpace(c.Protocol))
+		switch cat {
+		case "asr":
+			state.HasASR = true
+		case "tts":
+			if p.isOnPremNetMode() && isCloudProviderProtocol(proto) {
+				continue
+			}
+			state.HasTTS = true
+		case "realtime":
+			if proto == llm.ProtocolLocalOmni {
+				if p.netPolicy.CheckLocalOmniURL(c.BaseURL) == nil {
+					state.HasLocalOmni = true
+					state.HasRealtime = true
+					if localOmniCred == nil {
+						cp := c
+						localOmniCred = &cp
+					}
+				}
+			} else if p.edition == EditionCloud && isCloudProviderProtocol(proto) {
+				hasCloudRealtime = true
+				state.HasRealtime = true
+			}
+		}
+	}
+
+	hasVoiceOut := state.HasTTS || state.HasCustomVoice
+	if localOmniCred != nil {
+		var extraMap map[string]any
+		if len(localOmniCred.ExtraCfg) > 0 {
+			_ = json.Unmarshal(localOmniCred.ExtraCfg, &extraMap)
+		}
+		omniCfg := speech.ParseLocalOmniExtra(extraMap, localOmniCred.BaseURL, hasVoiceOut)
+		if omniCfg.VoiceOut == speech.OmniVoiceOutHybridTTS {
+			state.Mode = "local_omni_hybrid"
+			state.VoiceReady = hasVoiceOut
+		} else {
+			state.Mode = "local_omni_native"
+			state.VoiceReady = true
+		}
+		return state
+	}
+	if hasCloudRealtime {
+		state.Mode = "cloud_realtime"
+		state.VoiceReady = true
+		return state
+	}
+	state.Mode = "local_cascade"
+	state.VoiceReady = state.HasASR && hasVoiceOut
+	return state
 }
 
 func (p *Portal) runCloudTenantProbes(ctx context.Context, tenantID string) ([]DiagProbe, string) {
@@ -1667,6 +1764,21 @@ func (p *Portal) runBuiltinProbes(ctx context.Context, tenantID string) DiagRunR
 				Detail:    "partitions ready",
 			})
 		}
+		t1 := time.Now()
+		vs := p.inspectTenantVoiceEngine(ctx, tenantID)
+		vStatus := "ok"
+		vErrCode := ""
+		if !vs.VoiceReady {
+			vStatus = "warn"
+			vErrCode = "voice_engine_unconfigured"
+		}
+		probes = append(probes, DiagProbe{
+			Name:      "voice_engine",
+			Status:    vStatus,
+			LatencyMS: time.Since(t1).Milliseconds(),
+			ErrorCode: vErrCode,
+			Detail:    vs.Mode,
+		})
 	}
 	tenantProbes, gid := p.runCloudTenantProbes(ctx, tenantID)
 	probes = append(probes, tenantProbes...)

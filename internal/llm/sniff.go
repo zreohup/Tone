@@ -24,9 +24,10 @@ const (
 
 // SniffReq configures an on-premise local/LAN compute and speech port sniff.
 type SniffReq struct {
-	Hosts   []string
-	Timeout time.Duration
-	Ports   []SniffPortSpec
+	Hosts         []string
+	Timeout       time.Duration
+	Ports         []SniffPortSpec
+	LocalOmniPort int
 }
 
 // SniffPortSpec describes a single service port template to probe.
@@ -46,6 +47,7 @@ type SniffEndpoint struct {
 	Models       []string `json:"models,omitempty"`
 	Voices       []string `json:"voices,omitempty"`
 	Capabilities []string `json:"capabilities,omitempty"`
+	Transport    string   `json:"transport,omitempty"`
 	LatencyMs    int64    `json:"latency_ms"`
 	Reachable    bool     `json:"reachable"`
 }
@@ -60,6 +62,7 @@ func defaultSniffPorts() []SniffPortSpec {
 		{Port: 8004, Category: CategoryTTS, Protocol: "local_moss", Name: "OpenMOSS"},
 		{Port: 8005, Category: CategoryTTS, Protocol: "local_ming", Name: "Ming-3.0"},
 		{Port: 8006, Category: CategoryTTS, Protocol: "local_voxcpm", Name: "VoxCPM2"},
+		{Port: 8007, Category: CategoryRealtime, Protocol: ProtocolLocalOmni, Name: "LocalOmni"},
 		{Port: 17493, Category: CategoryTTS, Protocol: "openai_tts", Name: "Voicebox"},
 	}
 }
@@ -67,7 +70,7 @@ func defaultSniffPorts() []SniffPortSpec {
 // SniffLocal probes local and admin-specified LAN hosts for Strata (:8000),
 // local inference (:11434), local ASR (:8001), CosyVoice3 (:8002),
 // Qwen3-TTS (:8003), OpenMOSS (:8004), Ming-3.0 (:8005), VoxCPM2 (:8006),
-// and Voicebox (:17493) services.
+// local native-audio omni (:8007), and Voicebox (:17493) services.
 func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]SniffEndpoint, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -95,9 +98,28 @@ func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]Sniff
 	}
 
 	hosts := normalizeSniffHosts(req.Hosts)
-	ports := req.Ports
-	if len(ports) == 0 {
+	var ports []SniffPortSpec
+	if len(req.Ports) == 0 {
 		ports = defaultSniffPorts()
+	} else {
+		ports = append([]SniffPortSpec(nil), req.Ports...)
+	}
+	if req.LocalOmniPort > 0 && !isBlockedControlPort(req.LocalOmniPort) {
+		hasOmniPort := false
+		for _, p := range ports {
+			if p.Port == req.LocalOmniPort && p.Category == CategoryRealtime {
+				hasOmniPort = true
+				break
+			}
+		}
+		if !hasOmniPort {
+			ports = append(ports, SniffPortSpec{
+				Port:     req.LocalOmniPort,
+				Category: CategoryRealtime,
+				Protocol: ProtocolLocalOmni,
+				Name:     "LocalOmni",
+			})
+		}
 	}
 
 	type probeTask struct {
@@ -131,12 +153,12 @@ func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]Sniff
 			}
 			defer func() { <-sem }()
 
-			ep, ok := sniffOneEndpoint(probeCtx, httpClient, task.host, task.spec)
-			if !ok {
+			eps := sniffOneEndpoint(probeCtx, httpClient, task.host, task.spec)
+			if len(eps) == 0 {
 				return
 			}
 			mu.Lock()
-			found = append(found, ep)
+			found = append(found, eps...)
 			mu.Unlock()
 		}()
 	}
@@ -146,7 +168,10 @@ func SniffLocal(ctx context.Context, client *http.Client, req SniffReq) ([]Sniff
 		if found[i].Category != found[j].Category {
 			return found[i].Category < found[j].Category
 		}
-		return found[i].BaseURL < found[j].BaseURL
+		if found[i].BaseURL != found[j].BaseURL {
+			return found[i].BaseURL < found[j].BaseURL
+		}
+		return found[i].Protocol < found[j].Protocol
 	})
 	return found, nil
 }
@@ -214,20 +239,26 @@ func isBlockedControlPort(port int) bool {
 	}
 }
 
-func sniffOneEndpoint(ctx context.Context, client *http.Client, host string, spec SniffPortSpec) (SniffEndpoint, bool) {
+func sniffOneEndpoint(ctx context.Context, client *http.Client, host string, spec SniffPortSpec) []SniffEndpoint {
 	baseURL := fmt.Sprintf("http://%s", net.JoinHostPort(host, fmt.Sprintf("%d", spec.Port)))
 	start := time.Now()
 
 	switch spec.Category {
 	case CategoryChat:
-		models, ok := fetchOpenAIModels(ctx, client, baseURL+"/v1/models")
-		if !ok && spec.Port == 11434 {
+		modelsInfo, ok := fetchOpenAIModelsInfo(ctx, client, baseURL+"/v1/models")
+		var models []string
+		if ok {
+			models = make([]string, 0, len(modelsInfo))
+			for _, m := range modelsInfo {
+				models = append(models, m.ID)
+			}
+		} else if spec.Port == 11434 {
 			models, ok = fetchLocalTags(ctx, client, baseURL+"/api/tags")
 		}
 		if !ok {
-			return SniffEndpoint{}, false
+			return nil
 		}
-		return SniffEndpoint{
+		out := []SniffEndpoint{{
 			Category:  spec.Category,
 			Protocol:  spec.Protocol,
 			Name:      spec.Name,
@@ -235,30 +266,104 @@ func sniffOneEndpoint(ctx context.Context, client *http.Client, host string, spe
 			Models:    models,
 			LatencyMs: time.Since(start).Milliseconds(),
 			Reachable: true,
-		}, true
+		}}
+
+		omniModels, omniCaps, wsHint := extractOmniModels(modelsInfo, models)
+		if len(omniModels) > 0 {
+			if !wsHint && probeRealtimeEndpoint(ctx, client, baseURL) {
+				wsHint = true
+			}
+			transport := "http_audio"
+			omniCaps["http_audio"] = struct{}{}
+			if wsHint {
+				transport = "ws_realtime"
+				omniCaps["ws_realtime"] = struct{}{}
+			}
+			omniName := "LocalOmni"
+			if trimmed := strings.TrimSpace(spec.Name); trimmed != "" {
+				omniName = trimmed + " Omni"
+			}
+			out = append(out, SniffEndpoint{
+				Category:     CategoryRealtime,
+				Protocol:     ProtocolLocalOmni,
+				Name:         omniName,
+				BaseURL:      baseURL,
+				Models:       omniModels,
+				Capabilities: sortedCapSet(omniCaps),
+				Transport:    transport,
+				LatencyMs:    time.Since(start).Milliseconds(),
+				Reachable:    true,
+			})
+		}
+		return out
+
+	case CategoryRealtime:
+		modelsInfo, modelsOK := fetchOpenAIModelsInfo(ctx, client, baseURL+"/v1/models")
+		wsOK := probeRealtimeEndpoint(ctx, client, baseURL)
+		healthOK := false
+		if !modelsOK && !wsOK {
+			healthOK = probeHTTPReachable(ctx, client, baseURL+"/health") ||
+				probeHTTPReachable(ctx, client, baseURL+"/v1/health")
+		}
+		if !modelsOK && !wsOK && !healthOK {
+			return nil
+		}
+		models := make([]string, 0, len(modelsInfo))
+		capSet := map[string]struct{}{
+			"audio": {},
+		}
+		wsHint := wsOK
+		for _, m := range modelsInfo {
+			models = append(models, m.ID)
+			for _, c := range m.Capabilities {
+				capSet[c] = struct{}{}
+			}
+			if m.HasRealtime {
+				wsHint = true
+			}
+		}
+		transport := "http_audio"
+		if wsHint {
+			transport = "ws_realtime"
+			capSet["ws_realtime"] = struct{}{}
+		}
+		if modelsOK || !wsHint {
+			capSet["http_audio"] = struct{}{}
+		}
+		return []SniffEndpoint{{
+			Category:     spec.Category,
+			Protocol:     spec.Protocol,
+			Name:         spec.Name,
+			BaseURL:      baseURL,
+			Models:       models,
+			Capabilities: sortedCapSet(capSet),
+			Transport:    transport,
+			LatencyMs:    time.Since(start).Milliseconds(),
+			Reachable:    true,
+		}}
 
 	case CategoryASR:
 		if !probeHTTPReachable(ctx, client, baseURL+"/health") &&
 			!probeHTTPReachable(ctx, client, baseURL+"/v1/health") &&
 			!probeHTTPReachable(ctx, client, baseURL+"/") {
-			return SniffEndpoint{}, false
+			return nil
 		}
-		return SniffEndpoint{
+		return []SniffEndpoint{{
 			Category:  spec.Category,
 			Protocol:  spec.Protocol,
 			Name:      spec.Name,
 			BaseURL:   baseURL,
 			LatencyMs: time.Since(start).Milliseconds(),
 			Reachable: true,
-		}, true
+		}}
 
 	case CategoryTTS:
 		voices, declaredCaps, ok := fetchTTSVoices(ctx, client, baseURL)
 		if !ok {
-			return SniffEndpoint{}, false
+			return nil
 		}
 		caps := probeTTSCapabilities(ctx, client, baseURL, voices, declaredCaps)
-		return SniffEndpoint{
+		return []SniffEndpoint{{
 			Category:     spec.Category,
 			Protocol:     spec.Protocol,
 			Name:         spec.Name,
@@ -267,43 +372,203 @@ func sniffOneEndpoint(ctx context.Context, client *http.Client, host string, spe
 			Capabilities: caps,
 			LatencyMs:    time.Since(start).Milliseconds(),
 			Reachable:    true,
-		}, true
+		}}
 
 	default:
 		if !probeHTTPReachable(ctx, client, baseURL+"/health") {
-			return SniffEndpoint{}, false
+			return nil
 		}
-		return SniffEndpoint{
+		return []SniffEndpoint{{
 			Category:  spec.Category,
 			Protocol:  spec.Protocol,
 			Name:      spec.Name,
 			BaseURL:   baseURL,
 			LatencyMs: time.Since(start).Milliseconds(),
 			Reachable: true,
-		}, true
+		}}
 	}
 }
 
-func fetchOpenAIModels(ctx context.Context, client *http.Client, endpoint string) ([]string, bool) {
+type openAIModelInfo struct {
+	ID           string
+	Capabilities []string
+	HasAudio     bool
+	HasRealtime  bool
+}
+
+func fetchOpenAIModelsInfo(ctx context.Context, client *http.Client, endpoint string) ([]openAIModelInfo, bool) {
 	body, status, err := httpGetLimited(ctx, client, endpoint)
 	if err != nil || status < http.StatusOK || status >= http.StatusMultipleChoices {
 		return nil, false
 	}
 	var payload struct {
 		Data []struct {
-			ID string `json:"id"`
+			ID               string          `json:"id"`
+			Capabilities     json.RawMessage `json:"capabilities"`
+			Modalities       []string        `json:"modalities"`
+			InputModalities  []string        `json:"input_modalities"`
+			OutputModalities []string        `json:"output_modalities"`
+			Audio            json.RawMessage `json:"audio"`
+			Transport        string          `json:"transport"`
 		} `json:"data"`
 	}
 	if unmarshalErr := json.Unmarshal(body, &payload); unmarshalErr != nil {
 		return nil, false
 	}
-	models := make([]string, 0, len(payload.Data))
+	models := make([]openAIModelInfo, 0, len(payload.Data))
 	for _, item := range payload.Data {
-		if id := strings.TrimSpace(item.ID); id != "" {
-			models = append(models, id)
+		id := strings.TrimSpace(item.ID)
+		if id == "" {
+			continue
 		}
+		caps, hasAudio, hasRT := parseModelCapabilities(
+			item.Capabilities,
+			item.Modalities,
+			item.InputModalities,
+			item.OutputModalities,
+			item.Audio,
+			item.Transport,
+		)
+		models = append(models, openAIModelInfo{
+			ID:           id,
+			Capabilities: caps,
+			HasAudio:     hasAudio,
+			HasRealtime:  hasRT,
+		})
 	}
 	return models, true
+}
+
+func parseModelCapabilities(rawCaps json.RawMessage, modalities, inMods, outMods []string, rawAudio json.RawMessage, transport string) ([]string, bool, bool) {
+	seen := make(map[string]struct{}, 4)
+	hasAudio := false
+	hasRT := false
+	addCap := func(raw string) {
+		c := strings.ToLower(strings.TrimSpace(raw))
+		if c == "" {
+			return
+		}
+		seen[c] = struct{}{}
+		switch c {
+		case "audio", "input_audio", "audio_input", "native_audio", "audio_in", "omni":
+			hasAudio = true
+		case "ws_realtime", "realtime":
+			hasRT = true
+			hasAudio = true
+		}
+	}
+
+	if len(rawCaps) > 0 {
+		var list []string
+		if err := json.Unmarshal(rawCaps, &list); err == nil {
+			for _, c := range list {
+				addCap(c)
+			}
+		} else {
+			var obj map[string]any
+			if err := json.Unmarshal(rawCaps, &obj); err == nil {
+				for k, v := range obj {
+					if isTruthyCap(v) {
+						addCap(k)
+					}
+				}
+			}
+		}
+	}
+	for _, m := range modalities {
+		addCap(m)
+	}
+	for _, m := range inMods {
+		addCap(m)
+	}
+	for _, m := range outMods {
+		c := strings.ToLower(strings.TrimSpace(m))
+		if c != "" {
+			seen[c] = struct{}{}
+		}
+	}
+	if len(rawAudio) > 0 {
+		trimmed := strings.TrimSpace(string(rawAudio))
+		if trimmed == "true" || (strings.HasPrefix(trimmed, "{") && trimmed != "{}") {
+			addCap("audio")
+		}
+	}
+	if tr := strings.ToLower(strings.TrimSpace(transport)); tr != "" {
+		addCap(tr)
+	}
+	return sortedCapSet(seen), hasAudio, hasRT
+}
+
+func isTruthyCap(v any) bool {
+	switch val := v.(type) {
+	case bool:
+		return val
+	case string:
+		return strings.TrimSpace(val) != "" && !strings.EqualFold(strings.TrimSpace(val), "false")
+	case map[string]any:
+		return len(val) > 0
+	case []any:
+		return len(val) > 0
+	case float64:
+		return val != 0
+	default:
+		return false
+	}
+}
+
+func isOmniModelID(id string) bool {
+	lower := strings.ToLower(strings.TrimSpace(id))
+	return strings.Contains(lower, "omni")
+}
+
+func extractOmniModels(modelsInfo []openAIModelInfo, fallbackIDs []string) ([]string, map[string]struct{}, bool) {
+	omniModels := make([]string, 0, len(modelsInfo))
+	omniCaps := make(map[string]struct{})
+	wsHint := false
+	if len(modelsInfo) > 0 {
+		for _, m := range modelsInfo {
+			if isOmniModelID(m.ID) || m.HasAudio {
+				omniModels = append(omniModels, m.ID)
+				omniCaps["audio"] = struct{}{}
+				for _, c := range m.Capabilities {
+					omniCaps[c] = struct{}{}
+				}
+				if m.HasRealtime {
+					wsHint = true
+				}
+			}
+		}
+		return omniModels, omniCaps, wsHint
+	}
+	for _, id := range fallbackIDs {
+		if isOmniModelID(id) {
+			omniModels = append(omniModels, id)
+			omniCaps["audio"] = struct{}{}
+		}
+	}
+	return omniModels, omniCaps, false
+}
+
+func probeRealtimeEndpoint(ctx context.Context, client *http.Client, baseURL string) bool {
+	pCtx, cancel := context.WithTimeout(ctx, 400*time.Millisecond)
+	defer cancel()
+	_, status, err := httpGetLimited(pCtx, client, baseURL+"/v1/realtime")
+	if err != nil {
+		return false
+	}
+	return status >= http.StatusOK && status < http.StatusInternalServerError && status != http.StatusNotFound
+}
+
+func sortedCapSet(seen map[string]struct{}) []string {
+	if len(seen) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(seen))
+	for c := range seen {
+		out = append(out, c)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func fetchLocalTags(ctx context.Context, client *http.Client, endpoint string) ([]string, bool) {

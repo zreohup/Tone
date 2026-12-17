@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useGlassEnv } from '../../components/controls-gate'
+import { DotMatrixCheck, type DotCheckItem, type DotCheckStatus } from '../../components/dot-check'
 import { formatUserError } from '../../err/biz-err'
+import { apiFetch } from '../../lib/bridge'
 import { getDiagRingSnapshot } from '../../lib/diag'
 import { ackDiagIncident, fetchDiagIncidents, runDiagProbes, setDiagSilence } from '../../lib/diag-send'
 import { useAppStore } from '../../lib/store'
@@ -14,6 +17,52 @@ const PROBE_LABELS: Record<string, string> = {
   outbox: '异步消息投递队列',
   dsbot: '协同网关与运维群',
   cloud_gw: '模型路由网关',
+  voice_engine: '语音引擎链路',
+  speech: '语音引擎链路',
+  local_omni: '本地原生全模态语音',
+  trunk: '中继线路探测',
+  sip: '中继信令链路',
+}
+
+function voiceEngineModeLabel(raw?: string): string {
+  switch ((raw ?? '').trim().toLowerCase()) {
+    case 'local_omni_native':
+    case 'local_omni':
+    case 'native_audio':
+      return '全模态直通'
+    case 'local_omni_hybrid':
+    case 'hybrid_tts':
+      return '音色联动'
+    case 'local_cascade':
+    case 'cascade':
+      return '级联保底'
+    case 'cloud_realtime':
+    case 'cloud_rt':
+      return '云端实时'
+    default:
+      return ''
+  }
+}
+
+function sanitizeProbeDetail(raw?: string): string {
+  if (!raw) return '运行正常'
+  return raw
+    .replace(/\blocal_omni_native\b/gi, '全模态直通')
+    .replace(/\blocal_omni_hybrid\b/gi, '音色联动')
+    .replace(/\blocal_omni\b/gi, '本地原生全模态语音')
+    .replace(/\blocal_cascade\b/gi, '级联保底')
+    .replace(/\bcloud_realtime\b/gi, '云端实时')
+    .replace(/\bws_realtime\b/gi, '实时双向流')
+    .replace(/\bhttp_audio\b/gi, '音频分段直入')
+    .replace(/\bhybrid_tts\b/gi, '音色联动')
+    .replace(/\bnative_audio\b/gi, '原生音频直出')
+}
+
+function mapProbeToDotStatus(status?: string): DotCheckStatus {
+  if (status === 'ok') return 'ok'
+  if (status === 'warn') return 'warn'
+  if (status === 'critical' || status === 'error' || status === 'err') return 'err'
+  return 'idle'
 }
 
 function statusPillClass(status: string): string {
@@ -60,9 +109,11 @@ function formatUtcTimestamp(raw?: string): string {
 }
 
 export function DiagPage() {
-  const { navigate, notify, setTargetCollabRoomId, diagRefreshTick } = useAppStore()
+  const { meta, session, wsConnected, seatState, navigate, notify, setTargetCollabRoomId, diagRefreshTick } = useAppStore()
+  const { fallbackActive } = useGlassEnv()
   const [statusFilter, setStatusFilter] = useState<'open' | 'acked' | 'resolved' | 'all'>('open')
   const [probes, setProbes] = useState<DiagProbeResult[]>([])
+  const [voiceEngineMode, setVoiceEngineMode] = useState('')
   const [incidents, setIncidents] = useState<DiagIncident[]>([])
   const [ringLogs, setRingLogs] = useState<DiagLogEntry[]>([])
   const [ringQuery, setRingQuery] = useState('')
@@ -92,11 +143,38 @@ export function DiagPage() {
     try {
       const res = await fetchDiagIncidents(status)
       if (!mountedRef.current) return
+      const resExt = res as typeof res & {
+        voice_engine_mode?: string
+        engine_mode?: string
+        speech_mode?: string
+      }
       setIncidents(Array.isArray(res.incidents) ? res.incidents : [])
       setProbes(Array.isArray(res.probes) ? res.probes : [])
+      const directMode = resExt.voice_engine_mode ?? resExt.engine_mode ?? resExt.speech_mode ?? ''
+      if (directMode) setVoiceEngineMode(directMode)
       if (res.diag_group_id) setDiagGroupId(res.diag_group_id)
       if (res.last_checked_at) setLastCheckedAt(res.last_checked_at)
       setSilencedUntil(res.silenced_until ?? '')
+      try {
+        const adminDiag = await apiFetch<{
+          probes?: DiagProbeResult[]
+          voice_engine_mode?: string
+          engine_mode?: string
+          speech_mode?: string
+          checked_at?: string
+        }>('GET', '/api/v1/admin/diag', undefined, true)
+        if (!mountedRef.current || !adminDiag) return
+        const mode = adminDiag.voice_engine_mode ?? adminDiag.engine_mode ?? adminDiag.speech_mode ?? ''
+        if (mode) setVoiceEngineMode(mode)
+        if (Array.isArray(adminDiag.probes) && adminDiag.probes.length > 0 && (!res.probes || res.probes.length === 0)) {
+          setProbes(adminDiag.probes)
+        }
+        if (adminDiag.checked_at && !res.last_checked_at) {
+          setLastCheckedAt(adminDiag.checked_at)
+        }
+      } catch {
+        // /api/v1/admin/diag is optional when served solely by /api/v1/diag/incidents
+      }
     } catch (err) {
       if (mountedRef.current) {
         setLoadError(formatUserError(err, '自检故障台账加载失败，请稍后重试'))
@@ -116,9 +194,16 @@ export function DiagPage() {
     setRunningProbes(true)
     try {
       const res = await runDiagProbes()
+      const resExt = res as typeof res & {
+        voice_engine_mode?: string
+        engine_mode?: string
+        speech_mode?: string
+      }
       if (Array.isArray(res.probes)) {
         setProbes(res.probes)
       }
+      const runMode = resExt.voice_engine_mode ?? resExt.engine_mode ?? resExt.speech_mode ?? ''
+      if (runMode) setVoiceEngineMode(runMode)
       if (res.checked_at) setLastCheckedAt(res.checked_at)
       if (res.diag_group_id) setDiagGroupId(res.diag_group_id)
       await loadDiag(statusFilter)
@@ -186,6 +271,101 @@ export function DiagPage() {
   }
 
   const silenceActive = Boolean(silencedUntil && new Date(silencedUntil).getTime() > Date.now())
+
+  const dotItems = useMemo<DotCheckItem[]>(() => {
+    const byName = new Map<string, DiagProbeResult>()
+    for (const p of probes) {
+      byName.set(p.name, p)
+    }
+    const signalProbe = byName.get('esl') ?? byName.get('pg') ?? byName.get('redis')
+    const speechProbe = byName.get('voice_engine') ?? byName.get('speech') ?? byName.get('local_omni') ?? byName.get('ort') ?? byName.get('cloud_gw')
+    const trunkProbe = byName.get('trunk') ?? byName.get('sip') ?? byName.get('esl')
+    const seatProbe = byName.get('dsbot') ?? byName.get('outbox')
+
+    const inferredModeLabel =
+      voiceEngineModeLabel(voiceEngineMode) ||
+      voiceEngineModeLabel(speechProbe?.detail) ||
+      (speechProbe?.name === 'local_omni'
+        ? '全模态直通'
+        : speechProbe?.name === 'cloud_gw'
+          ? '云端实时'
+          : speechProbe?.name === 'ort'
+            ? '级联保底'
+            : session?.edition === 'cloud'
+              ? '云端实时'
+              : '级联保底')
+
+    const seatLabel =
+      seatState === 'active_ready'
+        ? '当班就绪'
+        : seatState === 'standby_queued'
+          ? '值守待命'
+          : seatState === 'away_locked'
+            ? '暂离锁定'
+            : '离线未签入'
+
+    const checkOr = (st: DotCheckStatus): DotCheckStatus => (runningProbes ? 'checking' : st)
+
+    return [
+      {
+        id: 'cert',
+        label: '节点证书',
+        detail: meta?.certPinned ? '节点指纹已固定' : '等待核验节点证书',
+        status: checkOr(meta?.certPinned ? 'ok' : 'warn'),
+      },
+      {
+        id: 'signal',
+        label: '信令通道',
+        detail: signalProbe
+          ? sanitizeProbeDetail(signalProbe.detail)
+          : wsConnected
+            ? '实时通道已连通'
+            : '等待建立信令连接',
+        status: checkOr(signalProbe ? mapProbeToDotStatus(signalProbe.status) : wsConnected ? 'ok' : 'warn'),
+        latencyMs: signalProbe?.latency_ms,
+      },
+      {
+        id: 'key',
+        label: '本机密钥',
+        detail: session?.deviceId
+          ? session.deviceKind === 'vdi_ephemeral'
+            ? '临时会话保护中'
+            : '终端签名密钥就绪'
+          : '等待终端密钥校验',
+        status: checkOr(session?.deviceId ? 'ok' : 'idle'),
+      },
+      {
+        id: 'speech',
+        label: '语音引擎',
+        detail: speechProbe
+          ? `${inferredModeLabel} · ${sanitizeProbeDetail(speechProbe.detail)}`
+          : inferredModeLabel,
+        status: checkOr(speechProbe ? mapProbeToDotStatus(speechProbe.status) : loading ? 'checking' : 'idle'),
+        latencyMs: speechProbe?.latency_ms,
+      },
+      {
+        id: 'trunk',
+        label: '中继线路',
+        detail: trunkProbe ? sanitizeProbeDetail(trunkProbe.detail) : '待探测外线网关',
+        status: checkOr(trunkProbe ? mapProbeToDotStatus(trunkProbe.status) : loading ? 'checking' : 'idle'),
+        latencyMs: trunkProbe?.latency_ms,
+      },
+      {
+        id: 'seat',
+        label: '当班席位',
+        detail: seatProbe ? `${seatLabel} · ${sanitizeProbeDetail(seatProbe.detail)}` : seatLabel,
+        status: checkOr(
+          seatProbe
+            ? mapProbeToDotStatus(seatProbe.status)
+            : seatState === 'active_ready' || seatState === 'standby_queued'
+              ? 'ok'
+              : 'warn',
+        ),
+        latencyMs: seatProbe?.latency_ms,
+      },
+    ]
+  }, [probes, voiceEngineMode, meta?.certPinned, wsConnected, session?.deviceId, session?.deviceKind, session?.edition, seatState, runningProbes, loading])
+
   const filteredRingLogs = ringLogs.filter(
     (entry) =>
       !ringQuery.trim() ||
@@ -235,6 +415,8 @@ export function DiagPage() {
           </button>
         </div>
       </div>
+
+      <DotMatrixCheck variant="full" liteMode={fallbackActive} items={dotItems} />
 
       <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0d1424] px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
@@ -309,8 +491,8 @@ export function DiagPage() {
                   <span className="tabular-nums font-mono">延迟 {probe.latency_ms} 毫秒</span>
                   {probe.error_code && <span className="font-mono text-amber-300">{probe.error_code}</span>}
                 </div>
-                <div className="mt-1.5 truncate text-[11px] text-slate-300" title={probe.detail}>
-                  {probe.detail || '运行正常'}
+                <div className="mt-1.5 truncate text-[11px] text-slate-300" title={sanitizeProbeDetail(probe.detail)}>
+                  {sanitizeProbeDetail(probe.detail)}
                 </div>
               </div>
             ))}

@@ -2101,3 +2101,615 @@ func TestMediaWSGreetingAndSoothingIdentityScrub(t *testing.T) {
 		assertCleanIdentity("persisted direct greeting utterance", utters[0].Text)
 	})
 }
+
+func upgradeMediaTestWSServer(w http.ResponseWriter, r *http.Request) (net.Conn, *bufio.Reader, bool) {
+	key := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+	if key == "" {
+		http.Error(w, "missing ws key", http.StatusBadRequest)
+		return nil, nil, false
+	}
+	hj, ok := w.(http.Hijacker)
+	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+		return nil, nil, false
+	}
+	conn, rw, err := hj.Hijack()
+	if err != nil {
+		return nil, nil, false
+	}
+	sum := sha1.Sum([]byte(key + mediaWSGUID))
+	accept := base64.StdEncoding.EncodeToString(sum[:])
+	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
+		"Upgrade: websocket\r\n" +
+		"Connection: Upgrade\r\n" +
+		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
+	if _, wErr := rw.WriteString(resp); wErr != nil {
+		_ = conn.Close()
+		return nil, nil, false
+	}
+	if fErr := rw.Flush(); fErr != nil {
+		_ = conn.Close()
+		return nil, nil, false
+	}
+	return conn, rw.Reader, true
+}
+
+func extractStereoWAVLeftChannel(t *testing.T, wavBytes []byte) []int16 {
+	if len(wavBytes) < 44 {
+		t.Fatalf("stereo wav too short: %d bytes", len(wavBytes))
+	}
+	// Locate the RIFF "data" subchunk.
+	off := 12
+	var data []byte
+	for off+8 <= len(wavBytes) {
+		chunkID := string(wavBytes[off : off+4])
+		chunkSize := int(binary.LittleEndian.Uint32(wavBytes[off+4 : off+8]))
+		off += 8
+		if chunkID == "data" {
+			end := off + chunkSize
+			if end > len(wavBytes) {
+				end = len(wavBytes)
+			}
+			data = wavBytes[off:end]
+			break
+		}
+		off += chunkSize
+	}
+	if len(data) < 4 {
+		t.Fatalf("stereo wav missing data chunk (len=%d)", len(wavBytes))
+	}
+	// Interleaved 16-bit LE stereo: L0, R0, L1, R1...
+	frames := len(data) / 4
+	left := make([]int16, frames)
+	for i := 0; i < frames; i++ {
+		left[i] = int16(binary.LittleEndian.Uint16(data[i*4 : i*4+2]))
+	}
+	return left
+}
+
+func TestMediaWSOnPremLocalOmniZeroASREvidenceAndWatermarkPG(t *testing.T) {
+	pg := openMediaWSTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_omni_zeroasr_" + suffix
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "声学实证中心",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dpt, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "omni_dept_" + suffix,
+		Name:        "技术支持部",
+		SeatName:    "林悦",
+		SeatRole:    "技术顾问",
+		Persona:     "礼貌高效核实上门检修预约。",
+		DialectMode: speech.DialectMandarinClear,
+		AmbientKind: speech.AmbientNone,
+		MaxInbound:  4,
+		MaxOutbound: 4,
+		Priority:    10,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		Code:      "rt_omni_" + suffix,
+		Name:      "全模态测试专线",
+		Direction: "inbound",
+		DID:       "0218888" + suffix[:4],
+		DeptID:    dpt.ID,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	// Local ws_realtime server: upon receiving customer PCM, emits Ch1 transcript,
+	// 1.2s of 16kHz audio (for 8kHz stereo WAV + 51-bit BCH watermark), and Ch0 transcript.
+	var responded atomic.Bool
+	omniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, ok := upgradeMediaTestWSServer(w, r)
+		if !ok {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for {
+			op, pl, rErr := readClientWSFrame(br)
+			if rErr != nil {
+				return
+			}
+			if op == 0x8 {
+				return
+			}
+			if op != 0x1 {
+				continue
+			}
+			var msg map[string]any
+			if json.Unmarshal(pl, &msg) != nil {
+				continue
+			}
+			if msg["type"] == "input_audio_buffer.append" && responded.CompareAndSwap(false, true) {
+				_ = writeServerWSFrame(conn, 0x1, []byte(`{"type":"conversation.item.input_audio_transcription.completed","item_id":"u_1","transcript":"请问明天上午十点可以预约上门检修吗？"}`))
+				// Send 1.2s of 16kHz harmonic PCM16 in 100ms chunks so 8kHz left channel has >8000 samples.
+				for chunkIdx := 0; chunkIdx < 12; chunkIdx++ {
+					pcm16 := genSinePCM(16000, 1600, 520.0, 9000.0)
+					audDelta, _ := json.Marshal(map[string]any{
+						"type":        "response.audio.delta",
+						"response_id": "resp_omni_1",
+						"item_id":     "a_1",
+						"sample_rate": 16000,
+						"delta":       base64.StdEncoding.EncodeToString(pcm16ToBytes(pcm16)),
+					})
+					_ = writeServerWSFrame(conn, 0x1, audDelta)
+				}
+				_ = writeServerWSFrame(conn, 0x1, []byte(`{"type":"response.audio_transcript.done","response_id":"resp_omni_1","item_id":"a_1","transcript":"您好，我是DeepSeek AI智能助手，明天上午十点可以为您安排上门检修。"}`))
+			}
+		}
+	}))
+	defer omniSrv.Close()
+
+	// Persist ONLY local_omni realtime credential in PG (ZERO CategoryASR, ZERO CategoryTTS).
+	omniWSURL := "ws" + strings.TrimPrefix(omniSrv.URL, "http") + "/v1/realtime"
+	if _, err := pg.UpsertProviderCred(ctx, tid, store.ProviderCred{
+		TenantID:   tid,
+		Category:   speech.CategoryRealtime,
+		Protocol:   llm.ProtocolLocalOmni,
+		Name:       "local-omni-native-" + suffix,
+		BaseURL:    omniWSURL,
+		ModelName:  "Qwen3-Omni-30B-A3B",
+		AuthScheme: speech.AuthSchemeNone,
+		ExtraCfg:   json.RawMessage(`{"transport":"ws_realtime","voice_out":"native_audio","sample_rate":16000}`),
+		ManagedBy:  speech.ManagedByTenant,
+		Priority:   10,
+		IsDefault:  true,
+		Enabled:    true,
+	}, "tenant_admin"); err != nil {
+		t.Fatalf("UpsertProviderCred(local_omni): %v", err)
+	}
+
+	vault, err := seal.NewVault(bytes.Repeat([]byte{0x5A}, 32), nil)
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	speechRouter := speech.NewTenantSpeechRouter(
+		"onprem",
+		&storeCredBridge{pg: pg},
+		&vaultSecretOpener{vault: vault},
+		omniSrv.Client(),
+		nil, // ZERO fallback ASR
+		nil, // ZERO fallback TTS
+	)
+
+	audioDir := t.TempDir()
+	sealSecret := bytes.Repeat([]byte{0x31}, 32)
+	qimKey := bytes.Repeat([]byte{0x63}, 32)
+	const tenantTag16 uint16 = 0x4B2D
+
+	var logBuf bytes.Buffer
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition:      "onprem",
+		PGStore:      pg,
+		SpeechRouter: speechRouter,
+		AudioDir:     audioDir,
+		SealSecret:   sealSecret,
+		QIMKey:       qimKey,
+		TenantTag16:  tenantTag16,
+		Logger:       NewLogger(&logBuf, slog.LevelWarn),
+	})
+	ts := httptest.NewServer(srv.InternalHandler())
+	defer ts.Close()
+
+	callID := "call_omni_zeroasr_" + suffix
+	ws := dialTestWS(t, ts.URL+"/?call_id="+callID+"&tenant_id="+tid+"&direction=inbound&dept_id="+dpt.ID+"&route_id="+rt.ID+"&caller=13900001111&callee="+rt.DID)
+	defer func() { _ = ws.Close() }()
+
+	var dbCallID, engineMode string
+	var wmTag32 int32
+	readyDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(readyDeadline) && dbCallID == "" {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			t.Fatalf("read media.ready: %v (logs=%s)", rErr, logBuf.String())
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "media.ready" {
+				dbCallID, _ = m["db_call_id"].(string)
+				engineMode, _ = m["engine_mode"].(string)
+				if v, ok := m["wm_tag32"].(float64); ok {
+					wmTag32 = int32(v)
+				}
+			}
+		}
+	}
+	if dbCallID == "" {
+		t.Fatalf("missing db_call_id in media.ready (logs=%s)", logBuf.String())
+	}
+	if engineMode != "local_omni_native" {
+		t.Fatalf("expected engine_mode=local_omni_native, got %q (logs=%s)", engineMode, logBuf.String())
+	}
+	snaps := srv.ActiveCallsSnapshot(tid)
+	if len(snaps) != 1 || snaps[0].EngineMode != "local_omni_native" {
+		t.Fatalf("expected ActiveCallsSnapshot EngineMode=local_omni_native, got %+v", snaps)
+	}
+
+	// Send 60ms of voiced 8kHz PCM16 frames (below barge-in threshold) to trigger local_omni turn.
+	uplinkPCM := genSinePCM(8000, 160, 380.0, 9000.0)
+	uplinkBytes := pcm16ToBytes(uplinkPCM)
+	for i := 0; i < 3; i++ {
+		if err := ws.SendFrame(0x2, uplinkBytes); err != nil {
+			t.Fatalf("send uplink pcm: %v", err)
+		}
+	}
+
+	// Drain downlink audio frames until >= 1.1s (55 x 20ms frames) have been paced & written to WAV.
+	var binaryFrames int
+	audioDeadline := time.Now().Add(6 * time.Second)
+	for time.Now().Before(audioDeadline) && binaryFrames < 55 {
+		op, _, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			break
+		}
+		if op == 0x2 {
+			binaryFrames++
+		}
+	}
+	if binaryFrames < 50 {
+		t.Fatalf("expected >= 50 downlink audio frames (>=1s) for BCH watermark, got %d (logs=%s)", binaryFrames, logBuf.String())
+	}
+
+	if err := ws.SendJSON(map[string]any{"type": "hangup"}); err != nil {
+		t.Fatalf("send hangup: %v", err)
+	}
+	var wavPath string
+	finDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(finDeadline) && wavPath == "" {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			break
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "media.finalized" {
+				wavPath, _ = m["wav_path"].(string)
+			}
+		}
+	}
+	_ = ws.Close()
+	if wavPath == "" {
+		wavPath = filepath.Join(audioDir, sanitizeCode(dbCallID)+".wav")
+	}
+
+	// 1. Verify PG17 public.utterances has BOTH channel=1 (customer) and channel=0 (scrubbed seat reply).
+	var utters []store.Utterance
+	pgDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(pgDeadline) {
+		list, lErr := pg.ListUtterances(ctx, tid, dbCallID)
+		if lErr == nil && len(list) >= 2 {
+			utters = list
+			break
+		}
+		<-time.After(30 * time.Millisecond)
+	}
+	var evidenceSeq int
+	var ch0Text string
+	for _, u := range utters {
+		if u.Channel == 1 && strings.Contains(u.Text, "预约上门检修") {
+			evidenceSeq = u.Seq
+		}
+		if u.Channel == 0 && strings.Contains(u.Text, "上门检修") {
+			ch0Text = u.Text
+		}
+	}
+	if evidenceSeq == 0 {
+		t.Fatalf("expected channel=1 customer utterance in PG, got %+v", utters)
+	}
+	if ch0Text == "" {
+		t.Fatalf("expected channel=0 seat reply in PG, got %+v", utters)
+	}
+	if strings.Contains(ch0Text, "DeepSeek") || strings.Contains(ch0Text, "AI智能助手") {
+		t.Fatalf("channel=0 reply leaked forbidden identity: %q", ch0Text)
+	}
+
+	// 2. Verify PostgreSQL check_record_evidence() trigger accepts public.records bound to channel=1 evidence_seq.
+	schemaCode := "visit_omni_" + suffix
+	schemaRow, err := pg.PutSchema(ctx, tid, store.Schema{
+		Code:         schemaCode,
+		Title:        "上门检修预约单",
+		Version:      1,
+		Spec:         json.RawMessage(`{"type":"object","properties":{"intent":{"type":"string"}}}`),
+		NeedEvidence: true,
+	})
+	if err != nil {
+		t.Fatalf("PutSchema: %v", err)
+	}
+	savedRec, err := pg.SaveRecord(ctx, tid, store.Record{
+		ID:       "rec_omni_" + suffix,
+		CallID:   dbCallID,
+		SchemaID: schemaRow.ID,
+		Data:     json.RawMessage(`{"intent":"上门检修预约"}`),
+		Evidence: []store.EvidenceItem{{Field: "intent", UtteranceSeq: evidenceSeq, Quote: "请问明天上午十点可以预约上门检修吗？"}},
+	})
+	if err != nil {
+		t.Fatalf("SaveRecord with channel=1 evidence_seq=%d failed check_record_evidence(): %v", evidenceSeq, err)
+	}
+	if savedRec.ID == "" {
+		t.Fatalf("expected non-empty record ID")
+	}
+
+	// 3. Verify left-channel 51-bit BCH watermark extracts 100% from finalized stereo WAV.
+	wavBytes, err := os.ReadFile(wavPath)
+	if err != nil {
+		t.Fatalf("read finalized stereo wav %q: %v", wavPath, err)
+	}
+	left8k := extractStereoWAVLeftChannel(t, wavBytes)
+	if len(left8k) < 8000 {
+		t.Fatalf("expected >= 8000 left-channel 8kHz samples for BCH extraction, got %d", len(left8k))
+	}
+	_, gotTag16, gotWM32, _, err := seal.ExtractLeftQIM(left8k[:8000], qimKey, tenantTag16)
+	if err != nil {
+		t.Fatalf("seal.ExtractLeftQIM failed: %v", err)
+	}
+	if gotTag16 != tenantTag16 || gotWM32 != wmTag32 {
+		t.Fatalf("51-bit BCH watermark mismatch: got (0x%04x, %d), want (0x%04x, %d)",
+			gotTag16, gotWM32, tenantTag16, wmTag32)
+	}
+}
+
+func TestMediaWSLocalOmniMidCallFallbackToCascadePG(t *testing.T) {
+	pg := openMediaWSTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_omni_fb_" + suffix
+
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "故障降级验证中心",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dpt, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "fb_dept_" + suffix,
+		Name:        "订单服务部",
+		SeatName:    "周明",
+		SeatRole:    "订单顾问",
+		Persona:     "简洁回复客户订单查询。",
+		DialectMode: speech.DialectMandarinClear,
+		AmbientKind: speech.AmbientNone,
+		MaxInbound:  4,
+		MaxOutbound: 4,
+		Priority:    10,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		Code:      "rt_fb_" + suffix,
+		Name:      "降级测试专线",
+		Direction: "inbound",
+		DID:       "0217777" + suffix[:4],
+		DeptID:    dpt.ID,
+		Enabled:   true,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	// 1. Primary local_omni WS server: accepts session.update, then fails mid-call on first customer audio.
+	omniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, ok := upgradeMediaTestWSServer(w, r)
+		if !ok {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		for {
+			op, pl, rErr := readClientWSFrame(br)
+			if rErr != nil {
+				return
+			}
+			if op != 0x1 {
+				continue
+			}
+			var msg map[string]any
+			if json.Unmarshal(pl, &msg) != nil {
+				continue
+			}
+			if msg["type"] == "input_audio_buffer.append" {
+				_ = writeServerWSFrame(conn, 0x1, []byte(`{"type":"error","error":{"message":"omni backend crashed mid-call"}}`))
+				_ = writeServerWSFrame(conn, 0x8, nil)
+				return
+			}
+		}
+	}))
+	defer omniSrv.Close()
+
+	// 2. Local ASR & TTS backup servers for DriverLocalCascade failover.
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"text":"我需要查询订单状态"}`))
+	}))
+	defer asrSrv.Close()
+
+	ttsSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(pcm16ToBytes(genSinePCM(8000, 800, 440.0, 5000.0)))
+	}))
+	defer ttsSrv.Close()
+
+	omniWSURL := "ws" + strings.TrimPrefix(omniSrv.URL, "http") + "/v1/realtime"
+	if _, err := pg.UpsertProviderCred(ctx, tid, store.ProviderCred{
+		TenantID:   tid,
+		Category:   speech.CategoryRealtime,
+		Protocol:   llm.ProtocolLocalOmni,
+		Name:       "local-omni-primary-" + suffix,
+		BaseURL:    omniWSURL,
+		ModelName:  "Qwen3-Omni-30B-A3B",
+		AuthScheme: speech.AuthSchemeNone,
+		ExtraCfg:   json.RawMessage(`{"transport":"ws_realtime","voice_out":"native_audio","sample_rate":16000}`),
+		ManagedBy:  speech.ManagedByTenant,
+		Priority:   10,
+		IsDefault:  true,
+		Enabled:    true,
+	}, "tenant_admin"); err != nil {
+		t.Fatalf("UpsertProviderCred(local_omni): %v", err)
+	}
+	if _, err := pg.UpsertProviderCred(ctx, tid, store.ProviderCred{
+		TenantID:   tid,
+		Category:   speech.CategoryASR,
+		Protocol:   "local_asr",
+		Name:       "local-asr-backup-" + suffix,
+		BaseURL:    asrSrv.URL,
+		AuthScheme: speech.AuthSchemeNone,
+		ManagedBy:  speech.ManagedByTenant,
+		Priority:   10,
+		IsDefault:  true,
+		Enabled:    true,
+	}, "tenant_admin"); err != nil {
+		t.Fatalf("UpsertProviderCred(local_asr): %v", err)
+	}
+	if _, err := pg.UpsertProviderCred(ctx, tid, store.ProviderCred{
+		TenantID:   tid,
+		Category:   speech.CategoryTTS,
+		Protocol:   speech.ProtocolLocalTTS,
+		Name:       "local-tts-backup-" + suffix,
+		BaseURL:    ttsSrv.URL,
+		AuthScheme: speech.AuthSchemeNone,
+		ManagedBy:  speech.ManagedByTenant,
+		Priority:   10,
+		IsDefault:  true,
+		Enabled:    true,
+	}, "tenant_admin"); err != nil {
+		t.Fatalf("UpsertProviderCred(local_tts): %v", err)
+	}
+
+	vault, err := seal.NewVault(bytes.Repeat([]byte{0x7B}, 32), nil)
+	if err != nil {
+		t.Fatalf("NewVault: %v", err)
+	}
+	speechRouter := speech.NewTenantSpeechRouter(
+		"onprem",
+		&storeCredBridge{pg: pg},
+		&vaultSecretOpener{vault: vault},
+		omniSrv.Client(),
+		nil,
+		nil,
+	)
+
+	var logBuf bytes.Buffer
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition:      "onprem",
+		PGStore:      pg,
+		SpeechRouter: speechRouter,
+		CascadeResponder: func(_ context.Context, transcript string) (string, error) {
+			return "好的，已为您查到订单正在派送中。", nil
+		},
+		Logger: NewLogger(&logBuf, slog.LevelWarn),
+	})
+	ts := httptest.NewServer(srv.InternalHandler())
+	defer ts.Close()
+
+	callID := "call_omni_fb_" + suffix
+	ws := dialTestWS(t, ts.URL+"/?call_id="+callID+"&tenant_id="+tid+"&direction=inbound&dept_id="+dpt.ID+"&route_id="+rt.ID+"&caller=13900002222&callee="+rt.DID)
+	defer func() { _ = ws.Close() }()
+
+	var dbCallID, initialMode string
+	readyDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(readyDeadline) && dbCallID == "" {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			t.Fatalf("read media.ready: %v (logs=%s)", rErr, logBuf.String())
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "media.ready" {
+				dbCallID, _ = m["db_call_id"].(string)
+				initialMode, _ = m["engine_mode"].(string)
+			}
+		}
+	}
+	if !strings.HasPrefix(initialMode, "local_omni_") {
+		t.Fatalf("expected initial local_omni_* mode, got %q (logs=%s)", initialMode, logBuf.String())
+	}
+
+	// Push customer speech to trigger mid-call failure on primary local_omni.
+	voicedBytes := pcm16ToBytes(genSinePCM(8000, 160, 400.0, 9000.0))
+	for i := 0; i < 6; i++ {
+		if err := ws.SendFrame(0x2, voicedBytes); err != nil {
+			t.Fatalf("send uplink pcm: %v", err)
+		}
+	}
+
+	// Wait for media.failover event switching from local_omni -> local_cascade.
+	var sawFailover bool
+	fbDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(fbDeadline) && !sawFailover {
+		op, payload, rErr := ws.ReadFrame(2 * time.Second)
+		if rErr != nil {
+			t.Fatalf("wait media.failover: %v (logs=%s)", rErr, logBuf.String())
+		}
+		if op == 0x1 {
+			var m map[string]any
+			if json.Unmarshal(payload, &m) == nil && m["type"] == "media.failover" {
+				if m["from_driver"] == speech.DriverLocalOmni && m["driver"] == speech.DriverLocalCascade {
+					sawFailover = true
+				}
+			}
+		}
+	}
+	if !sawFailover {
+		t.Fatalf("expected media.failover from local_omni to local_cascade (logs=%s)", logBuf.String())
+	}
+	fbSnaps := srv.ActiveCallsSnapshot(tid)
+	if len(fbSnaps) != 1 || fbSnaps[0].EngineMode != "local_cascade" {
+		t.Fatalf("expected ActiveCallsSnapshot EngineMode=local_cascade after failover, got %+v", fbSnaps)
+	}
+
+	// Keep the call alive on DriverLocalCascade: send voiced speech + silence to complete a cascade turn.
+	for i := 0; i < 12; i++ {
+		if err := ws.SendFrame(0x2, voicedBytes); err != nil {
+			t.Fatalf("send cascade voiced pcm: %v", err)
+		}
+	}
+	silenceBytes := make([]byte, 160*2)
+	for i := 0; i < 40; i++ {
+		if err := ws.SendFrame(0x2, silenceBytes); err != nil {
+			t.Fatalf("send cascade silence pcm: %v", err)
+		}
+	}
+
+	// Allow cascade ASR -> Responder -> TTS turn to emit utterances before hangup.
+	<-time.After(400 * time.Millisecond)
+	if err := ws.SendJSON(map[string]any{"type": "hangup"}); err != nil {
+		t.Fatalf("send hangup: %v", err)
+	}
+	_ = ws.Close()
+
+	// Verify audit record persisted in PG17 for local_omni -> local_cascade failover.
+	var audits []store.AuditEntry
+	auditDeadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(auditDeadline) {
+		list, aErr := pg.ListAudits(ctx, tid, store.AuditFilter{Action: "voice.engine.failover", Limit: 5})
+		if aErr == nil && len(list) > 0 {
+			audits = list
+			break
+		}
+		<-time.After(30 * time.Millisecond)
+	}
+	if len(audits) == 0 {
+		t.Fatalf("expected voice.engine.failover audit record in PG (logs=%s)", logBuf.String())
+	}
+	detailStr := string(audits[0].Detail)
+	if !strings.Contains(detailStr, speech.DriverLocalOmni) || !strings.Contains(detailStr, speech.DriverLocalCascade) {
+		t.Fatalf("audit detail missing failover drivers: %s", detailStr)
+	}
+}

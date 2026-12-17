@@ -1,5 +1,7 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useGlassEnv } from './controls-env'
+import { ToneAura, type ToneAuraState } from './tone-aura'
 import { formatUserError } from '../err/biz-err'
 import {
   getQueuesLive,
@@ -17,6 +19,60 @@ export interface LiveWallProps {
 }
 
 type WallFilter = 'all' | 'inbound' | 'outbound' | 'attention'
+
+type LiveCallWithMode = LiveCallItem & {
+  engine_mode?: string
+  voice_mode?: string
+  speech_mode?: string
+  engineMode?: string
+  voiceMode?: string
+}
+
+interface VoiceChainBadge {
+  label: string
+  className: string
+}
+
+function resolveVoiceChainBadge(call: LiveCallItem | null | undefined): VoiceChainBadge | null {
+  if (!call) return null
+  const ext = call as LiveCallWithMode
+  const raw = ext.engine_mode || ext.voice_mode || ext.speech_mode || ext.engineMode || ext.voiceMode || ''
+  switch (raw) {
+    case 'local_omni_native':
+      return {
+        label: '全模态直通',
+        className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+      }
+    case 'local_omni_hybrid':
+      return {
+        label: '音色联动',
+        className: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+      }
+    case 'local_cascade':
+      return {
+        label: '级联保底',
+        className: 'border-amber-400/40 bg-amber-500/15 text-amber-200',
+      }
+    case 'cloud_realtime':
+      return {
+        label: '云端实时',
+        className: 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200',
+      }
+    default:
+      return null
+  }
+}
+
+function deriveLiveCallAuraState(
+  call: LiveCallItem | null,
+  utterances: UtteranceItem[],
+): ToneAuraState {
+  if (!call) return 'idle'
+  if (call.needs_attention || (call.guard_hits ?? 0) > 0) return 'attention'
+  const last = utterances.length > 0 ? utterances[utterances.length - 1] : undefined
+  if (last?.channel === 0) return 'speaking'
+  return 'listening'
+}
 
 function formatDuration(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec))
@@ -58,6 +114,7 @@ function computeElapsedSec(call: LiveCallItem, nowMs: number, baseMs: number): n
 
 export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
   const { activeCalls, callUtterances, notify } = useAppStore()
+  const { liteMode, fallbackActive } = useGlassEnv()
   const [trunks, setTrunks] = useState<TrunkLiveStat[]>([])
   const [queues, setQueues] = useState<DeptQueueStat[]>([])
   const [snapCalls, setSnapCalls] = useState<LiveCallItem[]>([])
@@ -194,6 +251,16 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
       callUtterances[selectedCall.call_id],
     )
   }, [selectedCall, callUtterances])
+
+  const drawerAuraState = useMemo(
+    () => deriveLiveCallAuraState(selectedCall, selectedUtterances),
+    [selectedCall, selectedUtterances],
+  )
+
+  const selectedChainBadge = useMemo(
+    () => resolveVoiceChainBadge(selectedCall),
+    [selectedCall],
+  )
 
   const handleToggleQueue = async (q: DeptQueueStat) => {
     setBusyQueueKey(q.queue_key)
@@ -455,6 +522,7 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                 )
                 const latestTwo = utts.slice(-2)
                 const elapsed = computeElapsedSec(call, nowMs, snapBaseMs)
+                const chainBadge = resolveVoiceChainBadge(call)
 
                 return (
                   <button
@@ -486,6 +554,14 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                         </span>
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
+                        {chainBadge && (
+                          <span
+                            data-testid={`live-call-chain-${call.call_id}`}
+                            className={`rounded-full border px-1.5 py-0.5 text-[10px] font-medium ${chainBadge.className}`}
+                          >
+                            {chainBadge.label}
+                          </span>
+                        )}
                         {attention && (
                           <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/50 bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-200">
                             <span className="size-1.5 rounded-full bg-rose-400" />
@@ -540,17 +616,30 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
         {selectedCall && (
           <aside
             data-testid="live-wall-drawer"
-            className="flex flex-col gap-3 rounded-xl border border-sky-400/40 bg-slate-950/80 p-3.5 lg:col-span-5"
+            className="relative flex flex-col gap-3 overflow-hidden rounded-xl border border-sky-400/40 bg-slate-950/80 p-3.5 lg:col-span-5"
           >
+            <ToneAura
+              scope="panel"
+              state={drawerAuraState}
+              liteMode={liteMode || fallbackActive}
+            />
             <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
               <div className="space-y-0.5">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-white">
                     {selectedCall.customer_name || '来电客户'} · {selectedCall.phone || '未知号码'}
                   </span>
                   <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300">
                     {selectedCall.direction === 'inbound' ? '呼入接听中' : '外呼通话中'}
                   </span>
+                  {selectedChainBadge && (
+                    <span
+                      data-testid="live-wall-drawer-chain"
+                      className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${selectedChainBadge.className}`}
+                    >
+                      {selectedChainBadge.label}
+                    </span>
+                  )}
                 </div>
                 <div className="text-[11px] text-slate-400">
                   {selectedCall.dept_name || '默认总台'} · {selectedCall.seat_name || '当班专员'}

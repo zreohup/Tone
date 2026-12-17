@@ -9,13 +9,13 @@
   "frontend:dev:serverUrl": "auto",
   "wailsjsdir": "../../ui/src/wailsjs",
   "author": {
-    "name": "Vox"
+    "name": "Tone"
   },
   "info": {
-    "companyName": "Vox",
-    "productName": "Vox Desktop",
+    "companyName": "Tone",
+    "productName": "Tone Desktop",
     "productVersion": "3.0.0",
-    "copyright": "Vox",
-    "comments": "Vox Native Desktop Shell"
+    "copyright": "Tone",
+    "comments": "Tone Native Desktop Shell"
   }
 }

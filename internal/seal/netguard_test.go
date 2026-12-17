@@ -139,3 +139,115 @@ func TestSafeHTTPClientDialTimeSSRFAndRedirectIsolation(t *testing.T) {
 		t.Fatalf("cross-origin redirect err = %v, want ErrCrossOriginRedirect", err)
 	}
 }
+
+func TestNetPolicyCheckLocalOmniURLAndDialControl(t *testing.T) {
+	onprem := DefaultNetPolicy("onprem")
+	cloud := DefaultNetPolicy("cloud")
+
+	allowOnPrem := []string{
+		"http://127.0.0.1:8007/v1",
+		"ws://127.0.0.1:8007/v1/realtime",
+		"http://[::1]:8007/v1",
+		"http://10.0.0.12:8007/v1",
+		"ws://172.16.5.9:8007/v1/realtime",
+		"http://192.168.1.50:8000/v1",
+		"http://100.64.1.20:8007/v1",
+		"http://[fd12:3456::1]:8007/v1",
+		"http://localhost:8007/v1",
+		"ws://local-omni:8007/v1/realtime",
+		"http://omni-gpu.internal:8007/v1",
+	}
+	for _, raw := range allowOnPrem {
+		if err := onprem.CheckLocalOmniURL(raw); err != nil {
+			t.Fatalf("onprem CheckLocalOmniURL(%q) expected allow, got %v", raw, err)
+		}
+	}
+
+	blockOnPrem := []struct {
+		url     string
+		wantErr error
+	}{
+		{"http://8.8.8.8:8007/v1", ErrSSRFBlocked},
+		{"https://1.1.1.1/v1", ErrSSRFBlocked},
+		{"wss://[2606:4700:4700::1111]/v1/realtime", ErrSSRFBlocked},
+		{"https://api.openai.com/v1", ErrSSRFBlocked},
+		{"wss://dashscope.aliyuncs.com/v1/realtime", ErrSSRFBlocked},
+		{"http://169.254.169.254:8007/latest/meta-data", ErrSSRFBlocked},
+		{"http://[::ffff:8.8.8.8]:8007/v1", ErrSSRFBlocked},
+		{"http://127.0.0.1:8081/v1", ErrPortBlocked},
+		{"http://127.0.0.1:18080/v1", ErrPortBlocked},
+		{"http://10.0.0.2:5432/v1", ErrPortBlocked},
+		{"http://192.168.1.10:6379/v1", ErrPortBlocked},
+		{"http://127.0.0.1:17830/v1", ErrPortBlocked},
+		{"ftp://127.0.0.1:8007/v1", ErrSchemeBlocked},
+	}
+	for _, tc := range blockOnPrem {
+		err := onprem.CheckLocalOmniURL(tc.url)
+		if !errors.Is(err, tc.wantErr) {
+			t.Fatalf("onprem CheckLocalOmniURL(%q) err = %v, want %v", tc.url, err, tc.wantErr)
+		}
+	}
+
+	// Cloud edition requires https/wss and blocks loopback/private/metadata/protected ports.
+	if err := cloud.CheckLocalOmniURL("https://omni.example.com/v1"); err != nil {
+		t.Fatalf("cloud https public err = %v", err)
+	}
+	if err := cloud.CheckLocalOmniURL("wss://omni.example.com/v1/realtime"); err != nil {
+		t.Fatalf("cloud wss public err = %v", err)
+	}
+	for _, tc := range []struct {
+		url     string
+		wantErr error
+	}{
+		{"http://omni.example.com/v1", ErrSchemeBlocked},
+		{"ws://omni.example.com/v1/realtime", ErrSchemeBlocked},
+		{"https://127.0.0.1:8007/v1", ErrSSRFBlocked},
+		{"https://10.0.0.12:8007/v1", ErrSSRFBlocked},
+		{"https://169.254.169.254/v1", ErrSSRFBlocked},
+		{"https://localhost:8007/v1", ErrSSRFBlocked},
+		{"https://omni.example.com:8081/v1", ErrPortBlocked},
+		{"https://omni.example.com:17830/v1", ErrPortBlocked},
+	} {
+		if err := cloud.CheckLocalOmniURL(tc.url); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("cloud CheckLocalOmniURL(%q) err = %v, want %v", tc.url, err, tc.wantErr)
+		}
+	}
+
+	// DialControl must enforce CheckLocalOmniAddr at socket connect time (anti-DNS-rebinding).
+	onpremCtrl := onprem.LocalOmniDialControl()
+	if err := onpremCtrl("tcp4", "10.0.0.5:8007", nil); err != nil {
+		t.Fatalf("onprem LocalOmniDialControl private IP failed: %v", err)
+	}
+	if err := onpremCtrl("tcp4", "8.8.8.8:443", nil); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("onprem LocalOmniDialControl public IP err = %v, want ErrSSRFBlocked", err)
+	}
+	if err := onpremCtrl("tcp4", "127.0.0.1:5432", nil); !errors.Is(err, ErrPortBlocked) {
+		t.Fatalf("onprem LocalOmniDialControl blocked port err = %v, want ErrPortBlocked", err)
+	}
+
+	cloudCtrl := cloud.LocalOmniDialControl()
+	if err := cloudCtrl("tcp4", "127.0.0.1:8007", nil); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("cloud LocalOmniDialControl loopback err = %v, want ErrSSRFBlocked", err)
+	}
+	if err := cloudCtrl("tcp4", "8.8.8.8:443", nil); err != nil {
+		t.Fatalf("cloud LocalOmniDialControl public IP failed: %v", err)
+	}
+
+	// SafeLocalOmniClient allows loopback in onprem and blocks loopback in cloud.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	onpremOmniClient := onprem.SafeLocalOmniClient(2 * time.Second)
+	resp, err := onpremOmniClient.Get(srv.URL)
+	if err != nil {
+		t.Fatalf("onprem SafeLocalOmniClient loopback failed: %v", err)
+	}
+	resp.Body.Close()
+
+	cloudOmniClient := cloud.SafeLocalOmniClient(2 * time.Second)
+	if _, err := cloudOmniClient.Get(srv.URL); !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("cloud SafeLocalOmniClient loopback err = %v, want ErrSSRFBlocked", err)
+	}
+}

@@ -1,14 +1,27 @@
-# HANDOFF.md — Vox 工程交付状态与 20 道发布门禁闭环基线
+# HANDOFF.md — Vox / Tone 工程交付状态与 21 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 14 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 15 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/12-dept-queues.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/13-omni-tone.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 14.1 全部闭环，20 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 15 全部闭环，21 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 14.1 五项跨泳道断层收口与首屏静态包瘦身（`specs/12-dept-queues.md` §8 + 硬化 Gate 20 10/10 终审）
+### 1.0 Wave 15 本地原生全模态语音引擎（`DriverLocalOmni`）与 `Tone` 工业声学界面（`specs/13-omni-tone.md` + Gate 21 10/10 终审）
+1. **数据约束演进与私有化内网出网边界（`migrations/012_omni_tone.sql`, `internal/store/*`, `internal/seal/netguard.go`, `internal/llm/{source,sniff}.go`）**：
+   - 新增 `migrations/012_omni_tone.sql`（12 个迁移，严守 `24/24/24` 强制 RLS 表零新增）：将 `provider_creds_protocol_chk` 扩至 15 种合法协议纳入 `'local_omni'`；`NetPolicy.CheckLocalOmniURL` 与 `LocalOmniDialControl`/`SafeLocalOmniClient` 在 `onprem` 下仅放行回环与私网网段（防 DNS 重绑定），硬阻断公网 IP 及内部受保护端口（`8081/18080/5432/6379/17830`）。
+   - `internal/llm/sniff.go` 扩展 `:8007` 全模态端口及 `:8000` 全模态音频模型（`Qwen3-Omni`、`Ming-flash-omni` 等）自动发现并附带 `ws_realtime` / `http_audio` 传输提示。
+2. **共享流式多引擎合成器、`DriverLocalOmni` 双传输驱动与无感降级（`internal/speech/{tts_emit,rt_omni,rt,router,probe}.go`, `cmd/voxd/{media_ws,main}.go`, `deploy/onprem/{compose.yaml,.env.example}`）**：
+   - `internal/speech/tts_emit.go` 抽离共享流式分句多引擎合成器（串联 `llm.NewIdentityScrubber(seatName)` + 6 类本地 TTS 引擎 + 24k->8k 降采样），供 `rt_cascade.go` 与 `rt_omni.go` 零重复复用。
+   - `internal/speech/rt_omni.go` 落地 `DriverLocalOmni`：支持 `ws_realtime`（OpenAI-Realtime 双工流）与 `http_audio`（本地 VAD 切段内存 16kHz WAV 直喂 `/v1/chat/completions` 流式 SSE，免独立 ASR）双传输、`native_audio` 与 `hybrid_tts` 双发声、`<15ms` `BargeIn(playedMS)` 截断冲刷、工具调用及强制每轮客户语音产出 `LiveEventTranscript{Channel: 1, Final: true}`（100% 满足 PG17 `check_record_evidence()` 与左声道 51-bit BCH 盲水印）。
+   - `rt.go`/`router.go`/`media_ws.go` 解锁 `EDITION=onprem && !StrictCascade` 下的免独立 ASR `local_omni` 路由（仍封锁公有云实时协议），补齐话中故障无感降级至 `DriverLocalCascade` 并落库 `voice.engine.failover` 审计，`ActiveCallsSnapshot` 与 `call.active` 端到端透传 `engine_mode`。
+3. **网关免 ASR 就绪度、`Tone` 工业声学品牌与人民币 `¥` 全站统一（`internal/api/{deps,vault,onboard,diag,admin,depts}.go`, `cmd/voxapp/{wails.json,shell_wails.go}`, `ui/src/**`, `scripts/gate21_omni.sh`）**：
+   - 默认品牌名升级为 `"Tone"`（`voxapp` 窗口/托盘名 `"Tone"` / `"Tone Desktop"`，二进制 `voxapp`/`voxd`、钥匙串 `com.vox.desktop.pop.p256`、`VOX_*` 与 `X-Vox-*` 零破坏）；`/api/v1/onboarding/readiness` 免独立 ASR 就绪判定；`/api/v1/diag/*` 与 `/api/v1/ops/tenants` 输出 `voice_engine_mode`。
+   - 新增三大纯 CSS/SVG 零 WebGL2 懒加载原语：`ToneMark`（音叉 `T` 徽标）、`DotMatrixCheck`（6 卡 3D 点阵自检阵列，支持 VDI `liteMode` 静态降级）与 `ToneAura`（边缘声学呼吸光晕），接入 `connect.tsx`、`shell.tsx`、`diag.tsx`、`live-wall.tsx`、`phone.tsx`；`/settings/speech` 与 `quick-init.tsx` 落地免 ASR 全模态配置与探活，全站金额统一人民币 `¥`。
+   - **终验铁证**：`./scripts/gate21_omni.sh` **`[GATE 21 PASS] ALL 10 CHECKS PASSED.`**（实时 PG17 零跳过，完整级联 Gate 20 -> 19 -> 18 -> 17），Vitest **12 文件 / 77/77 PASS**，`VITE_TARGET=web` 入口 `index-C_Mx1PR8.js = 11,067 B`、未登录首屏静态总 JS **`234,161 B`**（`<= 236,000 B`、`0 *.map`、`0` 软电话符号），终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 14.1 五项跨泳道断层收口与首屏静态包瘦身（`specs/12-dept-queues.md` §8 + 硬化 Gate 20 10/10 终审）
 1. **共享 `DialPool` 多租户物理分桶与 `QueueLiveProvider` 租户作用域锁定（`internal/trunk/dial_pool.go`, `internal/api/depts.go`, `cmd/voxd/call_loop.go`）**：
    - `QueueStat` 新增 `TenantID`，`DialPool` 内部 `queues`、`ring` 与 `deptInFlight` 全面升级为租户作用域复合键 `scopedQueueKey`/`scopedDeptKey`（空租户归一化为 `"local"`，对外 `QueueStat.QueueKey` 保持纯业务键 `dept:dpt_default`）；新增 `PauseTenantQueue`/`ResumeTenantQueue`/`TenantQueueSnapshots`。
    - `api.QueueLiveProvider`、`voxQueueLive`、`voxQueueHub.ListQueues`、`handleQueuesLive`、`handleQueuesSubroute`、`queueKeyBelongsToTenant` 与 `computeOpsTenantQueueMetrics` 全部显式传入 `tenantID`，双租户同 `dept:dpt_default` 暂停/配额/快照/穿透 0 交叉污染。

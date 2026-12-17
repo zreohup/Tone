@@ -96,10 +96,13 @@ func TestDefaultSniffPorts_IncludesLocalSpeechEngines(t *testing.T) {
 	for _, p := range ports {
 		byPort[p.Port] = p
 	}
-	for _, expected := range []int{8000, 11434, 8001, 8002, 8003, 8004, 8005, 8006, 17493} {
+	for _, expected := range []int{8000, 11434, 8001, 8002, 8003, 8004, 8005, 8006, 8007, 17493} {
 		if _, ok := byPort[expected]; !ok {
 			t.Fatalf("expected default sniff port %d to be configured, got %+v", expected, ports)
 		}
+	}
+	if byPort[8007].Category != CategoryRealtime || byPort[8007].Protocol != ProtocolLocalOmni {
+		t.Fatalf("expected port 8007 to be realtime/local_omni, got %+v", byPort[8007])
 	}
 	for _, p := range []int{8002, 8003, 8004, 8005, 8006, 17493} {
 		if byPort[p].Category != CategoryTTS {
@@ -272,5 +275,128 @@ func TestSniffLocal_SixSpeechPortsMingVoxCPMVoicebox(t *testing.T) {
 	}
 	if !slices.Equal(byProto["openai_tts"].Voices, []string{"alloy", "nova"}) || !slices.Contains(byProto["openai_tts"].Capabilities, "preset") {
 		t.Fatalf("unexpected Voicebox sniff result: %+v", byProto["openai_tts"])
+	}
+}
+
+func TestSniffLocal_DiscoversLocalOmniPortAndStrataOmniModels(t *testing.T) {
+	// :8007-style dedicated local omni server with /v1/models + /v1/realtime WS upgrade hint.
+	omniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"Qwen3-Omni-30B-A3B","modalities":["text","audio"]}]}`))
+		case "/v1/realtime":
+			w.WriteHeader(http.StatusUpgradeRequired)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer omniSrv.Close()
+
+	// :8000-style Strata OpenAI-compatible server hosting both text and Ming-flash-omni-2.0 with audio capability.
+	strataOmniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/models":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"Qwen4-35B-A3B"},{"id":"Ming-flash-omni-2.0","capabilities":["audio","text"]}]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer strataOmniSrv.Close()
+
+	// Configurable local omni port serving pure /v1/realtime without /v1/models.
+	wsOnlyOmniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/realtime" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer wsOnlyOmniSrv.Close()
+
+	// :8000-style server with non-omni name advertising audio input modality.
+	audioModSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"CustomVoice-14B","input_modalities":["text","audio"]}]}`))
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer audioModSrv.Close()
+
+	eps, err := SniffLocal(context.Background(), nil, SniffReq{
+		Hosts:         []string{"127.0.0.1"},
+		Timeout:       2 * time.Second,
+		LocalOmniPort: portFromServer(t, wsOnlyOmniSrv),
+		Ports: []SniffPortSpec{
+			{Port: portFromServer(t, omniSrv), Category: CategoryRealtime, Protocol: ProtocolLocalOmni, Name: "LocalOmni"},
+			{Port: portFromServer(t, strataOmniSrv), Category: CategoryChat, Protocol: ProtocolStrataLocal, Name: "Strata"},
+			{Port: portFromServer(t, audioModSrv), Category: CategoryChat, Protocol: ProtocolStrataLocal, Name: "StrataAudio"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("SniffLocal failed: %v", err)
+	}
+
+	var (
+		gotOmni8007    *SniffEndpoint
+		gotStrataChat  *SniffEndpoint
+		gotStrataOmni  *SniffEndpoint
+		gotWSOnlyOmni  *SniffEndpoint
+		gotAudioModRT  *SniffEndpoint
+	)
+	for i := range eps {
+		ep := &eps[i]
+		switch {
+		case ep.BaseURL == omniSrv.URL && ep.Category == CategoryRealtime:
+			gotOmni8007 = ep
+		case ep.BaseURL == strataOmniSrv.URL && ep.Category == CategoryChat:
+			gotStrataChat = ep
+		case ep.BaseURL == strataOmniSrv.URL && ep.Category == CategoryRealtime:
+			gotStrataOmni = ep
+		case ep.BaseURL == wsOnlyOmniSrv.URL && ep.Category == CategoryRealtime:
+			gotWSOnlyOmni = ep
+		case ep.BaseURL == audioModSrv.URL && ep.Category == CategoryRealtime:
+			gotAudioModRT = ep
+		}
+	}
+
+	if gotOmni8007 == nil {
+		t.Fatalf("expected :8007-style local_omni endpoint to be discovered, got %+v", eps)
+	}
+	if gotOmni8007.Protocol != ProtocolLocalOmni || gotOmni8007.Transport != "ws_realtime" {
+		t.Fatalf("unexpected :8007 omni endpoint: %+v", gotOmni8007)
+	}
+	if !slices.Equal(gotOmni8007.Models, []string{"Qwen3-Omni-30B-A3B"}) {
+		t.Fatalf("unexpected :8007 omni models: %+v", gotOmni8007.Models)
+	}
+	if !slices.Contains(gotOmni8007.Capabilities, "audio") || !slices.Contains(gotOmni8007.Capabilities, "ws_realtime") {
+		t.Fatalf("unexpected :8007 omni capabilities: %+v", gotOmni8007.Capabilities)
+	}
+
+	if gotStrataChat == nil || !slices.Contains(gotStrataChat.Models, "Qwen4-35B-A3B") {
+		t.Fatalf("expected Strata chat endpoint alongside omni discovery, got %+v", gotStrataChat)
+	}
+	if gotStrataOmni == nil {
+		t.Fatalf("expected :8000-style Strata Ming-flash-omni-2.0 to emit realtime local_omni endpoint, got %+v", eps)
+	}
+	if gotStrataOmni.Protocol != ProtocolLocalOmni || gotStrataOmni.Transport != "http_audio" {
+		t.Fatalf("unexpected Strata omni endpoint: %+v", gotStrataOmni)
+	}
+	if !slices.Equal(gotStrataOmni.Models, []string{"Ming-flash-omni-2.0"}) {
+		t.Fatalf("expected only omni model in realtime endpoint, got %+v", gotStrataOmni.Models)
+	}
+	if !slices.Contains(gotStrataOmni.Capabilities, "audio") || !slices.Contains(gotStrataOmni.Capabilities, "http_audio") {
+		t.Fatalf("unexpected Strata omni capabilities: %+v", gotStrataOmni.Capabilities)
+	}
+
+	if gotWSOnlyOmni == nil || gotWSOnlyOmni.Protocol != ProtocolLocalOmni || gotWSOnlyOmni.Transport != "ws_realtime" {
+		t.Fatalf("expected configurable LocalOmniPort ws-only endpoint, got %+v", gotWSOnlyOmni)
+	}
+
+	if gotAudioModRT == nil || gotAudioModRT.Protocol != ProtocolLocalOmni || !slices.Equal(gotAudioModRT.Models, []string{"CustomVoice-14B"}) {
+		t.Fatalf("expected audio-modality model to emit realtime local_omni endpoint, got %+v", gotAudioModRT)
 	}
 }

@@ -85,8 +85,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 11 {
-		t.Fatalf("expected 11 migrations, got %d", migCnt)
+	if migCnt != 12 {
+		t.Fatalf("expected 12 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `
@@ -634,5 +634,68 @@ func TestNormalizeSchemaSpecAndPutSchema(t *testing.T) {
 	}
 	if !strings.Contains(string(saved.Spec), `"fields"`) {
 		t.Fatalf("expected stored spec to be canonical object with fields key, got %s", string(saved.Spec))
+	}
+}
+
+func TestProviderCredLocalOmniRoundTrip(t *testing.T) {
+	if strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")) == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping local_omni provider_creds PG17 test")
+	}
+	st, _ := setupRLSStore(t)
+	ctx := context.Background()
+	tid := "org_omni_" + NewUUIDv7()[24:]
+	t.Cleanup(func() {
+		_ = st.WithTx(context.Background(), tid, func(tx pgx.Tx) error {
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.provider_creds WHERE tenant_id = $1`, tid)
+			_, _ = tx.Exec(context.Background(), `DELETE FROM public.tenants WHERE tenant_id = $1`, tid)
+			return nil
+		})
+	})
+
+	if _, err := st.UpsertTenant(ctx, Tenant{
+		TenantID: tid,
+		Name:     "Local Omni Org",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("upsert tenant: %v", err)
+	}
+
+	extra := json.RawMessage(`{"transport":"ws_realtime","voice_out":"hybrid_tts","sample_rate":16000,"omni_voice":"Chelsie"}`)
+	saved, err := st.UpsertProviderCred(ctx, tid, ProviderCred{
+		ID:         "prc_local_omni_01",
+		Category:   "realtime",
+		Protocol:   ProtocolLocalOmni,
+		Name:       "LAN Omni Engine",
+		BaseURL:    "ws://10.0.0.12:8007/v1/realtime",
+		ModelName:  "Qwen3-Omni-30B-A3B",
+		AuthScheme: "none",
+		ExtraCfg:   extra,
+		ManagedBy:  "tenant",
+		Priority:   1,
+		IsDefault:  true,
+		Enabled:    true,
+	}, "tenant_admin")
+	if err != nil {
+		t.Fatalf("UpsertProviderCred local_omni: %v", err)
+	}
+	if saved.Category != "realtime" || saved.Protocol != ProtocolLocalOmni {
+		t.Fatalf("unexpected saved cred: category=%q protocol=%q", saved.Category, saved.Protocol)
+	}
+
+	listed, err := st.ListProviderCreds(ctx, tid, "realtime")
+	if err != nil {
+		t.Fatalf("ListProviderCreds realtime: %v", err)
+	}
+	if len(listed) != 1 || listed[0].ID != saved.ID || listed[0].Protocol != ProtocolLocalOmni || listed[0].ModelName != "Qwen3-Omni-30B-A3B" {
+		t.Fatalf("unexpected listed local_omni creds: %+v", listed)
+	}
+
+	chain, err := st.ResolveProviderCreds(ctx, tid, "realtime", "")
+	if err != nil {
+		t.Fatalf("ResolveProviderCreds realtime: %v", err)
+	}
+	if len(chain.Creds) != 1 || chain.Creds[0].Protocol != ProtocolLocalOmni || chain.Creds[0].BaseURL != "ws://10.0.0.12:8007/v1/realtime" {
+		t.Fatalf("unexpected resolved cred chain: %+v", chain.Creds)
 	}
 }

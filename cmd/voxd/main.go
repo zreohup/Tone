@@ -270,6 +270,11 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		}
 	}
 
+	brandName := strings.TrimSpace(lookup("VOX_BRAND_NAME"))
+	if brandName == "" {
+		brandName = "Tone"
+	}
+
 	cfg := Config{
 		Edition:                 ed,
 		Role:                    role,
@@ -305,7 +310,7 @@ func LoadConfig(lookup EnvLookup) (Config, error) {
 		BootstrapPath:           bootPath,
 		AudioDir:                audioDir,
 		DiskMinFreePct:          diskMinPct,
-		BrandName:               strings.TrimSpace(lookup("VOX_BRAND_NAME")),
+		BrandName:               brandName,
 		KamailioRPCURL:          strings.TrimSpace(lookup("VOX_KAMAILIO_RPC")),
 		LicensePubKey:           licPub,
 		SecondaryLicensePubKeys: secLicPubs,

@@ -1101,7 +1101,7 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 		}
 		recorded = append(recorded, v)
 	}
-	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql", "005_biz_loop.sql", "006_tenant_vault.sql", "007_vault_close.sql", "008_voice_studio.sql", "009_voice_hub.sql", "010_call_loop.sql", "011_dept_queues.sql"}
+	wantVersions := []string{"001_init.sql", "002_auth.sql", "003_diag.sql", "004_diag_ack.sql", "005_biz_loop.sql", "006_tenant_vault.sql", "007_vault_close.sql", "008_voice_studio.sql", "009_voice_hub.sql", "010_call_loop.sql", "011_dept_queues.sql", "012_omni_tone.sql"}
 	if len(recorded) != len(wantVersions) {
 		t.Fatalf("expected %v recorded migrations, got %v", wantVersions, recorded)
 	}

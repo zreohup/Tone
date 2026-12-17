@@ -116,6 +116,8 @@ func (t Trunk) LogValue() slog.Value {
 	)
 }
 
+const ProtocolLocalOmni = "local_omni"
+
 type ProviderCred struct {
 	TenantID    string          `json:"tenant_id"`
 	ID          string          `json:"id"`

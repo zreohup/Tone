@@ -21,6 +21,9 @@ const (
 	// to deliver its first non-empty text delta before canceling and switching to backup.
 	DefaultFirstTokenSLA = 400 * time.Millisecond
 
+	// ProtocolLocalOmni identifies an on-premise native-audio multimodal voice engine.
+	ProtocolLocalOmni = "local_omni"
+
 	apiOpenAICompletions = "openai-completions"
 	apiOpenAIResponses   = "openai-responses"
 	apiAnthropicMessages = "anthropic-messages"

@@ -194,13 +194,27 @@ func (p *Portal) handleOnboardingReadiness(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	hasTestCall := len(calls) > 0
+	voiceState := p.inspectTenantVoiceEngine(r.Context(), tid)
+	if voiceState.VoiceReady {
+		hasCred = true
+	}
 	ready := hasRoute && (hasCred || p.edition == EditionOnPrem)
+	if voiceState.HasLocalOmni {
+		ready = hasRoute && voiceState.VoiceReady
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ready":                     ready,
+		"voice_ready":               voiceState.VoiceReady,
+		"voice_engine_mode":         voiceState.Mode,
 		"has_trunk":                 hasTrunk,
 		"has_cred":                  hasCred,
 		"has_provider":              hasCred,
+		"has_local_omni":            voiceState.HasLocalOmni,
+		"has_realtime":              voiceState.HasRealtime,
+		"has_asr":                   voiceState.HasASR,
+		"has_tts":                   voiceState.HasTTS,
+		"has_voice":                 voiceState.HasTTS || voiceState.HasCustomVoice,
 		"has_route":                 hasRoute,
 		"has_test_call":             hasTestCall,
 		"default_route_id":          defaultRouteID,

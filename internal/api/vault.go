@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -39,11 +40,124 @@ func isValidProviderProtocol(protocol string) bool {
 	case "openai_compat", "anthropic_compat", "strata_local",
 		"doubao_rt", "bailian_rt", "moss_live", "minimax_tts",
 		"local_asr", "local_tts", "local_qwen3", "local_moss",
-		"local_ming", "local_voxcpm", "openai_tts":
+		"local_ming", "local_voxcpm", "openai_tts", llm.ProtocolLocalOmni:
 		return true
 	default:
 		return false
 	}
+}
+
+func normalizeLocalOmniExtraMap(in map[string]any) (map[string]any, error) {
+	out := make(map[string]any, len(in)+4)
+	for k, v := range in {
+		out[k] = v
+	}
+
+	transport := speech.OmniTransportAuto
+	if raw, ok := out["transport"]; ok && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("local_omni extra_cfg.transport must be a string")
+		}
+		v := strings.ToLower(strings.TrimSpace(s))
+		if v != "" {
+			switch v {
+			case speech.OmniTransportAuto, speech.OmniTransportWSRealtime, speech.OmniTransportHTTPAudio:
+				transport = v
+			default:
+				return nil, errors.New("local_omni extra_cfg.transport must be auto, ws_realtime, or http_audio")
+			}
+		}
+	}
+	out["transport"] = transport
+
+	voiceOut := speech.OmniVoiceOutAuto
+	if raw, ok := out["voice_out"]; ok && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("local_omni extra_cfg.voice_out must be a string")
+		}
+		v := strings.ToLower(strings.TrimSpace(s))
+		if v != "" {
+			switch v {
+			case speech.OmniVoiceOutAuto, speech.OmniVoiceOutNativeAudio, speech.OmniVoiceOutHybridTTS:
+				voiceOut = v
+			default:
+				return nil, errors.New("local_omni extra_cfg.voice_out must be auto, native_audio, or hybrid_tts")
+			}
+		}
+	}
+	out["voice_out"] = voiceOut
+
+	sampleRate := 16000
+	if raw, ok := out["sample_rate"]; ok && raw != nil {
+		var parsed int
+		switch v := raw.(type) {
+		case float64:
+			parsed = int(v)
+		case int:
+			parsed = v
+		case int64:
+			parsed = int(v)
+		case json.Number:
+			n, err := v.Int64()
+			if err != nil {
+				return nil, errors.New("local_omni extra_cfg.sample_rate must be 16000 or 24000")
+			}
+			parsed = int(n)
+		case string:
+			trimmed := strings.TrimSpace(v)
+			if trimmed != "" {
+				n, err := strconv.Atoi(trimmed)
+				if err != nil {
+					return nil, errors.New("local_omni extra_cfg.sample_rate must be 16000 or 24000")
+				}
+				parsed = n
+			}
+		default:
+			return nil, errors.New("local_omni extra_cfg.sample_rate must be 16000 or 24000")
+		}
+		if parsed != 0 {
+			if parsed != 16000 && parsed != 24000 {
+				return nil, errors.New("local_omni extra_cfg.sample_rate must be 16000 or 24000")
+			}
+			sampleRate = parsed
+		}
+	}
+	out["sample_rate"] = sampleRate
+
+	if raw, ok := out["omni_voice"]; ok && raw != nil {
+		s, ok := raw.(string)
+		if !ok {
+			return nil, errors.New("local_omni extra_cfg.omni_voice must be a string")
+		}
+		trimmed := strings.TrimSpace(s)
+		if trimmed != "" {
+			out["omni_voice"] = trimmed
+		} else {
+			delete(out, "omni_voice")
+		}
+	}
+	return out, nil
+}
+
+func normalizeLocalOmniExtraCfg(raw json.RawMessage) (json.RawMessage, error) {
+	m := map[string]any{}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed != "" && trimmed != "null" {
+		if err := json.Unmarshal(raw, &m); err != nil {
+			return nil, errors.New("local_omni extra_cfg must be a JSON object")
+		}
+	}
+	norm, err := normalizeLocalOmniExtraMap(m)
+	if err != nil {
+		return nil, err
+	}
+	encoded, err := json.Marshal(norm)
+	if err != nil {
+		return nil, err
+	}
+	return encoded, nil
 }
 
 func isCloudProviderProtocol(protocol string) bool {
@@ -462,9 +576,26 @@ func (p *Portal) upsertCredForTenant(w http.ResponseWriter, r *http.Request, ac 
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported provider protocol: "+in.Protocol)
 		return
 	}
-	if err := p.netPolicy.CheckURL(newBaseURL); err != nil {
-		writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "endpoint url blocked by network security policy")
-		return
+	if in.Protocol == llm.ProtocolLocalOmni {
+		if !strings.EqualFold(in.Category, "realtime") {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "local_omni requires category realtime")
+			return
+		}
+		if err := p.netPolicy.CheckLocalOmniURL(newBaseURL); err != nil {
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "local_omni endpoint url blocked by network security policy")
+			return
+		}
+		normExtra, err := normalizeLocalOmniExtraCfg(in.ExtraCfg)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		in.ExtraCfg = normExtra
+	} else {
+		if err := p.netPolicy.CheckURL(newBaseURL); err != nil {
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "endpoint url blocked by network security policy")
+			return
+		}
 	}
 
 	plainSecret := strings.TrimSpace(req.Secret)
@@ -649,7 +780,14 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 			writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud provider probe is blocked in onprem mode")
 			return
 		}
-		if err := p.netPolicy.CheckURL(env.BaseURL); err != nil {
+		probeClient := client
+		if strings.EqualFold(env.Protocol, llm.ProtocolLocalOmni) {
+			if err := p.netPolicy.CheckLocalOmniURL(env.BaseURL); err != nil {
+				writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "local_omni endpoint url blocked by network security policy")
+				return
+			}
+			probeClient = p.netPolicy.SafeLocalOmniClient(5 * time.Second)
+		} else if err := p.netPolicy.CheckURL(env.BaseURL); err != nil {
 			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "endpoint url blocked by network security policy")
 			return
 		}
@@ -657,11 +795,19 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 		if len(env.ExtraCfg) > 0 {
 			_ = json.Unmarshal(env.ExtraCfg, &extraMap)
 		}
+		if strings.EqualFold(env.Protocol, llm.ProtocolLocalOmni) {
+			normMap, err := normalizeLocalOmniExtraMap(extraMap)
+			if err != nil {
+				writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+				return
+			}
+			extraMap = normMap
+		}
 		var ok bool
 		var latencyMS int64
 		var detail, compat string
 		if env.Category == "chat" {
-			res := llm.ProbeStoredChat(r.Context(), client, opener, llm.CredEntry{
+			res := llm.ProbeStoredChat(r.Context(), probeClient, opener, llm.CredEntry{
 				ID:         env.CredID,
 				TenantID:   tid,
 				Category:   env.Category,
@@ -677,9 +823,9 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 			})
 			ok, latencyMS, detail, compat = res.OK, res.FirstTokenMs, res.Detail, res.CompatMode
 		} else if isVoiceHubTTSProtocol(env.Protocol) {
-			ok, latencyMS, detail = p.probeStoredVoiceSpeech(r.Context(), client, opener, tid, env, extraMap)
+			ok, latencyMS, detail = p.probeStoredVoiceSpeech(r.Context(), probeClient, opener, tid, env, extraMap)
 		} else {
-			ok, latencyMS, detail = speech.ProbeStoredSpeech(r.Context(), client, opener, speech.SpeechCred{
+			ok, latencyMS, detail = speech.ProbeStoredSpeech(r.Context(), probeClient, opener, speech.SpeechCred{
 				ID:         env.CredID,
 				TenantID:   tid,
 				Category:   env.Category,
@@ -729,21 +875,41 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 		writeError(w, r, http.StatusForbidden, errCodeCloudBlockedOnPrem, "cloud provider probe is blocked in onprem mode")
 		return
 	}
-	if err := p.netPolicy.CheckURL(req.BaseURL); err != nil {
+	cat := nonEmptyOr(req.Category, "chat")
+	probeClient := client
+	extraCfg := req.ExtraCfg
+	if proto == llm.ProtocolLocalOmni {
+		if strings.TrimSpace(req.Category) == "" {
+			cat = "realtime"
+		} else if !strings.EqualFold(req.Category, "realtime") {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "local_omni requires category realtime")
+			return
+		}
+		if err := p.netPolicy.CheckLocalOmniURL(req.BaseURL); err != nil {
+			writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "local_omni endpoint url blocked by network security policy")
+			return
+		}
+		normMap, err := normalizeLocalOmniExtraMap(req.ExtraCfg)
+		if err != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, err.Error())
+			return
+		}
+		extraCfg = normMap
+		probeClient = p.netPolicy.SafeLocalOmniClient(5 * time.Second)
+	} else if err := p.netPolicy.CheckURL(req.BaseURL); err != nil {
 		writeError(w, r, http.StatusUnprocessableEntity, ErrCodeSSRFBlocked, "endpoint url blocked by network security policy")
 		return
 	}
 	secretBytes := []byte(strings.TrimSpace(req.Secret))
 	defer clear(secretBytes)
-	cat := nonEmptyOr(req.Category, "chat")
 	if cat == "chat" {
-		res := llm.ProbeChat(r.Context(), client, llm.ProbeReq{
+		res := llm.ProbeChat(r.Context(), probeClient, llm.ProbeReq{
 			Protocol:   nonEmptyOr(proto, "openai_compat"),
 			BaseURL:    strings.TrimSpace(req.BaseURL),
 			ModelName:  strings.TrimSpace(req.ModelName),
 			AuthScheme: nonEmptyOr(req.AuthScheme, "bearer"),
 			AuthHeader: nonEmptyOr(req.AuthHeader, "Authorization"),
-			ExtraCfg:   req.ExtraCfg,
+			ExtraCfg:   extraCfg,
 			Secret:     secretBytes,
 		})
 		writeJSON(w, http.StatusOK, res)
@@ -756,15 +922,15 @@ func (p *Portal) handleProviderTest(w http.ResponseWriter, r *http.Request, ac *
 	)
 	if isVoiceHubTTSProtocol(proto) {
 		ok, latencyMS, detail = p.probeVoiceSpeech(
-			r.Context(), client, cat, proto, strings.TrimSpace(req.BaseURL),
+			r.Context(), probeClient, cat, proto, strings.TrimSpace(req.BaseURL),
 			strings.TrimSpace(req.ModelName), nonEmptyOr(req.AuthScheme, "bearer"), nonEmptyOr(req.AuthHeader, "Authorization"),
-			req.ExtraCfg, secretBytes,
+			extraCfg, secretBytes,
 		)
 	} else {
 		ok, latencyMS, detail = speech.ProbeSpeech(
-			r.Context(), client, cat, proto, strings.TrimSpace(req.BaseURL),
+			r.Context(), probeClient, cat, proto, strings.TrimSpace(req.BaseURL),
 			strings.TrimSpace(req.ModelName), nonEmptyOr(req.AuthScheme, "bearer"), nonEmptyOr(req.AuthHeader, "Authorization"),
-			req.ExtraCfg, secretBytes,
+			extraCfg, secretBytes,
 		)
 	}
 	statusStr := "failed"

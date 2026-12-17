@@ -2,8 +2,6 @@ package speech
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
@@ -12,7 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vox/internal/audio"
 	"vox/internal/kb"
 	"vox/internal/llm"
 )
@@ -213,23 +210,29 @@ func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, 
 		resolved = &rv
 	}
 	s := &cascadeSession{
-		cfg:           cfg,
-		kbRetriever:   d.kbRetriever,
-		qwen3:         qwen3,
-		mossLocal:     mossLocal,
-		voxcpm:        voxcpm,
-		ming:          ming,
-		openaiTTS:     openaiTTS,
-		minimaxCred:   minimaxCred,
-		edition:       edition,
-		httpClient:    httpClient,
-		secretOpener:  secretOpener,
-		isOnPrem:      isOnPrem,
-		resolvedVoice: resolved,
-		down24:        audio.NewDownResampler24to8(),
-		events:        make(chan LiveEvent, 128),
-		quit:          make(chan struct{}),
+		cfg:         cfg,
+		kbRetriever: d.kbRetriever,
+		events:      make(chan LiveEvent, 128),
+		quit:        make(chan struct{}),
 	}
+	s.emitter = NewTTSEmitter(TTSEmitConfig{
+		CallID:        cfg.CallID,
+		VoiceID:       cfg.VoiceID,
+		Cosy:          cfg.TTS,
+		Qwen3:         qwen3,
+		MOSSLocal:     mossLocal,
+		VoxCPM:        voxcpm,
+		Ming:          ming,
+		OpenAITTS:     openaiTTS,
+		MiniMaxCred:   minimaxCred,
+		Edition:       edition,
+		HTTPClient:    httpClient,
+		SecretOpener:  secretOpener,
+		IsOnPrem:      isOnPrem,
+		ResolvedVoice: resolved,
+		Emit:          s.emit,
+		TurnPrefix:    "cas",
+	})
 	s.emit(LiveEvent{Kind: LiveEventState, State: "live"})
 	return s, nil
 }
@@ -237,19 +240,7 @@ func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, 
 type cascadeSession struct {
 	cfg           LiveConfig
 	kbRetriever   *kb.HybridRetriever
-	qwen3         *Qwen3TTSClient
-	mossLocal     *MOSSLocalClient
-	voxcpm        *VoxCPMClient
-	ming          *MingClient
-	openaiTTS     *OpenAISpeechClient
-	minimaxCred   *SpeechCred
-	edition       string
-	httpClient    *http.Client
-	secretOpener  SpeechSecretOpener
-	isOnPrem      bool
-	resolvedVoice *ResolvedCallVoice
-	down24        *audio.DownResampler24to8
-	downMu        sync.Mutex
+	emitter       *TTSEmitter
 	events        chan LiveEvent
 	emitMu        sync.RWMutex
 	quit          chan struct{}
@@ -261,7 +252,6 @@ type cascadeSession struct {
 	turnCancel    context.CancelFunc
 	inSpeech      bool
 	silenceFrames int
-	turnSeq       atomic.Uint64
 	closeOnce     sync.Once
 	closed        atomic.Bool
 }
@@ -441,503 +431,13 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 }
 
 func (s *cascadeSession) synthesizeAndEmit(ctx context.Context, text string) {
-	turnID := fmt.Sprintf("cas_%d", s.turnSeq.Add(1))
-	s.emit(LiveEvent{
-		Kind:    LiveEventTranscript,
-		Text:    text,
-		Channel: 0,
-		RunID:   turnID,
-		TurnID:  turnID,
-		Final:   true,
-	})
-	if s.cfg.TTS == nil && s.voxcpm == nil && s.ming == nil && s.openaiTTS == nil && s.qwen3 == nil && s.mossLocal == nil && (s.isOnPrem || s.minimaxCred == nil) {
-		return
-	}
-	downBuf := audio.AcquireFrame160()
-	defer audio.ReleaseFrame160(downBuf)
-	var chunkSeq int
-	onChunk24k := func(pcm24k []int16) error {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		s.downMu.Lock()
-		if ctx.Err() != nil {
-			s.downMu.Unlock()
-			return ctx.Err()
-		}
-		n, err := s.down24.Process(downBuf[:], pcm24k)
-		s.downMu.Unlock()
-		if err != nil {
-			return err
-		}
-		chunkSeq++
-		frame := make([]int16, n)
-		copy(frame, downBuf[:n])
-		s.emit(LiveEvent{
-			Kind:    LiveEventAudio,
-			PCM8k:   frame,
-			RunID:   turnID,
-			TurnID:  turnID,
-			ChunkID: fmt.Sprintf("%s_%d", turnID, chunkSeq),
-		})
-		return nil
-	}
-	if err := s.dispatchTTS(ctx, text, onChunk24k); err != nil && ctx.Err() == nil {
+	if err := s.emitter.EmitText(ctx, text); err != nil && ctx.Err() == nil {
 		slog.Warn("cascade_tts_error", "call_id", s.cfg.CallID, "err", err)
 	}
 }
 
 func (s *cascadeSession) dispatchTTS(ctx context.Context, text string, onChunk24k func(pcm24k []int16) error) error {
-	rv := s.resolvedVoice
-	if rv == nil {
-		switch {
-		case s.cfg.TTS != nil:
-			_, err := s.cfg.TTS.SynthesizeStream(ctx, TTSRequest{
-				Text:      text,
-				SpeakerID: s.cfg.VoiceID,
-				Mode:      "sft",
-			}, onChunk24k)
-			return err
-		case s.voxcpm != nil:
-			_, err := s.voxcpm.SynthesizeStream(ctx, VoxCPMRequest{
-				Text:       text,
-				SpeakerRef: s.cfg.VoiceID,
-				Steps:      VoxCPMStepsCall,
-				Stream:     true,
-			}, onChunk24k)
-			return err
-		case s.ming != nil:
-			_, err := s.ming.SynthesizeStream(ctx, MingRequest{
-				Text:       text,
-				SpeakerRef: s.cfg.VoiceID,
-				Stream:     true,
-			}, onChunk24k)
-			return err
-		case s.qwen3 != nil:
-			_, err := s.qwen3.SynthesizeStream(ctx, Qwen3TTSRequest{
-				Mode:       "preset",
-				Text:       text,
-				SpeakerRef: s.cfg.VoiceID,
-			}, onChunk24k)
-			return err
-		case s.mossLocal != nil:
-			_, err := s.mossLocal.SynthesizeStream(ctx, MOSSLocalTTSRequest{
-				Text:       text,
-				SpeakerRef: s.cfg.VoiceID,
-			}, onChunk24k)
-			return err
-		case s.openaiTTS != nil:
-			_, err := s.openaiTTS.SynthesizeStream(ctx, OpenAISpeechRequest{
-				Text:   text,
-				Voice:  s.cfg.VoiceID,
-				Stream: true,
-			}, onChunk24k)
-			return err
-		case !s.isOnPrem && s.minimaxCred != nil:
-			return s.synthesizeMiniMax(ctx, text, &ResolvedCallVoice{
-				EngineKind: EngineMiniMaxCloud,
-				SpeakerRef: s.cfg.VoiceID,
-			}, onChunk24k)
-		default:
-			return nil
-		}
-	}
-
-	var lastErr error
-	tried := make(map[string]bool, 7)
-
-	// 0. Dispatch minimax_cloud when non-onprem, cred is ready, and resolved voice targets minimax_cloud.
-	if rv.EngineKind == EngineMiniMaxCloud && !s.isOnPrem && s.minimaxCred != nil {
-		tried[EngineMiniMaxCloud] = true
-		err := s.synthesizeMiniMax(ctx, text, rv, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		slog.Warn("cascade_minimax_tts_fallback", "call_id", s.cfg.CallID, "err", err)
-		lastErr = err
-	}
-
-	// 1. Dispatch local_voxcpm when matched and client is configured.
-	if (rv.EngineKind == EngineLocalVoxCPM || rv.Mode == "voxcpm_preset" || rv.Mode == "voxcpm_design" || rv.Mode == "voxcpm_clone") && s.voxcpm != nil {
-		tried[EngineLocalVoxCPM] = true
-		req := buildVoxCPMRequest(text, rv)
-		_, err := s.voxcpm.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 2. Dispatch local_ming when matched and client is configured.
-	if (rv.EngineKind == EngineLocalMing || rv.Mode == "ming_preset" || rv.Mode == "ming_design" || rv.Mode == "ming_clone" || rv.Mode == "ming_freeform") && s.ming != nil {
-		tried[EngineLocalMing] = true
-		req := buildMingRequest(text, rv)
-		if vErr := ValidateMingRequest(req); vErr != nil {
-			return vErr
-		}
-		_, err := s.ming.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil || errors.Is(err, ErrMingModeConflict) {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 3. Dispatch openai_tts when matched and client is configured.
-	if (rv.EngineKind == EngineOpenAITTS || rv.Mode == "openai_preset" || rv.Mode == "openai_clone") && s.openaiTTS != nil {
-		tried[EngineOpenAITTS] = true
-		req := buildOpenAISpeechRequest(text, rv)
-		_, err := s.openaiTTS.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 4. Dispatch local_qwen3 when matched and client is configured.
-	if (rv.EngineKind == EngineLocalQwen3 || rv.Mode == "qwen3_preset" || rv.Mode == "qwen3_clone") && s.qwen3 != nil {
-		tried[EngineLocalQwen3] = true
-		req := buildQwen3Request(text, rv)
-		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 5. Dispatch local_moss when matched and client is configured.
-	if (rv.EngineKind == EngineLocalMOSS || rv.Mode == "moss_preset" || rv.Mode == "moss_clone") && s.mossLocal != nil {
-		tried[EngineLocalMOSS] = true
-		req := buildMOSSLocalRequest(text, rv)
-		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 6. Dispatch local_cosy (primary for local_cosy / zero_shot / instruct, or fallback when primary client unavailable).
-	if s.cfg.TTS != nil && !tried[EngineLocalCosy] {
-		tried[EngineLocalCosy] = true
-		req := buildCosyRequest(text, rv)
-		_, err := s.cfg.TTS.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-
-	// 7. Last-resort local fallback across any remaining configured engines.
-	if s.voxcpm != nil && !tried[EngineLocalVoxCPM] {
-		req := buildVoxCPMRequest(text, rv)
-		_, err := s.voxcpm.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-	if s.ming != nil && !tried[EngineLocalMing] {
-		req := buildMingRequest(text, rv)
-		if vErr := ValidateMingRequest(req); vErr == nil {
-			_, err := s.ming.SynthesizeStream(ctx, req, onChunk24k)
-			if err == nil || ctx.Err() != nil {
-				return err
-			}
-			lastErr = err
-		}
-	}
-	if s.qwen3 != nil && !tried[EngineLocalQwen3] {
-		req := buildQwen3Request(text, rv)
-		_, err := s.qwen3.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-	if s.mossLocal != nil && !tried[EngineLocalMOSS] {
-		req := buildMOSSLocalRequest(text, rv)
-		_, err := s.mossLocal.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-	if s.openaiTTS != nil && !tried[EngineOpenAITTS] {
-		req := buildOpenAISpeechRequest(text, rv)
-		_, err := s.openaiTTS.SynthesizeStream(ctx, req, onChunk24k)
-		if err == nil || ctx.Err() != nil {
-			return err
-		}
-		lastErr = err
-	}
-	return lastErr
-}
-
-func (s *cascadeSession) synthesizeMiniMax(ctx context.Context, text string, rv *ResolvedCallVoice, onChunk24k func(pcm24k []int16) error) error {
-	if s.isOnPrem || strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem") {
-		return ErrCloudBlockedOnPrem
-	}
-	if s.minimaxCred == nil {
-		return ErrNoSpeechCreds
-	}
-	cred := *s.minimaxCred
-	speakerRef := ""
-	targetModel := ""
-	if rv != nil {
-		speakerRef = strings.TrimSpace(rv.SpeakerRef)
-		targetModel = strings.TrimSpace(rv.TargetModel)
-	}
-	if speakerRef == "" {
-		speakerRef = "female-shaonv"
-	}
-	if targetModel == "" {
-		targetModel = strings.TrimSpace(cred.ModelName)
-	}
-
-	cv := CloudVoiceCred{
-		BaseURL:     strings.TrimSpace(cred.BaseURL),
-		TargetModel: strings.TrimSpace(cred.ModelName),
-		Extra:       make(map[string]string, len(cred.ExtraCfg)),
-	}
-	for k, v := range cred.ExtraCfg {
-		if sv, ok := v.(string); ok {
-			cv.Extra[k] = strings.TrimSpace(sv)
-		}
-	}
-	if cv.AppID == "" {
-		cv.AppID = cv.Extra["app_id"]
-	}
-
-	var wav []byte
-	callPreview := func(apiKey string) error {
-		callCred := cv
-		if strings.TrimSpace(apiKey) != "" {
-			callCred.APIKey = strings.TrimSpace(apiKey)
-		} else if k := cv.Extra["api_key"]; k != "" {
-			callCred.APIKey = k
-		}
-		cli := NewCloudVoiceClient(s.edition, s.httpClient)
-		var pErr error
-		wav, pErr = cli.PreviewCloudVoice(ctx, EngineMiniMaxCloud, callCred, speakerRef, targetModel, text)
-		return pErr
-	}
-
-	if !strings.EqualFold(cred.AuthScheme, AuthSchemeNone) && len(cred.SecretEnc) > 0 {
-		if s.secretOpener == nil {
-			return ErrOpenerMissing
-		}
-		cat := strings.TrimSpace(cred.Category)
-		if cat == "" {
-			cat = CategoryTTS
-		}
-		kindTag := "cred:" + cat
-		if err := s.secretOpener.BorrowSecret(ctx, cred.TenantID, kindTag, cred.ManagedBy, cred.ID, cred.DEKWrap, cred.SecretEnc, func(plain []byte) error {
-			return callPreview(string(plain))
-		}); err != nil {
-			return err
-		}
-	} else {
-		if err := callPreview(""); err != nil {
-			return err
-		}
-	}
-
-	return emitWAVAs24kChunks(ctx, wav, onChunk24k)
-}
-
-func emitWAVAs24kChunks(ctx context.Context, wav []byte, onChunk24k func(pcm24k []int16) error) error {
-	pcm, sr, err := DecodeMonoWAV(wav)
-	if err != nil {
-		return err
-	}
-	if len(pcm) == 0 {
-		return nil
-	}
-	if sr != 24000 {
-		pcm24kBytes, _, _, rErr := Resample24K(wav, sr)
-		if rErr != nil {
-			return rErr
-		}
-		pcm = qwen3BytesToPCM16LE(pcm24kBytes)
-	}
-	const chunkSamples = audio.FrameSamples24k20ms
-	for off := 0; off < len(pcm); off += chunkSamples {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		end := off + chunkSamples
-		if end > len(pcm) {
-			end = len(pcm)
-		}
-		if err := onChunk24k(pcm[off:end]); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func isCloneDispatchMode(mode string) bool {
-	switch mode {
-	case "zero_shot", "qwen3_clone", "moss_clone", "voxcpm_clone", "ming_clone", "openai_clone":
-		return true
-	default:
-		return false
-	}
-}
-
-func buildVoxCPMRequest(text string, rv *ResolvedCallVoice) VoxCPMRequest {
-	req := VoxCPMRequest{
-		Text:        text,
-		VoicePrompt: rv.VoicePrompt,
-		Steps:       VoxCPMStepsCall,
-		Stream:      true,
-	}
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		req.RefAudioWAV = rv.PromptWAV
-		req.RefText = rv.RefTranscript
-		return req
-	}
-	if rv.EngineKind == EngineLocalVoxCPM && rv.SpeakerRef != "" {
-		req.SpeakerRef = rv.SpeakerRef
-	} else if rv.VoicePrompt == "" {
-		req.SpeakerRef = defaultVoxCPMSpeaker(normalizeVoiceGender(rv.Gender))
-	}
-	return req
-}
-
-func buildMingRequest(text string, rv *ResolvedCallVoice) MingRequest {
-	req := MingRequest{
-		Text:   text,
-		Stream: true,
-	}
-	if rv.EngineKind == EngineLocalMing {
-		req.Model = rv.TargetModel
-		req.MingMode = metaString(rv.Meta, "ming_mode")
-		req.Emotion = metaString(rv.Meta, "emotion")
-		req.Dialect = metaString(rv.Meta, "dialect")
-	}
-	if rv.Mode == "ming_freeform" && req.MingMode == "" {
-		req.MingMode = "freeform"
-	}
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		req.RefAudioWAV = rv.PromptWAV
-		req.RefText = rv.RefTranscript
-		return req
-	}
-	if strings.EqualFold(req.MingMode, "freeform") {
-		if rv.EngineKind == EngineLocalMing {
-			req.VoicePrompt = rv.VoicePrompt
-			req.SpeakerRef = rv.SpeakerRef
-		}
-		return req
-	}
-	req.VoicePrompt = rv.VoicePrompt
-	if rv.EngineKind == EngineLocalMing && rv.SpeakerRef != "" {
-		req.SpeakerRef = rv.SpeakerRef
-	} else if req.VoicePrompt == "" {
-		req.SpeakerRef = defaultMingSpeaker(normalizeVoiceGender(rv.Gender))
-	}
-	return req
-}
-
-func buildOpenAISpeechRequest(text string, rv *ResolvedCallVoice) OpenAISpeechRequest {
-	instructions := metaString(rv.Meta, "instructions")
-	if instructions == "" {
-		instructions = rv.VoicePrompt
-	}
-	req := OpenAISpeechRequest{
-		Text:         text,
-		Instructions: instructions,
-		Speed:        metaFloat(rv.Meta, "speed"),
-		EmoAlpha:     metaFloat(rv.Meta, "emo_alpha"),
-		CFMSteps:     metaInt(rv.Meta, "cfm_steps"),
-		Stream:       true,
-	}
-	if rv.EngineKind == EngineOpenAITTS {
-		req.Model = rv.TargetModel
-	}
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		req.RefAudioWAV = rv.PromptWAV
-		req.RefText = rv.RefTranscript
-	}
-	if rv.EngineKind == EngineOpenAITTS && rv.SpeakerRef != "" {
-		req.Voice = rv.SpeakerRef
-	} else {
-		req.Voice = defaultOpenAITTSSpeaker(normalizeVoiceGender(rv.Gender))
-	}
-	return req
-}
-
-func buildQwen3Request(text string, rv *ResolvedCallVoice) Qwen3TTSRequest {
-	req := Qwen3TTSRequest{
-		Text:         text,
-		Instructions: rv.VoicePrompt,
-	}
-	if rv.EngineKind == EngineLocalQwen3 {
-		req.Model = rv.TargetModel
-	}
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		req.Mode = "clone"
-		req.RefAudioWAV = rv.PromptWAV
-		req.RefText = rv.RefTranscript
-		return req
-	}
-	req.Mode = "preset"
-	if rv.EngineKind == EngineLocalQwen3 && rv.SpeakerRef != "" {
-		req.SpeakerRef = rv.SpeakerRef
-	} else {
-		req.SpeakerRef = defaultQwen3Speaker(normalizeVoiceGender(rv.Gender))
-	}
-	return req
-}
-
-func buildMOSSLocalRequest(text string, rv *ResolvedCallVoice) MOSSLocalTTSRequest {
-	req := MOSSLocalTTSRequest{
-		Text: text,
-	}
-	if rv.EngineKind == EngineLocalMOSS {
-		req.Model = rv.TargetModel
-	}
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		req.ReferenceAudio = rv.PromptWAV
-		req.ReferenceText = rv.RefTranscript
-		return req
-	}
-	if rv.EngineKind == EngineLocalMOSS && rv.SpeakerRef != "" {
-		req.SpeakerRef = rv.SpeakerRef
-	} else {
-		req.SpeakerRef = defaultMOSSSpeaker(normalizeVoiceGender(rv.Gender))
-	}
-	return req
-}
-
-func buildCosyRequest(text string, rv *ResolvedCallVoice) TTSRequest {
-	if len(rv.PromptWAV) > 0 && isCloneDispatchMode(rv.Mode) {
-		return TTSRequest{
-			Text:       text,
-			Mode:       "zero_shot",
-			PromptWAV:  rv.PromptWAV,
-			PromptText: rv.RefTranscript,
-		}
-	}
-	spk := defaultCosySpeaker(normalizeVoiceGender(rv.Gender))
-	if rv.EngineKind == EngineLocalCosy && rv.SpeakerRef != "" {
-		spk = rv.SpeakerRef
-	}
-	if rv.Mode == "instruct" {
-		return TTSRequest{
-			Text:         text,
-			Mode:         "instruct",
-			SpeakerID:    spk,
-			InstructText: rv.VoicePrompt,
-			Instructions: rv.VoicePrompt,
-			VoicePrompt:  rv.VoicePrompt,
-		}
-	}
-	return TTSRequest{
-		Text:      text,
-		Mode:      "sft",
-		SpeakerID: spk,
-	}
+	return s.emitter.DispatchTTS(ctx, text, onChunk24k)
 }
 
 func (s *cascadeSession) SendPlaybackReceipt(r PlaybackReceipt) error {
@@ -967,9 +467,7 @@ func (s *cascadeSession) CancelResponse(_ string, _ string, _ int64) error {
 	if st != nil {
 		_ = st.Close()
 	}
-	s.downMu.Lock()
-	s.down24.Reset()
-	s.downMu.Unlock()
+	s.emitter.Reset()
 	return nil
 }
 

@@ -38,7 +38,7 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
       DSH_HOME: /data
-      VOX_BRAND_NAME: Vox
+      VOX_BRAND_NAME: ${VOX_BRAND_NAME:-Tone}
     volumes:
       - dsh_home:/data
       - vox_workspace:/workspace:ro
@@ -234,6 +234,28 @@ services:
       - "8006"
     volumes:
       - ${VOX_STATE_DIR:-/var/lib/vox}/models/voxcpm2:/models:ro
+    networks:
+      - airgap_core
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+
+  local-omni:
+    image: ${VOX_LOCAL_OMNI_IMAGE:-vox/local-omni:latest}
+    profiles:
+      - omni
+    restart: unless-stopped
+    environment:
+      MODEL_ID: ${VOX_LOCAL_OMNI_MODEL:-Qwen/Qwen3-Omni-30B-A3B-Instruct}
+      PORT: "8007"
+    expose:
+      - "8007"
+    volumes:
+      - ${VOX_STATE_DIR:-/var/lib/vox}/models/local-omni:/models:ro
     networks:
       - airgap_core
     deploy:

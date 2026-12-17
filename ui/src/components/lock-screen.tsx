@@ -2,6 +2,7 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useState } from 'react'
 import { GlassActionButton } from './liquid-glass/glass-action-button'
 import { GlassInput } from './liquid-glass/glass-input'
+import { ToneMark } from './tone-mark'
 import { formatUserError } from '../err/auth-err'
 import { useAppStore } from '../lib/store'
 
@@ -46,13 +47,18 @@ export function LockScreen() {
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#080C14] px-6 text-slate-100"
     >
       <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
-        <div className="mb-5 space-y-1.5">
-          <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
-            会话已锁定
+        <div className="mb-5 space-y-2">
+          <div className="flex items-center gap-3">
+            <ToneMark size={36} status="offline" />
+            <div className="space-y-1">
+              <div className="inline-flex items-center gap-2 rounded-full border border-amber-400/30 bg-amber-500/10 px-2.5 py-0.5 text-xs font-medium text-amber-300">
+                会话已锁定
+              </div>
+              <h1 className="text-lg font-semibold text-white">
+                {session?.displayName ?? '当前专席'} · 会话已锁定
+              </h1>
+            </div>
           </div>
-          <h1 className="text-lg font-semibold text-white">
-            {session?.displayName ?? '当前专席'} · 会话已锁定
-          </h1>
           <p className="text-xs leading-relaxed text-slate-400">
             已卸载业务视图、归还并发席位并清零音频内存；未提交草稿已加密暂存，解锁后自动恢复。
           </p>

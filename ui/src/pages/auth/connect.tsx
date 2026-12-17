@@ -1,12 +1,17 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useGlassEnv } from '../../components/controls-env'
+import { DotMatrixCheck, type DotCheckItem, type DotCheckStatus } from '../../components/dot-check'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
+import { ToneMark, type ToneMarkStatus } from '../../components/tone-mark'
 import { formatUserError } from '../../err/auth-err'
 import {
   discoverMeta,
+  getDevicePubKey,
   getWailsBridge,
+  isDesktopTarget,
   probeLanNodes,
   selectLanEndpoint,
 } from '../../lib/bridge'
@@ -23,12 +28,19 @@ const SOURCE_LABELS: Record<string, string> = {
 
 export function ConnectPage() {
   const { meta, setMeta, navigate, notify } = useAppStore()
+  const { fallbackActive } = useGlassEnv()
   const [serverAddr, setServerAddr] = useState(meta?.serverUrl ?? 'https://127.0.0.1:8443')
   const [spaceCode, setSpaceCode] = useState('')
   const [errMsg, setErrMsg] = useState('')
   const [lanNodes, setLanNodes] = useState<LanNodeInfo[]>([])
   const [probingLan, setProbingLan] = useState(false)
+  const [connecting, setConnecting] = useState(false)
   const [connectingUrl, setConnectingUrl] = useState('')
+  const [connectLatencyMs, setConnectLatencyMs] = useState<number | null>(null)
+  const [keyProbe, setKeyProbe] = useState<{ status: DotCheckStatus; detail: string }>({
+    status: 'checking',
+    detail: '正在检测本机签名密钥',
+  })
   const mountedRef = useRef(true)
 
   useEffect(() => {
@@ -41,6 +53,35 @@ export function ConnectPage() {
   const insecureBrowserHttp =
     typeof window !== 'undefined' && !getWailsBridge() && window.isSecureContext === false
   const httpsHintHost = typeof window !== 'undefined' ? window.location.hostname || '127.0.0.1' : '127.0.0.1'
+
+  useEffect(() => {
+    if (insecureBrowserHttp) {
+      setKeyProbe({ status: 'err', detail: '非加密环境已禁用本机密钥' })
+      return
+    }
+    let cancelled = false
+    setKeyProbe({ status: 'checking', detail: '正在检测本机签名密钥' })
+    void getDevicePubKey()
+      .then((info) => {
+        if (cancelled || !mountedRef.current) return
+        const prefix = info.fp_sha256_hex ? info.fp_sha256_hex.slice(0, 8).toUpperCase() : ''
+        const label = isDesktopTarget() ? '硬件密钥就绪' : '会话密钥就绪'
+        setKeyProbe({
+          status: 'ok',
+          detail: prefix ? `${label} · ${prefix}` : label,
+        })
+      })
+      .catch(() => {
+        if (cancelled || !mountedRef.current) return
+        setKeyProbe({
+          status: 'warn',
+          detail: isDesktopTarget() ? '待登录后初始化硬件密钥' : '待登录后签发网页密钥',
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [insecureBrowserHttp])
 
   const scanLan = useCallback(async () => {
     setProbingLan(true)
@@ -60,9 +101,16 @@ export function ConnectPage() {
 
   const handleSelectLanNode = async (node: LanNodeInfo) => {
     setErrMsg('')
+    setConnecting(true)
     setConnectingUrl(node.endpoint)
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     try {
       const result = await selectLanEndpoint(node.endpoint, node.tlsCertSha256)
+      const elapsed = Math.max(
+        1,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt),
+      )
+      if (mountedRef.current) setConnectLatencyMs(node.latencyMs || elapsed)
       setMeta(result)
       notify(
         '已连接内网服务节点',
@@ -73,14 +121,24 @@ export function ConnectPage() {
     } catch (err) {
       setErrMsg(formatUserError(err, '连接该内网节点失败，请核对网络连通性后重试'))
     } finally {
-      setConnectingUrl('')
+      if (mountedRef.current) {
+        setConnecting(false)
+        setConnectingUrl('')
+      }
     }
   }
 
   const handleConnect = async () => {
     setErrMsg('')
+    setConnecting(true)
+    const startedAt = typeof performance !== 'undefined' ? performance.now() : Date.now()
     try {
       const result = await discoverMeta(spaceCode.trim() || serverAddr.trim())
+      const elapsed = Math.max(
+        1,
+        Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - startedAt),
+      )
+      if (mountedRef.current) setConnectLatencyMs(elapsed)
       if (!result.certPinned) {
         setErrMsg('服务端证书指纹核验未通过，已阻断连接以保障通信安全')
         return
@@ -98,19 +156,117 @@ export function ConnectPage() {
       navigate('/login')
     } catch (err) {
       setErrMsg(formatUserError(err, '无法连接到指定服务节点，请检查服务地址与网络连通性'))
+    } finally {
+      if (mountedRef.current) setConnecting(false)
     }
   }
 
+  const bestLanNode = lanNodes[0] ?? null
+  const isProbing = probingLan || connecting
+  const nodeReady = Boolean(bestLanNode || meta?.certPinned)
+  const effectiveEdition = bestLanNode?.edition ?? meta?.edition ?? (isDesktopTarget() ? 'onprem' : 'cloud')
+
+  const markStatus: ToneMarkStatus =
+    insecureBrowserHttp || Boolean(errMsg)
+      ? 'offline'
+      : nodeReady
+        ? 'ready'
+        : 'offline'
+
+  const checkItems = useMemo<DotCheckItem[]>(() => {
+    const certFp = bestLanNode?.tlsCertSha256 || meta?.certFingerprint || ''
+    const certStatus: DotCheckStatus = isProbing
+      ? 'checking'
+      : insecureBrowserHttp || errMsg.includes('证书')
+        ? 'err'
+        : nodeReady
+          ? 'ok'
+          : 'warn'
+    const certDetail = insecureBrowserHttp
+      ? '非加密访问未启用证书固定'
+      : errMsg.includes('证书')
+        ? '证书指纹核验未通过'
+        : certFp
+          ? `指纹 ${certFp.slice(0, 12)}`
+          : '待核验服务端证书指纹'
+
+    const signalLatency = bestLanNode?.latencyMs ?? connectLatencyMs ?? undefined
+    const signalStatus: DotCheckStatus = isProbing
+      ? 'checking'
+      : errMsg
+        ? 'err'
+        : nodeReady
+          ? 'ok'
+          : 'idle'
+    const signalDetail = isProbing
+      ? '正在探测服务端连通性'
+      : errMsg
+        ? '服务节点连接异常'
+        : bestLanNode
+          ? '局域网服务节点已联通'
+          : meta?.certPinned
+            ? '加密信令通道已就绪'
+            : '等待接入服务节点'
+
+    const voiceStatus: DotCheckStatus = isProbing ? 'checking' : nodeReady ? 'ok' : 'idle'
+    const voiceDetail = nodeReady
+      ? effectiveEdition === 'onprem'
+        ? '内网全模态声学链路待命'
+        : '云端声学引擎链路待命'
+      : '接入节点后核验声学引擎'
+
+    const trunkStatus: DotCheckStatus = isProbing ? 'checking' : nodeReady ? 'ok' : 'idle'
+    const trunkDetail = nodeReady ? '外线网关与呼入保底待命' : '接入节点后检测中继槽位'
+
+    const seatStatus: DotCheckStatus = isProbing ? 'checking' : nodeReady ? 'ok' : 'idle'
+    const seatDetail = nodeReady
+      ? isDesktopTarget()
+        ? '桌面坐席终端已就绪'
+        : '网页管理终端已就绪'
+      : '登录后激活当班席位'
+
+    return [
+      { id: 'cert', label: '节点证书', detail: certDetail, status: certStatus },
+      { id: 'signal', label: '信令通道', detail: signalDetail, status: signalStatus, latencyMs: signalLatency },
+      { id: 'key', label: '本机密钥', detail: keyProbe.detail, status: keyProbe.status },
+      { id: 'voice', label: '语音引擎', detail: voiceDetail, status: voiceStatus },
+      { id: 'trunk', label: '中继线路', detail: trunkDetail, status: trunkStatus },
+      { id: 'seat', label: '当班席位', detail: seatDetail, status: seatStatus },
+    ]
+  }, [
+    bestLanNode,
+    connectLatencyMs,
+    effectiveEdition,
+    errMsg,
+    insecureBrowserHttp,
+    isProbing,
+    keyProbe.detail,
+    keyProbe.status,
+    meta?.certFingerprint,
+    meta?.certPinned,
+    nodeReady,
+  ])
+
   return (
     <div data-testid="page-p1-connect" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4 py-6">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between">
-          <div>
-            <h1 className="text-lg font-semibold text-white">机构空间连接与发现</h1>
-            <p className="text-xs text-slate-400">自动探测局域网服务节点并校验安全证书指纹</p>
+      <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
+        <div className="mb-5 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <ToneMark size={36} status={markStatus} />
+            <div>
+              <h1 className="text-lg font-semibold text-white">机构空间连接与发现</h1>
+              <p className="text-xs text-slate-400">自动探测局域网服务节点并校验安全证书指纹</p>
+            </div>
           </div>
           <GlassBadge tint={0.5}>{meta?.certPinned ? '已核验' : '直连'}</GlassBadge>
         </div>
+
+        <DotMatrixCheck
+          variant="compact"
+          liteMode={fallbackActive}
+          items={checkItems}
+          className="mb-4"
+        />
 
         {insecureBrowserHttp && (
           <div

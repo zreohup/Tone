@@ -2,6 +2,7 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -57,6 +58,9 @@ func TestWave9MetaProvidersAndPublicCA(t *testing.T) {
 	}
 	if ms, ok := meta["server_unix_ms"].(float64); !ok || ms <= 0 {
 		t.Fatalf("server_unix_ms=%v invalid", meta["server_unix_ms"])
+	}
+	if brand, ok := meta["brand"].(map[string]any); !ok || brand["name"] != "Tone" {
+		t.Fatalf("default brand=%v want name=\"Tone\"", meta["brand"])
 	}
 
 	// 2. /api/v1/auth/providers returns oidc_enabled=false when unconfigured.
@@ -464,5 +468,193 @@ func TestWave10LoopbackTicketSingleUseAndDialValidation(t *testing.T) {
 		if got := resolveOnboardTemplateKey(in); got != want {
 			t.Fatalf("resolveOnboardTemplateKey(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestWave15LocalOmniVaultPolicyAndProbePG(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	st := openBizTestStore(t)
+	ctx := context.Background()
+	kv := NewMemKV(time.Now)
+
+	p, err := NewPortal(Config{
+		Edition: EditionOnPrem,
+		Store:   st,
+		KV:      kv,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	// 1. /api/v1/meta defaults to brand.name == "Tone".
+	rrMeta := httptest.NewRecorder()
+	p.Handler().ServeHTTP(rrMeta, httptest.NewRequest(http.MethodGet, "/api/v1/meta", nil))
+	if rrMeta.Code != http.StatusOK {
+		t.Fatalf("meta status=%d body=%s", rrMeta.Code, rrMeta.Body.String())
+	}
+	var metaResp struct {
+		Brand struct {
+			Name string `json:"name"`
+		} `json:"brand"`
+	}
+	if err := json.Unmarshal(rrMeta.Body.Bytes(), &metaResp); err != nil {
+		t.Fatalf("decode meta: %v", err)
+	}
+	if metaResp.Brand.Name != "Tone" {
+		t.Fatalf("meta brand.name=%q want %q", metaResp.Brand.Name, "Tone")
+	}
+
+	// Provision isolated tenant + org_admin.
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_omni_" + suffix
+	adminHash, err := p.auth.HashPassword("ToneAdmin#2026!")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := st.ProvisionTenant(ctx, "sys", store.Tenant{
+		TenantID: tid,
+		Code:     "omni" + suffix,
+		Name:     "Omni Vault Org",
+		Edition:  EditionOnPrem,
+		Tier:     "flagship",
+		Status:   "active",
+	}, "admin_"+suffix, "Omni Admin", adminHash); err != nil {
+		t.Fatalf("ProvisionTenant: %v", err)
+	}
+	users, err := st.ListUsers(ctx, tid, store.UserFilter{})
+	if err != nil || len(users) == 0 {
+		t.Fatalf("ListUsers: %v len=%d", err, len(users))
+	}
+	adminID := users[0].ID
+	adminPriv, adminPubDER, _, _ := genDeviceKeypair(t)
+	pubSum := sha256.Sum256(adminPubDER)
+	dev, err := st.EnrollPhysicalDevice(ctx, tid, store.DeviceEnroll{
+		Kind:     "physical",
+		SlotKey:  "slot_omni_" + suffix,
+		Label:    "Tone Desk",
+		PubKey:   adminPubDER,
+		FPSHA256: pubSum[:],
+		Status:   "active",
+	})
+	if err != nil {
+		t.Fatalf("EnrollPhysicalDevice: %v", err)
+	}
+	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
+	connID := "ws_omni_" + suffix
+	_ = kv.Set(ctx, "vox:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
+	toks, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
+		TenantID: tid,
+		UserID:   adminID,
+		Role:     "org_admin",
+		AuthVer:  users[0].AuthVer,
+		Status:   "active",
+	}, dev, jkt, "full")
+	if err != nil {
+		t.Fatalf("IssueTokens: %v", err)
+	}
+
+	// 2. Saving local_omni rejects public IP and all protected internal ports on onprem.
+	blockedURLs := []string{
+		"http://8.8.8.8:8007",
+		"ws://1.1.1.1:8007/v1/realtime",
+		"http://127.0.0.1:8081",
+		"http://127.0.0.1:18080",
+		"http://127.0.0.1:5432",
+		"http://127.0.0.1:6379",
+		"http://127.0.0.1:17830",
+	}
+	for _, badURL := range blockedURLs {
+		rrBad := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", toks.AccessToken, adminPriv, connID, map[string]any{
+			"category":    "realtime",
+			"protocol":    "local_omni",
+			"name":        "Blocked Omni",
+			"base_url":    badURL,
+			"auth_scheme": "none",
+		}, nil)
+		if rrBad.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for blocked local_omni url %q, got %d body=%s", badURL, rrBad.Code, rrBad.Body.String())
+		}
+		rrProbeBad := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/providers/test", toks.AccessToken, adminPriv, connID, map[string]any{
+			"category":    "realtime",
+			"protocol":    "local_omni",
+			"base_url":    badURL,
+			"auth_scheme": "none",
+		}, nil)
+		if rrProbeBad.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("expected 422 for blocked local_omni probe %q, got %d body=%s", badURL, rrProbeBad.Code, rrProbeBad.Body.String())
+		}
+	}
+
+	// 3. Reject non-realtime category and invalid canonical extra_cfg fields.
+	rrWrongCat := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", toks.AccessToken, adminPriv, connID, map[string]any{
+		"category":    "asr",
+		"protocol":    "local_omni",
+		"name":        "Wrong Cat",
+		"base_url":    "http://10.10.0.8:8007",
+		"auth_scheme": "none",
+	}, nil)
+	if rrWrongCat.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for non-realtime local_omni, got %d body=%s", rrWrongCat.Code, rrWrongCat.Body.String())
+	}
+
+	// 4. Saving local_omni succeeds for local/LAN URL with canonical extra_cfg and probes cleanly.
+	omniSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/models" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"data":[{"id":"Qwen3-Omni-30B-A3B"}]}`))
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer omniSrv.Close()
+
+	rrSave := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", toks.AccessToken, adminPriv, connID, map[string]any{
+		"category":    "realtime",
+		"protocol":    "local_omni",
+		"name":        "Local Omni LAN",
+		"base_url":    omniSrv.URL,
+		"model_name":  "Qwen3-Omni-30B-A3B",
+		"auth_scheme": "none",
+		"extra_cfg": map[string]any{
+			"transport":   "http_audio",
+			"voice_out":   "native_audio",
+			"sample_rate": 24000,
+			"omni_voice":  "Chelsie",
+		},
+	}, nil)
+	if rrSave.Code != http.StatusCreated {
+		t.Fatalf("save local_omni status=%d body=%s", rrSave.Code, rrSave.Body.String())
+	}
+	var saved store.ProviderCred
+	if err := json.Unmarshal(rrSave.Body.Bytes(), &saved); err != nil {
+		t.Fatalf("decode saved cred: %v", err)
+	}
+	if saved.Protocol != "local_omni" || saved.Category != "realtime" {
+		t.Fatalf("unexpected saved cred: %+v", saved)
+	}
+	var savedExtra map[string]any
+	if err := json.Unmarshal(saved.ExtraCfg, &savedExtra); err != nil {
+		t.Fatalf("decode extra_cfg: %v", err)
+	}
+	if savedExtra["transport"] != "http_audio" || savedExtra["voice_out"] != "native_audio" || savedExtra["sample_rate"] != float64(24000) || savedExtra["omni_voice"] != "Chelsie" {
+		t.Fatalf("unexpected normalized extra_cfg: %+v", savedExtra)
+	}
+
+	rrTest := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/providers/test", toks.AccessToken, adminPriv, connID, map[string]any{
+		"cred_id": saved.ID,
+	}, nil)
+	if rrTest.Code != http.StatusOK {
+		t.Fatalf("probe local_omni status=%d body=%s", rrTest.Code, rrTest.Body.String())
+	}
+	var probeResp struct {
+		OK        bool  `json:"ok"`
+		LatencyMS int64 `json:"latency_ms"`
+	}
+	if err := json.Unmarshal(rrTest.Body.Bytes(), &probeResp); err != nil {
+		t.Fatalf("decode probeResp: %v", err)
+	}
+	if !probeResp.OK {
+		t.Fatalf("expected probe ok=true, got body=%s", rrTest.Body.String())
 	}
 }

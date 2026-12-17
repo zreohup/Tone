@@ -4,12 +4,17 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"vox/internal/llm"
+	"vox/internal/seal"
 )
 
 const (
@@ -40,8 +45,9 @@ const (
 )
 
 var (
-	ErrNoSpeechCreds = errors.New("speech: no tenant speech credentials and global fallback disabled")
-	ErrOpenerMissing = errors.New("speech: secret opener required for authenticated credential")
+	ErrNoSpeechCreds      = errors.New("speech: no tenant speech credentials and global fallback disabled")
+	ErrOpenerMissing      = errors.New("speech: secret opener required for authenticated credential")
+	ErrOnPremCloudBlocked = errors.New("speech: cloud realtime protocol blocked in onprem edition")
 )
 
 // SpeechCred represents an encrypted realtime/asr/tts credential envelope resolved from PG.
@@ -92,6 +98,7 @@ type speechCacheVal struct {
 // with vox_cred_epoch hot invalidation and transient secret borrowing.
 type TenantSpeechRouter struct {
 	edition     string
+	netPolicy   seal.NetPolicy
 	live        *LiveRouter
 	resolver    SpeechCredResolver
 	opener      SpeechSecretOpener
@@ -116,6 +123,7 @@ func NewTenantSpeechRouter(
 	ed := strings.ToLower(strings.TrimSpace(edition))
 	return &TenantSpeechRouter{
 		edition:     ed,
+		netPolicy:   seal.DefaultNetPolicy(ed),
 		live:        NewLiveRouter(ed),
 		resolver:    resolver,
 		opener:      opener,
@@ -211,8 +219,90 @@ func (r *TenantSpeechRouter) isOnPrem() bool {
 	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
 }
 
-// OpenLive dials the tenant's highest-priority available realtime session, falling back
-// to local_cascade (with tenant-resolved ASR & TTS) when required or on onprem.
+func (r *TenantSpeechRouter) policy() seal.NetPolicy {
+	if r.isOnPrem() {
+		if r != nil && r.netPolicy.Edition == "onprem" && r.netPolicy.BlockedPorts != nil {
+			return r.netPolicy
+		}
+		return seal.DefaultNetPolicy("onprem")
+	}
+	if r != nil && r.netPolicy.Edition != "" && r.netPolicy.BlockedPorts != nil {
+		return r.netPolicy
+	}
+	ed := ""
+	if r != nil {
+		ed = r.edition
+	}
+	return seal.DefaultNetPolicy(ed)
+}
+
+// HasLocalOmni reports whether tenantID has at least one policy-valid local_omni realtime
+// credential configured and returns its resolved voice engine mode ("local_omni_native"
+// or "local_omni_hybrid").
+func (r *TenantSpeechRouter) HasLocalOmni(ctx context.Context, tenantID string) (ok bool, mode string) {
+	if r == nil {
+		return false, ""
+	}
+	entries, _, err := r.ResolveChain(ctx, tenantID, CategoryRealtime, "")
+	if err != nil || len(entries) == 0 {
+		return false, ""
+	}
+	pol := r.policy()
+	for _, entry := range entries {
+		if !strings.EqualFold(strings.TrimSpace(entry.Protocol), llm.ProtocolLocalOmni) {
+			continue
+		}
+		if pol.CheckLocalOmniURL(entry.BaseURL) != nil {
+			continue
+		}
+		hasCustomVoice := r.hasTenantTTS(ctx, tenantID)
+		omniCfg := ParseLocalOmniExtra(entry.ExtraCfg, entry.BaseURL, hasCustomVoice)
+		if omniCfg.VoiceOut == OmniVoiceOutHybridTTS {
+			return true, "local_omni_hybrid"
+		}
+		return true, "local_omni_native"
+	}
+	return false, ""
+}
+
+func (r *TenantSpeechRouter) hasTenantTTS(ctx context.Context, tenantID string) bool {
+	entries, _, err := r.ResolveChain(ctx, tenantID, CategoryTTS, "")
+	if err != nil || len(entries) == 0 {
+		return false
+	}
+	for _, e := range entries {
+		proto := normalizeTTSProtocol(e.Protocol)
+		if !IsSupportedTTSProtocol(proto) {
+			continue
+		}
+		if proto == ProtocolMiniMaxTTS && r.isOnPrem() {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func (r *TenantSpeechRouter) hasCascadeFallback(ctx context.Context, tenantID string, base LiveConfig) bool {
+	hasASR := base.ASR != nil
+	if !hasASR {
+		if asr, err := r.ResolveASR(ctx, tenantID, ""); err == nil && asr != nil {
+			hasASR = true
+		}
+	}
+	hasTTS := base.TTS != nil
+	if !hasTTS {
+		if clients, err := r.ResolveTTSClients(ctx, tenantID, ""); err == nil && clients.PrimaryProtocol != "" {
+			hasTTS = true
+		}
+	}
+	return hasASR && hasTTS
+}
+
+// OpenLive dials the tenant's highest-priority available realtime session.
+// On EDITION=onprem without StrictCascade, OpenLive allows policy-validated local_omni
+// credentials (blocking public cloud realtime protocols) and falls back to local_cascade
+// when no local_omni credential is configured or when local_omni dial fails with fallback enabled.
 func (r *TenantSpeechRouter) OpenLive(
 	ctx context.Context,
 	tenantID, explicitCredID string,
@@ -222,7 +312,51 @@ func (r *TenantSpeechRouter) OpenLive(
 	if r == nil || r.live == nil {
 		return nil, "", ErrSessionClosed
 	}
-	if r.isOnPrem() || base.StrictCascade {
+	if base.StrictCascade {
+		return r.openCascade(ctx, tenantID, base, warm)
+	}
+
+	pol := r.policy()
+	if r.isOnPrem() {
+		entries, allowFallback, err := r.ResolveChain(ctx, tenantID, CategoryRealtime, explicitCredID)
+		if err != nil {
+			return nil, "", err
+		}
+		if len(entries) == 0 {
+			return r.openCascade(ctx, tenantID, base, warm)
+		}
+
+		var lastErr error
+		var blockedErr error
+		for _, entry := range entries {
+			if !strings.EqualFold(strings.TrimSpace(entry.Protocol), llm.ProtocolLocalOmni) {
+				blockedErr = fmt.Errorf("%w: %s", ErrOnPremCloudBlocked, entry.Protocol)
+				slog.Warn("onprem realtime credential blocked by protocol policy",
+					"tenant_id", tenantID, "cred_id", entry.ID, "protocol", entry.Protocol)
+				continue
+			}
+			if uErr := pol.CheckLocalOmniURL(entry.BaseURL); uErr != nil {
+				blockedErr = uErr
+				slog.Warn("onprem local_omni credential blocked by network policy",
+					"tenant_id", tenantID, "cred_id", entry.ID, "err", uErr)
+				continue
+			}
+			sess, kind, dialErr := r.dialLocalOmniEntry(ctx, tenantID, entry, base, warm, pol)
+			if dialErr == nil {
+				return sess, kind, nil
+			}
+			lastErr = dialErr
+		}
+
+		if allowFallback && strings.TrimSpace(explicitCredID) == "" && r.hasCascadeFallback(ctx, tenantID, base) {
+			return r.openCascade(ctx, tenantID, base, warm)
+		}
+		if lastErr != nil {
+			return nil, "", lastErr
+		}
+		if blockedErr != nil {
+			return nil, "", blockedErr
+		}
 		return r.openCascade(ctx, tenantID, base, warm)
 	}
 
@@ -233,6 +367,18 @@ func (r *TenantSpeechRouter) OpenLive(
 
 	var lastErr error
 	for _, entry := range entries {
+		if strings.EqualFold(strings.TrimSpace(entry.Protocol), llm.ProtocolLocalOmni) {
+			if uErr := pol.CheckLocalOmniURL(entry.BaseURL); uErr != nil {
+				lastErr = uErr
+				continue
+			}
+			sess, kind, dialErr := r.dialLocalOmniEntry(ctx, tenantID, entry, base, warm, pol)
+			if dialErr == nil {
+				return sess, kind, nil
+			}
+			lastErr = dialErr
+			continue
+		}
 		sess, kind, dialErr := r.dialRealtimeEntry(ctx, entry, base, warm)
 		if dialErr == nil {
 			return sess, kind, nil
@@ -247,6 +393,64 @@ func (r *TenantSpeechRouter) OpenLive(
 		return nil, "", lastErr
 	}
 	return nil, "", ErrNoSpeechCreds
+}
+
+func (r *TenantSpeechRouter) dialLocalOmniEntry(
+	ctx context.Context,
+	tenantID string,
+	entry SpeechCred,
+	base LiveConfig,
+	warm []MemoryTurn,
+	pol seal.NetPolicy,
+) (LiveSession, string, error) {
+	existingCfg, hasExisting := LocalOmniConfigFromContext(ctx)
+	hasCustomVoice := strings.HasPrefix(strings.TrimSpace(base.VoiceID), "vc_") ||
+		(hasExisting && existingCfg.ResolvedVoice != nil) ||
+		r.hasTenantTTS(ctx, tenantID)
+
+	omniCfg := ParseLocalOmniExtra(entry.ExtraCfg, entry.BaseURL, hasCustomVoice)
+	if hasExisting {
+		if omniCfg.SeatName == "" && strings.TrimSpace(existingCfg.SeatName) != "" {
+			omniCfg.SeatName = strings.TrimSpace(existingCfg.SeatName)
+		}
+		if omniCfg.Dialect == "" && strings.TrimSpace(existingCfg.Dialect) != "" {
+			omniCfg.Dialect = strings.TrimSpace(existingCfg.Dialect)
+		}
+		if omniCfg.ResolvedVoice == nil && existingCfg.ResolvedVoice != nil {
+			cp := *existingCfg.ResolvedVoice
+			omniCfg.ResolvedVoice = &cp
+		}
+		if existingCfg.SilenceMS > 0 && (entry.ExtraCfg == nil || entry.ExtraCfg["silence_ms"] == nil) {
+			omniCfg.SilenceMS = existingCfg.SilenceMS
+		}
+		if existingCfg.BargeMS > 0 && (entry.ExtraCfg == nil || entry.ExtraCfg["barge_ms"] == nil) {
+			omniCfg.BargeMS = existingCfg.BargeMS
+		}
+	}
+
+	omniCfg.Dialer = pol.SafeLocalOmniDialer(10 * time.Second)
+	omniCfg.HTTPClient = pol.SafeLocalOmniClient(30 * time.Second)
+
+	callCtx := ctx
+	if omniCfg.VoiceOut == OmniVoiceOutHybridTTS {
+		if clients, err := r.ResolveTTSClients(callCtx, tenantID, ""); err == nil {
+			callCtx = WithTTSClients(callCtx, clients)
+			if base.TTS == nil && clients.Cosy != nil {
+				base.TTS = clients.Cosy
+			}
+		} else {
+			callCtx = WithTTSClients(callCtx, ResolvedTTSClients{
+				Edition:      r.edition,
+				HTTPClient:   r.httpClient,
+				SecretOpener: r.opener,
+			})
+		}
+	}
+	callCtx = WithLocalOmniConfig(callCtx, omniCfg)
+
+	omniEntry := entry
+	omniEntry.Protocol = DriverLocalOmni
+	return r.dialRealtimeEntry(callCtx, omniEntry, base, warm)
 }
 
 func (r *TenantSpeechRouter) dialRealtimeEntry(

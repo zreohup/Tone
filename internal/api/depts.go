@@ -39,6 +39,7 @@ type LiveCallSnapshot struct {
 	LastUtterances []LiveUtterance `json:"last_utterances,omitempty"`
 	GuardHits      int             `json:"guard_hits"`
 	NeedsAttention bool            `json:"needs_attention"`
+	EngineMode     string          `json:"engine_mode,omitempty"`
 }
 
 // QueueLiveProvider supplies live trunk active counts, outbound dial-pool

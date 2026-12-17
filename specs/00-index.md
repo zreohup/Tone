@@ -25,6 +25,7 @@
 | `specs/10-voice-hub.md` | 2026 五开源（`VoxCPM2` + `Ming-3.0`）四云（`MiniMax`）一标准语音槽、净底噪归一化、总后台穿透、`voice-studio` 受控技能与七环全产品周期闭环 | **全体 1+12 智能体** | `migrations/009_voice_hub.sql`, `internal/{store,seed,speech,llm,api,mcp}/*`, `cmd/voxd/main.go`, `packs/default/skills/voice-studio/*`, `ui/src/**`, `deploy/onprem/*`, `scripts/gate18_voice_hub.sh` |
 | `specs/11-call-loop.md` | 呼入应答驻留与主被叫透传、令牌桶外呼池与 CAS 防双拨、千人千面注入与级联多轮记忆、真名养成与未接自动重排、双通道 ID 真人桥接及三源批次闭环 | **全体 1+12 智能体** | `migrations/010_call_loop.sql`, `deploy/**`, `internal/{store,trunk,sip,speech,mcp,outbox,api}/*`, `cmd/voxd/*`, `packs/**`, `ui/src/**`, `scripts/gate19_call_loop.sh` |
 | `specs/12-dept-queues.md` | 组织部门四层人设、呼入保底与租户级多队列公平调度、接通瞬时认知与 20ms 环境声学装载、全路径零自曝护栏、并发实况墙、重拨耗尽 IM 升级及首屏静态包瘦身闭环 | **全体 1+12 智能体** | `migrations/011_dept_queues.sql`, `internal/{store,trunk,sip,audio,llm,speech,outbox,mcp,api}/*`, `cmd/voxd/*`, `packs/**`, `ui/src/**`, `scripts/gate20_depts.sh` |
+| `specs/13-omni-tone.md` | 本地大参数原生音频直入免独立 ASR 引擎（双传输 + 原生直出与自定义音色联动 + 右声道证据链与降级自愈）、`Tone` 工业声学品牌界面（音叉徽标、6 卡 3D 点阵自检、边缘声学光晕、人民币 `¥` 统一）与 Gate 21 契约 | **全体 1+12 智能体** | `migrations/012_omni_tone.sql`, `internal/{seal,store,llm,speech,api}/*`, `cmd/{voxd,voxapp}/*`, `deploy/onprem/*`, `ui/**`, `scripts/gate21_omni.sh` |
 
 ---
 

@@ -6,6 +6,8 @@ import { useAppStore, type AppRoute } from '../lib/store'
 import { useGlassEnv } from './controls-gate'
 import { GlassBadge } from './liquid-glass/glass-badge'
 import { GlassTabs } from './liquid-glass/glass-tabs'
+import { ToneAura, type ToneAuraState } from './tone-aura'
+import { ToneMark, type ToneMarkStatus } from './tone-mark'
 
 const QuickInitWizard = lazy(() =>
   import('../guide/quick-init').then((m) => ({ default: m.QuickInitWizard })),
@@ -42,6 +44,10 @@ export function AppShell({ children }: { children: ReactNode }) {
     route,
     navigate,
     seatState,
+    wsConnected,
+    callState,
+    activeCalls,
+    callUtterances,
     triggerLock,
     switchShiftLogout,
     onboardingOpen,
@@ -107,8 +113,39 @@ export function AppShell({ children }: { children: ReactNode }) {
           ? '锁屏'
           : '离线'
 
+  const liveCallList = Object.values(activeCalls)
+  const hasActiveCall = liveCallList.length > 0 || callState === 'IN_CALL' || callState === 'RINGING'
+  const toneMarkStatus: ToneMarkStatus = hasActiveCall
+    ? 'active'
+    : seatState === 'offline' && !wsConnected
+      ? 'offline'
+      : 'ready'
+
+  const auraState: ToneAuraState = (() => {
+    if (liveCallList.some((c) => c.needs_attention || (c.guard_hits ?? 0) > 0)) {
+      return 'attention'
+    }
+    if (liveCallList.length > 0) {
+      let latestChannel: 0 | 1 | null = null
+      let latestSeq = -1
+      for (const call of liveCallList) {
+        const items = callUtterances[call.call_id] ?? call.last_utterances ?? []
+        const last = items[items.length - 1]
+        if (last && last.seq >= latestSeq) {
+          latestSeq = last.seq
+          latestChannel = last.channel
+        }
+      }
+      return latestChannel === 0 ? 'speaking' : 'listening'
+    }
+    if (callState === 'IN_CALL') return 'speaking'
+    if (callState === 'RINGING') return 'listening'
+    return 'idle'
+  })()
+
   return (
     <div className="flex min-h-screen flex-col bg-[#080C14] text-slate-100">
+      <ToneAura state={auraState} scope="viewport" liteMode={fallbackActive} />
       {showLicenseBanner && (
         <div
           role="status"
@@ -136,9 +173,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-[#0b1120] px-4">
         <div className="flex items-center gap-3">
-          <div className="flex size-8 items-center justify-center rounded-lg bg-sky-500/20 text-sm font-bold text-sky-300">
-            V
-          </div>
+          <ToneMark size={32} status={toneMarkStatus} />
           <div className="leading-tight">
             <div className="text-xs font-semibold text-white">{session.tenantName}</div>
             <div className="text-[11px] text-slate-400">

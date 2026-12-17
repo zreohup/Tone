@@ -197,7 +197,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     serverUrl: typeof window !== 'undefined' ? window.location.origin : 'https://127.0.0.1:8080',
     tenantCode: 'local',
     edition: isDesktopEnv() ? 'onprem' : 'cloud',
-    brandName: '企业语音协同工作台',
+    brandName: 'Tone 企业语音协同工作台',
     minClientMajor: 1,
     clientMajor: 1,
     certPinned: true,

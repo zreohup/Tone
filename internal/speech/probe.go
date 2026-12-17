@@ -11,11 +11,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
+
+	"vox/internal/llm"
+	"vox/internal/seal"
 )
 
 const (
@@ -86,7 +91,7 @@ func ProbeSpeech(
 	case CategoryTTS:
 		return probeTTS(ctx, client, target, modelName, extraCfg)
 	case CategoryRealtime:
-		return probeRealtime(ctx, client, protocol, target, authScheme, authHeader, secret)
+		return probeRealtime(ctx, client, protocol, target, modelName, authScheme, authHeader, extraCfg, secret)
 	default:
 		return false, 0, fmt.Errorf("speech: unsupported probe category %q", category).Error()
 	}
@@ -197,9 +202,14 @@ func probeTTS(ctx context.Context, client *http.Client, baseURL, speakerID strin
 func probeRealtime(
 	ctx context.Context,
 	client *http.Client,
-	protocol, baseURL, authScheme, authHeader string,
+	protocol, baseURL, modelName, authScheme, authHeader string,
+	extraCfg map[string]any,
 	secret []byte,
 ) (ok bool, latencyMs int64, detail string) {
+	if strings.EqualFold(strings.TrimSpace(protocol), llm.ProtocolLocalOmni) {
+		return probeLocalOmni(ctx, client, baseURL, modelName, authScheme, authHeader, extraCfg, secret)
+	}
+
 	wsURL := baseURL
 	if strings.HasPrefix(wsURL, "https://") {
 		wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
@@ -259,6 +269,174 @@ func probeRealtime(
 	}
 
 	return true, time.Since(start).Milliseconds(), "ok"
+}
+
+func probeLocalOmniPolicy() seal.NetPolicy {
+	ed := strings.ToLower(strings.TrimSpace(os.Getenv("EDITION")))
+	netMode := strings.ToLower(strings.TrimSpace(os.Getenv("VOX_NET_MODE")))
+	if ed == "cloud" && netMode != "onprem" {
+		return seal.DefaultNetPolicy("cloud")
+	}
+	return seal.DefaultNetPolicy("onprem")
+}
+
+func probeLocalOmni(
+	ctx context.Context,
+	client *http.Client,
+	baseURL, modelName, authScheme, authHeader string,
+	extraCfg map[string]any,
+	secret []byte,
+) (ok bool, latencyMs int64, detail string) {
+	pol := probeLocalOmniPolicy()
+	if err := pol.CheckLocalOmniURL(baseURL); err != nil {
+		return false, 0, err.Error()
+	}
+	if client == nil || client.Transport == nil {
+		client = pol.SafeLocalOmniClient(defaultSpeechProbeTimeout)
+	}
+
+	omniCfg := ParseLocalOmniExtra(extraCfg, baseURL, false)
+
+	hdr := make(http.Header)
+	cfg := LiveConfig{}
+	applySpeechAuth(&cfg, authScheme, authHeader, secret)
+	defer cfg.Clear()
+	if len(cfg.EphemeralAuth) > 0 {
+		hdr.Set("Authorization", "Bearer "+string(cfg.EphemeralAuth))
+	}
+	for k, v := range cfg.Headers {
+		hdr.Set(k, v)
+	}
+
+	if omniCfg.Transport == OmniTransportWSRealtime {
+		wsURL := baseURL
+		if strings.HasPrefix(wsURL, "https://") {
+			wsURL = "wss://" + strings.TrimPrefix(wsURL, "https://")
+		} else if strings.HasPrefix(wsURL, "http://") {
+			wsURL = "ws://" + strings.TrimPrefix(wsURL, "http://")
+		}
+
+		start := time.Now()
+		ws, err := dialWSWithClient(ctx, wsURL, hdr, client)
+		if err != nil {
+			return false, time.Since(start).Milliseconds(), err.Error()
+		}
+		defer func() {
+			if closeErr := ws.close(); closeErr != nil && !ok && detail == "" {
+				detail = closeErr.Error()
+			}
+		}()
+
+		sessCfg := map[string]any{
+			"modalities":         []string{"text", "audio"},
+			"input_audio_format": "pcm16",
+			"voice":              omniCfg.OmniVoice,
+		}
+		if m := strings.TrimSpace(modelName); m != "" {
+			sessCfg["input_audio_transcription"] = map[string]string{"model": m}
+		}
+		updBytes, mErr := json.Marshal(map[string]any{
+			"type":    "session.update",
+			"session": sessCfg,
+		})
+		if mErr != nil {
+			return false, time.Since(start).Milliseconds(), mErr.Error()
+		}
+		if wErr := ws.writeFrame(wsOpText, updBytes); wErr != nil {
+			return false, time.Since(start).Milliseconds(), wErr.Error()
+		}
+		if deadline, hasDeadline := ctx.Deadline(); hasDeadline {
+			if dErr := ws.conn.SetReadDeadline(deadline); dErr != nil {
+				return false, time.Since(start).Milliseconds(), dErr.Error()
+			}
+		}
+		_, raw, rErr := ws.readFrame()
+		if rErr != nil {
+			return false, time.Since(start).Milliseconds(), rErr.Error()
+		}
+		var ack struct {
+			Type  string          `json:"type"`
+			Error json.RawMessage `json:"error"`
+		}
+		if uErr := json.Unmarshal(raw, &ack); uErr == nil {
+			if strings.EqualFold(ack.Type, "error") || (len(ack.Error) > 0 && string(ack.Error) != "null" && string(ack.Error) != `""`) {
+				return false, time.Since(start).Milliseconds(), extractOmniProbeError(ack.Error, string(raw))
+			}
+		}
+		return true, time.Since(start).Milliseconds(), "ok (ws_realtime)"
+	}
+
+	modelsURL := buildOmniModelsURL(baseURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, modelsURL, nil)
+	if err != nil {
+		return false, 0, err.Error()
+	}
+	for k, vals := range hdr {
+		for _, v := range vals {
+			req.Header.Add(k, v)
+		}
+	}
+
+	start := time.Now()
+	resp, err := client.Do(req)
+	if err != nil {
+		return false, time.Since(start).Milliseconds(), err.Error()
+	}
+	defer func() {
+		if cErr := resp.Body.Close(); cErr != nil && !ok && detail == "" {
+			detail = cErr.Error()
+		}
+	}()
+
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, 256*1024))
+	if readErr != nil {
+		return false, time.Since(start).Milliseconds(), readErr.Error()
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(body))
+		if msg == "" {
+			msg = fmt.Sprintf("http %d", resp.StatusCode)
+		}
+		return false, time.Since(start).Milliseconds(), msg
+	}
+
+	var list struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if uErr := json.Unmarshal(body, &list); uErr == nil && len(list.Data) > 0 {
+		return true, time.Since(start).Milliseconds(), fmt.Sprintf("ok (http_audio, models=%d)", len(list.Data))
+	}
+	return true, time.Since(start).Milliseconds(), "ok (http_audio)"
+}
+
+func buildOmniModelsURL(baseURL string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	switch {
+	case strings.HasSuffix(trimmed, "/v1/models"):
+		return trimmed
+	case strings.HasSuffix(trimmed, "/v1/chat/completions"):
+		return strings.TrimSuffix(trimmed, "/chat/completions") + "/models"
+	case strings.HasSuffix(trimmed, "/v1"):
+		return trimmed + "/models"
+	default:
+		return trimmed + "/v1/models"
+	}
+}
+
+func extractOmniProbeError(raw json.RawMessage, fallback string) string {
+	var s string
+	if json.Unmarshal(raw, &s) == nil && strings.TrimSpace(s) != "" {
+		return strings.TrimSpace(s)
+	}
+	var obj struct {
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &obj) == nil && strings.TrimSpace(obj.Message) != "" {
+		return strings.TrimSpace(obj.Message)
+	}
+	return strings.TrimSpace(fallback)
 }
 
 // dialWSWithClient dials RFC 6455 WebSocket while honoring any custom DialContext

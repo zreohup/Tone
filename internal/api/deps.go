@@ -385,7 +385,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 		cfg.DSBotWebBaseURL = "http://127.0.0.1:3080"
 	}
 	if strings.TrimSpace(cfg.BrandName) == "" {
-		cfg.BrandName = "Vox"
+		cfg.BrandName = "Tone"
 	}
 	if strings.TrimSpace(cfg.MinClientVer) == "" {
 		cfg.MinClientVer = "3.0.0"

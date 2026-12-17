@@ -71,6 +71,8 @@ function voiceSourceBadge(kind: VoiceSourceKind): { label: string; cls: string }
 
 function voiceEngineText(engineKind: string): string {
   switch (engineKind) {
+    case 'local_omni':
+      return '本地原生全模态语音'
     case 'local_voxcpm':
       return 'VoxCPM2 本地高保真语音'
     case 'local_ming':
@@ -150,6 +152,41 @@ function guardActionLabel(action: string): string {
   return action
 }
 
+type OmniTransport = 'auto' | 'ws_realtime' | 'http_audio'
+type OmniVoiceOut = 'auto' | 'native_audio' | 'hybrid_tts'
+
+interface OmniScanHit {
+  category: string
+  protocol: string
+  name: string
+  base_url: string
+  models?: string[]
+  transport?: string
+  latency_ms?: number
+}
+
+interface CredSummaryRow {
+  id?: string
+  category?: string
+  protocol?: string
+  name?: string
+  base_url?: string
+  model_name?: string
+  extra_cfg?: Record<string, unknown>
+}
+
+function omniTransportLabel(val?: string): string {
+  if (val === 'ws_realtime') return '实时双向流'
+  if (val === 'http_audio') return '音频分段直入'
+  return '自动识别'
+}
+
+function omniVoiceOutLabel(val?: string): string {
+  if (val === 'native_audio') return '原生音频直出'
+  if (val === 'hybrid_tts') return '自定义音色联动'
+  return '自动联动'
+}
+
 export function SpeechPage() {
   const { openModal, notify } = useAppStore()
   const [voices, setVoices] = useState<StudioVoiceItem[]>([])
@@ -174,6 +211,19 @@ export function SpeechPage() {
   const [cfgSoothing, setCfgSoothing] = useState('')
   const [strictCascade, setStrictCascade] = useState(false)
   const [showVault, setShowVault] = useState(false)
+  const [omniName, setOmniName] = useState('本地原生全模态语音')
+  const [omniBaseUrl, setOmniBaseUrl] = useState('')
+  const [omniModel, setOmniModel] = useState('')
+  const [omniSecret, setOmniSecret] = useState('')
+  const [omniTransport, setOmniTransport] = useState<OmniTransport>('auto')
+  const [omniVoiceOut, setOmniVoiceOut] = useState<OmniVoiceOut>('auto')
+  const [omniVoice, setOmniVoice] = useState('Chelsie')
+  const [omniScanning, setOmniScanning] = useState(false)
+  const [omniProbing, setOmniProbing] = useState(false)
+  const [omniSaving, setOmniSaving] = useState(false)
+  const [omniHits, setOmniHits] = useState<OmniScanHit[]>([])
+  const [omniProbeMsg, setOmniProbeMsg] = useState('')
+  const [omniProbeOk, setOmniProbeOk] = useState<boolean | null>(null)
 
   const mediaStreamRef = useRef<MediaStream | null>(null)
   const audioCtxRef = useRef<AudioContext | null>(null)
@@ -204,7 +254,7 @@ export function SpeechPage() {
     const load = async () => {
       setLoadError('')
       try {
-        const [vRes, gRes, cRes] = await Promise.allSettled([
+        const [vRes, gRes, cRes, credRes] = await Promise.allSettled([
           apiFetch<{ items?: RawVoiceRow[]; voices?: RawVoiceRow[] }>('GET', '/api/v1/voices', undefined, true),
           apiFetch<{ items?: GuardItem[]; guards?: GuardItem[] }>('GET', '/api/v1/guards', undefined, true),
           apiFetch<{
@@ -219,6 +269,7 @@ export function SpeechPage() {
               strict_cascade?: boolean
             }>
           }>('GET', '/api/v1/speech-configs', undefined, true),
+          apiFetch<{ items?: CredSummaryRow[]; creds?: CredSummaryRow[] }>('GET', '/api/v1/creds', undefined, true),
         ])
         if (cancelled) return
         if (vRes.status === 'fulfilled') {
@@ -239,6 +290,29 @@ export function SpeechPage() {
           setCfgObjective(first.objective ?? '')
           setCfgSoothing(first.soothing_text ?? '')
           setStrictCascade(Boolean(first.strict_cascade))
+        }
+        if (credRes.status === 'fulfilled') {
+          const creds = credRes.value.items ?? credRes.value.creds ?? []
+          const existingOmni = creds.find((c) => c.protocol === 'local_omni')
+          if (existingOmni) {
+            if (existingOmni.name) setOmniName(existingOmni.name)
+            if (existingOmni.base_url) setOmniBaseUrl(existingOmni.base_url)
+            if (existingOmni.model_name) setOmniModel(existingOmni.model_name)
+            const extra = existingOmni.extra_cfg
+            if (extra && typeof extra === 'object') {
+              const tr = String(extra.transport ?? 'auto')
+              if (tr === 'ws_realtime' || tr === 'http_audio' || tr === 'auto') {
+                setOmniTransport(tr)
+              }
+              const vo = String(extra.voice_out ?? 'auto')
+              if (vo === 'native_audio' || vo === 'hybrid_tts' || vo === 'auto') {
+                setOmniVoiceOut(vo)
+              }
+              if (typeof extra.omni_voice === 'string' && extra.omni_voice.trim()) {
+                setOmniVoice(extra.omni_voice.trim())
+              }
+            }
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -565,6 +639,136 @@ export function SpeechPage() {
     }
   }
 
+  const scanLocalOmni = async () => {
+    setOmniScanning(true)
+    setOmniProbeMsg('')
+    try {
+      const res = await apiFetch<{ endpoints?: OmniScanHit[]; items?: OmniScanHit[] }>(
+        'POST',
+        '/api/v1/providers/scan',
+        {},
+        true,
+      )
+      const all = res.endpoints ?? res.items ?? []
+      const hits = all.filter((ep) => ep.protocol === 'local_omni' || ep.category === 'realtime')
+      setOmniHits(hits)
+      if (hits.length === 0) {
+        notify('内网扫描完成', '暂未发现本地原生全模态语音服务，可手动填写服务地址', 'info')
+      } else {
+        const first = hits[0]
+        if (!omniBaseUrl.trim() && first.base_url) {
+          setOmniBaseUrl(first.base_url)
+          if (first.name) setOmniName(first.name)
+          if (first.models?.[0]) setOmniModel(first.models[0])
+          if (first.transport === 'ws_realtime' || first.transport === 'http_audio') {
+            setOmniTransport(first.transport)
+          }
+        }
+        notify('发现本地原生全模态语音', `已发现 ${hits.length} 个内网全模态语音端点`, 'success')
+      }
+    } catch (err) {
+      notify('内网扫描失败', formatUserError(err, '扫描内网全模态算力服务失败，请稍后重试'), 'error')
+    } finally {
+      setOmniScanning(false)
+    }
+  }
+
+  const probeLocalOmni = async () => {
+    if (!omniBaseUrl.trim()) {
+      notify('请填写服务访问地址', '填写本地原生全模态语音服务地址后再发起探活', 'error')
+      return
+    }
+    setOmniProbing(true)
+    setOmniProbeMsg('')
+    setOmniProbeOk(null)
+    try {
+      const res = await apiFetch<{ ok?: boolean; latency_ms?: number; first_token_ms?: number; detail?: string }>(
+        'POST',
+        '/api/v1/providers/test',
+        {
+          category: 'realtime',
+          protocol: 'local_omni',
+          base_url: omniBaseUrl.trim(),
+          model_name: omniModel.trim(),
+          auth_scheme: omniSecret.trim() ? 'bearer' : 'none',
+          secret: omniSecret.trim() || undefined,
+          extra_cfg: {
+            transport: omniTransport,
+            voice_out: omniVoiceOut,
+            omni_voice: omniVoice.trim() || 'Chelsie',
+          },
+        },
+        true,
+      )
+      const ms = res.latency_ms ?? res.first_token_ms ?? 0
+      if (res.ok) {
+        setOmniProbeOk(true)
+        setOmniProbeMsg(`探活通过 · ${omniTransportLabel(omniTransport)} · ${omniVoiceOutLabel(omniVoiceOut)} · 响应 ${ms} 毫秒`)
+        notify('全模态语音探活通过', `响应延迟 ${ms} 毫秒，无需独立语音识别通道`, 'success')
+      } else {
+        setOmniProbeOk(false)
+        setOmniProbeMsg('探活未通过，请核对服务地址、端口及模型名称')
+        notify('全模态语音探活未通过', '请核对内网服务地址与端口状态', 'error')
+      }
+    } catch (err) {
+      setOmniProbeOk(false)
+      setOmniProbeMsg(formatUserError(err, '探活请求失败，请确认服务已启动'))
+      notify('探活失败', formatUserError(err, '无法连通本地原生全模态语音服务'), 'error')
+    } finally {
+      setOmniProbing(false)
+    }
+  }
+
+  const saveLocalOmni = async (overrideHit?: OmniScanHit) => {
+    const targetUrl = (overrideHit?.base_url ?? omniBaseUrl).trim()
+    if (!targetUrl) {
+      notify('请填写服务访问地址', '保存本地原生全模态语音配置前需填写内网地址', 'error')
+      return
+    }
+    const resolvedTransport: OmniTransport =
+      overrideHit?.transport === 'ws_realtime' || overrideHit?.transport === 'http_audio'
+        ? overrideHit.transport
+        : omniTransport
+    const resolvedName = (overrideHit?.name ?? omniName).trim() || '本地原生全模态语音'
+    const resolvedModel = (overrideHit?.models?.[0] ?? omniModel).trim()
+    setOmniSaving(true)
+    try {
+      await apiFetch(
+        'POST',
+        '/api/v1/creds',
+        {
+          category: 'realtime',
+          protocol: 'local_omni',
+          name: resolvedName,
+          base_url: targetUrl,
+          model_name: resolvedModel,
+          auth_scheme: omniSecret.trim() ? 'bearer' : 'none',
+          secret: omniSecret.trim() || undefined,
+          extra_cfg: {
+            transport: resolvedTransport,
+            voice_out: omniVoiceOut,
+            omni_voice: omniVoice.trim() || 'Chelsie',
+          },
+          is_default: true,
+          enabled: true,
+        },
+        true,
+      )
+      if (overrideHit) {
+        setOmniName(resolvedName)
+        setOmniBaseUrl(targetUrl)
+        setOmniModel(resolvedModel)
+        setOmniTransport(resolvedTransport)
+      }
+      setOmniSecret('')
+      notify('本地原生全模态语音已启用', '免独立语音识别链路已加密保存并设为默认引擎', 'success')
+    } catch (err) {
+      notify('保存全模态语音失败', formatUserError(err, '凭据保存未通过，请检查地址与参数后重试'), 'error')
+    } finally {
+      setOmniSaving(false)
+    }
+  }
+
   const saveSpeechConfig = async () => {
     try {
       const saved = await apiFetch<{ id?: string }>(
@@ -622,6 +826,190 @@ export function SpeechPage() {
           </Suspense>
         </div>
       )}
+
+      <section
+        data-testid="local-omni-panel"
+        className="col-span-12 space-y-3 rounded-2xl border border-emerald-400/20 bg-[#0d1424] p-4 text-xs"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">本地原生全模态语音</h2>
+              <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-medium text-emerald-200">
+                免独立语音识别直入
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              直连内网原生全模态音频模型，无需部署独立语音识别服务；支持原生音频直出或联动本机构自定义音色
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={omniScanning}
+              onClick={() => void scanLocalOmni()}
+              className="h-9 rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+            >
+              {omniScanning ? '扫描内网中...' : '一键扫描内网全模态'}
+            </button>
+            <button
+              type="button"
+              disabled={omniProbing}
+              onClick={() => void probeLocalOmni()}
+              className="h-9 rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-xs font-medium text-slate-100 hover:bg-white/[0.12] disabled:opacity-50"
+            >
+              {omniProbing ? '探活中...' : '连通探活'}
+            </button>
+            <button
+              type="button"
+              disabled={omniSaving}
+              onClick={() => void saveLocalOmni()}
+              className="h-9 rounded-full bg-emerald-600 px-4 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {omniSaving ? '保存中...' : '保存全模态引擎'}
+            </button>
+          </div>
+        </div>
+
+        {omniHits.length > 0 && (
+          <div className="space-y-1.5 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="text-[11px] font-medium text-slate-300">已发现的内网原生全模态服务端点</div>
+            {omniHits.map((ep) => (
+              <div
+                key={`${ep.base_url}-${ep.name}`}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+              >
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
+                    <span>{ep.name || '本地原生全模态语音'}</span>
+                    <span className="rounded border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
+                      {omniTransportLabel(ep.transport)}
+                    </span>
+                  </div>
+                  <div className="font-mono text-[11px] text-slate-400">
+                    {ep.base_url}
+                    {ep.models?.[0] ? ` · ${ep.models[0]}` : ''}
+                    {typeof ep.latency_ms === 'number' ? ` · ${ep.latency_ms} 毫秒` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOmniName(ep.name || '本地原生全模态语音')
+                      setOmniBaseUrl(ep.base_url)
+                      setOmniModel(ep.models?.[0] ?? '')
+                      if (ep.transport === 'ws_realtime' || ep.transport === 'http_audio') {
+                        setOmniTransport(ep.transport)
+                      }
+                    }}
+                    className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1]"
+                  >
+                    填入表单
+                  </button>
+                  <button
+                    type="button"
+                    disabled={omniSaving}
+                    onClick={() => void saveLocalOmni(ep)}
+                    className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-emerald-500 disabled:opacity-50"
+                  >
+                    一键启用
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">通道显示名称</FieldLabel>
+            <input
+              aria-label="通道显示名称"
+              value={omniName}
+              onChange={(e) => setOmniName(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
+            <input
+              aria-label="全模态服务访问地址"
+              value={omniBaseUrl}
+              onChange={(e) => setOmniBaseUrl(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">模型标识名称</FieldLabel>
+            <input
+              aria-label="全模态模型标识名称"
+              value={omniModel}
+              onChange={(e) => setOmniModel(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">传输方式</FieldLabel>
+            <select
+              aria-label="传输方式"
+              value={omniTransport}
+              onChange={(e) => setOmniTransport(e.target.value as OmniTransport)}
+              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white outline-none focus:border-sky-400"
+            >
+              <option value="auto">自动识别</option>
+              <option value="ws_realtime">实时双向流</option>
+              <option value="http_audio">音频分段直入</option>
+            </select>
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">发声方式</FieldLabel>
+            <select
+              aria-label="发声方式"
+              value={omniVoiceOut}
+              onChange={(e) => setOmniVoiceOut(e.target.value as OmniVoiceOut)}
+              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white outline-none focus:border-sky-400"
+            >
+              <option value="auto">自动联动</option>
+              <option value="native_audio">原生音频直出</option>
+              <option value="hybrid_tts">自定义音色联动</option>
+            </select>
+          </Field>
+          <Field className="flex flex-col gap-1">
+            <FieldLabel className="text-slate-300">原生说话人</FieldLabel>
+            <input
+              aria-label="原生说话人"
+              value={omniVoice}
+              onChange={(e) => setOmniVoice(e.target.value)}
+              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+            />
+          </Field>
+        </div>
+
+        <Field className="flex flex-col gap-1">
+          <FieldLabel className="text-slate-300">内网访问密钥（免密部署可留空，保存后不回显明文）</FieldLabel>
+          <input
+            aria-label="全模态内网访问密钥"
+            type="password"
+            value={omniSecret}
+            onChange={(e) => setOmniSecret(e.target.value)}
+            className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+          />
+        </Field>
+
+        {omniProbeMsg && (
+          <div
+            role="status"
+            className={`rounded-xl border px-3 py-2 text-xs ${
+              omniProbeOk
+                ? 'border-emerald-400/35 bg-emerald-500/10 text-emerald-200'
+                : 'border-rose-400/35 bg-rose-500/10 text-rose-200'
+            }`}
+          >
+            {omniProbeMsg}
+          </div>
+        )}
+      </section>
 
       <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
         <div className="flex items-center justify-between">

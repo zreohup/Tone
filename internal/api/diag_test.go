@@ -998,3 +998,230 @@ func TestDiagPreAuthHardeningUntrustedTagSilenceAndAck(t *testing.T) {
 		t.Fatalf("resolve failed: %d %s", rrRes.Code, rrRes.Body.String())
 	}
 }
+
+func TestWave15ZeroASRReadinessDiagAndOpsTenantsPG(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	st := openBizTestStore(t)
+	ctx := context.Background()
+	kv := NewMemKV(time.Now)
+
+	p, err := NewPortal(Config{
+		Edition: EditionOnPrem,
+		Store:   st,
+		KV:      kv,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_diag_omni_" + suffix
+	adminHash, err := p.auth.HashPassword("ToneDiag#2026!")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := st.ProvisionTenant(ctx, "sys", store.Tenant{
+		TenantID: tid,
+		Code:     "domni" + suffix,
+		Name:     "Omni Diag Org",
+		Edition:  EditionOnPrem,
+		Tier:     "flagship",
+		Status:   "active",
+	}, "admin_"+suffix, "Diag Admin", adminHash); err != nil {
+		t.Fatalf("ProvisionTenant: %v", err)
+	}
+	users, err := st.ListUsers(ctx, tid, store.UserFilter{})
+	if err != nil || len(users) == 0 {
+		t.Fatalf("ListUsers: %v len=%d", err, len(users))
+	}
+	adminID := users[0].ID
+	adminPriv, adminPubDER, _, _ := genDeviceKeypair(t)
+	pubSum := sha256.Sum256(adminPubDER)
+	dev, err := st.EnrollPhysicalDevice(ctx, tid, store.DeviceEnroll{
+		Kind:     "physical",
+		SlotKey:  "slot_domni_" + suffix,
+		Label:    "Tone Desk",
+		PubKey:   adminPubDER,
+		FPSHA256: pubSum[:],
+		Status:   "active",
+	})
+	if err != nil {
+		t.Fatalf("EnrollPhysicalDevice: %v", err)
+	}
+	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
+	connID := "ws_domni_" + suffix
+	_ = kv.Set(ctx, "vox:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
+	adminToks, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
+		TenantID: tid,
+		UserID:   adminID,
+		Role:     "org_admin",
+		AuthVer:  users[0].AuthVer,
+		Status:   "active",
+	}, dev, jkt, "full")
+	if err != nil {
+		t.Fatalf("IssueTokens admin: %v", err)
+	}
+
+	// Super-admin token for /api/v1/ops/tenants verification.
+	saToks, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
+		TenantID: tid,
+		UserID:   adminID,
+		Role:     "super_admin",
+		AuthVer:  users[0].AuthVer,
+		Status:   "active",
+	}, dev, jkt, "full")
+	if err != nil {
+		t.Fatalf("IssueTokens super_admin: %v", err)
+	}
+
+	// Create one enabled route; ZERO CategoryASR and ZERO CategoryTTS credentials.
+	if _, err := st.BindRoute(ctx, tid, store.Route{
+		ID:        "rt_omni_" + suffix,
+		Code:      "omni_in_" + suffix,
+		Name:      "全模态呼入线",
+		Direction: "inbound",
+		DID:       "4008" + suffix[:6],
+		Enabled:   true,
+	}); err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	// 1. Configure ONLY local_omni (native_audio, zero ASR, zero TTS).
+	rrOmni := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", adminToks.AccessToken, adminPriv, connID, map[string]any{
+		"category":    "realtime",
+		"protocol":    "local_omni",
+		"name":        "Local Omni Native",
+		"base_url":    "ws://10.10.0.9:8007/v1/realtime",
+		"model_name":  "Qwen3-Omni-30B-A3B",
+		"auth_scheme": "none",
+		"extra_cfg": map[string]any{
+			"transport": "ws_realtime",
+			"voice_out": "native_audio",
+		},
+	}, nil)
+	if rrOmni.Code != http.StatusCreated {
+		t.Fatalf("create local_omni status=%d body=%s", rrOmni.Code, rrOmni.Body.String())
+	}
+	var omniCred store.ProviderCred
+	if err := json.Unmarshal(rrOmni.Body.Bytes(), &omniCred); err != nil {
+		t.Fatalf("decode omniCred: %v", err)
+	}
+
+	// Verify /api/v1/onboarding/readiness returns ready=true with zero ASR!
+	rrReady1 := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/onboarding/readiness", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrReady1.Code != http.StatusOK {
+		t.Fatalf("readiness status=%d body=%s", rrReady1.Code, rrReady1.Body.String())
+	}
+	var ready1 struct {
+		Ready           bool   `json:"ready"`
+		VoiceReady      bool   `json:"voice_ready"`
+		HasLocalOmni    bool   `json:"has_local_omni"`
+		HasASR          bool   `json:"has_asr"`
+		VoiceEngineMode string `json:"voice_engine_mode"`
+	}
+	if err := json.Unmarshal(rrReady1.Body.Bytes(), &ready1); err != nil {
+		t.Fatalf("decode ready1: %v", err)
+	}
+	if !ready1.Ready || !ready1.VoiceReady || !ready1.HasLocalOmni || ready1.HasASR || ready1.VoiceEngineMode != "local_omni_native" {
+		t.Fatalf("unexpected native readiness: %+v", ready1)
+	}
+
+	// Verify /api/v1/diag/incidents and /api/v1/diag/run report voice_engine_mode == "local_omni_native".
+	rrDiagInc := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/diag/incidents", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrDiagInc.Code != http.StatusOK || !strings.Contains(rrDiagInc.Body.String(), `"voice_engine_mode":"local_omni_native"`) {
+		t.Fatalf("diag incidents missing local_omni_native: %d %s", rrDiagInc.Code, rrDiagInc.Body.String())
+	}
+	rrDiagRun := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/diag/run", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrDiagRun.Code != http.StatusOK || !strings.Contains(rrDiagRun.Body.String(), `"voice_engine_mode":"local_omni_native"`) {
+		t.Fatalf("diag run missing local_omni_native: %d %s", rrDiagRun.Code, rrDiagRun.Body.String())
+	}
+
+	// Verify /api/v1/ops/tenants reports voice_engine_mode == "local_omni_native" for this tenant.
+	rrOpsList := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants", saToks.AccessToken, nil, "", nil, nil)
+	if rrOpsList.Code != http.StatusOK {
+		t.Fatalf("ops tenants status=%d body=%s", rrOpsList.Code, rrOpsList.Body.String())
+	}
+	var opsList struct {
+		Tenants []struct {
+			TenantID        string `json:"tenant_id"`
+			VoiceEngineMode string `json:"voice_engine_mode"`
+		} `json:"tenants"`
+	}
+	if err := json.Unmarshal(rrOpsList.Body.Bytes(), &opsList); err != nil {
+		t.Fatalf("decode opsList: %v", err)
+	}
+	foundMode := ""
+	for _, row := range opsList.Tenants {
+		if row.TenantID == tid {
+			foundMode = row.VoiceEngineMode
+			break
+		}
+	}
+	if foundMode != "local_omni_native" {
+		t.Fatalf("ops tenants voice_engine_mode=%q want %q", foundMode, "local_omni_native")
+	}
+
+	// 2. Switch local_omni to hybrid_tts (without TTS yet -> voice_ready=false; then add local TTS -> ready=true with zero ASR!).
+	rrPatch := doJSONReq(t, p.Handler(), http.MethodPatch, "/api/v1/creds/"+omniCred.ID, adminToks.AccessToken, adminPriv, connID, map[string]any{
+		"extra_cfg": map[string]any{
+			"transport": "ws_realtime",
+			"voice_out": "hybrid_tts",
+		},
+	}, nil)
+	if rrPatch.Code != http.StatusOK {
+		t.Fatalf("patch local_omni hybrid_tts status=%d body=%s", rrPatch.Code, rrPatch.Body.String())
+	}
+	rrReadyHybridNoTTS := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/onboarding/readiness", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrReadyHybridNoTTS.Code != http.StatusOK {
+		t.Fatalf("readiness hybrid no tts status=%d body=%s", rrReadyHybridNoTTS.Code, rrReadyHybridNoTTS.Body.String())
+	}
+	var ready2 struct {
+		Ready           bool   `json:"ready"`
+		VoiceReady      bool   `json:"voice_ready"`
+		VoiceEngineMode string `json:"voice_engine_mode"`
+	}
+	if err := json.Unmarshal(rrReadyHybridNoTTS.Body.Bytes(), &ready2); err != nil {
+		t.Fatalf("decode ready2: %v", err)
+	}
+	if ready2.Ready || ready2.VoiceReady || ready2.VoiceEngineMode != "local_omni_hybrid" {
+		t.Fatalf("expected hybrid_tts without TTS to be unready: %+v", ready2)
+	}
+
+	// Add local TTS cred (still ZERO CategoryASR!).
+	rrTTS := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/creds", adminToks.AccessToken, adminPriv, connID, map[string]any{
+		"category":    "tts",
+		"protocol":    "local_voxcpm",
+		"name":        "Local VoxCPM TTS",
+		"base_url":    "http://10.10.0.9:8006",
+		"auth_scheme": "none",
+	}, nil)
+	if rrTTS.Code != http.StatusCreated {
+		t.Fatalf("create local tts status=%d body=%s", rrTTS.Code, rrTTS.Body.String())
+	}
+	rrReadyHybridOK := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/onboarding/readiness", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrReadyHybridOK.Code != http.StatusOK {
+		t.Fatalf("readiness hybrid ok status=%d body=%s", rrReadyHybridOK.Code, rrReadyHybridOK.Body.String())
+	}
+	var ready3 struct {
+		Ready           bool   `json:"ready"`
+		VoiceReady      bool   `json:"voice_ready"`
+		HasASR          bool   `json:"has_asr"`
+		VoiceEngineMode string `json:"voice_engine_mode"`
+	}
+	if err := json.Unmarshal(rrReadyHybridOK.Body.Bytes(), &ready3); err != nil {
+		t.Fatalf("decode ready3: %v", err)
+	}
+	if !ready3.Ready || !ready3.VoiceReady || ready3.HasASR || ready3.VoiceEngineMode != "local_omni_hybrid" {
+		t.Fatalf("expected hybrid_tts with local TTS (zero ASR) to be ready: %+v", ready3)
+	}
+
+	rrDiagHybrid := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/diag/incidents", adminToks.AccessToken, adminPriv, connID, nil, nil)
+	if rrDiagHybrid.Code != http.StatusOK || !strings.Contains(rrDiagHybrid.Body.String(), `"voice_engine_mode":"local_omni_hybrid"`) {
+		t.Fatalf("diag incidents missing local_omni_hybrid: %d %s", rrDiagHybrid.Code, rrDiagHybrid.Body.String())
+	}
+	rrOpsSingle := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants?tenant_id="+tid, saToks.AccessToken, nil, "", nil, nil)
+	if rrOpsSingle.Code != http.StatusOK || !strings.Contains(rrOpsSingle.Body.String(), `"voice_engine_mode":"local_omni_hybrid"`) {
+		t.Fatalf("ops single tenant missing local_omni_hybrid: %d %s", rrOpsSingle.Code, rrOpsSingle.Body.String())
+	}
+}

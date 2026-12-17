@@ -108,7 +108,7 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 	bridge.SetWindow(ctrl)
 
 	appMenu := menu.NewMenu()
-	traySub := appMenu.AddSubmenu("Vox")
+	traySub := appMenu.AddSubmenu("Tone")
 	traySub.AddText("Show Workspace", keys.CmdOrCtrl("0"), func(_ *menu.CallbackData) {
 		ctrl.Unminimise()
 		ctrl.Show()
@@ -124,7 +124,7 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 	}
 
 	return wails.Run(&options.App{
-		Title:                            "Vox",
+		Title:                            "Tone",
 		Width:                            1280,
 		Height:                           820,
 		MinWidth:                         960,

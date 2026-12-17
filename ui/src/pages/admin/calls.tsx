@@ -40,6 +40,56 @@ interface CallStatsSummary {
   open_brief_count?: number
   open_brief_cnt?: number
   sched_brief_count?: number
+  total_cost_micros?: number
+  cost_micros?: number
+}
+
+type CallWithMeta = CallItem & {
+  engine_mode?: string
+  voice_mode?: string
+  speech_mode?: string
+  engineMode?: string
+  voiceMode?: string
+  cost_micros?: number
+  costMicros?: number
+}
+
+function formatRmbFromMicros(micros?: number): string {
+  const safe = typeof micros === 'number' && Number.isFinite(micros) ? micros : 0
+  return `¥${(safe / 1_000_000).toLocaleString('zh-CN', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`
+}
+
+function resolveCallChainBadge(call: CallItem | null | undefined): { label: string; className: string } | null {
+  if (!call) return null
+  const ext = call as CallWithMeta
+  const raw = ext.engine_mode || ext.voice_mode || ext.speech_mode || ext.engineMode || ext.voiceMode || ''
+  switch (raw) {
+    case 'local_omni_native':
+      return {
+        label: '全模态直通',
+        className: 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200',
+      }
+    case 'local_omni_hybrid':
+      return {
+        label: '音色联动',
+        className: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+      }
+    case 'local_cascade':
+      return {
+        label: '级联保底',
+        className: 'border-amber-400/40 bg-amber-500/15 text-amber-200',
+      }
+    case 'cloud_realtime':
+      return {
+        label: '云端实时',
+        className: 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200',
+      }
+    default:
+      return null
+  }
 }
 
 interface BatchRecord {
@@ -392,6 +442,33 @@ export function CallsPage() {
     [calls, selectedCallId],
   )
 
+  const selectedCallChainBadge = useMemo(
+    () => resolveCallChainBadge(selectedCall),
+    [selectedCall],
+  )
+
+  const selectedCallCostMicros = useMemo(() => {
+    if (!selectedCall) return undefined
+    const ext = selectedCall as CallWithMeta
+    if (typeof ext.cost_micros === 'number' && Number.isFinite(ext.cost_micros)) {
+      return ext.cost_micros
+    }
+    if (typeof ext.costMicros === 'number' && Number.isFinite(ext.costMicros)) {
+      return ext.costMicros
+    }
+    return undefined
+  }, [selectedCall])
+
+  const statsCostMicros = useMemo(() => {
+    if (typeof stats?.total_cost_micros === 'number' && Number.isFinite(stats.total_cost_micros)) {
+      return stats.total_cost_micros
+    }
+    if (typeof stats?.cost_micros === 'number' && Number.isFinite(stats.cost_micros)) {
+      return stats.cost_micros
+    }
+    return undefined
+  }, [stats])
+
   const selectedBrief = useMemo(
     () => briefsList.find((b) => b.id === selectedBriefId) ?? briefsList[0] ?? null,
     [briefsList, selectedBriefId],
@@ -668,6 +745,14 @@ export function CallsPage() {
       <div className="flex h-12 items-center justify-between gap-3">
         <div className="flex items-center gap-2">
           <h1 className="text-base font-semibold text-white">统计大盘、外呼与质检</h1>
+          {statsCostMicros !== undefined && (
+            <span
+              data-testid="calls-stats-cost"
+              className="rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-0.5 tabular-nums text-[11px] font-medium text-emerald-200"
+            >
+              近七日资费 {formatRmbFromMicros(statsCostMicros)}
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-3">
@@ -992,10 +1077,28 @@ export function CallsPage() {
       {viewMode === 'qa' && (
         <div className="grid grid-cols-12 gap-4">
           <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-semibold text-white">
-                通话波形{selectedCall ? `（${selectedCall.callee}）` : ''}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-semibold text-white">
+                  通话波形{selectedCall ? `（${selectedCall.callee}）` : ''}
+                </span>
+                {selectedCallChainBadge && (
+                  <span
+                    data-testid="qa-call-chain-badge"
+                    className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${selectedCallChainBadge.className}`}
+                  >
+                    {selectedCallChainBadge.label}
+                  </span>
+                )}
+                {selectedCallCostMicros !== undefined && (
+                  <span
+                    data-testid="qa-call-cost"
+                    className="rounded-full border border-white/15 bg-white/[0.04] px-2 py-0.5 tabular-nums text-[10px] text-slate-200"
+                  >
+                    资费 {formatRmbFromMicros(selectedCallCostMicros)}
+                  </span>
+                )}
+              </div>
               <span className="font-mono text-emerald-300">{selectedCall?.watermarkPayload || '未选中通话'}</span>
             </div>
 

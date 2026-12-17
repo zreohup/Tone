@@ -1,6 +1,7 @@
 package seal
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -180,6 +181,155 @@ func (p NetPolicy) CheckURL(rawURL string) error {
 	return nil
 }
 
+// CheckLocalOmniAddr validates destination IP and port for local_omni endpoints.
+// Always blocks protected internal ports and metadata/link-local ranges.
+// In onprem edition, allows ONLY loopback, RFC 1918, RFC 6598 CGNAT, and IPv6 ULA.
+// In cloud edition, enforces strict cloud SSRF rules via CheckAddr.
+func (p NetPolicy) CheckLocalOmniAddr(addr netip.Addr, port uint16) error {
+	if !addr.IsValid() {
+		return fmt.Errorf("%w: invalid address", ErrSSRFBlocked)
+	}
+	if p.isPortBlocked(port) {
+		return fmt.Errorf("%w: port %d", ErrPortBlocked, port)
+	}
+
+	addr = addr.Unmap()
+
+	if prefixNAT64Local.Contains(addr) {
+		return fmt.Errorf("%w: nat64 local %s", ErrSSRFBlocked, addr.String())
+	}
+	if prefixNAT64WellKnown.Contains(addr) {
+		b := addr.As16()
+		embeddedV4 := netip.AddrFrom4([4]byte{b[12], b[13], b[14], b[15]})
+		if err := p.CheckLocalOmniAddr(embeddedV4, port); err != nil {
+			return err
+		}
+		if strings.ToLower(strings.TrimSpace(p.Edition)) != "onprem" {
+			return fmt.Errorf("%w: nat64 %s", ErrSSRFBlocked, addr.String())
+		}
+		return nil
+	}
+
+	if addr.IsUnspecified() ||
+		addr.IsMulticast() ||
+		addr.IsLinkLocalUnicast() ||
+		addr.IsLinkLocalMulticast() ||
+		addr.IsInterfaceLocalMulticast() ||
+		prefixCloudMetadataV4.Contains(addr) ||
+		prefixLinkLocalV6.Contains(addr) ||
+		prefixThisNetV4.Contains(addr) ||
+		prefixReservedV4.Contains(addr) {
+		return fmt.Errorf("%w: %s", ErrSSRFBlocked, addr.String())
+	}
+
+	if strings.ToLower(strings.TrimSpace(p.Edition)) == "onprem" {
+		if addr.IsLoopback() {
+			if !p.AllowLoopback {
+				return fmt.Errorf("%w: loopback %s", ErrSSRFBlocked, addr.String())
+			}
+			return nil
+		}
+		if addr.IsPrivate() || prefixCGNAT.Contains(addr) {
+			return nil
+		}
+		return fmt.Errorf("%w: local_omni requires loopback or private LAN address in onprem edition: %s", ErrSSRFBlocked, addr.String())
+	}
+
+	return p.CheckAddr(addr, port)
+}
+
+func isPrivateLANHostname(host string) bool {
+	if !strings.Contains(host, ".") {
+		return true
+	}
+	for _, sfx := range []string{
+		".local",
+		".internal",
+		".lan",
+		".localdomain",
+		".home.arpa",
+		".corp",
+		".intranet",
+		".private",
+		".svc",
+		".cluster.local",
+	} {
+		if strings.HasSuffix(host, sfx) {
+			return true
+		}
+	}
+	return false
+}
+
+// CheckLocalOmniURL validates URL scheme, host, port, and IP/hostname scope for local_omni.
+// In onprem edition, only loopback and private LAN targets are permitted; public IPs and
+// public cloud hostnames are rejected. In cloud edition, https/wss and cloud SSRF rules apply.
+func (p NetPolicy) CheckLocalOmniURL(rawURL string) error {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrSchemeBlocked, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	isOnPrem := strings.ToLower(strings.TrimSpace(p.Edition)) == "onprem"
+	switch scheme {
+	case "https", "wss":
+	case "http", "ws":
+		if !isOnPrem {
+			return fmt.Errorf("%w: %s requires https/wss in cloud edition", ErrSchemeBlocked, scheme)
+		}
+	default:
+		return fmt.Errorf("%w: unsupported scheme %q", ErrSchemeBlocked, scheme)
+	}
+
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host == "" {
+		return fmt.Errorf("%w: empty host", ErrSSRFBlocked)
+	}
+	port, err := effectiveURLPort(scheme, u.Port())
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPortBlocked, err)
+	}
+	if p.isPortBlocked(port) {
+		return fmt.Errorf("%w: port %d", ErrPortBlocked, port)
+	}
+
+	if ip, parseErr := netip.ParseAddr(host); parseErr == nil {
+		return p.CheckLocalOmniAddr(ip, port)
+	}
+
+	if !isOnPrem {
+		if !p.AllowLoopback && (host == "localhost" || strings.HasSuffix(host, ".localhost")) {
+			return fmt.Errorf("%w: localhost blocked in cloud edition", ErrSSRFBlocked)
+		}
+		return nil
+	}
+
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		if !p.AllowLoopback {
+			return fmt.Errorf("%w: loopback host %s", ErrSSRFBlocked, host)
+		}
+		return nil
+	}
+
+	if isPrivateLANHostname(host) {
+		return nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	addrs, lookupErr := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if lookupErr == nil && len(addrs) > 0 {
+		for _, ip := range addrs {
+			if err := p.CheckLocalOmniAddr(ip, port); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	return fmt.Errorf("%w: public hostname %q blocked for local_omni in onprem edition", ErrSSRFBlocked, host)
+}
+
 func effectiveURLPort(scheme, rawPort string) (uint16, error) {
 	if rawPort != "" {
 		v, err := strconv.ParseUint(rawPort, 10, 16)
@@ -207,6 +357,63 @@ func (p NetPolicy) DialControl() func(network, address string, c syscall.RawConn
 			return fmt.Errorf("%w: parse dial target %q: %v", ErrSSRFBlocked, address, err)
 		}
 		return p.CheckAddr(ap.Addr().Unmap(), ap.Port())
+	}
+}
+
+// LocalOmniDialControl returns a net.Dialer.Control hook enforcing CheckLocalOmniAddr at connect time,
+// defeating DNS Rebinding for local_omni endpoints.
+func (p NetPolicy) LocalOmniDialControl() func(network, address string, c syscall.RawConn) error {
+	return func(network, address string, _ syscall.RawConn) error {
+		ap, err := netip.ParseAddrPort(address)
+		if err != nil {
+			return fmt.Errorf("%w: parse dial target %q: %v", ErrSSRFBlocked, address, err)
+		}
+		return p.CheckLocalOmniAddr(ap.Addr().Unmap(), ap.Port())
+	}
+}
+
+// SafeLocalOmniDialer constructs a net.Dialer armed with LocalOmniDialControl.
+func (p NetPolicy) SafeLocalOmniDialer(timeout time.Duration) *net.Dialer {
+	if timeout <= 0 {
+		timeout = 10 * time.Second
+	}
+	return &net.Dialer{
+		Timeout:   timeout,
+		KeepAlive: 30 * time.Second,
+		Control:   p.LocalOmniDialControl(),
+	}
+}
+
+// SafeLocalOmniClient returns an http.Client using SafeLocalOmniDialer and strict same-origin redirect rules.
+func (p NetPolicy) SafeLocalOmniClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = 15 * time.Second
+	}
+	dialer := p.SafeLocalOmniDialer(timeout)
+	tr := &http.Transport{
+		DialContext:           dialer.DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   minDuration(timeout, 10*time.Second),
+		ExpectContinueTimeout: time.Second,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 3 {
+				return errors.New("seal: stopped after 3 redirects")
+			}
+			if err := p.CheckLocalOmniURL(req.URL.String()); err != nil {
+				return err
+			}
+			if len(via) > 0 && !sameURLOrigin(via[0].URL, req.URL) {
+				return fmt.Errorf("%w: %s -> %s", ErrCrossOriginRedirect, via[0].URL.Host, req.URL.Host)
+			}
+			stripRedirectAuthHeaders(req)
+			return nil
+		},
 	}
 }
 

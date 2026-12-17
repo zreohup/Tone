@@ -104,6 +104,7 @@ type liveCallHandle struct {
 	lease          api.SlotLease
 	profile        *api.LiveProfile
 	liveCfg        *speech.LiveConfig
+	engineMode     string
 	disconnected   bool
 }
 
@@ -223,6 +224,7 @@ func (h *liveCallHandle) snapshot() api.LiveCallSnapshot {
 		LastUtterances: utters,
 		GuardHits:      h.guardHits,
 		NeedsAttention: h.needsAttention,
+		EngineMode:     h.engineMode,
 	}
 	h.mu.Unlock()
 	return snap
@@ -248,6 +250,41 @@ func (h *liveCallHandle) seatNameCopy() string {
 	sn := h.seatName
 	h.mu.Unlock()
 	return sn
+}
+
+func (h *liveCallHandle) setEngineMode(mode string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.engineMode = strings.TrimSpace(mode)
+	h.mu.Unlock()
+}
+
+func (h *liveCallHandle) engineModeCopy() string {
+	if h == nil {
+		return ""
+	}
+	h.mu.Lock()
+	m := h.engineMode
+	h.mu.Unlock()
+	return m
+}
+
+func resolveEngineMode(drvKind, omniMode string) string {
+	switch strings.ToLower(strings.TrimSpace(drvKind)) {
+	case speech.DriverLocalOmni:
+		if strings.EqualFold(strings.TrimSpace(omniMode), "local_omni_hybrid") {
+			return "local_omni_hybrid"
+		}
+		return "local_omni_native"
+	case speech.DriverLocalCascade:
+		return "local_cascade"
+	case "":
+		return ""
+	default:
+		return "cloud_realtime"
+	}
 }
 
 type mediaWSServer struct {
@@ -1661,7 +1698,7 @@ func (s *mediaWSServer) handleSession(
 				}
 			}
 			// Unexpected close (not hangup/takeover) triggers hot failover.
-			if !handle.isDisconnected() && sessCtx.Err() == nil {
+			if !handle.isDisconnected() && sessCtx.Err() == nil && handle.getSession() == sess {
 				select {
 				case failoverCh <- drvKind:
 				default:
@@ -1679,10 +1716,20 @@ func (s *mediaWSServer) handleSession(
 				responder = s.defaultCascadeResponder(tenantID, callSpeech)
 			}
 			strictCascade := s.cfg.StrictCascade || callSpeech.StrictCascade
+			failoverFromOmni := strings.EqualFold(strings.TrimSpace(excludeProvider), speech.DriverLocalOmni)
+			if failoverFromOmni {
+				_, rtAllowFB, rtChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryRealtime, "")
+				if rtChainErr == nil && !rtAllowFB {
+					return "", speech.ErrAllTiersFailed
+				}
+				strictCascade = true
+			}
 			isOnPrem := s.isOnPrem()
 			callCtx := sessCtx
 			var ttsClients speech.ResolvedTTSClients
 			var ttsClientsResolved bool
+			var hasOmni bool
+			var omniMode string
 			baseCfg := speech.LiveConfig{
 				CallID:        callID,
 				TenantID:      tenantID,
@@ -1695,42 +1742,85 @@ func (s *mediaWSServer) handleSession(
 			applySpecToLiveConfig(&baseCfg, callSpeech.Spec)
 			var resolvedVoice speech.ResolvedCallVoice
 			if isOnPrem || strictCascade {
-				asrCreds, asrAllowFB, asrChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryASR, "")
-				ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
-				asrBlocked := asrChainErr == nil && len(asrCreds) == 0 && !asrAllowFB
-				ttsBlocked := ttsChainErr == nil && len(ttsCreds) == 0 && !ttsAllowFB
-				if asrBlocked && ttsBlocked {
-					speechGovernanceBlocked.Store(true)
-					sessionHasASR.Store(false)
-					sessionHasTTS.Store(false)
-					return "", speech.ErrNoSpeechCreds
+				if isOnPrem && !strictCascade {
+					hasOmni, omniMode = s.cfg.SpeechRouter.HasLocalOmni(sessCtx, tenantID)
 				}
-				if !asrBlocked {
-					if asrCli, asrErr := s.cfg.SpeechRouter.ResolveASR(sessCtx, tenantID, ""); asrErr == nil && asrCli != nil {
-						baseCfg.ASR = asrCli
-						sessionHasASR.Store(true)
+				if hasOmni {
+					ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
+					ttsBlocked := ttsChainErr == nil && len(ttsCreds) == 0 && !ttsAllowFB
+					if !ttsBlocked {
+						if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
+							ttsClients = resolvedClients
+							ttsClientsResolved = true
+							callCtx = speech.WithTTSClients(callCtx, ttsClients)
+							baseCfg.TTS = ttsClients.Cosy
+						}
+					}
+					resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalOmni, false, isOnPrem)
+					hasCustomVoice := strings.HasPrefix(strings.TrimSpace(resolvedVoice.VoiceID), "vc_")
+					if omniMode == "local_omni_hybrid" {
+						if ttsBlocked && !ttsClientsResolved {
+							speechGovernanceBlocked.Store(true)
+							sessionHasASR.Store(false)
+							sessionHasTTS.Store(false)
+							return "", speech.ErrNoSpeechCreds
+						}
+						baseCfg.VoiceID = firstNonEmpty(resolvedVoice.VoiceID, resolvedVoice.SpeakerRef, "Serena")
+					} else if hasCustomVoice && ttsClientsResolved {
+						baseCfg.VoiceID = resolvedVoice.VoiceID
+					}
+					omniCtxCfg := speech.LocalOmniConfig{
+						SeatName: seatName,
+						Dialect:  callSpeech.Spec.ReplyLanguage,
+					}
+					if omniMode == "local_omni_hybrid" || (hasCustomVoice && ttsClientsResolved) {
+						rv := resolvedVoice
+						omniCtxCfg.ResolvedVoice = &rv
+					}
+					callCtx = speech.WithLocalOmniConfig(callCtx, omniCtxCfg)
+					sessionHasASR.Store(true)
+					sessionHasTTS.Store(true)
+				} else {
+					asrCreds, asrAllowFB, asrChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryASR, "")
+					ttsCreds, ttsAllowFB, ttsChainErr := s.cfg.SpeechRouter.ResolveChain(sessCtx, tenantID, speech.CategoryTTS, "")
+					asrBlocked := asrChainErr == nil && len(asrCreds) == 0 && !asrAllowFB
+					ttsBlocked := ttsChainErr == nil && len(ttsCreds) == 0 && !ttsAllowFB
+					if asrBlocked && ttsBlocked {
+						speechGovernanceBlocked.Store(true)
+						sessionHasASR.Store(false)
+						sessionHasTTS.Store(false)
+						return "", speech.ErrNoSpeechCreds
+					}
+					if !asrBlocked {
+						if asrCli, asrErr := s.cfg.SpeechRouter.ResolveASR(sessCtx, tenantID, ""); asrErr == nil && asrCli != nil {
+							baseCfg.ASR = asrCli
+							sessionHasASR.Store(true)
+						} else {
+							sessionHasASR.Store(false)
+						}
 					} else {
 						sessionHasASR.Store(false)
 					}
-				} else {
-					sessionHasASR.Store(false)
-				}
-				if !ttsBlocked {
-					if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
-						ttsClients = resolvedClients
-						ttsClientsResolved = true
-						callCtx = speech.WithTTSClients(callCtx, ttsClients)
-						baseCfg.TTS = ttsClients.Cosy
-						sessionHasTTS.Store(true)
+					if !ttsBlocked {
+						if resolvedClients, ttsErr := s.cfg.SpeechRouter.ResolveTTSClients(sessCtx, tenantID, ""); ttsErr == nil && hasResolvedTTS(resolvedClients) {
+							ttsClients = resolvedClients
+							ttsClientsResolved = true
+							callCtx = speech.WithTTSClients(callCtx, ttsClients)
+							baseCfg.TTS = ttsClients.Cosy
+							sessionHasTTS.Store(true)
+						} else {
+							sessionHasTTS.Store(false)
+						}
 					} else {
 						sessionHasTTS.Store(false)
 					}
-				} else {
-					sessionHasTTS.Store(false)
+					if failoverFromOmni && (baseCfg.ASR == nil || (!ttsClientsResolved && baseCfg.TTS == nil)) {
+						return "", speech.ErrAllTiersFailed
+					}
+					cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
+					resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
+					baseCfg.VoiceID = firstNonEmpty(resolvedVoice.VoiceID, resolvedVoice.SpeakerRef, "Serena")
 				}
-				cloudTTSReady := !isOnPrem && ttsClients.MiniMax != nil
-				resolvedVoice = s.resolveCallVoice(callCtx, tenantID, callSpeech, meta.VoiceID, speech.DriverLocalCascade, cloudTTSReady, isOnPrem)
-				baseCfg.VoiceID = firstNonEmpty(resolvedVoice.VoiceID, resolvedVoice.SpeakerRef, "Serena")
 			} else {
 				sessionHasASR.Store(true)
 				sessionHasTTS.Store(true)
@@ -1793,6 +1883,10 @@ func (s *mediaWSServer) handleSession(
 				return "", err
 			}
 			cfgCopy := baseCfg
+			handle.setEngineMode(resolveEngineMode(drvKind, omniMode))
+			if !isLoopback {
+				s.emitCallActiveEvent(tenantID, handle)
+			}
 			oldSess, oldLease, oldProf, oldCfg := handle.swapSession(opened, api.SlotLease{}, nil, &cfgCopy)
 			taskRelay.SetSession(opened)
 			if oldSess != nil {
@@ -1806,6 +1900,36 @@ func (s *mediaWSServer) handleSession(
 			}
 			if oldCfg != nil {
 				oldCfg.Clear()
+			}
+			if hasOmni && drvKind == speech.DriverLocalCascade {
+				writeJSON(map[string]any{
+					"type":        "media.failover",
+					"call_id":     callID,
+					"from_driver": speech.DriverLocalOmni,
+					"driver":      drvKind,
+					"engine_mode": handle.engineModeCopy(),
+				})
+				if s.cfg.PGStore != nil {
+					detail, _ := json.Marshal(map[string]any{
+						"call_id":     callID,
+						"db_call_id":  dbCallID,
+						"from_driver": speech.DriverLocalOmni,
+						"to_driver":   drvKind,
+						"engine_mode": handle.engineModeCopy(),
+						"reason":      "dial_failover",
+					})
+					aCtx, aCancel := context.WithTimeout(context.WithoutCancel(sessCtx), 3*time.Second)
+					_ = s.cfg.PGStore.AppendAudit(aCtx, tenantID, store.AuditEntry{
+						ActorID:    "system:voxd",
+						ActorRole:  "system",
+						AuthFactor: "internal",
+						Action:     "voice.engine.failover",
+						TargetKind: "call",
+						TargetID:   dbCallID,
+						Detail:     detail,
+					})
+					aCancel()
+				}
 			}
 			if s.cfg.Bridge != nil {
 				s.cfg.Bridge.emitVoiceState(tenantID, callID, "live")
@@ -1844,6 +1968,10 @@ func (s *mediaWSServer) handleSession(
 			sessionHasTTS.Store(true)
 		} else if ctxClients, ok := speech.TTSClientsFromContext(callCtx); ok && hasResolvedTTS(ctxClients) {
 			sessionHasTTS.Store(true)
+		}
+		handle.setEngineMode(resolveEngineMode(drvKind, ""))
+		if !isLoopback {
+			s.emitCallActiveEvent(tenantID, handle)
 		}
 		oldSess, oldLease, oldProf, oldCfg := handle.swapSession(opened, lease, prof, &cfgCopy)
 		taskRelay.SetSession(opened)
@@ -1888,7 +2016,34 @@ func (s *mediaWSServer) handleSession(
 					log.Warn("mid-call failover exhausted", slog.String("failed", failedDriver), slog.Any("err", fErr))
 				} else {
 					log.Info("mid-call hot failover succeeded", slog.String("from", failedDriver), slog.String("to", nextDrv))
-					writeJSON(map[string]any{"type": "media.failover", "call_id": callID, "driver": nextDrv})
+					writeJSON(map[string]any{
+						"type":        "media.failover",
+						"call_id":     callID,
+						"from_driver": failedDriver,
+						"driver":      nextDrv,
+						"engine_mode": handle.engineModeCopy(),
+					})
+					if s.cfg.PGStore != nil {
+						detail, _ := json.Marshal(map[string]any{
+							"call_id":     callID,
+							"db_call_id":  dbCallID,
+							"from_driver": failedDriver,
+							"to_driver":   nextDrv,
+							"engine_mode": handle.engineModeCopy(),
+							"reason":      "mid_call_failover",
+						})
+						aCtx, aCancel := context.WithTimeout(context.WithoutCancel(sessCtx), 3*time.Second)
+						_ = s.cfg.PGStore.AppendAudit(aCtx, tenantID, store.AuditEntry{
+							ActorID:    "system:voxd",
+							ActorRole:  "system",
+							AuthFactor: "internal",
+							Action:     "voice.engine.failover",
+							TargetKind: "call",
+							TargetID:   dbCallID,
+							Detail:     detail,
+						})
+						aCancel()
+					}
 				}
 			case <-handoffTimer.C:
 				if handle.isDisconnected() || sessCtx.Err() != nil {
@@ -1935,11 +2090,12 @@ func (s *mediaWSServer) handleSession(
 	}()
 
 	writeJSON(map[string]any{
-		"type":       "media.ready",
-		"call_id":    callID,
-		"db_call_id": dbCallID,
-		"tenant_id":  tenantID,
-		"wm_tag32":   wmTag32,
+		"type":        "media.ready",
+		"call_id":     callID,
+		"db_call_id":  dbCallID,
+		"tenant_id":   tenantID,
+		"wm_tag32":    wmTag32,
+		"engine_mode": handle.engineModeCopy(),
 	})
 
 	// Turn-0 Greeting: speak via active live session or emit/persist directly when configured.

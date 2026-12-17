@@ -20,11 +20,15 @@ interface ReadinessState {
   has_trunk?: boolean
   has_cred?: boolean
   has_provider?: boolean
+  has_local_omni?: boolean
+  has_realtime?: boolean
   has_route?: boolean
   has_voice?: boolean
   ready?: boolean
   sip_mode?: string
   model_mode?: string
+  voice_engine_mode?: string
+  engine_mode?: string
 }
 
 interface ScanGatewayHit {
@@ -44,8 +48,15 @@ interface ScanProviderHit {
   base_url: string
   models?: string[]
   voices?: string[]
+  transport?: string
   latency_ms?: number
   reachable?: boolean
+}
+
+function wizardOmniTransportLabel(raw?: string): string {
+  if (raw === 'ws_realtime') return '实时双向流'
+  if (raw === 'http_audio') return '音频分段直入'
+  return '自动识别'
 }
 
 interface ReverseRegCreated {
@@ -91,6 +102,7 @@ const PROTOCOL_TO_ENGINE: Record<string, string> = {
 }
 
 const WIZARD_PROTOCOLS: Array<{ value: string; label: string }> = [
+  { value: 'local_omni', label: '本地原生全模态语音' },
   { value: 'openai_compat', label: '标准兼容接口' },
   { value: 'anthropic_compat', label: '对话扩展接口' },
   { value: 'strata_local', label: '本地推理引擎' },
@@ -258,6 +270,9 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   const [credBaseUrl, setCredBaseUrl] = useState('')
   const [credModel, setCredModel] = useState('')
   const [credSecret, setCredSecret] = useState('')
+  const [omniTransport, setOmniTransport] = useState<'auto' | 'ws_realtime' | 'http_audio'>('auto')
+  const [omniVoiceOut, setOmniVoiceOut] = useState<'auto' | 'native_audio' | 'hybrid_tts'>('auto')
+  const [omniVoice, setOmniVoice] = useState('Chelsie')
   const [probeSummary, setProbeSummary] = useState('')
 
   // Step 3: Pack template & voice
@@ -404,8 +419,14 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     try {
       const res = await apiFetch<ReadinessState>('GET', '/api/v1/onboarding/readiness', undefined, true)
       if (!mountedRef.current) return
-      const hasCred = res.has_cred ?? res.has_provider
-      setReadiness({ ...res, has_cred: hasCred, has_provider: hasCred })
+      const hasLocalOmni =
+        Boolean(res.has_local_omni) ||
+        res.voice_engine_mode === 'local_omni_native' ||
+        res.voice_engine_mode === 'local_omni_hybrid' ||
+        res.engine_mode === 'local_omni_native' ||
+        res.engine_mode === 'local_omni_hybrid'
+      const hasCred = Boolean(res.has_cred ?? res.has_provider ?? hasLocalOmni ?? res.has_realtime)
+      setReadiness({ ...res, has_cred: hasCred, has_provider: hasCred, has_local_omni: hasLocalOmni })
       if (!res.has_trunk) {
         setStep(1)
       } else if (!hasCred) {
@@ -592,29 +613,48 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     setStepErr('')
     setBusy(true)
     try {
+      const isLocalOmni = ep.protocol === 'local_omni'
+      const resolvedTransport =
+        ep.transport === 'ws_realtime' || ep.transport === 'http_audio' ? ep.transport : omniTransport
       await apiFetch(
         'POST',
         '/api/v1/creds',
         {
-          category: ep.category,
+          category: isLocalOmni ? 'realtime' : ep.category,
           protocol: ep.protocol,
           name: ep.name,
           base_url: ep.base_url,
           model_name: ep.models?.[0] ?? '',
           auth_scheme: 'none',
+          extra_cfg: isLocalOmni
+            ? {
+                transport: resolvedTransport,
+                voice_out: omniVoiceOut,
+                omni_voice: omniVoice.trim() || 'Chelsie',
+              }
+            : undefined,
           is_default: true,
           enabled: true,
         },
         true,
       )
-      setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
+      setReadiness((prev) => ({
+        ...prev,
+        has_cred: true,
+        has_provider: true,
+        has_local_omni: isLocalOmni ? true : prev.has_local_omni,
+      }))
       const mappedEngine = PROTOCOL_TO_ENGINE[ep.protocol]
       if (mappedEngine) {
         setBoundSpeechEngine(mappedEngine)
         setDesignEngine(mappedEngine)
         setCatalogVersion((v) => v + 1)
       }
-      notify('算力通道已绑定', `${ep.name} 已设为默认通道`, 'success')
+      if (isLocalOmni) {
+        notify('本地原生全模态语音已就绪', `${ep.name} 已设为默认引擎，无需配置独立语音识别通道`, 'success')
+      } else {
+        notify('算力通道已绑定', `${ep.name} 已设为默认通道`, 'success')
+      }
     } catch (err) {
       setStepErr(formatUserError(err, '绑定算力通道失败'))
     } finally {
@@ -631,22 +671,34 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     }
     setBusy(true)
     try {
+      const isLocalOmni = credProtocol === 'local_omni'
       const res = await apiFetch<{ ok?: boolean; first_token_ms?: number; latency_ms?: number; detail?: string }>(
         'POST',
         '/api/v1/providers/test',
         {
-          category: credCategory,
+          category: isLocalOmni ? 'realtime' : credCategory,
           protocol: credProtocol,
           base_url: credBaseUrl.trim(),
           model_name: credModel.trim(),
           auth_scheme: credSecret.trim() ? 'bearer' : 'none',
           secret: credSecret.trim() || undefined,
+          extra_cfg: isLocalOmni
+            ? {
+                transport: omniTransport,
+                voice_out: omniVoiceOut,
+                omni_voice: omniVoice.trim() || 'Chelsie',
+              }
+            : undefined,
         },
         true,
       )
       const ms = res.first_token_ms ?? res.latency_ms ?? 0
       if (res.ok) {
-        setProbeSummary(`连通正常 · 首包响应 ${ms} 毫秒`)
+        setProbeSummary(
+          isLocalOmni
+            ? `全模态连通正常 · ${wizardOmniTransportLabel(omniTransport)} · 首包响应 ${ms} 毫秒`
+            : `连通正常 · 首包响应 ${ms} 毫秒`,
+        )
       } else {
         setStepErr(res.detail || '通道探测未通过，请核对地址、模型名称与密钥')
       }
@@ -665,31 +717,48 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
     }
     setBusy(true)
     try {
+      const isLocalOmni = credProtocol === 'local_omni'
       await apiFetch(
         'POST',
         '/api/v1/creds',
         {
-          category: credCategory,
+          category: isLocalOmni ? 'realtime' : credCategory,
           protocol: credProtocol,
-          name: credName.trim() || `${CATEGORY_LABELS[credCategory]}通道`,
+          name: credName.trim() || (isLocalOmni ? '本地原生全模态语音' : `${CATEGORY_LABELS[credCategory]}通道`),
           base_url: credBaseUrl.trim(),
           model_name: credModel.trim(),
           auth_scheme: credSecret.trim() ? 'bearer' : 'none',
           secret: credSecret.trim() || undefined,
+          extra_cfg: isLocalOmni
+            ? {
+                transport: omniTransport,
+                voice_out: omniVoiceOut,
+                omni_voice: omniVoice.trim() || 'Chelsie',
+              }
+            : undefined,
           is_default: true,
           enabled: true,
         },
         true,
       )
       setCredSecret('')
-      setReadiness((prev) => ({ ...prev, has_cred: true, has_provider: true }))
+      setReadiness((prev) => ({
+        ...prev,
+        has_cred: true,
+        has_provider: true,
+        has_local_omni: isLocalOmni ? true : prev.has_local_omni,
+      }))
       const mappedEngine = PROTOCOL_TO_ENGINE[credProtocol]
       if (mappedEngine) {
         setBoundSpeechEngine(mappedEngine)
         setDesignEngine(mappedEngine)
         setCatalogVersion((v) => v + 1)
       }
-      notify('模型通道已加密保存', '已设为当前默认通道', 'success')
+      notify(
+        isLocalOmni ? '本地原生全模态语音已加密保存' : '模型通道已加密保存',
+        isLocalOmni ? '免独立语音识别链路已就绪，可直接进入下一步' : '已设为当前默认通道',
+        'success',
+      )
       setStep(3)
     } catch (err) {
       setStepErr(formatUserError(err, '保存模型通道失败，请核对配置后重试'))
@@ -1207,7 +1276,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
           {STEPS.map((s) => {
             const done =
               (s.num === 1 && readiness.has_trunk) ||
-              (s.num === 2 && (readiness.has_cred ?? readiness.has_provider)) ||
+              (s.num === 2 && (readiness.has_cred ?? readiness.has_provider ?? readiness.has_local_omni)) ||
               (s.num === 3 && readiness.has_route) ||
               (s.num === 4 && loopState === 'ended')
             const active = step === s.num
@@ -1401,7 +1470,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="font-semibold text-white">一键嗅探本机与内网算力服务</div>
-                      <div className="text-[11px] text-slate-400">自动发现本地对话推理、语音识别与语音合成端口并拉取可用模型清单</div>
+                      <div className="text-[11px] text-slate-400">自动发现本地原生全模态语音、对话推理、语音识别与语音合成端口并拉取可用模型清单</div>
                     </div>
                     <button
                       type="button"
@@ -1415,29 +1484,39 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
 
                   {sniffHits.length > 0 && (
                     <div className="space-y-1.5">
-                      {sniffHits.map((ep) => (
-                        <div
-                          key={`${ep.category}-${ep.base_url}`}
-                          className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
-                        >
-                          <div>
-                            <div className="font-medium text-white">
-                              {ep.name} · {CATEGORY_LABELS[ep.category] ?? ep.category}
-                            </div>
-                            <div className="font-mono text-[11px] text-slate-400">
-                              {ep.base_url} · {ep.latency_ms ?? 0} 毫秒
-                            </div>
-                          </div>
-                          <button
-                            type="button"
-                            disabled={busy}
-                            onClick={() => void handleBindSniffed(ep)}
-                            className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                      {sniffHits.map((ep) => {
+                        const isOmniHit = ep.protocol === 'local_omni'
+                        return (
+                          <div
+                            key={`${ep.category}-${ep.protocol}-${ep.base_url}`}
+                            className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
                           >
-                            一键绑定
-                          </button>
-                        </div>
-                      ))}
+                            <div>
+                              <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
+                                <span>
+                                  {ep.name} · {isOmniHit ? '本地原生全模态语音' : (CATEGORY_LABELS[ep.category] ?? ep.category)}
+                                </span>
+                                {isOmniHit && (
+                                  <span className="rounded-full border border-emerald-400/35 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                                    免独立语音识别 · {wizardOmniTransportLabel(ep.transport)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="font-mono text-[11px] text-slate-400">
+                                {ep.base_url} · {ep.latency_ms ?? 0} 毫秒
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={() => void handleBindSniffed(ep)}
+                              className="rounded-lg bg-emerald-600 px-3 py-1 font-medium text-white hover:bg-emerald-500"
+                            >
+                              一键绑定
+                            </button>
+                          </div>
+                        )
+                      })}
                     </div>
                   )}
                 </div>
@@ -1465,7 +1544,16 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     <select
                       aria-label="接口协议"
                       value={credProtocol}
-                      onChange={(e) => setCredProtocol(e.target.value)}
+                      onChange={(e) => {
+                        const nextProto = e.target.value
+                        setCredProtocol(nextProto)
+                        if (nextProto === 'local_omni') {
+                          setCredCategory('realtime')
+                          if (credName === '主力对话模型') {
+                            setCredName('本地原生全模态语音')
+                          }
+                        }
+                      }}
                       className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
                     >
                       {WIZARD_PROTOCOLS.map((p) => (
@@ -1494,6 +1582,51 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     />
                   </Field>
                 </div>
+
+                {credProtocol === 'local_omni' && (
+                  <div className="space-y-3 rounded-lg border border-emerald-400/30 bg-emerald-500/10 p-3">
+                    <div className="text-[11px] leading-relaxed text-emerald-100">
+                      本地原生全模态语音直接接收音频流，无需部署或绑定独立语音识别通道即可判定语音链路就绪。
+                    </div>
+                    <div className="grid grid-cols-3 gap-2.5">
+                      <Field className="flex flex-col gap-1">
+                        <FieldLabel className="text-slate-200">传输方式</FieldLabel>
+                        <select
+                          aria-label="传输方式"
+                          value={omniTransport}
+                          onChange={(e) => setOmniTransport(e.target.value as 'auto' | 'ws_realtime' | 'http_audio')}
+                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                        >
+                          <option value="auto">自动识别</option>
+                          <option value="ws_realtime">实时双向流</option>
+                          <option value="http_audio">音频分段直入</option>
+                        </select>
+                      </Field>
+                      <Field className="flex flex-col gap-1">
+                        <FieldLabel className="text-slate-200">发声方式</FieldLabel>
+                        <select
+                          aria-label="发声方式"
+                          value={omniVoiceOut}
+                          onChange={(e) => setOmniVoiceOut(e.target.value as 'auto' | 'native_audio' | 'hybrid_tts')}
+                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                        >
+                          <option value="auto">自动联动</option>
+                          <option value="native_audio">原生音频直出</option>
+                          <option value="hybrid_tts">自定义音色联动</option>
+                        </select>
+                      </Field>
+                      <Field className="flex flex-col gap-1">
+                        <FieldLabel className="text-slate-200">原生说话人</FieldLabel>
+                        <input
+                          aria-label="原生说话人"
+                          value={omniVoice}
+                          onChange={(e) => setOmniVoice(e.target.value)}
+                          className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+                        />
+                      </Field>
+                    </div>
+                  </div>
+                )}
 
                 {credProtocol === 'openai_tts' && (
                   <div
