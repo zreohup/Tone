@@ -333,10 +333,39 @@ func (p *Portal) handleRoutes(w http.ResponseWriter, r *http.Request, ac *authCt
 			writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "org_admin or supervisor required")
 			return
 		}
-		var in store.Route
-		if err := json.Unmarshal(ac.RawBody, &in); err != nil {
+		var req struct {
+			store.Route
+			MaxRetries    *int `json:"max_retries"`
+			RetryDelaySec *int `json:"retry_delay_sec"`
+		}
+		if err := json.Unmarshal(ac.RawBody, &req); err != nil {
 			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid route json")
 			return
+		}
+		in := req.Route
+		if req.MaxRetries == nil {
+			in.MaxRetries = 2
+		} else {
+			v := *req.MaxRetries
+			if v < 0 {
+				v = 2
+			} else if v > 5 {
+				v = 5
+			}
+			in.MaxRetries = v
+		}
+		if req.RetryDelaySec == nil {
+			in.RetryDelaySec = 900
+		} else {
+			v := *req.RetryDelaySec
+			if v <= 0 {
+				v = 900
+			} else if v < 60 {
+				v = 60
+			} else if v > 86400 {
+				v = 86400
+			}
+			in.RetryDelaySec = v
 		}
 		if p.edition == EditionCloud && in.Direction == "outbound" && in.SchemaID != "" {
 			schemas, sErr := p.store.ListSchemas(r.Context(), ac.Claims.TID)
@@ -1234,60 +1263,118 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		return
 	}
 
-	batchTargets, tErr := parseBatchTargets(req.Targets)
-	if tErr != nil {
-		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid batch targets")
-		return
+	source := strings.ToLower(strings.TrimSpace(req.Source))
+	if source == "" {
+		source = "manual"
 	}
-	if strings.TrimSpace(req.NumbersText) != "" {
-		for _, line := range strings.FieldsFunc(req.NumbersText, func(c rune) bool {
-			return c == '\n' || c == '\r' || c == ',' || c == ';'
-		}) {
-			if phone := strings.TrimSpace(line); phone != "" {
-				batchTargets = append(batchTargets, store.BatchTarget{Phone: phone})
+
+	var batchTargets []store.BatchTarget
+	switch source {
+	case "manual":
+		parsed, tErr := parseBatchTargets(req.Targets)
+		if tErr != nil {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "invalid batch targets")
+			return
+		}
+		batchTargets = append(batchTargets, parsed...)
+		if strings.TrimSpace(req.NumbersText) != "" {
+			for _, line := range strings.FieldsFunc(req.NumbersText, func(c rune) bool {
+				return c == '\n' || c == '\r' || c == ',' || c == ';'
+			}) {
+				if phone := strings.TrimSpace(line); phone != "" {
+					batchTargets = append(batchTargets, store.BatchTarget{Phone: phone})
+				}
 			}
 		}
-	}
-	if len(batchTargets) == 0 && p.store != nil {
-		switch strings.ToLower(strings.TrimSpace(req.Source)) {
-		case "entries":
+	case "entries":
+		if p.store != nil {
 			entries, eErr := p.store.FindEntries(r.Context(), ac.Claims.TID, store.EntryQuery{
 				Query:         strings.TrimSpace(req.EntryTag),
 				ExcludeOptOut: true,
-				Limit:         200,
+				Limit:         500,
 			})
-			if eErr == nil {
-				for _, e := range entries {
-					if strings.TrimSpace(e.Phone) != "" {
-						batchTargets = append(batchTargets, store.BatchTarget{EntryID: e.ID, Name: e.Name, Phone: e.Phone})
-					}
-				}
+			if eErr != nil {
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, eErr.Error())
+				return
 			}
-		case "briefs":
-			briefs, bErr := p.store.ListBriefsFiltered(r.Context(), ac.Claims.TID, store.BriefFilter{Limit: 200})
-			if bErr == nil {
-				wantSet := make(map[string]bool, len(req.BriefIDs))
-				for _, id := range req.BriefIDs {
-					wantSet[strings.TrimSpace(id)] = true
+			for _, e := range entries {
+				if e.OptOut || strings.TrimSpace(e.Phone) == "" {
+					continue
 				}
-				for _, br := range briefs {
-					if len(wantSet) > 0 && !wantSet[br.ID] {
-						continue
-					}
-					if br.CallID != "" {
-						if c, cErr := p.store.GetCallByAnyID(r.Context(), ac.Claims.TID, br.CallID); cErr == nil {
-							peer := c.Caller
-							if c.Direction == "outbound" && strings.TrimSpace(c.Callee) != "" {
-								peer = c.Callee
-							}
-							if strings.TrimSpace(peer) != "" {
-								batchTargets = append(batchTargets, store.BatchTarget{BriefID: br.ID, EntryID: br.EntryID, Phone: peer})
-							}
-						}
-					}
-				}
+				batchTargets = append(batchTargets, store.BatchTarget{
+					EntryID: e.ID,
+					Name:    e.Name,
+					Phone:   e.Phone,
+				})
 			}
 		}
+	case "briefs":
+		if p.store != nil {
+			briefs, bErr := p.store.ListBriefsFiltered(r.Context(), ac.Claims.TID, store.BriefFilter{Limit: 500})
+			if bErr != nil {
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, bErr.Error())
+				return
+			}
+			entryByID := make(map[string]store.Entry)
+			if entries, eErr := p.store.FindEntries(r.Context(), ac.Claims.TID, store.EntryQuery{
+				ExcludeOptOut: false,
+				Limit:         500,
+			}); eErr == nil {
+				for _, e := range entries {
+					entryByID[e.ID] = e
+				}
+			}
+			wantSet := make(map[string]bool, len(req.BriefIDs))
+			for _, id := range req.BriefIDs {
+				if trimmed := strings.TrimSpace(id); trimmed != "" {
+					wantSet[trimmed] = true
+				}
+			}
+			for _, br := range briefs {
+				if len(wantSet) > 0 {
+					if !wantSet[br.ID] {
+						continue
+					}
+				} else if br.ResolvedAt != nil || strings.EqualFold(strings.TrimSpace(br.Status), "resolved") {
+					continue
+				}
+				phone := ""
+				name := ""
+				if ent, ok := entryByID[br.EntryID]; ok {
+					if ent.OptOut {
+						continue
+					}
+					phone = strings.TrimSpace(ent.Phone)
+					name = strings.TrimSpace(ent.Name)
+				}
+				if phone == "" && strings.TrimSpace(br.CallID) != "" {
+					if c, cErr := p.store.GetCallByAnyID(r.Context(), ac.Claims.TID, br.CallID); cErr == nil {
+						peer := strings.TrimSpace(c.Caller)
+						if c.Direction == "outbound" && strings.TrimSpace(c.Callee) != "" {
+							peer = strings.TrimSpace(c.Callee)
+						}
+						phone = peer
+					}
+				}
+				if phone == "" {
+					continue
+				}
+				var targetVars map[string]string
+				if reason := nonEmptyOr(strings.TrimSpace(br.LatestNote), strings.TrimSpace(br.Summary)); reason != "" {
+					targetVars = map[string]string{"callback_reason": reason}
+				}
+				batchTargets = append(batchTargets, store.BatchTarget{
+					BriefID:   br.ID,
+					EntryID:   br.EntryID,
+					Name:      name,
+					Phone:     phone,
+					Variables: targetVars,
+				})
+			}
+		}
+	default:
+		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported batch source")
+		return
 	}
 	if len(batchTargets) == 0 {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "non-empty targets required")
@@ -1305,7 +1392,7 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 	if p.store != nil {
 		batch, err := p.store.CreateBatch(r.Context(), ac.Claims.TID, store.BatchCreate{
 			Name:      nonEmptyOr(req.Name, "外呼批次"),
-			Source:    nonEmptyOr(req.Source, "manual"),
+			Source:    source,
 			RouteID:   strings.TrimSpace(req.RouteID),
 			TrunkID:   strings.TrimSpace(req.TrunkID),
 			CreatedBy: ac.Claims.UID,

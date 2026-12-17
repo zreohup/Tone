@@ -457,10 +457,6 @@ func (p *Portal) handleSupportGrantsSubroute(w http.ResponseWriter, r *http.Requ
 
 type enrichedCallStats struct {
 	store.CallStats
-	QueuedCalls        int64 `json:"queued_calls"`
-	DialingCalls       int64 `json:"dialing_calls"`
-	CanceledCalls      int64 `json:"canceled_calls"`
-	UnansweredCalls    int64 `json:"unanswered_calls"`
 	HumanTakeoverCount int64 `json:"human_takeover_count"`
 	BatchCount         int64 `json:"batch_count"`
 }
@@ -476,26 +472,6 @@ func (p *Portal) buildEnrichedCallStats(ctx context.Context, tenantID string, fr
 	}
 	if batches, bErr := p.store.ListBatches(ctx, tenantID, 200); bErr == nil {
 		out.BatchCount = int64(len(batches))
-	}
-	if outbound, cErr := p.store.ListCalls(ctx, tenantID, store.CallFilter{
-		Direction: "outbound",
-		From:      from,
-		To:        to,
-		Limit:     1000,
-	}); cErr == nil {
-		for _, c := range outbound {
-			switch strings.ToLower(strings.TrimSpace(c.Status)) {
-			case "queued":
-				out.QueuedCalls++
-			case "dialing", "active":
-				out.DialingCalls++
-			case "canceled":
-				out.CanceledCalls++
-			}
-			if strings.EqualFold(strings.TrimSpace(c.Resolution), "unanswered") || strings.EqualFold(strings.TrimSpace(c.Status), "unanswered") {
-				out.UnansweredCalls++
-			}
-		}
 	}
 	return out, nil
 }

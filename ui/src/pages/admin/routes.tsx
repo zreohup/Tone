@@ -58,6 +58,29 @@ interface RouteExt extends Partial<RouteItem> {
   system_prompt?: string
   soothing_text?: string
   auto_extract?: boolean
+  max_retries?: number
+  retry_delay_sec?: number
+}
+
+function parseRetriesInput(raw: string): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return 2
+  const n = Number(trimmed)
+  if (!Number.isFinite(n)) return 2
+  return Math.min(5, Math.max(0, Math.round(n)))
+}
+
+function parseRetryMinInput(raw: string): number {
+  const trimmed = raw.trim()
+  if (!trimmed) return 15
+  const n = Number(trimmed)
+  if (!Number.isFinite(n)) return 15
+  return Math.min(1440, Math.max(1, Math.round(n)))
+}
+
+function retryDelaySecToMin(sec?: number): number {
+  if (typeof sec !== 'number' || !Number.isFinite(sec) || sec <= 0) return 15
+  return Math.min(1440, Math.max(1, Math.round(sec / 60)))
 }
 
 export function RoutesPage() {
@@ -91,6 +114,8 @@ export function RoutesPage() {
   const [routePrompt, setRoutePrompt] = useState('')
   const [routeSoothing, setRouteSoothing] = useState('')
   const [autoExtract, setAutoExtract] = useState(true)
+  const [maxRetriesInput, setMaxRetriesInput] = useState('2')
+  const [retryDelayMinInput, setRetryDelayMinInput] = useState('15')
   const [licPayload, setLicPayload] = useState('')
   const [probeMsg, setProbeMsg] = useState('待执行语音网关信令拨测')
   const [loadError, setLoadError] = useState('')
@@ -245,6 +270,12 @@ export function RoutesPage() {
     setRoutePrompt(r.system_prompt ?? '')
     setRouteSoothing(r.soothing_text ?? '')
     setAutoExtract(r.auto_extract !== false)
+    setMaxRetriesInput(
+      typeof r.max_retries === 'number' && Number.isFinite(r.max_retries)
+        ? String(Math.min(5, Math.max(0, Math.round(r.max_retries))))
+        : '2',
+    )
+    setRetryDelayMinInput(String(retryDelaySecToMin(r.retry_delay_sec)))
   }
 
   const resetRouteEditor = () => {
@@ -254,6 +285,8 @@ export function RoutesPage() {
     setRoutePrompt('')
     setRouteSoothing('')
     setAutoExtract(true)
+    setMaxRetriesInput('2')
+    setRetryDelayMinInput('15')
   }
 
   const activateRoute = async () => {
@@ -282,6 +315,10 @@ export function RoutesPage() {
       if (selectedVoiceId) payload.voice_id = selectedVoiceId
       if (selectedSchemaId) payload.schema_id = selectedSchemaId
       if (selectedGroupId) payload.group_id = selectedGroupId
+      if (direction === 'outbound') {
+        payload.max_retries = parseRetriesInput(maxRetriesInput)
+        payload.retry_delay_sec = parseRetryMinInput(retryDelayMinInput) * 60
+      }
 
       await apiFetch('POST', '/api/v1/routes', payload, true)
       notify(
@@ -407,6 +444,12 @@ export function RoutesPage() {
                 <div className="mt-1 font-mono text-[11px] text-slate-400">
                   {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.did ?? r.didOrPrefix}
                 </div>
+                {r.direction === 'outbound' && (
+                  <div className="mt-1 text-[11px] text-slate-400">
+                    未接自动重拨 {typeof r.max_retries === 'number' ? r.max_retries : 2} 次 · 间隔{' '}
+                    {retryDelaySecToMin(r.retry_delay_sec)} 分钟
+                  </div>
+                )}
                 {boundVoice && (
                   <div className="mt-1.5 flex items-center gap-1.5 text-[10px]">
                     <span
@@ -649,6 +692,40 @@ export function RoutesPage() {
             <div className="flex items-end pb-1">
               <SwitchField label="挂机自动提取客户原声线索" checked={autoExtract} onCheckedChange={setAutoExtract} />
             </div>
+
+            {direction === 'outbound' && (
+              <>
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">未接通自动重拨次数（0 至 5 次）</FieldLabel>
+                  <input
+                    aria-label="未接通自动重拨次数"
+                    type="number"
+                    min={0}
+                    max={5}
+                    step={1}
+                    value={maxRetriesInput}
+                    onChange={(e) => setMaxRetriesInput(e.target.value)}
+                    onBlur={() => setMaxRetriesInput(String(parseRetriesInput(maxRetriesInput)))}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">重拨间隔（分钟）</FieldLabel>
+                  <input
+                    aria-label="重拨间隔（分钟）"
+                    type="number"
+                    min={1}
+                    max={1440}
+                    step={1}
+                    value={retryDelayMinInput}
+                    onChange={(e) => setRetryDelayMinInput(e.target.value)}
+                    onBlur={() => setRetryDelayMinInput(String(parseRetryMinInput(retryDelayMinInput)))}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+              </>
+            )}
 
             <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/10 bg-slate-950/60 p-3">
               <SliderField label="每秒并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />

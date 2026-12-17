@@ -514,3 +514,200 @@ func TestCascadeDriverStreamingASRLLMTTSStrictCascade(t *testing.T) {
 		}
 	}
 }
+
+func TestCascadeMemoryTurnsContextDefensiveCopy(t *testing.T) {
+	if got := MemoryTurnsFromContext(context.Background()); got != nil {
+		t.Fatalf("expected nil from empty context, got %+v", got)
+	}
+	src := []MemoryTurn{
+		{Role: "user", Text: "第一句"},
+		{Role: "assistant", Text: "第一句回复"},
+	}
+	ctx := WithMemoryTurns(context.Background(), src)
+	// Mutating original slice must not affect stored context value.
+	src[0].Text = "已篡改"
+
+	got1 := MemoryTurnsFromContext(ctx)
+	if len(got1) != 2 || got1[0].Text != "第一句" || got1[1].Text != "第一句回复" {
+		t.Fatalf("unexpected turns from context: %+v", got1)
+	}
+	// Mutating returned slice must not affect subsequent reads.
+	got1[1].Text = "再次篡改"
+	got2 := MemoryTurnsFromContext(ctx)
+	if len(got2) != 2 || got2[1].Text != "第一句回复" {
+		t.Fatalf("defensive copy broken on read: %+v", got2)
+	}
+}
+
+func TestCascadeDriverMultiTurnMemoryAndSteerDirective(t *testing.T) {
+	var asrTurn atomic.Int32
+	asrTexts := []string{"我要查订单进度", "那帮我改约时间"}
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, ok := upgradeTestWS(w, r)
+		if !ok {
+			return
+		}
+		defer conn.Close()
+		_ = writeTestWSFrame(conn, wsOpText, []byte(`{"type":"ready"}`))
+		idx := int(asrTurn.Add(1)) - 1
+		txt := "默认话术"
+		if idx < len(asrTexts) {
+			txt = asrTexts[idx]
+		}
+		for {
+			op, pl, err := readTestWSFrame(br)
+			if err != nil {
+				return
+			}
+			if op == wsOpText && strings.Contains(string(pl), "end") {
+				_ = writeTestWSFrame(conn, wsOpText, []byte(`{"done":true,"text":"`+txt+`"}`))
+				return
+			}
+		}
+	}))
+	defer asrSrv.Close()
+
+	var (
+		respMu   sync.Mutex
+		captured [][]MemoryTurn
+	)
+	drv := NewCascadeDriver()
+	sess, err := drv.Dial(context.Background(), LiveConfig{
+		CallID:        "call_mem_multi",
+		TenantID:      "ten_mem",
+		StrictCascade: true,
+		ASR:           NewAsrServeClient(asrSrv.URL, ""),
+		Responder: func(ctx context.Context, transcript string) (string, error) {
+			turns := MemoryTurnsFromContext(ctx)
+			respMu.Lock()
+			captured = append(captured, turns)
+			respMu.Unlock()
+			if strings.Contains(transcript, "订单进度") {
+				return "好的，您的订单正在备货中。", nil
+			}
+			return "好的，为您预约明天上午十点。", nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("CascadeDriver.Dial: %v", err)
+	}
+	defer sess.Close()
+
+	sendUtterance := func(wantAI string) {
+		voiced := synthTonePCM(256, 12000)
+		if err := sess.SendPCM16k(voiced); err != nil {
+			t.Fatalf("SendPCM16k voiced: %v", err)
+		}
+		silence := make([]int16, 256)
+		for i := 0; i < cascadeSilenceFlushCount; i++ {
+			if err := sess.SendPCM16k(silence); err != nil {
+				t.Fatalf("SendPCM16k silence: %v", err)
+			}
+		}
+		dl := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == LiveEventTranscript && ev.Channel == 0 && ev.Final && ev.Text == wantAI {
+					return
+				}
+			case <-dl:
+				t.Fatalf("timeout waiting for assistant transcript %q", wantAI)
+			}
+		}
+	}
+
+	// Turn 1
+	sendUtterance("好的，您的订单正在备货中。")
+
+	// Inject steer_call(speak_now=false) directive + duplicate to verify deduplication.
+	directive := MemoryTurn{Role: "system", Text: "引导客户预约明天上午十点"}
+	if err := sess.InjectMemory([]MemoryTurn{directive, directive}); err != nil {
+		t.Fatalf("InjectMemory: %v", err)
+	}
+
+	// Turn 2
+	sendUtterance("好的，为您预约明天上午十点。")
+
+	respMu.Lock()
+	defer respMu.Unlock()
+	if len(captured) != 2 {
+		t.Fatalf("expected 2 responder calls, got %d", len(captured))
+	}
+	if len(captured[0]) != 0 {
+		t.Fatalf("expected empty history on turn 1, got %+v", captured[0])
+	}
+	turn2Mem := captured[1]
+	if len(turn2Mem) != 3 {
+		t.Fatalf("expected 3 memory turns on turn 2 (user + assistant + system directive), got %d: %+v", len(turn2Mem), turn2Mem)
+	}
+	if turn2Mem[0].Role != "user" || turn2Mem[0].Text != "我要查订单进度" {
+		t.Fatalf("turn 2 mem[0] mismatch: %+v", turn2Mem[0])
+	}
+	if turn2Mem[1].Role != "assistant" || turn2Mem[1].Text != "好的，您的订单正在备货中。" {
+		t.Fatalf("turn 2 mem[1] mismatch: %+v", turn2Mem[1])
+	}
+	if turn2Mem[2].Role != "system" || turn2Mem[2].Text != "引导客户预约明天上午十点" {
+		t.Fatalf("turn 2 mem[2] mismatch: %+v", turn2Mem[2])
+	}
+}
+
+func TestCascadeSessionBoundedHistoryAndRaceSafety(t *testing.T) {
+	drv := NewCascadeDriver()
+	rawSess, err := drv.Dial(context.Background(), LiveConfig{
+		CallID:        "call_mem_bound",
+		TenantID:      "ten_bound",
+		StrictCascade: true,
+	})
+	if err != nil {
+		t.Fatalf("CascadeDriver.Dial: %v", err)
+	}
+	defer rawSess.Close()
+
+	cs, ok := rawSess.(*cascadeSession)
+	if !ok {
+		t.Fatalf("expected *cascadeSession, got %T", rawSess)
+	}
+
+	// Inject an early system directive that must survive trimming across >30 turns.
+	if err := cs.InjectMemory([]MemoryTurn{{Role: "system", Text: "引导客户预约明天上午十点"}}); err != nil {
+		t.Fatalf("InjectMemory directive: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 36; i++ {
+			_ = cs.InjectMemory([]MemoryTurn{
+				{Role: "user", Text: "客户第" + strings.Repeat("一", i%5+1) + "句-" + string(rune('A'+(i%26)))},
+				{Role: "assistant", Text: "客服第" + strings.Repeat("二", i%5+1) + "句-" + string(rune('a'+(i%26)))},
+			})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < 60; i++ {
+			snap := cs.snapshotHistory()
+			if len(snap) > cascadeMaxHistoryTurns {
+				t.Errorf("history exceeded max bound %d: got %d", cascadeMaxHistoryTurns, len(snap))
+			}
+		}
+	}()
+	wg.Wait()
+
+	finalSnap := cs.snapshotHistory()
+	if len(finalSnap) != cascadeMaxHistoryTurns {
+		t.Fatalf("expected history length == %d after 72 turns, got %d", cascadeMaxHistoryTurns, len(finalSnap))
+	}
+	foundDirective := false
+	for _, tr := range finalSnap {
+		if tr.Role == "system" && tr.Text == "引导客户预约明天上午十点" {
+			foundDirective = true
+			break
+		}
+	}
+	if !foundDirective {
+		t.Fatalf("expected system directive to be preserved after trimming, got %+v", finalSnap)
+	}
+}

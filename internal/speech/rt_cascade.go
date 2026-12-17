@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"vox/internal/audio"
 	"vox/internal/kb"
@@ -35,9 +36,40 @@ func TTSClientsFromContext(ctx context.Context) (ResolvedTTSClients, bool) {
 	return clients, ok
 }
 
+type memoryTurnsCtxKey struct{}
+
+// WithMemoryTurns attaches a defensive copy of conversation memory turns to ctx for CascadeDriver responders.
+func WithMemoryTurns(ctx context.Context, turns []MemoryTurn) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if len(turns) == 0 {
+		return context.WithValue(ctx, memoryTurnsCtxKey{}, []MemoryTurn(nil))
+	}
+	cp := make([]MemoryTurn, len(turns))
+	copy(cp, turns)
+	return context.WithValue(ctx, memoryTurnsCtxKey{}, cp)
+}
+
+// MemoryTurnsFromContext retrieves a defensive copy of conversation memory turns attached via WithMemoryTurns.
+func MemoryTurnsFromContext(ctx context.Context) []MemoryTurn {
+	if ctx == nil {
+		return nil
+	}
+	turns, ok := ctx.Value(memoryTurnsCtxKey{}).([]MemoryTurn)
+	if !ok || len(turns) == 0 {
+		return nil
+	}
+	cp := make([]MemoryTurn, len(turns))
+	copy(cp, turns)
+	return cp
+}
+
 const (
-	cascadeSpeechRMSThreshDB = -42.0
-	cascadeSilenceFlushCount = 12 // ~192ms @ 16ms frames triggers utterance finalization
+	cascadeSpeechRMSThreshDB   = -42.0
+	cascadeSilenceFlushCount   = 12 // ~192ms @ 16ms frames triggers utterance finalization
+	cascadeMaxHistoryTurns     = 24
+	cascadeMaxSystemDirectives = 6
 )
 
 // CascadeDriver runs the 100% air-gapped local ASR + LLM + multi-engine local TTS cascade behind LiveDriver.
@@ -222,6 +254,7 @@ type cascadeSession struct {
 	emitMu        sync.RWMutex
 	quit          chan struct{}
 	mu            sync.Mutex
+	histMu        sync.Mutex
 	history       []MemoryTurn
 	asrStream     *ASRStream
 	asrCancel     context.CancelFunc
@@ -346,6 +379,7 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 	})
 
 	if s.cfg.Responder == nil {
+		s.appendHistory(MemoryTurn{Role: "user", Text: finalCustomer, At: time.Now().UTC()})
 		if s.kbRetriever != nil && strings.TrimSpace(s.cfg.TenantID) != "" {
 			if kbRes, kErr := s.kbRetriever.Search(context.Background(), kb.HybridSearchRequest{
 				TenantID: s.cfg.TenantID,
@@ -361,6 +395,7 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 					s.turnCancel = turnCancel
 					s.mu.Unlock()
 					defer turnCancel()
+					s.appendHistory(MemoryTurn{Role: "assistant", Text: snippet, At: time.Now().UTC()})
 					s.synthesizeAndEmit(turnCtx, snippet)
 				}
 			}
@@ -389,7 +424,11 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 		}
 	}
 
-	reply, err := s.cfg.Responder(turnCtx, promptInput)
+	memSnap := s.snapshotHistory()
+	s.appendHistory(MemoryTurn{Role: "user", Text: finalCustomer, At: time.Now().UTC()})
+
+	rctx := WithMemoryTurns(turnCtx, memSnap)
+	reply, err := s.cfg.Responder(rctx, promptInput)
 	if err != nil || turnCtx.Err() != nil {
 		return
 	}
@@ -397,6 +436,7 @@ func (s *cascadeSession) finalizeASRAndRespond(st *ASRStream, cancelASR context.
 	if cleanReply == "" {
 		return
 	}
+	s.appendHistory(MemoryTurn{Role: "assistant", Text: cleanReply, At: time.Now().UTC()})
 	s.synthesizeAndEmit(turnCtx, cleanReply)
 }
 
@@ -937,10 +977,92 @@ func (s *cascadeSession) InjectMemory(turns []MemoryTurn) error {
 	if s.closed.Load() {
 		return ErrSessionClosed
 	}
-	s.mu.Lock()
-	s.history = append(s.history, turns...)
-	s.mu.Unlock()
+	s.appendHistory(turns...)
 	return nil
+}
+
+func normalizeMemoryTurn(t MemoryTurn) (MemoryTurn, bool) {
+	text := strings.TrimSpace(t.Text)
+	if text == "" {
+		return MemoryTurn{}, false
+	}
+	role := strings.ToLower(strings.TrimSpace(t.Role))
+	switch role {
+	case "", "customer", "caller":
+		role = "user"
+	case "ai", "bot":
+		role = "assistant"
+	case "user", "assistant", "system":
+	default:
+		role = "user"
+	}
+	at := t.At
+	if at.IsZero() {
+		at = time.Now().UTC()
+	}
+	return MemoryTurn{Role: role, Text: text, At: at}, true
+}
+
+func (s *cascadeSession) appendHistory(turns ...MemoryTurn) {
+	if len(turns) == 0 {
+		return
+	}
+	s.histMu.Lock()
+	defer s.histMu.Unlock()
+	for _, raw := range turns {
+		t, ok := normalizeMemoryTurn(raw)
+		if !ok {
+			continue
+		}
+		if n := len(s.history); n > 0 {
+			last := s.history[n-1]
+			if last.Role == t.Role && last.Text == t.Text {
+				continue
+			}
+		}
+		s.history = append(s.history, t)
+	}
+	s.trimHistoryLocked()
+}
+
+func (s *cascadeSession) trimHistoryLocked() {
+	if len(s.history) <= cascadeMaxHistoryTurns {
+		return
+	}
+	keep := make([]bool, len(s.history))
+	kept := 0
+	sysKept := 0
+	for i := len(s.history) - 1; i >= 0 && sysKept < cascadeMaxSystemDirectives; i-- {
+		if s.history[i].Role == "system" {
+			keep[i] = true
+			kept++
+			sysKept++
+		}
+	}
+	for i := len(s.history) - 1; i >= 0 && kept < cascadeMaxHistoryTurns; i-- {
+		if !keep[i] {
+			keep[i] = true
+			kept++
+		}
+	}
+	compacted := make([]MemoryTurn, 0, kept)
+	for i, t := range s.history {
+		if keep[i] {
+			compacted = append(compacted, t)
+		}
+	}
+	s.history = compacted
+}
+
+func (s *cascadeSession) snapshotHistory() []MemoryTurn {
+	s.histMu.Lock()
+	defer s.histMu.Unlock()
+	if len(s.history) == 0 {
+		return nil
+	}
+	cp := make([]MemoryTurn, len(s.history))
+	copy(cp, s.history)
+	return cp
 }
 
 func (s *cascadeSession) InjectToolResult(_ string, output string, speak bool) error {

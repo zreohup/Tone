@@ -579,3 +579,434 @@ func TestCallLoopDialBatchesAbortAndStats(t *testing.T) {
 		t.Fatalf("unexpected ops overview outbound_summary: %+v", overviewResp.OutboundSummary)
 	}
 }
+
+type spyClaimMedia struct {
+	mu           sync.Mutex
+	disconnected []string
+	bridged      []string
+}
+
+func (s *spyClaimMedia) DisconnectAI(callID string) error {
+	s.mu.Lock()
+	s.disconnected = append(s.disconnected, callID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *spyClaimMedia) BridgeCall(_ context.Context, _, callID, _ string) error {
+	s.mu.Lock()
+	s.bridged = append(s.bridged, callID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *spyClaimMedia) KickSIPUser(context.Context, string, string, string) error {
+	return nil
+}
+
+func (s *spyClaimMedia) IssueRTCCreds(context.Context, string, string, string, time.Duration) (RTCCreds, error) {
+	return RTCCreds{}, nil
+}
+
+func TestWave131BatchesRoutesStatsAndClaim(t *testing.T) {
+	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	st := openBizTestStore(t)
+	ctx := context.Background()
+	kv := NewMemKV(time.Now)
+	media := &spyClaimMedia{}
+
+	p, err := NewPortal(Config{
+		Edition: EditionOnPrem,
+		Store:   st,
+		KV:      kv,
+		Media:   media,
+	})
+	if err != nil {
+		t.Fatalf("NewPortal: %v", err)
+	}
+	defer p.Hub().Close()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "w131_" + suffix
+	pwdHash, err := p.auth.HashPassword("Wave131#2026")
+	if err != nil {
+		t.Fatalf("HashPassword: %v", err)
+	}
+	if _, err := st.ProvisionTenant(ctx, "init_"+suffix, store.Tenant{
+		TenantID: tid,
+		Code:     tid,
+		Name:     "Wave131 Org " + suffix,
+		Edition:  EditionOnPrem,
+		Status:   "active",
+	}, "admin_"+suffix, "Org Admin", pwdHash); err != nil {
+		t.Fatalf("ProvisionTenant: %v", err)
+	}
+
+	adminLogin := "w131adm_" + suffix
+	if _, err := st.CreateUser(ctx, tid, store.User{
+		Login:         adminLogin,
+		Name:          "Wave131 Admin",
+		Role:          "org_admin",
+		PwdHash:       pwdHash,
+		Status:        "active",
+		MustChangePwd: false,
+	}); err != nil {
+		t.Fatalf("CreateUser: %v", err)
+	}
+	adminCID := "ws_w131_" + suffix
+	adminTok, adminPriv := loginWebSession(t, p, kv, tid, tid, adminLogin, "Wave131#2026", adminCID)
+
+	tr, err := st.UpsertTrunk(ctx, tid, store.Trunk{
+		ID:       "trk_" + suffix,
+		Name:     "Wave131 Trunk",
+		Mode:     "register",
+		Host:     "10.10.0.20",
+		Port:     5060,
+		Callers:  []string{"01088887777"},
+		MaxLines: 8,
+		CPSLimit: 5,
+		Enabled:  true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertTrunk: %v", err)
+	}
+
+	// 1. POST /api/v1/routes validates/clamps & persists max_retries and retry_delay_sec; GET returns them.
+	// 1a. Omitted retry fields -> defaults (2, 900).
+	rrRtDef := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/routes", adminTok, adminPriv, adminCID, map[string]any{
+		"code":      "rt_def_" + suffix,
+		"name":      "默认重呼路由",
+		"direction": "outbound",
+		"did":       "01088887777",
+		"trunk_id":  tr.ID,
+		"enabled":   true,
+	}, nil)
+	if rrRtDef.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/routes default failed: %d %s", rrRtDef.Code, rrRtDef.Body.String())
+	}
+	var rtDef store.Route
+	if err := json.Unmarshal(rrRtDef.Body.Bytes(), &rtDef); err != nil {
+		t.Fatalf("unmarshal default route: %v", err)
+	}
+	if rtDef.MaxRetries != 2 || rtDef.RetryDelaySec != 900 {
+		t.Fatalf("expected default retry policy (2, 900), got (%d, %d)", rtDef.MaxRetries, rtDef.RetryDelaySec)
+	}
+
+	// 1b. Out-of-bounds values -> clamped (99 -> 5, 10 -> 60).
+	rrRtClamp := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/routes", adminTok, adminPriv, adminCID, map[string]any{
+		"code":            "rt_clamp_" + suffix,
+		"name":            "限幅重呼路由",
+		"direction":       "outbound",
+		"did":             "01088887777",
+		"trunk_id":        tr.ID,
+		"enabled":         true,
+		"max_retries":     99,
+		"retry_delay_sec": 10,
+	}, nil)
+	if rrRtClamp.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/routes clamp failed: %d %s", rrRtClamp.Code, rrRtClamp.Body.String())
+	}
+	var rtClamp store.Route
+	if err := json.Unmarshal(rrRtClamp.Body.Bytes(), &rtClamp); err != nil {
+		t.Fatalf("unmarshal clamped route: %v", err)
+	}
+	if rtClamp.MaxRetries != 5 || rtClamp.RetryDelaySec != 60 {
+		t.Fatalf("expected clamped retry policy (5, 60), got (%d, %d)", rtClamp.MaxRetries, rtClamp.RetryDelaySec)
+	}
+
+	// 1c. Explicit 0 retries + upper clamp (100000 -> 86400).
+	rrRtZero := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/routes", adminTok, adminPriv, adminCID, map[string]any{
+		"code":            "rt_zero_" + suffix,
+		"name":            "关闭重呼路由",
+		"direction":       "outbound",
+		"did":             "01088887777",
+		"trunk_id":        tr.ID,
+		"enabled":         true,
+		"max_retries":     0,
+		"retry_delay_sec": 100000,
+	}, nil)
+	if rrRtZero.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/routes zero failed: %d %s", rrRtZero.Code, rrRtZero.Body.String())
+	}
+	var rtZero store.Route
+	if err := json.Unmarshal(rrRtZero.Body.Bytes(), &rtZero); err != nil {
+		t.Fatalf("unmarshal zero route: %v", err)
+	}
+	if rtZero.MaxRetries != 0 || rtZero.RetryDelaySec != 86400 {
+		t.Fatalf("expected (0, 86400), got (%d, %d)", rtZero.MaxRetries, rtZero.RetryDelaySec)
+	}
+
+	// Verify GET /api/v1/routes returns persisted retry policy fields.
+	rrRtList := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/routes", adminTok, adminPriv, adminCID, nil, nil)
+	if rrRtList.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/routes failed: %d %s", rrRtList.Code, rrRtList.Body.String())
+	}
+	var rtListResp struct {
+		Routes []store.Route `json:"routes"`
+	}
+	if err := json.Unmarshal(rrRtList.Body.Bytes(), &rtListResp); err != nil {
+		t.Fatalf("unmarshal routes list: %v", err)
+	}
+	gotByCode := make(map[string]store.Route, len(rtListResp.Routes))
+	for _, r := range rtListResp.Routes {
+		gotByCode[r.Code] = r
+	}
+	if gotByCode[rtDef.Code].MaxRetries != 2 || gotByCode[rtDef.Code].RetryDelaySec != 900 ||
+		gotByCode[rtClamp.Code].MaxRetries != 5 || gotByCode[rtClamp.Code].RetryDelaySec != 60 ||
+		gotByCode[rtZero.Code].MaxRetries != 0 || gotByCode[rtZero.Code].RetryDelaySec != 86400 {
+		t.Fatalf("GET /api/v1/routes retry policy mismatch: %+v", gotByCode)
+	}
+
+	// 2. POST /api/v1/batches across all 3 sources (manual, entries with entry_tag, briefs with brief_ids) skipping opt_out.
+	entVIP1, err := st.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_vip1_" + suffix,
+		Name:  "陈女士",
+		Phone: "13811110001",
+		Tags:  "vip,高意向",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry vip1: %v", err)
+	}
+	entVIPOptOut, err := st.UpsertEntry(ctx, tid, store.Entry{
+		ID:     "ent_vip_opt_" + suffix,
+		Name:   "退订高意向",
+		Phone:  "13811110002",
+		Tags:   "vip,高意向",
+		OptOut: true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry vip opt_out: %v", err)
+	}
+	entOther, err := st.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_other_" + suffix,
+		Name:  "普通客户",
+		Phone: "13811110003",
+		Tags:  "普通",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry other: %v", err)
+	}
+
+	// 2a. source=manual (numbers_text + opt_out skipped)
+	rrMan := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/batches", adminTok, adminPriv, adminCID, map[string]any{
+		"name":         "手动号码批次",
+		"source":       "manual",
+		"route_id":     rtDef.ID,
+		"trunk_id":     tr.ID,
+		"numbers_text": "13811110009\n" + entVIPOptOut.Phone,
+	}, nil)
+	if rrMan.Code != http.StatusAccepted {
+		t.Fatalf("manual batch failed: %d %s", rrMan.Code, rrMan.Body.String())
+	}
+	var manResp struct {
+		BatchID       string `json:"batch_id"`
+		Queued        int64  `json:"queued"`
+		SkippedOptOut int64  `json:"skipped_opt_out"`
+	}
+	if err := json.Unmarshal(rrMan.Body.Bytes(), &manResp); err != nil {
+		t.Fatalf("unmarshal manual batch: %v", err)
+	}
+	if manResp.Queued != 1 || manResp.SkippedOptOut != 1 {
+		t.Fatalf("manual batch expected queued=1 skipped_opt_out=1, got %+v", manResp)
+	}
+
+	// 2b. source=entries with entry_tag (never expects targets; skips opt_out & non-matching tags)
+	rrEnt := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/batches", adminTok, adminPriv, adminCID, map[string]any{
+		"name":      "档案标签批次",
+		"source":    "entries",
+		"route_id":  rtDef.ID,
+		"trunk_id":  tr.ID,
+		"entry_tag": "高意向",
+	}, nil)
+	if rrEnt.Code != http.StatusAccepted {
+		t.Fatalf("entries batch failed: %d %s", rrEnt.Code, rrEnt.Body.String())
+	}
+	var entResp struct {
+		BatchID string `json:"batch_id"`
+		Queued  int64  `json:"queued"`
+	}
+	if err := json.Unmarshal(rrEnt.Body.Bytes(), &entResp); err != nil {
+		t.Fatalf("unmarshal entries batch: %v", err)
+	}
+	if entResp.Queued != 1 {
+		t.Fatalf("entries batch expected queued=1 (vip1 only, opt_out skipped), got %+v", entResp)
+	}
+	entCalls, err := st.ListCalls(ctx, tid, store.CallFilter{BatchID: entResp.BatchID, Limit: 10})
+	if err != nil || len(entCalls) != 1 || entCalls[0].Callee != entVIP1.Phone || entCalls[0].EntryID != entVIP1.ID {
+		t.Fatalf("entries batch calls mismatch: len=%d err=%v calls=%+v", len(entCalls), err, entCalls)
+	}
+
+	// 2c. source=briefs with brief_ids -> joins entry phone, entry_id, latest_note -> variables["callback_reason"]
+	seedCallID := store.NewUUIDv7()
+	if _, err := st.CreateCall(ctx, tid, store.Call{
+		ID:        seedCallID,
+		Direction: "inbound",
+		Caller:    entVIP1.Phone,
+		Callee:    "01088887777",
+		EntryID:   entVIP1.ID,
+		Status:    "completed",
+	}); err != nil {
+		t.Fatalf("CreateCall seed brief: %v", err)
+	}
+	brOpen, err := st.CreateBrief(ctx, tid, store.Brief{
+		ID:         "br_open_" + suffix,
+		CallID:     seedCallID,
+		EntryID:    entVIP1.ID,
+		Title:      "回访确认合同细节",
+		Summary:    "客户希望次日复核条款",
+		LatestNote: "请重点核对第三期付款节点",
+		Level:      "high",
+		Status:     "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrief open: %v", err)
+	}
+	brOptOut, err := st.CreateBrief(ctx, tid, store.Brief{
+		ID:         "br_opt_" + suffix,
+		CallID:     seedCallID,
+		EntryID:    entVIPOptOut.ID,
+		Title:      "退订客户待办",
+		Summary:    "不应拨打",
+		LatestNote: "已退订",
+		Level:      "normal",
+		Status:     "open",
+	})
+	if err != nil {
+		t.Fatalf("CreateBrief opt_out: %v", err)
+	}
+	now := time.Now().UTC()
+	if _, err := st.CreateBrief(ctx, tid, store.Brief{
+		ID:         "br_done_" + suffix,
+		CallID:     seedCallID,
+		EntryID:    entOther.ID,
+		Title:      "已办结待办",
+		Summary:    "已解决",
+		Level:      "normal",
+		Status:     "resolved",
+		ResolvedAt: &now,
+	}); err != nil {
+		t.Fatalf("CreateBrief resolved: %v", err)
+	}
+
+	rrBr := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/batches", adminTok, adminPriv, adminCID, map[string]any{
+		"name":      "待办回访批次",
+		"source":    "briefs",
+		"route_id":  rtDef.ID,
+		"trunk_id":  tr.ID,
+		"brief_ids": []string{brOpen.ID, brOptOut.ID},
+	}, nil)
+	if rrBr.Code != http.StatusAccepted {
+		t.Fatalf("briefs batch failed: %d %s", rrBr.Code, rrBr.Body.String())
+	}
+	var brResp struct {
+		BatchID string `json:"batch_id"`
+		Queued  int64  `json:"queued"`
+	}
+	if err := json.Unmarshal(rrBr.Body.Bytes(), &brResp); err != nil {
+		t.Fatalf("unmarshal briefs batch: %v", err)
+	}
+	if brResp.Queued != 1 {
+		t.Fatalf("briefs batch expected queued=1 (opt_out brief skipped), got %+v", brResp)
+	}
+	brCalls, err := st.ListCalls(ctx, tid, store.CallFilter{BatchID: brResp.BatchID, Limit: 10})
+	if err != nil || len(brCalls) != 1 {
+		t.Fatalf("briefs batch calls mismatch: len=%d err=%v", len(brCalls), err)
+	}
+	if brCalls[0].Callee != entVIP1.Phone || brCalls[0].EntryID != entVIP1.ID {
+		t.Fatalf("briefs batch call target mismatch: %+v", brCalls[0])
+	}
+	if !strings.Contains(string(brCalls[0].Meta), "请重点核对第三期付款节点") {
+		t.Fatalf("expected brief latest_note in call meta callback_reason, got %s", string(brCalls[0].Meta))
+	}
+
+	// 3. POST /api/v1/calls/{id}/claim on inbound call with id=UUIDv7 and ext_call_id=UUIDv4
+	// invokes DisconnectAI & BridgeCall with real FreeSWITCH UUIDv4.
+	inbDBID := store.NewUUIDv7()
+	inbExtUUIDv4 := "550e8400-e29b-41d4-a716-446655440000"
+	if _, err := st.CreateCall(ctx, tid, store.Call{
+		ID:        inbDBID,
+		ExtCallID: inbExtUUIDv4,
+		Direction: "inbound",
+		Caller:    "13811119999",
+		Callee:    "01088887777",
+		Status:    "active",
+	}); err != nil {
+		t.Fatalf("CreateCall inbound dual-id: %v", err)
+	}
+
+	rrClaim := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/"+inbDBID+"/claim", adminTok, adminPriv, adminCID, nil, nil)
+	if rrClaim.Code != http.StatusOK {
+		t.Fatalf("POST /api/v1/calls/{uuidv7}/claim failed: %d %s", rrClaim.Code, rrClaim.Body.String())
+	}
+	var claimResp struct {
+		Claimed      bool   `json:"claimed"`
+		CallID       string `json:"call_id"`
+		SwitchCallID string `json:"switch_call_id"`
+	}
+	if err := json.Unmarshal(rrClaim.Body.Bytes(), &claimResp); err != nil {
+		t.Fatalf("unmarshal claim resp: %v", err)
+	}
+	if !claimResp.Claimed || claimResp.CallID != inbDBID || claimResp.SwitchCallID != inbExtUUIDv4 {
+		t.Fatalf("unexpected claim response: %+v", claimResp)
+	}
+	media.mu.Lock()
+	gotDisc := append([]string(nil), media.disconnected...)
+	gotBridge := append([]string(nil), media.bridged...)
+	media.mu.Unlock()
+	if len(gotDisc) != 1 || gotDisc[0] != inbExtUUIDv4 {
+		t.Fatalf("expected DisconnectAI(%s), got %v", inbExtUUIDv4, gotDisc)
+	}
+	if len(gotBridge) != 1 || gotBridge[0] != inbExtUUIDv4 {
+		t.Fatalf("expected BridgeCall(%s), got %v", inbExtUUIDv4, gotBridge)
+	}
+
+	// Second claim using FreeSWITCH UUIDv4 must collide on the same canonical UUIDv7 lock -> 409.
+	rrClaimDup := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/"+inbExtUUIDv4+"/claim", adminTok, adminPriv, adminCID, nil, nil)
+	if rrClaimDup.Code != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate claim via ext_call_id, got %d %s", rrClaimDup.Code, rrClaimDup.Body.String())
+	}
+
+	// 4. GET /api/v1/calls/stats returns SQL-aggregated counts beyond 1,000 rows without any 1,000-row cap.
+	bigTargets := make([]store.BatchTarget, 0, 1005)
+	for i := 0; i < 1005; i++ {
+		bigTargets = append(bigTargets, store.BatchTarget{
+			Phone: "1370000" + string(rune('0'+(i/1000)%10)) + string(rune('0'+(i/100)%10)) + string(rune('0'+(i/10)%10)) + string(rune('0'+i%10)),
+		})
+	}
+	if _, err := st.CreateBatch(ctx, tid, store.BatchCreate{
+		Name:    "千级SQL聚合压测批次",
+		Source:  "manual",
+		RouteID: rtDef.ID,
+		TrunkID: tr.ID,
+		Targets: bigTargets,
+	}); err != nil {
+		t.Fatalf("CreateBatch 1005: %v", err)
+	}
+	for _, seed := range []store.Call{
+		{ID: store.NewUUIDv7(), Direction: "outbound", Caller: "01088887777", Callee: "13799990001", Status: "dialing"},
+		{ID: store.NewUUIDv7(), Direction: "outbound", Caller: "01088887777", Callee: "13799990002", Status: "canceled"},
+		{ID: store.NewUUIDv7(), Direction: "outbound", Caller: "01088887777", Callee: "13799990003", Status: "failed", Resolution: "unanswered"},
+	} {
+		if _, err := st.CreateCall(ctx, tid, seed); err != nil {
+			t.Fatalf("CreateCall stats seed: %v", err)
+		}
+	}
+
+	rrStats := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/calls/stats", adminTok, adminPriv, adminCID, nil, nil)
+	if rrStats.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/calls/stats failed: %d %s", rrStats.Code, rrStats.Body.String())
+	}
+	var statsResp struct {
+		QueuedCalls     int64 `json:"queued_calls"`
+		DialingCalls    int64 `json:"dialing_calls"`
+		CanceledCalls   int64 `json:"canceled_calls"`
+		UnansweredCalls int64 `json:"unanswered_calls"`
+	}
+	if err := json.Unmarshal(rrStats.Body.Bytes(), &statsResp); err != nil {
+		t.Fatalf("unmarshal stats: %v", err)
+	}
+	// 1 (manual) + 1 (entries) + 1 (briefs) + 1005 (big batch) = 1008 queued (> 1000!)
+	if statsResp.QueuedCalls != 1008 || statsResp.DialingCalls != 1 || statsResp.CanceledCalls != 1 || statsResp.UnansweredCalls != 1 {
+		t.Fatalf("expected SQL-aggregated stats (1008, 1, 1, 1), got %+v", statsResp)
+	}
+}

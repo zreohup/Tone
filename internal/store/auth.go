@@ -1686,7 +1686,7 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 			SELECT tenant_id, id, code, name, direction, did,
 			       COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
 			       kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract,
-			       enabled, did_verified, daily_limit, cooldown_until, created_at, updated_at
+			       enabled, did_verified, daily_limit, cooldown_until, max_retries, retry_delay_sec, created_at, updated_at
 			FROM routes WHERE tenant_id = $1 ORDER BY code ASC
 		`, strings.TrimSpace(tenantID))
 		if qErr != nil {
@@ -1700,7 +1700,7 @@ func (s *Store) ListRoutes(ctx context.Context, tenantID string) ([]Route, error
 				&r.TenantID, &r.ID, &r.Code, &r.Name, &r.Direction, &r.DID,
 				&r.TrunkID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
 				&r.KBID, &r.GroupID, &r.Greeting, &r.SystemPrompt, &r.SoothingText, &r.AutoExtract,
-				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.CreatedAt, &r.UpdatedAt,
+				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.MaxRetries, &r.RetryDelaySec, &r.CreatedAt, &r.UpdatedAt,
 			); sErr != nil {
 				return sErr
 			}

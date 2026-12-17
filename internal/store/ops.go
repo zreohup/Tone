@@ -821,6 +821,7 @@ func (s *Store) BindRoute(ctx context.Context, tenantID string, in Route) (Route
 	if id == "" {
 		id = code
 	}
+	maxRetries, retryDelaySec := normalizeRouteRetry(in.MaxRetries, in.RetryDelaySec)
 
 	var out Route
 	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
@@ -828,11 +829,13 @@ func (s *Store) BindRoute(ctx context.Context, tenantID string, in Route) (Route
 			INSERT INTO routes (
 				tenant_id, id, code, name, direction, did,
 				trunk_id, speech_id, schema_id, voice_id,
-				kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled
+				kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled,
+				max_retries, retry_delay_sec
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
 				$7, $8, $9, $10,
-				$11, $12, $13, $14, $15, $16, $17
+				$11, $12, $13, $14, $15, $16, $17,
+				$18, $19
 			)
 			ON CONFLICT (tenant_id, code) DO UPDATE SET
 				name = EXCLUDED.name,
@@ -849,17 +852,22 @@ func (s *Store) BindRoute(ctx context.Context, tenantID string, in Route) (Route
 				soothing_text = EXCLUDED.soothing_text,
 				auto_extract = EXCLUDED.auto_extract,
 				enabled = EXCLUDED.enabled,
+				max_retries = EXCLUDED.max_retries,
+				retry_delay_sec = EXCLUDED.retry_delay_sec,
 				updated_at = NOW()
 			RETURNING tenant_id, id, code, name, direction, did,
 			          COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
-			          kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled, created_at, updated_at
+			          kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract, enabled,
+			          max_retries, retry_delay_sec, created_at, updated_at
 		`, strings.TrimSpace(tenantID), id, code, in.Name, in.Direction, in.DID,
 			nullIfEmpty(in.TrunkID), nullIfEmpty(in.SpeechID), nullIfEmpty(in.SchemaID), nullIfEmpty(in.VoiceID),
 			in.KBID, in.GroupID, in.Greeting, in.SystemPrompt, in.SoothingText, in.AutoExtract, in.Enabled,
+			maxRetries, retryDelaySec,
 		).Scan(
 			&out.TenantID, &out.ID, &out.Code, &out.Name, &out.Direction, &out.DID,
 			&out.TrunkID, &out.SpeechID, &out.SchemaID, &out.VoiceID,
-			&out.KBID, &out.GroupID, &out.Greeting, &out.SystemPrompt, &out.SoothingText, &out.AutoExtract, &out.Enabled, &out.CreatedAt, &out.UpdatedAt,
+			&out.KBID, &out.GroupID, &out.Greeting, &out.SystemPrompt, &out.SoothingText, &out.AutoExtract, &out.Enabled,
+			&out.MaxRetries, &out.RetryDelaySec, &out.CreatedAt, &out.UpdatedAt,
 		)
 		if qErr != nil {
 			return fmt.Errorf("bind route: %w", qErr)

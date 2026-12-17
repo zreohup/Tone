@@ -289,42 +289,104 @@ func isLoopbackRemote(remoteAddr string) bool {
 	return ip != nil && ip.IsLoopback()
 }
 
+func (s *mediaWSServer) findActiveHandle(idOrExt string) (*liveCallHandle, bool) {
+	id := strings.TrimSpace(idOrExt)
+	if id == "" {
+		return nil, false
+	}
+	if raw, ok := s.activeLive.Load(id); ok {
+		if handle, ok := raw.(*liveCallHandle); ok && handle != nil && !handle.isDisconnected() &&
+			(handle.callID == id || handle.dbCallID == id) {
+			return handle, true
+		}
+	}
+	var matched *liveCallHandle
+	s.activeLive.Range(func(_, raw any) bool {
+		handle, ok := raw.(*liveCallHandle)
+		if !ok || handle == nil || handle.isDisconnected() {
+			return true
+		}
+		if handle.callID == id || handle.dbCallID == id {
+			matched = handle
+			return false
+		}
+		return true
+	})
+	return matched, matched != nil
+}
+
+func (s *mediaWSServer) findActiveCall(tenantID, idOrExt string) (*liveCallHandle, bool) {
+	tid := strings.TrimSpace(tenantID)
+	id := strings.TrimSpace(idOrExt)
+	if tid == "" || id == "" {
+		return nil, false
+	}
+	if raw, ok := s.activeLive.Load(id); ok {
+		if handle, ok := raw.(*liveCallHandle); ok && handle != nil && !handle.isDisconnected() &&
+			handle.tenantID == tid && (handle.callID == id || handle.dbCallID == id) {
+			return handle, true
+		}
+	}
+	var matched *liveCallHandle
+	s.activeLive.Range(func(_, raw any) bool {
+		handle, ok := raw.(*liveCallHandle)
+		if !ok || handle == nil || handle.isDisconnected() || handle.tenantID != tid {
+			return true
+		}
+		if handle.callID == id || handle.dbCallID == id {
+			matched = handle
+			return false
+		}
+		return true
+	})
+	return matched, matched != nil
+}
+
+// ResolveSwitchUUID resolves either a DB UUIDv7 (dbCallID) or FreeSWITCH channel UUID (callID)
+// to the real FreeSWITCH channel UUID for an active call owned by tenantID.
+func (s *mediaWSServer) ResolveSwitchUUID(tenantID, idOrExt string) (string, bool) {
+	handle, ok := s.findActiveCall(tenantID, idOrExt)
+	if !ok {
+		return "", false
+	}
+	if cid := strings.TrimSpace(handle.callID); cid != "" {
+		return cid, true
+	}
+	return "", false
+}
+
 // DisconnectAI physically terminates the AI voice session for callID in <35ms.
 func (s *mediaWSServer) DisconnectAI(callID string) error {
 	cid := strings.TrimSpace(callID)
 	if cid == "" {
 		return nil
 	}
-	if raw, ok := s.activeLive.LoadAndDelete(cid); ok {
-		if handle, ok := raw.(*liveCallHandle); ok {
-			if handle.callID != "" && handle.callID != cid {
-				s.activeLive.Delete(handle.callID)
+	handle, ok := s.findActiveHandle(cid)
+	if !ok {
+		if raw, loaded := s.activeLive.LoadAndDelete(cid); loaded {
+			if h, hOK := raw.(*liveCallHandle); hOK && h != nil {
+				handle = h
+				ok = true
 			}
-			if handle.dbCallID != "" && handle.dbCallID != cid {
-				s.activeLive.Delete(handle.dbCallID)
-			}
-			handle.ForceDisconnect()
 		}
+	}
+	if ok && handle != nil {
+		s.activeLive.Delete(cid)
+		if handle.callID != "" {
+			s.activeLive.Delete(handle.callID)
+		}
+		if handle.dbCallID != "" {
+			s.activeLive.Delete(handle.dbCallID)
+		}
+		handle.ForceDisconnect()
 	}
 	return nil
 }
 
 // HasActiveCall reports whether callID is currently active and owned by tenantID.
 func (s *mediaWSServer) HasActiveCall(tenantID, callID string) bool {
-	tid := strings.TrimSpace(tenantID)
-	cid := strings.TrimSpace(callID)
-	if tid == "" || cid == "" {
-		return false
-	}
-	raw, ok := s.activeLive.Load(cid)
-	if !ok {
-		return false
-	}
-	handle, ok := raw.(*liveCallHandle)
-	if !ok || handle == nil || handle.isDisconnected() {
-		return false
-	}
-	return handle.tenantID == tid
+	_, ok := s.findActiveCall(tenantID, callID)
+	return ok
 }
 
 // SteerCall injects a live steering directive into an active call owned by tenantID.
@@ -337,16 +399,12 @@ func (s *mediaWSServer) SteerCall(ctx context.Context, tenantID, callID, directi
 	if tid == "" || cid == "" || dir == "" {
 		return errors.New("steer_call: tenant_id, call_id, and directive are required")
 	}
-	raw, ok := s.activeLive.Load(cid)
+	handle, ok := s.findActiveCall(tid, cid)
 	if !ok {
+		if other, found := s.findActiveHandle(cid); found && other.tenantID != tid {
+			return fmt.Errorf("steer_call: call %s does not belong to tenant", cid)
+		}
 		return fmt.Errorf("steer_call: call %s is not active", cid)
-	}
-	handle, ok := raw.(*liveCallHandle)
-	if !ok || handle == nil || handle.isDisconnected() {
-		return fmt.Errorf("steer_call: call %s is not active", cid)
-	}
-	if handle.tenantID != tid {
-		return fmt.Errorf("steer_call: call %s does not belong to tenant", cid)
 	}
 	sess := handle.getSession()
 	if sess == nil {
@@ -3119,11 +3177,34 @@ func (s *mediaWSServer) defaultCascadeResponder(tenantID string, sp callSpeechPr
 		if kbContext != "" {
 			sysParts = append(sysParts, "参考知识库：\n"+kbContext)
 		}
-		msgs := make([]llm.Message, 0, 2)
+		turns := speech.MemoryTurnsFromContext(ctx)
+		msgs := make([]llm.Message, 0, len(turns)+2)
 		if len(sysParts) > 0 {
 			msgs = append(msgs, llm.Message{Role: "system", Content: strings.Join(sysParts, "\n\n")})
 		}
-		msgs = append(msgs, llm.Message{Role: "user", Content: transcript})
+		var lastHistRole, lastHistText string
+		for _, t := range turns {
+			txt := strings.TrimSpace(t.Text)
+			if txt == "" {
+				continue
+			}
+			role := strings.ToLower(strings.TrimSpace(t.Role))
+			switch role {
+			case "assistant", "ai", "bot":
+				role = "assistant"
+			case "system":
+				role = "system"
+			default:
+				role = "user"
+			}
+			msgs = append(msgs, llm.Message{Role: role, Content: txt})
+			lastHistRole = role
+			lastHistText = txt
+		}
+		curText := strings.TrimSpace(transcript)
+		if !(lastHistRole == "user" && lastHistText == curText && curText != "") {
+			msgs = append(msgs, llm.Message{Role: "user", Content: transcript})
+		}
 		var sb strings.Builder
 		_, err := activeLLM.Stream(tenant.WithID(ctx, tenantID), llm.TurnReq{Messages: msgs}, func(delta string) error {
 			sb.WriteString(delta)

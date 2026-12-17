@@ -26,6 +26,24 @@ fail() {
   exit 1
 }
 
+run_required_tests() {
+  local label="$1"
+  local pkg="$2"
+  local pattern="$3"
+  local out
+  if ! out="$(go test -race -count=1 -v -run "$pattern" "$pkg" 2>&1)"; then
+    printf '%s\n' "$out" >&2
+    fail "$label: required test suite failed ($pkg / $pattern)"
+  fi
+  printf '%s\n' "$out"
+  if printf '%s\n' "$out" | grep -q -- '--- SKIP:'; then
+    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 VOX_TEST_PG_DSN is active"
+  fi
+  if ! printf '%s\n' "$out" | grep -q -- '--- PASS:'; then
+    fail "$label: no matching tests ran ($pkg / $pattern)"
+  fi
+}
+
 # Check 1/9: Static lint, read-only ds-bot pin (f45bf59), and clean filenames
 step "Check 1/9: lint.sh, clean ds-bot (f45bf59), and filename hygiene"
 ./scripts/lint.sh
@@ -54,8 +72,11 @@ if [ -n "$BAD_NAMES" ]; then
 fi
 pass "Check 1/9: lint.sh, ds-bot clean at f45bf59, and filename hygiene passed"
 
-# Check 2/9: PG17 migration 010_call_loop.sql, 23/23/23 forced RLS, vox_sys.sys_queued_call_tenants()
-step "Check 2/9: PG17 migration 010_call_loop.sql, 23/23/23 RLS, and store tests"
+# Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, EnqueueOutboundCall/ClaimCallForDial CAS, route retries, >1000-row SQL stats
+step "Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, CAS dial claim, route retries, and SQL stats"
+if [ -z "${VOX_TEST_PG_DSN:-}" ]; then
+  fail "Check 2/9: VOX_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
+fi
 if [ ! -f migrations/010_call_loop.sql ]; then
   fail "Check 2/9: migrations/010_call_loop.sql missing"
 fi
@@ -65,67 +86,100 @@ fi
 if ! grep -q 'OWNER TO vox_sys' migrations/010_call_loop.sql; then
   fail "Check 2/9: OWNER TO vox_sys missing from migrations/010_call_loop.sql"
 fi
+run_required_tests "Check 2/9" "./internal/store/..." '^(TestCallLoopMigrationAndRLSInvariants|TestEnqueueOutboundCallAndConcurrentClaimCAS|TestRouteRetryPolicyRoundTripAndClamping|TestGetCallStatsSQLAggregationOver1000Rows)$'
 go test -race -count=1 ./internal/store/...
-pass "Check 2/9: PG17 migration 010_call_loop.sql, 23/23/23 RLS, and store tests passed"
+pass "Check 2/9: PG17 migrations 001..010, 23/23/23 RLS, CAS claim, route retries, and >1000-row SQL stats passed"
 
-# Check 3/9: Inbound & outbound SIP media stream passthrough & token redaction
-step "Check 3/9: SIP inbound/outbound media stream passthrough and redaction"
+# Check 3/9: DialPool 20/20 zero-drop, opt-out skip, batch abort, concurrent single-dial CAS, and unanswered auto-retry scheduling
+step "Check 3/9: DialPool 20/20 zero-drop, opt-out, batch abort, single-dial CAS, and unanswered auto-retry"
+go test -race -count=1 ./internal/trunk/...
+run_required_tests "Check 3/9" "./cmd/voxd/..." '^(TestConcurrentCallQueueAndRecoverQueuedCallsSingleDialPG|TestUnansweredOutboundAutoRetrySchedulingPG)$'
+pass "Check 3/9: DialPool 20/20 zero-drop, single-dial CAS, and unanswered auto-retry scheduling passed"
+
+# Check 4/9: SIP inbound answer+park+media_token, compose 127.0.0.1:8090+VOX_MEDIA_TOKEN, outbound reconnect, dynamic ESLProvider
+step "Check 4/9: SIP inbound answer+park, compose media auth, outbound reconnect, and dynamic ESLProvider"
+if ! grep -q '<action application="answer"/>' deploy/onprem/freeswitch.xml; then
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing <action application=\"answer\"/>"
+fi
+if ! grep -q '<action application="park"/>' deploy/onprem/freeswitch.xml; then
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing <action application=\"park\"/>"
+fi
 if ! grep -q 'vox_tenant_id=local' deploy/onprem/freeswitch.xml; then
-  fail "Check 3/9: deploy/onprem/freeswitch.xml missing vox_tenant_id=local fallback"
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing vox_tenant_id=local fallback"
 fi
 if ! grep -q 'direction=inbound' deploy/onprem/freeswitch.xml; then
-  fail "Check 3/9: deploy/onprem/freeswitch.xml missing direction=inbound"
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing direction=inbound"
 fi
 if ! grep -q 'caller=\${caller_id_number}' deploy/onprem/freeswitch.xml; then
-  fail "Check 3/9: deploy/onprem/freeswitch.xml missing caller=\${caller_id_number}"
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing caller=\${caller_id_number}"
 fi
 if ! grep -q 'callee=\${destination_number}' deploy/onprem/freeswitch.xml; then
-  fail "Check 3/9: deploy/onprem/freeswitch.xml missing callee=\${destination_number}"
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing callee=\${destination_number}"
+fi
+if ! grep -q 'media_token=' deploy/onprem/freeswitch.xml; then
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing media_token passthrough"
+fi
+if ! grep -q '127\.0\.0\.1:8090:8090' deploy/onprem/compose.yaml; then
+  fail "Check 4/9: deploy/onprem/compose.yaml missing 127.0.0.1:8090:8090 binding"
+fi
+if ! grep -q 'VOX_MEDIA_TOKEN' deploy/onprem/compose.yaml; then
+  fail "Check 4/9: deploy/onprem/compose.yaml missing VOX_MEDIA_TOKEN passthrough"
 fi
 if [ ! -f internal/sip/stream.go ] || ! grep -q 'api_on_answer' internal/sip/stream.go; then
-  fail "Check 3/9: internal/sip/stream.go missing api_on_answer reconnect"
+  fail "Check 4/9: internal/sip/stream.go missing api_on_answer reconnect"
 fi
 if ! grep -q 'media_token' internal/sip/stream.go; then
-  fail "Check 3/9: internal/sip/stream.go missing media_token handling/redaction"
+  fail "Check 4/9: internal/sip/stream.go missing media_token handling/redaction"
 fi
+run_required_tests "Check 4/9" "./internal/sip/..." '^TestOverflowBridgeDynamicESLProviderReconnect$'
 go test -race -count=1 ./internal/sip/...
-pass "Check 3/9: SIP passthrough, reconnect, redaction, and tests passed"
+pass "Check 4/9: SIP inbound answer+park, compose media auth, outbound reconnect, and dynamic ESLProvider passed"
 
-# Check 4/9: DialPool concurrency, zero-drop transient backoff, opt-out, batch abort, quiet-hours
-step "Check 4/9: DialPool concurrency, zero-drop backoff, opt-out, abort, and quiet-hours"
-go test -race -count=1 ./internal/trunk/...
-pass "Check 4/9: DialPool and trunk tests passed"
-
-# Check 5/9: CallContext template rendering, sanitization, deterministic ParseCallbackTime
-step "Check 5/9: CallContext rendering, sanitization, and ParseCallbackTime"
+# Check 5/9: CallContext rendering, cascade multi-turn memory & steer_call directive, dual-ID ResolveSwitchUUID
+step "Check 5/9: CallContext, cascade multi-turn memory & steer directive, and dual-ID resolution"
+run_required_tests "Check 5/9" "./internal/speech/..." '^(TestCascadeDriverMultiTurnMemoryAndSteerDirective|TestCascadeHubWarmMemoryAndSteerDirective)$'
 go test -race -count=1 ./internal/speech/...
-pass "Check 5/9: speech CallContext and callback parser tests passed"
+run_required_tests "Check 5/9" "./cmd/voxd/..." '^(TestCascadeResponderMultiTurnAndSteerDirective|TestResolveSwitchUUIDDualIDAndTenantIsolation)$'
+pass "Check 5/9: CallContext, cascade multi-turn memory & steer directive, and dual-ID resolution passed"
 
-# Check 6/9: Controlled 5-tool MCP CallHub, call.completed outbox relay, and call-ops skill
-step "Check 6/9: MCP 5-tool CallHub, call.completed relay, and call-ops skill"
+# Check 6/9: Spoken callback patrol -> outbox.Relay -> DialPool -> ESL Originate E2E with real UUIDv7 call_id
+step "Check 6/9: RunDueBriefPatrolOnce -> outbox.Relay -> DialPool -> ESL Originate E2E (real PG17)"
+run_required_tests "Check 6/9" "./cmd/voxd/..." '^TestDueBriefPatrolToDialPoolOriginateE2EPG$'
+pass "Check 6/9: RunDueBriefPatrolOnce to DialPool ESL Originate E2E passed"
+
+# Check 7/9: call.completed salted envelope outbox relay and call-ops skill provisioning
+step "Check 7/9: outbox call.completed salted envelope and call-ops skill provisioning"
 if [ ! -f packs/default/skills/call-ops/SKILL.md ]; then
-  fail "Check 6/9: packs/default/skills/call-ops/SKILL.md missing"
+  fail "Check 7/9: packs/default/skills/call-ops/SKILL.md missing"
 fi
 if ! grep -q 'call-ops/SKILL.md' packs/embed.go; then
-  fail "Check 6/9: packs/embed.go must embed call-ops/SKILL.md"
+  fail "Check 7/9: packs/embed.go must embed call-ops/SKILL.md"
 fi
 if ! grep -q '/opt/dsh-template/skills/call-ops/SKILL.md' deploy/dsbot.Dockerfile; then
-  fail "Check 6/9: deploy/dsbot.Dockerfile must provision call-ops/SKILL.md"
+  fail "Check 7/9: deploy/dsbot.Dockerfile must provision call-ops/SKILL.md"
 fi
-go test -race -count=1 ./internal/mcp/... ./internal/outbox/...
-pass "Check 6/9: MCP CallHub, outbox call.completed relay, and call-ops skill passed"
+go test -race -count=1 ./internal/outbox/...
+pass "Check 7/9: outbox call.completed salted envelope and call-ops skill provisioning passed"
 
-# Check 7/9: Full cmd/voxd + internal/api call-loop integration
-step "Check 7/9: cmd/voxd and internal/api call-loop integration tests"
-go test -race -count=1 ./cmd/voxd/... ./internal/api/...
-pass "Check 7/9: cmd/voxd and internal/api integration tests passed"
+# Check 8/9: MCP 10+5 tools & untrusted lock on all 5 tools, ESLSupervisor dual-ID transfer, API 3-source batches/routes/stats/claim
+step "Check 8/9: MCP 5-tool untrusted lock, ESLSupervisor dual-ID transfer, and API Wave 13.1 integration"
+run_required_tests "Check 8/9" "./internal/mcp/..." '^(TestAll10ToolsUnchangedAndCallHubAdds5Tools|TestCallToolsUntrustedTurnSecurityLocks)$'
+go test -race -count=1 ./internal/mcp/...
+run_required_tests "Check 8/9" "./cmd/voxd/..." '^TestTransferCallESLSupervisorDualIDSeatAndDutyPhonePG$'
+go test -race -count=1 ./cmd/voxd/...
+run_required_tests "Check 8/9" "./internal/api/..." '^TestWave131BatchesRoutesStatsAndClaim$'
+go test -race -count=1 ./internal/api/...
+pass "Check 8/9: MCP 5-tool lock, ESLSupervisor dual-ID transfer, and API integration passed"
 
-# Check 8/9: Frontend typecheck, Vitest, VITE_TARGET=web build, 0 *.map, JS budgets
-step "Check 8/9: UI typecheck, Vitest, web build, 0 *.map, and JS budgets"
+# Check 9/9: UI typecheck, Vitest (incl. call-loop.test.tsx), 5D De-AI scan, VITE_TARGET=web budgets, 0 *.map, and gate18/gate17 regression
+step "Check 9/9: UI typecheck, Vitest, 5D De-AI scan, web budgets, 0 *.map, and gate18/gate17 regression"
+if [ ! -f ui/src/tests/call-loop.test.tsx ]; then
+  fail "Check 9/9: ui/src/tests/call-loop.test.tsx missing"
+fi
 UI_RAW_HITS="$(grep -rnE '\{\{callback_reason\}\}|\{\{customer_name\}\}|实时语音通道[一二三ABC]|AI 设计|AI 定制音色|选择 AI 坐席声音' ui/src 2>/dev/null || true)"
 if [ -n "$UI_RAW_HITS" ]; then
   printf '%s\n' "$UI_RAW_HITS" >&2
-  fail "Check 8/9: banned raw template or mechanical AI copy found in ui/src"
+  fail "Check 9/9: banned raw template or mechanical AI copy found in ui/src"
 fi
 
 npm --prefix ui run typecheck
@@ -135,7 +189,7 @@ VITE_TARGET=web npm --prefix ui run build
 MAP_FILES="$(find ui/dist -type f -name '*.map')"
 if [ -n "$MAP_FILES" ]; then
   printf '%s\n' "$MAP_FILES" >&2
-  fail "Check 8/9: sourcemap (*.map) files found in ui/dist"
+  fail "Check 9/9: sourcemap (*.map) files found in ui/dist"
 fi
 
 node - <<'EOF'
@@ -193,11 +247,8 @@ if (firstScreenBytes > firstScreenLimit) {
   process.exit(1);
 }
 EOF
-pass "Check 8/9: UI typecheck, Vitest, build, 0 *.map, and JS budgets passed"
 
-# Check 9/9: Full regression ./scripts/gate18_voice_hub.sh (cascades gate17_voices.sh)
-step "Check 9/9: Full regression ./scripts/gate18_voice_hub.sh"
 ./scripts/gate18_voice_hub.sh
-pass "Check 9/9: gate18_voice_hub.sh (and gate17_voices.sh) regression passed"
+pass "Check 9/9: UI typecheck, Vitest, 5D De-AI scan, web budgets, 0 *.map, and gate18/gate17 regression passed"
 
 printf '\n[GATE 19] ALL 9 CHECKS PASSED.\n'

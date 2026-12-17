@@ -12,6 +12,7 @@ import { useAppStore } from '../../lib/store'
 import type {
   AuditItem,
   BatchAbortResponse,
+  BatchCreateInput,
   BatchCreateResponse,
   CallItem,
   RouteItem,
@@ -268,6 +269,8 @@ export function CallsPage() {
   const [batchRouteId, setBatchRouteId] = useState('')
   const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs'>('manual')
   const [batchNumbers, setBatchNumbers] = useState('')
+  const [batchEntryTag, setBatchEntryTag] = useState('')
+  const [batchBriefIds, setBatchBriefIds] = useState<string[]>([])
   const [batchReason, setBatchReason] = useState('')
 
   // Customer entries CRUD + CSV import inputs
@@ -393,6 +396,15 @@ export function CallsPage() {
     [briefsList, selectedBriefId],
   )
 
+  const pendingBriefs = useMemo(
+    () => briefsList.filter((b) => b.status !== 'resolved'),
+    [briefsList],
+  )
+
+  const toggleBatchBriefId = (id: string) => {
+    setBatchBriefIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
+  }
+
   const durationMs = Math.max(1000, (selectedCall?.durationSec ?? 1) * 1000)
 
   useEffect(() => {
@@ -460,31 +472,56 @@ export function CallsPage() {
       notify('请选择外呼业务路由', '新建外呼批次必须绑定一条已激活的真实路由', 'error')
       return
     }
-    try {
+    const reasonText = batchReason.trim()
+    const payload: BatchCreateInput = {
+      name: batchName.trim() || `外呼批次 ${new Date().toISOString().slice(0, 10)}`,
+      route_id: batchRouteId,
+      source: batchSource,
+    }
+    if (reasonText) {
+      payload.callback_reason = reasonText
+      payload.variables = { callback_reason: reasonText }
+    }
+
+    let fallbackCount = 0
+    if (batchSource === 'manual') {
       const targets = batchNumbers
-        .split(/[\s,;]+/)
+        .split(/[\s,;，；]+/)
         .map((s) => s.trim())
         .filter(Boolean)
-      const reasonText = batchReason.trim()
-      const res = await apiFetch<BatchCreateResponse>(
-        'POST',
-        '/api/v1/batches',
-        {
-          name: batchName.trim() || `外呼批次 ${new Date().toISOString().slice(0, 10)}`,
-          route_id: batchRouteId,
-          source: batchSource,
-          targets,
-          numbers_text: batchNumbers,
-          callback_reason: reasonText || undefined,
-          variables: reasonText ? { callback_reason: reasonText } : undefined,
-        },
-        true,
-      )
+      if (targets.length === 0) {
+        notify('请粘贴目标号码列表', '每行或用逗号分隔输入至少一个待外呼号码', 'error')
+        return
+      }
+      payload.targets = targets
+      payload.numbers_text = batchNumbers
+      fallbackCount = targets.length
+    } else if (batchSource === 'entries') {
+      const tag = batchEntryTag.trim()
+      if (!tag) {
+        notify('请填写档案标签或关键词', '请输入客户档案分组标签或姓名关键词以筛选目标客户', 'error')
+        return
+      }
+      payload.entry_tag = tag
+    } else {
+      const selectedIds = batchBriefIds.length > 0 ? batchBriefIds : pendingBriefs.map((b) => b.id)
+      if (selectedIds.length === 0) {
+        notify('暂无待回访简报', '当前没有待跟进或已预约回访的简报记录', 'error')
+        return
+      }
+      payload.brief_ids = selectedIds
+      fallbackCount = selectedIds.length
+    }
+
+    try {
+      const res = await apiFetch<BatchCreateResponse>('POST', '/api/v1/batches', payload, true)
       setBatchName('')
       setBatchNumbers('')
+      setBatchEntryTag('')
+      setBatchBriefIds([])
       setBatchReason('')
       const skippedCount = res.skipped_opt_out ?? 0
-      const queuedCount = res.total_count ?? res.queued_count ?? res.queued ?? targets.length
+      const queuedCount = res.total_count ?? res.queued_count ?? res.queued ?? fallbackCount
       notify(
         '外呼批次已创建',
         `入队 ${queuedCount} 条目标号码${skippedCount > 0 ? `，已自动跳过退订客户 ${skippedCount} 人` : ''}`,
@@ -731,19 +768,111 @@ export function CallsPage() {
               className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
             >
               <option value="manual">粘贴号码列表</option>
-              <option value="entries">客户档案库筛选</option>
+              <option value="entries">按档案标签筛选</option>
               <option value="briefs">待回访简报队列</option>
             </select>
           </Field>
-          <Field className="flex flex-col gap-1 md:col-span-4">
-            <FieldLabel className="text-slate-300">目标号码或标签（逗号或换行分隔）</FieldLabel>
-            <input
-              aria-label="目标号码列表"
-              value={batchNumbers}
-              onChange={(e) => setBatchNumbers(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
-            />
-          </Field>
+          {batchSource === 'manual' && (
+            <Field className="flex flex-col gap-1 md:col-span-4">
+              <FieldLabel className="text-slate-300">粘贴号码列表（每行或逗号分隔）</FieldLabel>
+              <textarea
+                aria-label="粘贴号码列表"
+                rows={3}
+                value={batchNumbers}
+                onChange={(e) => setBatchNumbers(e.target.value)}
+                className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 font-mono text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+          )}
+          {batchSource === 'entries' && (
+            <Field className="flex flex-col gap-1 md:col-span-4">
+              <FieldLabel className="text-slate-300">客户档案标签或关键词</FieldLabel>
+              <input
+                aria-label="客户档案标签或关键词"
+                value={batchEntryTag}
+                onChange={(e) => setBatchEntryTag(e.target.value)}
+                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              />
+            </Field>
+          )}
+          {batchSource === 'briefs' && (
+            <Field className="flex flex-col gap-1.5 md:col-span-12">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <FieldLabel className="text-slate-300">勾选待回访简报队列</FieldLabel>
+                {pendingBriefs.length > 0 && (
+                  <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                    <span>
+                      已选 {batchBriefIds.length} 条（未勾选时默认纳入全部 {pendingBriefs.length} 条待回访简报）
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBatchBriefIds((prev) =>
+                          prev.length === pendingBriefs.length ? [] : pendingBriefs.map((b) => b.id),
+                        )
+                      }
+                      className="rounded border border-white/15 bg-white/[0.05] px-2 py-0.5 text-slate-200 hover:bg-white/[0.1]"
+                    >
+                      {batchBriefIds.length === pendingBriefs.length ? '清空勾选' : '全选待回访'}
+                    </button>
+                  </div>
+                )}
+              </div>
+              {pendingBriefs.length === 0 ? (
+                <div className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2 text-slate-400">
+                  暂无待跟进或已预约回访的简报记录
+                </div>
+              ) : (
+                <div
+                  role="group"
+                  aria-label="待回访简报队列"
+                  className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-white/[0.02] p-2 sm:grid-cols-2"
+                >
+                  {pendingBriefs.map((br) => {
+                    const disp = resolveDisplayCustomer({
+                      name: br.customer_name,
+                      entryName: br.entry_name,
+                      entryId: br.entry_id,
+                      phone: br.phone,
+                      callId: br.call_id,
+                      entryById,
+                      entryByPhone,
+                      callById,
+                    })
+                    const checked = batchBriefIds.includes(br.id)
+                    return (
+                      <label
+                        key={br.id}
+                        className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
+                          checked
+                            ? 'border-sky-400/50 bg-sky-500/15 text-white'
+                            : 'border-white/10 bg-white/[0.02] text-slate-200 hover:bg-white/[0.05]'
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          aria-label={`选择回访简报 ${disp.primary}`}
+                          checked={checked}
+                          onChange={() => toggleBatchBriefId(br.id)}
+                          className="mt-0.5 accent-sky-500"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">
+                            {disp.primary}
+                            {disp.phone && disp.phone !== disp.primary ? ` · ${disp.phone}` : ''}
+                          </span>
+                          <span className="block truncate text-[11px] text-slate-400">
+                            {briefStatusLabel(br.status)}
+                            {br.title || br.latest_note ? ` · ${br.title || br.latest_note}` : ''}
+                          </span>
+                        </span>
+                      </label>
+                    )
+                  })}
+                </div>
+              )}
+            </Field>
+          )}
           <Field className="flex flex-col gap-1 md:col-span-12">
             <FieldLabel className="text-slate-300">回访事由与背景说明</FieldLabel>
             <input

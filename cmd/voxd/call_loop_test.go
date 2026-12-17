@@ -20,6 +20,7 @@ import (
 	"vox/internal/outbox"
 	"vox/internal/sip"
 	"vox/internal/store"
+	"vox/internal/tenant"
 	"vox/internal/trunk"
 	"vox/packs"
 )
@@ -70,6 +71,15 @@ func (m *memCallSteerer) HasActiveCall(tenantID, callID string) bool {
 	defer m.mu.Unlock()
 	owner, ok := m.active[callID]
 	return ok && owner == tenantID
+}
+
+func (m *memCallSteerer) ResolveSwitchUUID(tenantID, idOrExt string) (string, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if owner, ok := m.active[idOrExt]; ok && owner == tenantID {
+		return idOrExt, true
+	}
+	return "", false
 }
 
 type memEventBroadcaster struct {
@@ -761,4 +771,725 @@ func TestLoadRouteRetryPolicyPG(t *testing.T) {
 	if defMax != 2 || defDelay != 900 {
 		t.Fatalf("expected default (2, 900), got (%d, %d)", defMax, defDelay)
 	}
+}
+
+func TestConcurrentCallQueueAndRecoverQueuedCallsSingleDialPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_cas_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "CAS Single Dial Org",
+		Edition:  "onprem",
+		Status:   "active",
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:            "rt_cas_" + suffix,
+		Code:          "rt_cas_" + suffix,
+		Name:          "CAS Outbound Route",
+		Direction:     "outbound",
+		DID:           "01088881001",
+		Enabled:       true,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	enq, err := pg.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        "13800138111",
+		CustomerName: "并发测试客户",
+		RouteID:      rt.ID,
+		AttemptNo:    1,
+		DedupKey:     "cas_race_" + suffix,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutboundCall: %v", err)
+	}
+
+	// Read the outbox record created by EnqueueOutboundCall.
+	var rawPayload []byte
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT payload::text
+			FROM outbox
+			WHERE tenant_id = $1 AND topic = 'call_queue' AND dedup_key = $2
+			LIMIT 1
+		`, tid, "cas_race_"+suffix).Scan(&rawPayload)
+	}); err != nil {
+		t.Fatalf("load outbox call_queue row: %v", err)
+	}
+
+	var (
+		mu       sync.Mutex
+		dialHits = map[string]int{}
+		dialCh   = make(chan string, 4)
+	)
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{
+		Workers:  4,
+		QueueCap: 32,
+	}, trunk.DialHooks{
+		Originate: func(_ context.Context, task trunk.DialTask) error {
+			mu.Lock()
+			dialHits[task.CallID]++
+			mu.Unlock()
+			if task.CallID == enq.CallID {
+				dialCh <- task.CallID
+			}
+			return nil
+		},
+	})
+	poolCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	pool.Start(poolCtx)
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = pool.Drain(dCtx)
+		dCancel()
+	}()
+
+	startBarrier := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		<-startBarrier
+		if err := enqueueCallQueueIntoDialPool(ctx, outbox.Record{
+			ID:             "ob_cas_" + suffix,
+			TenantID:       tid,
+			Topic:          outbox.TopicCallQueue,
+			IdempotencyKey: "cas_race_" + suffix,
+			Payload:        rawPayload,
+		}, pg, pool, nil, nil); err != nil {
+			t.Errorf("enqueueCallQueueIntoDialPool: %v", err)
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		<-startBarrier
+		if _, err := recoverQueuedCalls(ctx, pg, pool, nil); err != nil {
+			t.Errorf("recoverQueuedCalls: %v", err)
+		}
+	}()
+	close(startBarrier)
+	wg.Wait()
+
+	select {
+	case cid := <-dialCh:
+		if cid != enq.CallID {
+			t.Fatalf("unexpected originated call_id %q", cid)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for CAS single dial")
+	}
+
+	// Drain pool to ensure no second originate was queued.
+	drainCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	_ = pool.Drain(drainCtx)
+	dCancel()
+
+	mu.Lock()
+	hits := dialHits[enq.CallID]
+	mu.Unlock()
+	if hits != 1 {
+		t.Fatalf("expected exactly 1 originate for %s under concurrent enqueue+recover, got %d", enq.CallID, hits)
+	}
+
+	callRow, err := pg.GetCallByAnyID(ctx, tid, enq.CallID)
+	if err != nil {
+		t.Fatalf("GetCallByAnyID: %v", err)
+	}
+	if callRow.Status != "dialing" {
+		t.Fatalf("expected call status 'dialing' after CAS claim, got %q", callRow.Status)
+	}
+}
+
+func TestUnansweredOutboundAutoRetrySchedulingPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_retry_auto_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Auto Retry Org",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  "grp_retry_" + suffix,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:            "rt_retry_" + suffix,
+		Code:          "rt_retry_" + suffix,
+		Name:          "Retry Route",
+		Direction:     "outbound",
+		DID:           "01088882001",
+		Enabled:       true,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	// Path A: DialPool OnSettled with attempt_no=1, max_retries=2, retry_delay_sec=300.
+	enqA, err := pg.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        "13800138222",
+		CustomerName: "未接重呼客户",
+		RouteID:      rt.ID,
+		AttemptNo:    1,
+		DedupKey:     "retry_a_" + suffix,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutboundCall A: %v", err)
+	}
+
+	pool := newRuntimeDialPool(dialPoolDeps{
+		PGStore: pg,
+		// MediaBridge nil forces Originate failure -> OnSettled unanswered path.
+	})
+	poolCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	pool.Start(poolCtx)
+	if err := pool.Submit(poolCtx, trunk.DialTask{
+		TenantID:      tid,
+		CallID:        enqA.CallID,
+		RouteID:       rt.ID,
+		EntryID:       enqA.EntryID,
+		Phone:         "13800138222",
+		Name:          "未接重呼客户",
+		AttemptNo:     1,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+	}); err != nil {
+		t.Fatalf("pool.Submit: %v", err)
+	}
+	dCtx, dCancel := context.WithTimeout(context.Background(), 3*time.Second)
+	_ = pool.Drain(dCtx)
+	dCancel()
+
+	callA, err := pg.GetCallByAnyID(ctx, tid, enqA.CallID)
+	if err != nil {
+		t.Fatalf("GetCallByAnyID A: %v", err)
+	}
+	if callA.Status != "failed" || callA.Resolution != "unanswered" {
+		t.Fatalf("expected failed/unanswered for call A, got %s/%s", callA.Status, callA.Resolution)
+	}
+
+	briefsA, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: enqA.CallID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered A: %v", err)
+	}
+	if len(briefsA) != 1 {
+		t.Fatalf("expected 1 scheduled retry brief for call A, got %d", len(briefsA))
+	}
+	brA := briefsA[0]
+	if brA.Status != "scheduled" || !brA.AutoCallback || brA.RemindAt == nil {
+		t.Fatalf("expected scheduled auto_callback brief with remind_at, got %+v", brA)
+	}
+	if !strings.Contains(brA.LatestNote, "attempt_no=2") {
+		t.Fatalf("expected attempt_no=2 in brief latest_note, got %q", brA.LatestNote)
+	}
+
+	var evRawA []byte
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT payload::text
+			FROM outbox
+			WHERE tenant_id = $1 AND topic = 'call_completed' AND dedup_key = $2
+			LIMIT 1
+		`, tid, "call_done:"+enqA.CallID).Scan(&evRawA)
+	}); err != nil {
+		t.Fatalf("query call_completed outbox A: %v", err)
+	}
+	var evA outbox.CallCompletedEvent
+	if err := json.Unmarshal(evRawA, &evA); err != nil {
+		t.Fatalf("unmarshal call_completed A: %v", err)
+	}
+	if evA.AutoScheduledAt == "" {
+		t.Fatalf("expected non-empty auto_scheduled_at in call_completed event, got %+v", evA)
+	}
+	if evA.AutoScheduledAt != brA.RemindAt.UTC().Format(time.RFC3339) {
+		t.Fatalf("auto_scheduled_at mismatch: ev=%q brief=%q", evA.AutoScheduledAt, brA.RemindAt.UTC().Format(time.RFC3339))
+	}
+
+	// Path B: settleUnansweredOutboundLeg when attempt_no > max_retries (attempt_no=3, max_retries=2) must NOT schedule.
+	enqB, err := pg.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+		Phone:        "13800138223",
+		CustomerName: "重试耗尽客户",
+		RouteID:      rt.ID,
+		AttemptNo:    3,
+		DedupKey:     "retry_b_" + suffix,
+	})
+	if err != nil {
+		t.Fatalf("EnqueueOutboundCall B: %v", err)
+	}
+	settleUnansweredOutboundLeg(ctx, pg, tid, enqB.CallID, &sip.Event{
+		Headers: map[string]string{
+			"Caller-Destination-Number": "13800138223",
+			"Hangup-Cause":              "NO_ANSWER",
+			"variable_vox_entry_id":     enqB.EntryID,
+			"variable_vox_route_id":     rt.ID,
+		},
+	}, nil)
+
+	briefsB, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: enqB.CallID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered B: %v", err)
+	}
+	if len(briefsB) != 0 {
+		t.Fatalf("expected 0 retry briefs when attempt_no(3) > max_retries(2), got %d", len(briefsB))
+	}
+
+	// Path C: Aborted batch via AbortBatchCalls (stored as JSON array in tenants.meta["batches"])
+	// with kv == nil must NOT schedule a retry brief when an in-flight dialing leg hangs up unanswered.
+	bat, err := pg.CreateBatch(ctx, tid, store.BatchCreate{
+		Name:    "急停回归批次",
+		Source:  "manual",
+		RouteID: rt.ID,
+		Targets: []store.BatchTarget{
+			{Phone: "13800138224", Name: "急停客户"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CreateBatch C: %v", err)
+	}
+	batchCalls, err := pg.ListCalls(ctx, tid, store.CallFilter{BatchID: bat.ID, Limit: 5})
+	if err != nil || len(batchCalls) != 1 {
+		t.Fatalf("ListCalls C: err=%v len=%d", err, len(batchCalls))
+	}
+	callC := batchCalls[0]
+	claimedC, err := pg.ClaimCallForDial(ctx, tid, callC.ID)
+	if err != nil || !claimedC {
+		t.Fatalf("ClaimCallForDial C: claimed=%v err=%v", claimedC, err)
+	}
+	if _, err := pg.AbortBatchCalls(ctx, tid, bat.ID); err != nil {
+		t.Fatalf("AbortBatchCalls C: %v", err)
+	}
+	settleUnansweredOutboundLeg(ctx, pg, tid, callC.ID, &sip.Event{
+		Headers: map[string]string{
+			"Caller-Destination-Number": "13800138224",
+			"Hangup-Cause":              "NO_ANSWER",
+			"variable_vox_entry_id":     callC.EntryID,
+			"variable_vox_batch_id":     bat.ID,
+			"variable_vox_route_id":     rt.ID,
+		},
+	}, nil)
+
+	briefsC, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: callC.ID, Limit: 5})
+	if err != nil {
+		t.Fatalf("ListBriefsFiltered C: %v", err)
+	}
+	if len(briefsC) != 0 {
+		t.Fatalf("expected 0 retry briefs after AbortBatchCalls with kv==nil, got %d", len(briefsC))
+	}
+	var evRawC []byte
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `
+			SELECT payload::text
+			FROM outbox
+			WHERE tenant_id = $1 AND topic = 'call_completed' AND dedup_key = $2
+			LIMIT 1
+		`, tid, "call_done:"+callC.ID).Scan(&evRawC)
+	}); err != nil {
+		t.Fatalf("query call_completed outbox C: %v", err)
+	}
+	var evC outbox.CallCompletedEvent
+	if err := json.Unmarshal(evRawC, &evC); err != nil {
+		t.Fatalf("unmarshal call_completed C: %v", err)
+	}
+	if evC.AutoScheduledAt != "" {
+		t.Fatalf("expected empty auto_scheduled_at for aborted batch leg, got %q", evC.AutoScheduledAt)
+	}
+}
+
+func TestDueBriefPatrolToDialPoolOriginateE2EPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_patrol_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID:            tid,
+		Name:                "Patrol E2E Org",
+		Edition:             "onprem",
+		Status:              "active",
+		GroupID:             "grp_patrol_" + suffix,
+		AllowGlobalFallback: true,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	rt, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:            "rt_patrol_" + suffix,
+		Code:          "rt_patrol_" + suffix,
+		Name:          "Patrol Outbound Route",
+		Direction:     "outbound",
+		DID:           "01088883001",
+		Enabled:       true,
+		MaxRetries:    2,
+		RetryDelaySec: 300,
+	})
+	if err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+	ent, _, err := pg.EnsureEntryByPhone(ctx, tid, "13800138333", "定时回拨客户")
+	if err != nil {
+		t.Fatalf("EnsureEntryByPhone: %v", err)
+	}
+	origCallID := store.NewUUIDv7()
+	if _, err := pg.CreateCall(ctx, tid, store.Call{
+		ID:        origCallID,
+		RouteID:   rt.ID,
+		EntryID:   ent.ID,
+		Direction: "outbound",
+		Caller:    rt.DID,
+		Callee:    "13800138333",
+		Status:    "failed",
+	}); err != nil {
+		t.Fatalf("CreateCall: %v", err)
+	}
+
+	dueAt := time.Now().UTC().Add(-1 * time.Minute)
+	if _, err := pg.CreateBrief(ctx, tid, store.Brief{
+		ID:           "brf_patrol_" + suffix,
+		CallID:       origCallID,
+		EntryID:      ent.ID,
+		Kind:         "postcall",
+		Title:        "到期自动回拨测试",
+		Summary:      "客户预约回电",
+		Level:        "info",
+		Tags:         []string{"auto_retry", "attempt:2"},
+		Status:       "scheduled",
+		LatestNote:   "未接通自动排期重呼（attempt_no=2）",
+		RemindAt:     &dueAt,
+		AutoCallback: true,
+	}); err != nil {
+		t.Fatalf("CreateBrief: %v", err)
+	}
+
+	// Start mock ESL TCP server capturing originate commands.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen esl: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	origCmdCh := make(chan string, 4)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = conn.Write([]byte("Content-Type: auth/request\n\n"))
+		buf := make([]byte, 8192)
+		for {
+			n, rErr := conn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			chunk := string(buf[:n])
+			if strings.Contains(chunk, "auth ") {
+				_, _ = conn.Write([]byte("Content-Type: command/reply\nReply-Text: +OK accepted\n\n"))
+			} else if strings.Contains(chunk, "event ") {
+				_, _ = conn.Write([]byte("Content-Type: command/reply\nReply-Text: +OK event listener enabled\n\n"))
+			} else if strings.Contains(chunk, "api originate") {
+				origCmdCh <- chunk
+				_, _ = conn.Write([]byte("Content-Type: api/response\nContent-Length: 14\n\n+OK call-uuid\n"))
+			}
+		}
+	}()
+
+	eslCli, err := sip.DialESL(ctx, ln.Addr().String(), "ClueCon")
+	if err != nil {
+		t.Fatalf("DialESL: %v", err)
+	}
+	defer func() { _ = eslCli.Close() }()
+
+	mediaBridge := newVoxMediaBridge(voxMediaConfig{
+		ESL:   eslCli,
+		Store: pg,
+	})
+	pool := newRuntimeDialPool(dialPoolDeps{
+		PGStore:        pg,
+		MediaBridge:    mediaBridge,
+		MediaWSBaseURL: "ws://127.0.0.1:8090/internal/media/ws",
+		MediaToken:     "tok_patrol_" + suffix,
+	})
+	pool.Start(ctx)
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = pool.Drain(dCtx)
+		dCancel()
+	}()
+
+	rtObj := &Runtime{PGStore: pg}
+	fired, err := rtObj.RunDueBriefPatrolOnce(ctx, time.Now().UTC())
+	if err != nil {
+		t.Fatalf("RunDueBriefPatrolOnce: %v", err)
+	}
+	if fired < 1 {
+		t.Fatalf("expected >=1 fired due brief, got %d", fired)
+	}
+
+	// Relay the pending call_queue outbox row via outbox.Relay -> enqueueCallQueueIntoDialPool -> DialPool -> ESL.
+	relay, err := outbox.NewRelay(outbox.RelayConfig{
+		Store:     newPGStore(pg, nil, string(tenant.ModeCloud)),
+		BatchSize: 50,
+		CallQueueHandler: func(qCtx context.Context, rec outbox.Record) error {
+			if rec.TenantID != tid {
+				return nil
+			}
+			return enqueueCallQueueIntoDialPool(qCtx, rec, pg, pool, nil, nil)
+		},
+	})
+	if err != nil {
+		t.Fatalf("outbox.NewRelay: %v", err)
+	}
+	relay.RegisterTopic(outbox.TopicAlertEvent, func(_ context.Context, _ outbox.Record) error {
+		return nil
+	})
+	relay.RegisterTopic(outbox.TopicCallCompleted, func(_ context.Context, _ outbox.Record) error {
+		return nil
+	})
+	if err := relay.DrainOnce(tenant.WithID(ctx, tid)); err != nil {
+		t.Fatalf("relay.DrainOnce: %v", err)
+	}
+
+	select {
+	case cmd := <-origCmdCh:
+		if !strings.Contains(cmd, "13800138333") {
+			t.Fatalf("expected originate command for 13800138333, got:\n%s", cmd)
+		}
+		if !strings.Contains(cmd, "api_on_answer='uuid_audio_stream ") {
+			t.Fatalf("expected api_on_answer uuid_audio_stream in originate command, got:\n%s", cmd)
+		}
+		if strings.Contains(cmd, "call_id=&") || !strings.Contains(cmd, "call_id=") {
+			t.Fatalf("expected real UUIDv7 call_id in originate command, got:\n%s", cmd)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for RunDueBriefPatrolOnce -> Relay -> DialPool -> ESL Originate")
+	}
+}
+
+func TestTransferCallESLSupervisorDualIDSeatAndDutyPhonePG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_xfer_" + suffix
+	const dutyPhone = "13900139111"
+
+	tenantMeta, _ := json.Marshal(map[string]any{
+		"duty_phones": []string{dutyPhone},
+	})
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "DualID Transfer Org",
+		Edition:  "onprem",
+		Status:   "active",
+		Meta:     tenantMeta,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+
+	ent, _, err := pg.EnsureEntryByPhone(ctx, tid, "13800138444", "转接测试客户")
+	if err != nil {
+		t.Fatalf("EnsureEntryByPhone: %v", err)
+	}
+	dbCallID := store.NewUUIDv7()
+	fsUUID := "550e8400-e29b-41d4-a716-" + suffix
+	if _, err := pg.CreateCall(ctx, tid, store.Call{
+		ID:        dbCallID,
+		ExtCallID: fsUUID,
+		EntryID:   ent.ID,
+		Direction: "inbound",
+		Caller:    "13800138444",
+		Callee:    "01088884001",
+		Status:    "active",
+		Summary:   "双通道ID转接验证",
+	}); err != nil {
+		t.Fatalf("CreateCall: %v", err)
+	}
+
+	// Start mock ESL TCP server for ESLSupervisor mode (deps.ESLClient == nil).
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen esl: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+
+	var (
+		cmdMu sync.Mutex
+		cmds  []string
+	)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		var writeMu sync.Mutex
+		writeRaw := func(s string) {
+			writeMu.Lock()
+			_, _ = conn.Write([]byte(s))
+			writeMu.Unlock()
+		}
+		writeEventPlain := func(inner string) {
+			writeRaw("Content-Type: text/event-plain\nContent-Length: " + itoaTest(len(inner)) + "\n\n" + inner)
+		}
+		writeRaw("Content-Type: auth/request\n\n")
+		buf := make([]byte, 8192)
+		for {
+			n, rErr := conn.Read(buf)
+			if rErr != nil {
+				return
+			}
+			chunk := string(buf[:n])
+			cmdMu.Lock()
+			cmds = append(cmds, chunk)
+			cmdMu.Unlock()
+			switch {
+			case strings.Contains(chunk, "auth "):
+				writeRaw("Content-Type: command/reply\nReply-Text: +OK accepted\n\n")
+			case strings.Contains(chunk, "event "):
+				writeRaw("Content-Type: command/reply\nReply-Text: +OK event listener enabled\n\n")
+			case strings.Contains(chunk, "api uuid_break "):
+				writeRaw("Content-Type: api/response\nContent-Length: 4\n\n+OK\n")
+			case strings.Contains(chunk, "api uuid_broadcast "):
+				writeRaw("Content-Type: api/response\nContent-Length: 4\n\n+OK\n")
+			case strings.Contains(chunk, "api uuid_bridge "):
+				writeRaw("Content-Type: api/response\nContent-Length: 4\n\n+OK\n")
+			case strings.Contains(chunk, "api originate "):
+				legB := "legb-uuid-" + suffix
+				respBody := "+OK " + legB + "\n"
+				writeRaw("Content-Type: api/response\nContent-Length: " + itoaTest(len(respBody)) + "\n\n" + respBody)
+				if strings.Contains(chunk, "emergency_redline_overflow=true") {
+					go func(bUUID string) {
+						time.Sleep(25 * time.Millisecond)
+						writeEventPlain("Event-Name: CHANNEL_ANSWER\nUnique-ID: " + bUUID + "\n\n")
+						time.Sleep(25 * time.Millisecond)
+						writeEventPlain("Event-Name: DTMF\nUnique-ID: " + bUUID + "\nDTMF-Digit: 1\n\n")
+					}(legB)
+				}
+			}
+		}
+	}()
+
+	eslSup := sip.NewSupervisor(sip.SupervisorConfig{
+		Addr:     ln.Addr().String(),
+		Password: "ClueCon",
+	})
+	supCtx, supCancel := context.WithCancel(ctx)
+	defer supCancel()
+	go func() { _ = eslSup.Run(supCtx) }()
+	defer func() { _ = eslSup.Close() }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for !eslSup.Connected() && time.Now().Before(deadline) {
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !eslSup.Connected() {
+		t.Fatal("ESLSupervisor failed to connect to mock ESL TCP server")
+	}
+
+	// Production ESLSupervisor mode: ESL is nil, only Supervisor is provided!
+	mediaBridge := newVoxMediaBridge(voxMediaConfig{
+		ESL:        nil,
+		Supervisor: eslSup,
+		Store:      pg,
+		SIPDomain:  "vox.local",
+	})
+	mws := newMediaWSServer(mediaWSConfig{
+		Bridge:  mediaBridge,
+		PGStore: pg,
+	})
+	mediaBridge.AttachMediaWS(mws)
+	broadcaster := &memEventBroadcaster{}
+
+	hub := &voxCallHub{
+		pgStore: pg,
+		mediaWS: mws,
+		bridge:  mediaBridge,
+		hub:     broadcaster,
+	}
+
+	// 1. TransferCall(mode="seat") passing canonical DB UUIDv7 must send FreeSWITCH UUIDv4 in uuid_break + uuid_bridge.
+	mws.activeLive.Store(fsUUID, &liveCallHandle{
+		tenantID: tid,
+		callID:   fsUUID,
+		dbCallID: dbCallID,
+	})
+	seatOut, err := hub.TransferCall(ctx, tid, mcp.TransferCallInput{
+		CallID: dbCallID,
+		Mode:   mcp.TransferModeSeat,
+		Target: "agent_01",
+		Reason: "专席接管",
+	})
+	if err != nil {
+		t.Fatalf("TransferCall(seat): %v", err)
+	}
+	if seatOut.CallID != dbCallID || seatOut.Status != "bridged" || !seatOut.Transferred {
+		t.Fatalf("unexpected seat TransferCall output: %+v", seatOut)
+	}
+
+	// 2. TransferCall(mode="duty_phone") in ESLSupervisor mode (ESL == nil) must send FreeSWITCH UUIDv4 in uuid_break + uuid_bridge.
+	mws.activeLive.Store(fsUUID, &liveCallHandle{
+		tenantID: tid,
+		callID:   fsUUID,
+		dbCallID: dbCallID,
+	})
+	dutyOut, err := hub.TransferCall(ctx, tid, mcp.TransferCallInput{
+		CallID: dbCallID,
+		Mode:   mcp.TransferModeDutyPhone,
+		Target: dutyPhone,
+		Reason: "值班手机外溢",
+	})
+	if err != nil {
+		t.Fatalf("TransferCall(duty_phone): %v", err)
+	}
+	if dutyOut.CallID != dbCallID || dutyOut.Status != "overflow_bridged" || !dutyOut.Transferred {
+		t.Fatalf("unexpected duty_phone TransferCall output: %+v", dutyOut)
+	}
+
+	// Verify ESL received the real FreeSWITCH UUIDv4 (and NOT the DB UUIDv7) in uuid_break and uuid_bridge.
+	cmdMu.Lock()
+	joined := strings.Join(cmds, "\n")
+	cmdMu.Unlock()
+	if !strings.Contains(joined, "api uuid_break "+fsUUID) {
+		t.Fatalf("expected api uuid_break %s in ESL commands, got:\n%s", fsUUID, joined)
+	}
+	if !strings.Contains(joined, "api uuid_bridge "+fsUUID+" ") {
+		t.Fatalf("expected api uuid_bridge %s in ESL commands, got:\n%s", fsUUID, joined)
+	}
+	if strings.Contains(joined, "api uuid_break "+dbCallID) || strings.Contains(joined, "api uuid_bridge "+dbCallID) {
+		t.Fatalf("ESL commands must NOT use DB UUIDv7 %s instead of FreeSWITCH UUIDv4 %s; got:\n%s", dbCallID, fsUUID, joined)
+	}
+
+	// Verify WSHub handoff cards and audits kept canonical DB UUIDv7.
+	if len(broadcaster.transfers) != 2 || broadcaster.transfers[0].CallID != dbCallID || broadcaster.transfers[1].CallID != dbCallID {
+		t.Fatalf("expected WSHub handoff cards with canonical DB call ID %s, got %+v", dbCallID, broadcaster.transfers)
+	}
+}
+
+func itoaTest(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	var digits [20]byte
+	i := len(digits)
+	for n > 0 {
+		i--
+		digits[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(digits[i:])
 }

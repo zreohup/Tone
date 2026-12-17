@@ -100,6 +100,7 @@ services:
       VOX_LICENSE_PATH: ${VOX_LICENSE_PATH:-/var/lib/vox/license.lic}
       VOX_LICENSE_PUBKEY_HEX: ${VOX_LICENSE_PUBKEY_HEX:-}
       VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
+      VOX_MEDIA_TOKEN: ${VOX_MEDIA_TOKEN:-}
       VOX_QWEN3_TTS_URL: ${VOX_QWEN3_TTS_URL:-}
       VOX_MOSS_LOCAL_TTS_URL: ${VOX_MOSS_LOCAL_TTS_URL:-}
       VOX_COSY_TTS_URL: ${VOX_COSY_TTS_URL:-}
@@ -109,6 +110,7 @@ services:
       VOX_AUDIO_DIR: /var/lib/vox/recordings
     ports:
       - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8090:8090"
     volumes:
       - dsh_home:/data:ro
       - ${VOX_STATE_DIR:-/var/lib/vox}:/var/lib/vox
@@ -121,6 +123,8 @@ services:
     image: signalwire/freeswitch:1.10
     restart: unless-stopped
     network_mode: host
+    environment:
+      VOX_MEDIA_TOKEN: ${VOX_MEDIA_TOKEN:-}
     volumes:
       - ./freeswitch.xml:/etc/freeswitch/freeswitch.xml:ro
       - ${VOX_STATE_DIR:-/var/lib/vox}/recordings:/var/lib/vox/recordings

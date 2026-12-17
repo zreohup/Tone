@@ -409,8 +409,21 @@ type OverflowResult struct {
 // OverflowBridge orchestrates duty-phone B-leg origination with mandatory 1.5s prompt + 5s DTMF '1'
 // confirmation guard so carrier voicemail / assistants on 200 OK never silently swallow emergency calls.
 type OverflowBridge struct {
-	ESL     *ESLClient
-	OnAlert func(ctx context.Context, alert OverflowAlert)
+	ESL         *ESLClient
+	ESLProvider func() *ESLClient
+	OnAlert     func(ctx context.Context, alert OverflowAlert)
+}
+
+func (ob *OverflowBridge) resolveESL() *ESLClient {
+	if ob == nil {
+		return nil
+	}
+	if ob.ESLProvider != nil {
+		if c := ob.ESLProvider(); c != nil {
+			return c
+		}
+	}
+	return ob.ESL
 }
 
 func newRandomUUIDv4() string {
@@ -424,7 +437,7 @@ func newRandomUUIDv4() string {
 // BridgeToDutyPhone sequentially dials DutyPhones with emergency_redline_overflow=true,
 // plays the 1.5s prompt upon 200 OK, and requires DTMF '1' within 5s before calling uuid_bridge.
 func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowRequest) (OverflowResult, error) {
-	if ob == nil || ob.ESL == nil {
+	if ob == nil || ob.resolveESL() == nil {
 		return OverflowResult{}, errors.New("sip: esl client required")
 	}
 	if !isSafeToken(strings.TrimSpace(req.CallID)) || !isSafeToken(strings.TrimSpace(req.LegAUUID)) {
@@ -453,8 +466,13 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 			continue
 		}
 		attempts++
+		esl := ob.resolveESL()
+		if esl == nil {
+			ob.emitAlert(ctx, req, "", phone, "esl_client_unavailable")
+			continue
+		}
 		legBUUID := newRandomUUIDv4()
-		evCh, cancelSub := ob.ESL.Subscribe(legBUUID)
+		evCh, cancelSub := esl.Subscribe(legBUUID)
 
 		target := "sofia/gateway/default/" + phone
 		if req.DialBuilder != nil {
@@ -470,7 +488,7 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 			vars["vox_tenant_id"] = req.TenantID
 		}
 
-		origUUID, oErr := ob.ESL.Originate(ctx, vars, target, "&park()")
+		origUUID, oErr := esl.Originate(ctx, vars, target, "&park()")
 		if oErr != nil {
 			cancelSub()
 			ob.emitAlert(ctx, req, legBUUID, phone, "originate_failed: "+oErr.Error())
@@ -479,15 +497,19 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 		if origUUID != "" && origUUID != legBUUID && isSafeToken(origUUID) {
 			cancelSub()
 			legBUUID = origUUID
-			evCh, cancelSub = ob.ESL.Subscribe(legBUUID)
+			evCh, cancelSub = esl.Subscribe(legBUUID)
 		}
 
-		confirmed, reason := ob.awaitAnswerAndDTMF1(ctx, evCh, legBUUID, req)
+		confirmed, reason := ob.awaitAnswerAndDTMF1(ctx, esl, evCh, legBUUID, req)
 		cancelSub()
 
+		curESL := ob.resolveESL()
+		if curESL == nil {
+			curESL = esl
+		}
 		if confirmed {
-			if bErr := ob.ESL.UUIDBridge(ctx, req.LegAUUID, legBUUID); bErr != nil {
-				_ = ob.ESL.UUIDKill(ctx, legBUUID, "DESTINATION_OUT_OF_ORDER")
+			if bErr := curESL.UUIDBridge(ctx, req.LegAUUID, legBUUID); bErr != nil {
+				_ = curESL.UUIDKill(ctx, legBUUID, "DESTINATION_OUT_OF_ORDER")
 				ob.emitAlert(ctx, req, legBUUID, phone, "uuid_bridge_failed: "+bErr.Error())
 				continue
 			}
@@ -499,7 +521,7 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 			}, nil
 		}
 
-		_ = ob.ESL.UUIDKill(ctx, legBUUID, "NO_USER_RESPONSE")
+		_ = curESL.UUIDKill(ctx, legBUUID, "NO_USER_RESPONSE")
 		ob.emitAlert(ctx, req, legBUUID, phone, reason)
 	}
 
@@ -507,7 +529,7 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 	return OverflowResult{Bridged: false, Attempts: attempts}, ErrOverflowExhausted
 }
 
-func (ob *OverflowBridge) awaitAnswerAndDTMF1(ctx context.Context, evCh <-chan *Event, legBUUID string, req OverflowRequest) (bool, string) {
+func (ob *OverflowBridge) awaitAnswerAndDTMF1(ctx context.Context, esl *ESLClient, evCh <-chan *Event, legBUUID string, req OverflowRequest) (bool, string) {
 	ansTimer := time.NewTimer(req.AnswerTimeout)
 	defer ansTimer.Stop()
 
@@ -531,7 +553,11 @@ func (ob *OverflowBridge) awaitAnswerAndDTMF1(ctx context.Context, evCh <-chan *
 		}
 	}
 
-	if pErr := ob.ESL.UUIDPlayback(ctx, legBUUID, req.PromptMedia); pErr != nil {
+	playESL := ob.resolveESL()
+	if playESL == nil {
+		playESL = esl
+	}
+	if pErr := playESL.UUIDPlayback(ctx, legBUUID, req.PromptMedia); pErr != nil {
 		return false, "prompt_playback_failed"
 	}
 

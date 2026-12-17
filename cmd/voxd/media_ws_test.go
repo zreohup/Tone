@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -1030,5 +1031,327 @@ func TestFinalizeCallAndExtractEnrichmentPG(t *testing.T) {
 	}
 	if entries2[0].Name != "王总" {
 		t.Fatalf("human-entered name must not be overwritten; expected 王总, got %q", entries2[0].Name)
+	}
+}
+
+func TestResolveSwitchUUIDDualIDAndTenantIsolation(t *testing.T) {
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	tidA := "t_sw_a_" + store.NewUUIDv7()[24:]
+	tidB := "t_sw_b_" + store.NewUUIDv7()[24:]
+	fsUUIDv4 := "550e8400-e29b-41d4-a716-" + store.NewUUIDv7()[24:]
+	dbUUIDv7 := store.NewUUIDv7()
+
+	handle := &liveCallHandle{
+		tenantID: tidA,
+		callID:   fsUUIDv4,
+		dbCallID: dbUUIDv7,
+	}
+	srv.activeLive.Store(fsUUIDv4, handle)
+	srv.activeLive.Store(dbUUIDv7, handle)
+
+	if got, ok := srv.ResolveSwitchUUID(tidA, dbUUIDv7); !ok || got != fsUUIDv4 {
+		t.Fatalf("ResolveSwitchUUID(dbUUIDv7) = (%q, %v), want (%q, true)", got, ok, fsUUIDv4)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidA, fsUUIDv4); !ok || got != fsUUIDv4 {
+		t.Fatalf("ResolveSwitchUUID(fsUUIDv4) = (%q, %v), want (%q, true)", got, ok, fsUUIDv4)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidB, dbUUIDv7); ok || got != "" {
+		t.Fatalf("cross-tenant ResolveSwitchUUID(dbUUIDv7) = (%q, %v), want (\"\", false)", got, ok)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidB, fsUUIDv4); ok || got != "" {
+		t.Fatalf("cross-tenant ResolveSwitchUUID(fsUUIDv4) = (%q, %v), want (\"\", false)", got, ok)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidA, "missing-"+store.NewUUIDv7()[24:]); ok || got != "" {
+		t.Fatalf("missing ResolveSwitchUUID = (%q, %v), want (\"\", false)", got, ok)
+	}
+
+	// Verify range fallback when only the switch UUID key is indexed.
+	fsUUIDv4Only := "660e8400-e29b-41d4-a716-" + store.NewUUIDv7()[24:]
+	dbUUIDv7Only := store.NewUUIDv7()
+	srv.activeLive.Store(fsUUIDv4Only, &liveCallHandle{
+		tenantID: tidA,
+		callID:   fsUUIDv4Only,
+		dbCallID: dbUUIDv7Only,
+	})
+	if got, ok := srv.ResolveSwitchUUID(tidA, dbUUIDv7Only); !ok || got != fsUUIDv4Only {
+		t.Fatalf("ResolveSwitchUUID fallback(dbUUIDv7Only) = (%q, %v), want (%q, true)", got, ok, fsUUIDv4Only)
+	}
+	if !srv.HasActiveCall(tidA, dbUUIDv7Only) {
+		t.Fatalf("expected HasActiveCall true via dbCallID fallback")
+	}
+
+	// Disconnect by DB UUIDv7 must clear both IDs.
+	if err := srv.DisconnectAI(dbUUIDv7); err != nil {
+		t.Fatalf("DisconnectAI(dbUUIDv7): %v", err)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidA, dbUUIDv7); ok || got != "" {
+		t.Fatalf("expected ResolveSwitchUUID false after DisconnectAI, got (%q, %v)", got, ok)
+	}
+	if got, ok := srv.ResolveSwitchUUID(tidA, fsUUIDv4); ok || got != "" {
+		t.Fatalf("expected ResolveSwitchUUID(fsUUIDv4) false after DisconnectAI, got (%q, %v)", got, ok)
+	}
+}
+
+type cascadeRecordLLM struct {
+	mu      sync.Mutex
+	reqs    [][]llm.Message
+	replies []string
+}
+
+func (r *cascadeRecordLLM) Stream(_ context.Context, req llm.TurnReq, onDelta func(chunk string) error) (llm.TurnResult, error) {
+	r.mu.Lock()
+	cp := make([]llm.Message, len(req.Messages))
+	copy(cp, req.Messages)
+	r.reqs = append(r.reqs, cp)
+	idx := len(r.reqs) - 1
+	reply := "收到。"
+	if idx < len(r.replies) {
+		reply = r.replies[idx]
+	}
+	r.mu.Unlock()
+	if err := onDelta(reply); err != nil {
+		return llm.TurnResult{}, err
+	}
+	return llm.TurnResult{Text: reply}, nil
+}
+
+func (r *cascadeRecordLLM) Routes(_ context.Context) ([]llm.RouteMeta, error) { return nil, nil }
+func (r *cascadeRecordLLM) Close() error                                     { return nil }
+
+func TestCascadeResponderMultiTurnAndSteerDirective(t *testing.T) {
+	tid := "t_cas_" + store.NewUUIDv7()[24:]
+	fsUUIDv4 := "770e8400-e29b-41d4-a716-" + store.NewUUIDv7()[24:]
+	dbUUIDv7 := store.NewUUIDv7()
+
+	// Part 1: Verify deduplication when context turns already end with the same user transcript.
+	dedupLLM := &cascadeRecordLLM{replies: []string{"好的，已为您确认。"}}
+	dedupSrv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		LLM:     dedupLLM,
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	dedupResp := dedupSrv.defaultCascadeResponder(tid, callSpeechProfile{SystemPrompt: "你是客服专员"})
+	dedupCtx := speech.WithMemoryTurns(context.Background(), []speech.MemoryTurn{
+		{Role: "assistant", Text: "您好，请问有什么可以帮您？"},
+		{Role: "user", Text: "我想查询进度"},
+	})
+	if _, err := dedupResp(dedupCtx, "我想查询进度"); err != nil {
+		t.Fatalf("dedup responder: %v", err)
+	}
+	if len(dedupLLM.reqs) != 1 || len(dedupLLM.reqs[0]) != 3 {
+		t.Fatalf("expected 3 messages without duplicate user turn, got %+v", dedupLLM.reqs)
+	}
+
+	// Part 2: End-to-end CascadeDriver + defaultCascadeResponder + SteerCall(speak_now=false).
+	var asrTurn atomic.Int32
+	transcripts := []string{"请问明天几点可以办理", "那帮我约上午十点吧"}
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hj, ok := w.(http.Hijacker)
+		if !ok {
+			http.Error(w, "hijack unsupported", http.StatusInternalServerError)
+			return
+		}
+		secKey := strings.TrimSpace(r.Header.Get("Sec-WebSocket-Key"))
+		conn, rw, err := hj.Hijack()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		sum := sha1.Sum([]byte(secKey + mediaWSGUID))
+		accept := base64.StdEncoding.EncodeToString(sum[:])
+		_, _ = rw.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: " + accept + "\r\n\r\n")
+		_ = rw.Flush()
+		_ = writeServerWSFrame(conn, 0x1, []byte(`{"type":"ready"}`))
+
+		idx := int(asrTurn.Add(1)) - 1
+		txt := transcripts[len(transcripts)-1]
+		if idx >= 0 && idx < len(transcripts) {
+			txt = transcripts[idx]
+		}
+		for {
+			op, pl, err := readClientWSFrame(rw.Reader)
+			if err != nil || op == 0x8 {
+				return
+			}
+			if op == 0x1 && strings.Contains(string(pl), "end") {
+				_ = writeServerWSFrame(conn, 0x1, []byte(`{"done":true,"text":"`+txt+`"}`))
+				return
+			}
+		}
+	}))
+	defer asrSrv.Close()
+
+	recLLM := &cascadeRecordLLM{
+		replies: []string{
+			"明天上午九点到下午五点都可以办理。",
+			"好的，已为您登记明天上午十点办理。",
+		},
+	}
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		LLM:     recLLM,
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	sp := callSpeechProfile{SystemPrompt: "你是客服专员，请礼貌简短回复。"}
+	drv := speech.NewCascadeDriver()
+	sess, err := drv.Dial(context.Background(), speech.LiveConfig{
+		CallID:        fsUUIDv4,
+		TenantID:      tid,
+		StrictCascade: true,
+		ASR:           speech.NewAsrServeClient(asrSrv.URL, ""),
+		Responder:     srv.defaultCascadeResponder(tid, sp),
+	})
+	if err != nil {
+		t.Fatalf("CascadeDriver.Dial: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	handle := &liveCallHandle{
+		tenantID: tid,
+		callID:   fsUUIDv4,
+		dbCallID: dbUUIDv7,
+		sess:     sess,
+	}
+	srv.activeLive.Store(fsUUIDv4, handle)
+	srv.activeLive.Store(dbUUIDv7, handle)
+
+	driveTurn := func(wantReply string) {
+		if err := sess.SendPCM16k(genSinePCM(16000, 256, 440, 12000)); err != nil {
+			t.Fatalf("SendPCM16k voiced: %v", err)
+		}
+		silence := make([]int16, 256)
+		for i := 0; i < 12; i++ {
+			if err := sess.SendPCM16k(silence); err != nil {
+				t.Fatalf("SendPCM16k silence: %v", err)
+			}
+		}
+		dl := time.After(4 * time.Second)
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == speech.LiveEventTranscript && ev.Channel == 0 && ev.Final && ev.Text == wantReply {
+					return
+				}
+			case <-dl:
+				t.Fatalf("timeout waiting for cascade reply %q", wantReply)
+			}
+		}
+	}
+
+	driveTurn("明天上午九点到下午五点都可以办理。")
+
+	// Inject mid-call directive via SteerCall(speak_now=false) using the DB UUIDv7.
+	if err := srv.SteerCall(context.Background(), tid, dbUUIDv7, "请引导客户预约明天上午十点", false); err != nil {
+		t.Fatalf("SteerCall(speak_now=false): %v", err)
+	}
+
+	driveTurn("好的，已为您登记明天上午十点办理。")
+
+	recLLM.mu.Lock()
+	defer recLLM.mu.Unlock()
+	if len(recLLM.reqs) != 2 {
+		t.Fatalf("expected 2 llm.Stream calls, got %d", len(recLLM.reqs))
+	}
+	turn1 := recLLM.reqs[0]
+	if len(turn1) != 2 || turn1[0].Role != "system" || turn1[1].Role != "user" || turn1[1].Content != "请问明天几点可以办理" {
+		t.Fatalf("unexpected Turn 1 llm messages: %+v", turn1)
+	}
+	turn2 := recLLM.reqs[1]
+	if len(turn2) != 5 {
+		t.Fatalf("expected 5 messages on Turn 2 (system + turn1 user + turn1 assistant + steer system + turn2 user), got %d: %+v", len(turn2), turn2)
+	}
+	if turn2[0].Role != "system" || !strings.Contains(turn2[0].Content, "你是客服专员") {
+		t.Fatalf("turn2[0] system prompt mismatch: %+v", turn2[0])
+	}
+	if turn2[1].Role != "user" || turn2[1].Content != "请问明天几点可以办理" {
+		t.Fatalf("turn2[1] turn1 user mismatch: %+v", turn2[1])
+	}
+	if turn2[2].Role != "assistant" || turn2[2].Content != "明天上午九点到下午五点都可以办理。" {
+		t.Fatalf("turn2[2] turn1 assistant mismatch: %+v", turn2[2])
+	}
+	if turn2[3].Role != "system" || !strings.Contains(turn2[3].Content, "请引导客户预约明天上午十点") {
+		t.Fatalf("turn2[3] steer system directive mismatch: %+v", turn2[3])
+	}
+	if turn2[4].Role != "user" || turn2[4].Content != "那帮我约上午十点吧" {
+		t.Fatalf("turn2[4] turn2 user mismatch: %+v", turn2[4])
+	}
+}
+
+func TestInternalMediaWSAuth(t *testing.T) {
+	tok := "tok_media_" + store.NewUUIDv7()[24:]
+	srvToken := newMediaWSServer(mediaWSConfig{
+		Edition:    "onprem",
+		MediaToken: tok,
+		Logger:     NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	hToken := srvToken.InternalHandler()
+
+	cases := []struct {
+		name       string
+		remoteAddr string
+		target     string
+		wantCode   int
+	}{
+		{
+			name:       "loopback valid query media_token",
+			remoteAddr: "127.0.0.1:41000",
+			target:     "/internal/media/ws?call_id=c1&media_token=" + tok,
+			wantCode:   http.StatusUpgradeRequired,
+		},
+		{
+			name:       "docker bridge valid query media_token",
+			remoteAddr: "172.18.0.1:41001",
+			target:     "/internal/media/ws?call_id=c2&media_token=" + tok,
+			wantCode:   http.StatusUpgradeRequired,
+		},
+		{
+			name:       "loopback missing media_token rejected",
+			remoteAddr: "127.0.0.1:41002",
+			target:     "/internal/media/ws?call_id=c3",
+			wantCode:   http.StatusUnauthorized,
+		},
+		{
+			name:       "docker bridge wrong media_token rejected",
+			remoteAddr: "172.18.0.1:41003",
+			target:     "/internal/media/ws?call_id=c4&media_token=wrong_tok",
+			wantCode:   http.StatusUnauthorized,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			req.RemoteAddr = tc.remoteAddr
+			rec := httptest.NewRecorder()
+			hToken.ServeHTTP(rec, req)
+			if rec.Code != tc.wantCode {
+				t.Fatalf("%s: got status %d, want %d", tc.name, rec.Code, tc.wantCode)
+			}
+		})
+	}
+
+	// Without VOX_MEDIA_TOKEN, loopback is allowed and non-loopback returns 403.
+	srvNoTok := newMediaWSServer(mediaWSConfig{
+		Edition: "onprem",
+		Logger:  NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+	hNoTok := srvNoTok.InternalHandler()
+
+	reqLoop := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=c5", nil)
+	reqLoop.RemoteAddr = "127.0.0.1:41004"
+	recLoop := httptest.NewRecorder()
+	hNoTok.ServeHTTP(recLoop, reqLoop)
+	if recLoop.Code != http.StatusUpgradeRequired {
+		t.Fatalf("no-token loopback: got %d, want %d", recLoop.Code, http.StatusUpgradeRequired)
+	}
+
+	reqBridge := httptest.NewRequest(http.MethodGet, "/internal/media/ws?call_id=c6", nil)
+	reqBridge.RemoteAddr = "172.18.0.1:41005"
+	recBridge := httptest.NewRecorder()
+	hNoTok.ServeHTTP(recBridge, reqBridge)
+	if recBridge.Code != http.StatusForbidden {
+		t.Fatalf("no-token non-loopback: got %d, want %d", recBridge.Code, http.StatusForbidden)
 	}
 }

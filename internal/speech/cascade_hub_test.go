@@ -528,3 +528,115 @@ func TestCascadeHub(t *testing.T) {
 		}
 	})
 }
+
+func TestCascadeHubWarmMemoryAndSteerDirective(t *testing.T) {
+	var asrTurn atomic.Int32
+	asrTexts := []string{"请问明天几点可以办理", "好的帮我登记吧"}
+	asrSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, br, ok := upgradeTestWS(w, r)
+		if !ok {
+			return
+		}
+		defer conn.Close()
+		_ = writeTestWSFrame(conn, wsOpText, []byte(`{"type":"ready"}`))
+		idx := int(asrTurn.Add(1)) - 1
+		txt := "默认话术"
+		if idx < len(asrTexts) {
+			txt = asrTexts[idx]
+		}
+		for {
+			op, pl, err := readTestWSFrame(br)
+			if err != nil {
+				return
+			}
+			if op == wsOpText && strings.Contains(string(pl), "end") {
+				_ = writeTestWSFrame(conn, wsOpText, []byte(`{"done":true,"text":"`+txt+`"}`))
+				return
+			}
+		}
+	}))
+	defer asrSrv.Close()
+
+	var (
+		mu       sync.Mutex
+		seenMem  [][]MemoryTurn
+	)
+	rt := NewTenantSpeechRouter("onprem", nil, nil, nil, nil, nil)
+	warm := []MemoryTurn{
+		{Role: "assistant", Text: "您好，请问有什么可以帮您？"},
+	}
+	sess, kind, err := rt.OpenLive(context.Background(), "ten_hub_mem", "", LiveConfig{
+		CallID:        "call_hub_mem_1",
+		TenantID:      "ten_hub_mem",
+		StrictCascade: true,
+		ASR:           NewAsrServeClient(asrSrv.URL, ""),
+		Responder: func(ctx context.Context, transcript string) (string, error) {
+			mu.Lock()
+			seenMem = append(seenMem, MemoryTurnsFromContext(ctx))
+			mu.Unlock()
+			if strings.Contains(transcript, "几点") {
+				return "明天上午九点到下午五点都可以办理。", nil
+			}
+			return "已为您登记明天上午十点。", nil
+		},
+	}, warm)
+	if err != nil || kind != DriverLocalCascade {
+		t.Fatalf("OpenLive failed: kind=%q err=%v", kind, err)
+	}
+	defer sess.Close()
+
+	driveTurn := func(wantReply string) {
+		if err := sess.SendPCM16k(synthTonePCM(256, 12000)); err != nil {
+			t.Fatalf("SendPCM16k voiced: %v", err)
+		}
+		silence := make([]int16, 256)
+		for i := 0; i < cascadeSilenceFlushCount; i++ {
+			if err := sess.SendPCM16k(silence); err != nil {
+				t.Fatalf("SendPCM16k silence: %v", err)
+			}
+		}
+		dl := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-sess.Events():
+				if ev.Kind == LiveEventTranscript && ev.Channel == 0 && ev.Final && ev.Text == wantReply {
+					return
+				}
+			case <-dl:
+				t.Fatalf("timeout waiting for reply %q", wantReply)
+			}
+		}
+	}
+
+	// Turn 1 should receive warm memory from OpenLive.
+	driveTurn("明天上午九点到下午五点都可以办理。")
+
+	// Mid-call steer_call(speak_now=false) injects system directive.
+	if err := sess.InjectMemory([]MemoryTurn{{Role: "system", Text: "引导客户预约明天上午十点"}}); err != nil {
+		t.Fatalf("InjectMemory: %v", err)
+	}
+
+	// Turn 2 should receive warm memory + Turn 1 user/assistant + system directive.
+	driveTurn("已为您登记明天上午十点。")
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenMem) != 2 {
+		t.Fatalf("expected 2 responder calls, got %d", len(seenMem))
+	}
+	if len(seenMem[0]) != 1 || seenMem[0][0].Role != "assistant" || seenMem[0][0].Text != "您好，请问有什么可以帮您？" {
+		t.Fatalf("turn 1 warm memory mismatch: %+v", seenMem[0])
+	}
+	if len(seenMem[1]) != 4 {
+		t.Fatalf("expected 4 memory turns on turn 2, got %d: %+v", len(seenMem[1]), seenMem[1])
+	}
+	if seenMem[1][1].Role != "user" || seenMem[1][1].Text != "请问明天几点可以办理" {
+		t.Fatalf("turn 2 user turn mismatch: %+v", seenMem[1][1])
+	}
+	if seenMem[1][2].Role != "assistant" || seenMem[1][2].Text != "明天上午九点到下午五点都可以办理。" {
+		t.Fatalf("turn 2 assistant turn mismatch: %+v", seenMem[1][2])
+	}
+	if seenMem[1][3].Role != "system" || seenMem[1][3].Text != "引导客户预约明天上午十点" {
+		t.Fatalf("turn 2 system directive mismatch: %+v", seenMem[1][3])
+	}
+}

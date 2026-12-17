@@ -8,6 +8,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -221,5 +222,190 @@ func TestOverflowBridgeRejectsVoicemailAndBridgesOnDTMF1(t *testing.T) {
 	// Calling Command after Close must return ErrESLClosed.
 	if _, err := client.Command(ctx, "api status"); !errors.Is(err, ErrESLClosed) {
 		t.Fatalf("expected ErrESLClosed, got %v", err)
+	}
+}
+
+type fakeESLServer struct {
+	addr  string
+	ln    net.Listener
+	done  chan struct{}
+	cmdMu sync.Mutex
+	cmds  []string
+}
+
+func startFakeESLServer(t *testing.T, sendDTMF1 bool) *fakeESLServer {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("net.Listen: %v", err)
+	}
+	srv := &fakeESLServer{
+		addr: ln.Addr().String(),
+		ln:   ln,
+		done: make(chan struct{}),
+	}
+	go func() {
+		defer close(srv.done)
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			return
+		}
+		defer conn.Close()
+		fc := &fakeESLConn{conn: conn}
+		fc.sendFrame("Content-Type: auth/request", "")
+
+		br := bufio.NewReader(conn)
+		for {
+			var lines []string
+			for {
+				line, rErr := br.ReadString('\n')
+				if rErr != nil {
+					return
+				}
+				trimmed := strings.TrimRight(line, "\r\n")
+				if trimmed == "" {
+					break
+				}
+				lines = append(lines, trimmed)
+			}
+			if len(lines) == 0 {
+				continue
+			}
+			cmd := lines[0]
+			srv.cmdMu.Lock()
+			srv.cmds = append(srv.cmds, cmd)
+			srv.cmdMu.Unlock()
+
+			switch {
+			case strings.HasPrefix(cmd, "auth "):
+				fc.sendFrame("Content-Type: command/reply\nReply-Text: +OK accepted", "")
+			case strings.HasPrefix(cmd, "event plain "):
+				fc.sendFrame("Content-Type: command/reply\nReply-Text: +OK event listener enabled", "")
+			case strings.HasPrefix(cmd, "api originate "):
+				idx := strings.Index(cmd, "origination_uuid=")
+				uuid := ""
+				if idx >= 0 {
+					rest := cmd[idx+len("origination_uuid="):]
+					end := strings.IndexAny(rest, ",}")
+					if end > 0 {
+						uuid = rest[:end]
+					}
+				}
+				fc.sendFrame("Content-Type: api/response\nContent-Length: "+fmt.Sprintf("%d", len("+OK "+uuid)), "+OK "+uuid)
+				go func(u string) {
+					fc.sendEventPlain(map[string]string{
+						"Event-Name": "CHANNEL_ANSWER",
+						"Unique-ID":  u,
+					})
+					if sendDTMF1 {
+						time.Sleep(25 * time.Millisecond)
+						fc.sendEventPlain(map[string]string{
+							"Event-Name": "DTMF",
+							"Unique-ID":  u,
+							"DTMF-Digit": "1",
+						})
+					}
+				}(uuid)
+			default:
+				fc.sendFrame("Content-Type: api/response\nContent-Length: 3", "+OK")
+			}
+		}
+	}()
+	t.Cleanup(func() {
+		_ = ln.Close()
+		<-srv.done
+	})
+	return srv
+}
+
+func (s *fakeESLServer) snapshotCmds() []string {
+	s.cmdMu.Lock()
+	defer s.cmdMu.Unlock()
+	out := make([]string, len(s.cmds))
+	copy(out, s.cmds)
+	return out
+}
+
+func TestOverflowBridgeDynamicESLProviderReconnect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. Nil ESL and nil-returning ESLProvider must reject with "esl client required".
+	emptyBridge := &OverflowBridge{
+		ESLProvider: func() *ESLClient { return nil },
+	}
+	if _, err := emptyBridge.BridgeToDutyPhone(ctx, OverflowRequest{
+		TenantID:   "local",
+		CallID:     "0193c9a0-1111-7000-8000-000000000002",
+		LegAUUID:   "leg-a-uuid-2222",
+		DutyPhones: []string{"13800000010"},
+	}); err == nil || !strings.Contains(err.Error(), "esl client required") {
+		t.Fatalf("expected esl client required error, got %v", err)
+	}
+
+	// 2. Dynamic ESLProvider with ESL: nil simulates supervisor reconnect from closed srv1 to fresh srv2.
+	srv1 := startFakeESLServer(t, false)
+	srv2 := startFakeESLServer(t, true)
+
+	client1, err := DialESL(ctx, srv1.addr, "ClueCon")
+	if err != nil {
+		t.Fatalf("DialESL srv1: %v", err)
+	}
+	// Close client1 to simulate a dropped ESL TCP connection before reconnect.
+	_ = client1.Close()
+
+	client2, err := DialESL(ctx, srv2.addr, "ClueCon")
+	if err != nil {
+		t.Fatalf("DialESL srv2: %v", err)
+	}
+	defer client2.Close()
+
+	var activeClient atomic.Pointer[ESLClient]
+	activeClient.Store(client1)
+
+	var alertCount atomic.Int32
+	bridge := &OverflowBridge{
+		ESL:         nil,
+		ESLProvider: func() *ESLClient { return activeClient.Load() },
+		OnAlert: func(_ context.Context, al OverflowAlert) {
+			alertCount.Add(1)
+			if strings.HasPrefix(al.Reason, "originate_failed:") {
+				// Simulate ESLSupervisor reconnecting to fresh srv2 between attempts.
+				activeClient.Store(client2)
+			}
+		},
+	}
+
+	res, err := bridge.BridgeToDutyPhone(ctx, OverflowRequest{
+		TenantID:       "local",
+		CallID:         "0193c9a0-1111-7000-8000-000000000003",
+		LegAUUID:       "leg-a-uuid-3333",
+		DutyPhones:     []string{"13800000011", "13800000012"},
+		PromptMedia:    "/var/lib/vox/prompts/confirm.wav",
+		PromptDuration: 20 * time.Millisecond,
+		DTMFWait:       80 * time.Millisecond,
+		AnswerTimeout:  500 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("BridgeToDutyPhone via dynamic ESLProvider: %v", err)
+	}
+	if !res.Bridged || res.DutyPhone != "13800000012" || res.Attempts != 2 {
+		t.Fatalf("unexpected OverflowResult: %+v", res)
+	}
+	if alertCount.Load() != 1 {
+		t.Fatalf("expected 1 alert on disconnected client1 attempt, got %d", alertCount.Load())
+	}
+
+	cmds2 := srv2.snapshotCmds()
+	var sawPlayback, sawBridge bool
+	for _, c := range cmds2 {
+		if strings.HasPrefix(c, "api uuid_broadcast ") && strings.Contains(c, "/var/lib/vox/prompts/confirm.wav") {
+			sawPlayback = true
+		}
+		if strings.HasPrefix(c, "api uuid_bridge leg-a-uuid-3333 ") {
+			sawBridge = true
+		}
+	}
+	if !sawPlayback || !sawBridge {
+		t.Fatalf("expected uuid_broadcast and uuid_bridge on reconnected srv2, got cmds=%v", cmds2)
 	}
 }

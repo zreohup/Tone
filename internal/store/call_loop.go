@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -330,6 +332,319 @@ func (s *Store) ClaimQueuedCalls(ctx context.Context, tenantID string, limit int
 		return rows.Err()
 	})
 	return list, err
+}
+
+// normalizeRouteRetry clamps route retry policy to valid bounds (max_retries: 0..5 default 2 if <0; retry_delay_sec: 60..86400 default 900 if <=0).
+func normalizeRouteRetry(maxRetries, retryDelaySec int) (int, int) {
+	if maxRetries < 0 {
+		maxRetries = 2
+	} else if maxRetries > 5 {
+		maxRetries = 5
+	}
+	if retryDelaySec <= 0 {
+		retryDelaySec = 900
+	} else if retryDelaySec < 60 {
+		retryDelaySec = 60
+	} else if retryDelaySec > 86400 {
+		retryDelaySec = 86400
+	}
+	return maxRetries, retryDelaySec
+}
+
+func firstTrunkCaller(callersRaw string) string {
+	var callers []string
+	if strings.TrimSpace(callersRaw) == "" {
+		return ""
+	}
+	if err := json.Unmarshal([]byte(callersRaw), &callers); err != nil {
+		return ""
+	}
+	for _, c := range callers {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+// EnqueueOutboundCall atomically ensures the contact entry (skipping opt-out), resolves outbound route/trunk/caller,
+// inserts a queued UUIDv7 outbound call, enqueues a call_queue outbox event, and triggers pg_notify in one RLS transaction.
+func (s *Store) EnqueueOutboundCall(ctx context.Context, tenantID string, req OutboundEnqueueReq) (OutboundEnqueueResult, error) {
+	phone := strings.TrimSpace(req.Phone)
+	if normalizePhoneDigits(phone) == "" {
+		return OutboundEnqueueResult{}, fmt.Errorf("%w: valid phone number is required", ErrInvalidArgument)
+	}
+	attemptNo := req.AttemptNo
+	if attemptNo < 1 {
+		attemptNo = 1
+	}
+	batchID := strings.TrimSpace(req.BatchID)
+	briefID := strings.TrimSpace(req.BriefID)
+	reason := strings.TrimSpace(req.Reason)
+
+	var out OutboundEnqueueResult
+	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
+		tid := strings.TrimSpace(tenantID)
+
+		ent, _, eErr := ensureEntryTx(ctx, tx, tid, req.EntryID, phone, req.CustomerName, "外呼客户")
+		if eErr != nil {
+			return fmt.Errorf("ensure outbound entry: %w", eErr)
+		}
+		if ent.OptOut {
+			out = OutboundEnqueueResult{
+				EntryID:       ent.ID,
+				SkippedOptOut: true,
+			}
+			return nil
+		}
+
+		routeID := strings.TrimSpace(req.RouteID)
+		trunkID := strings.TrimSpace(req.TrunkID)
+		caller := strings.TrimSpace(req.Caller)
+
+		if routeID != "" {
+			var rID, rTrunk, rDID string
+			qErr := tx.QueryRow(ctx, `
+				SELECT id, COALESCE(trunk_id, ''), did
+				FROM routes
+				WHERE tenant_id = $1 AND (id = $2 OR code = $2)
+				LIMIT 1
+			`, tid, routeID).Scan(&rID, &rTrunk, &rDID)
+			if qErr == nil {
+				routeID = rID
+				if trunkID == "" {
+					trunkID = rTrunk
+				}
+				if caller == "" {
+					caller = strings.TrimSpace(rDID)
+				}
+			} else if errors.Is(qErr, pgx.ErrNoRows) {
+				routeID = ""
+			} else {
+				return fmt.Errorf("lookup outbound route: %w", qErr)
+			}
+		}
+
+		if routeID == "" {
+			var rID, rTrunk, rDID string
+			qErr := tx.QueryRow(ctx, `
+				SELECT id, COALESCE(trunk_id, ''), did
+				FROM routes
+				WHERE tenant_id = $1
+				  AND enabled = true
+				  AND direction = 'outbound'
+				ORDER BY updated_at DESC, id ASC
+				LIMIT 1
+			`, tid).Scan(&rID, &rTrunk, &rDID)
+			if qErr == nil {
+				routeID = rID
+				if trunkID == "" {
+					trunkID = rTrunk
+				}
+				if caller == "" {
+					caller = strings.TrimSpace(rDID)
+				}
+			} else if !errors.Is(qErr, pgx.ErrNoRows) {
+				return fmt.Errorf("resolve default outbound route: %w", qErr)
+			}
+		}
+
+		if trunkID != "" {
+			var tID, callersRaw string
+			qErr := tx.QueryRow(ctx, `
+				SELECT id, callers::text
+				FROM trunks
+				WHERE tenant_id = $1 AND id = $2
+				LIMIT 1
+			`, tid, trunkID).Scan(&tID, &callersRaw)
+			if qErr == nil {
+				trunkID = tID
+				if caller == "" {
+					caller = firstTrunkCaller(callersRaw)
+				}
+			} else if errors.Is(qErr, pgx.ErrNoRows) {
+				trunkID = ""
+			} else {
+				return fmt.Errorf("lookup outbound trunk: %w", qErr)
+			}
+		}
+
+		if trunkID == "" {
+			var tID, callersRaw string
+			qErr := tx.QueryRow(ctx, `
+				SELECT id, callers::text
+				FROM trunks
+				WHERE tenant_id = $1 AND enabled = true
+				ORDER BY updated_at DESC, id ASC
+				LIMIT 1
+			`, tid).Scan(&tID, &callersRaw)
+			if qErr == nil {
+				trunkID = tID
+				if caller == "" {
+					caller = firstTrunkCaller(callersRaw)
+				}
+			} else if !errors.Is(qErr, pgx.ErrNoRows) {
+				return fmt.Errorf("resolve default outbound trunk: %w", qErr)
+			}
+		}
+
+		if caller == "" {
+			caller = "outbound_pool"
+		}
+
+		custName := strings.TrimSpace(req.CustomerName)
+		if custName == "" {
+			custName = ent.Name
+		}
+
+		vars := make(map[string]string, len(req.Variables)+2)
+		for k, v := range req.Variables {
+			tk := strings.TrimSpace(k)
+			tv := strings.TrimSpace(v)
+			if tk != "" && tv != "" {
+				vars[tk] = tv
+			}
+		}
+		if reason != "" && vars["callback_reason"] == "" {
+			vars["callback_reason"] = reason
+		}
+		if briefID != "" && vars["brief_id"] == "" {
+			vars["brief_id"] = briefID
+		}
+
+		callID := NewUUIDv7()
+		metaObj := map[string]any{
+			"customer_name": custName,
+			"target_name":   custName,
+			"attempt_no":    attemptNo,
+		}
+		if batchID != "" {
+			metaObj["batch_id"] = batchID
+		}
+		if briefID != "" {
+			metaObj["brief_id"] = briefID
+		}
+		if reason != "" {
+			metaObj["reason"] = reason
+			metaObj["callback_reason"] = reason
+		}
+		if len(vars) > 0 {
+			metaObj["variables"] = vars
+		}
+		metaBytes, mErr := json.Marshal(metaObj)
+		if mErr != nil {
+			return fmt.Errorf("marshal outbound call meta: %w", mErr)
+		}
+
+		sum := sha256.Sum256([]byte(tid + "|" + callID))
+		wmTag := int32(binary.BigEndian.Uint32(sum[0:4]))
+
+		if _, iErr := tx.Exec(ctx, `
+			INSERT INTO public.calls (
+				tenant_id, id, batch_id, route_id, trunk_id, entry_id,
+				direction, caller, callee, status, resolution, attempt_no, meta, wm_tag32, gate_state
+			) VALUES (
+				$1, $2, $3, $4, $5, $6,
+				'outbound', $7, $8, 'queued', 'ai_auto', $9, $10::text::jsonb, $11, 'open'
+			)
+		`, tid, callID, batchID, nullIfEmpty(routeID), nullIfEmpty(trunkID), ent.ID,
+			caller, phone, attemptNo, string(metaBytes), wmTag); iErr != nil {
+			return fmt.Errorf("insert outbound call: %w", iErr)
+		}
+
+		dedupKey := strings.TrimSpace(req.DedupKey)
+		if dedupKey == "" {
+			dedupKey = "call_q:" + callID
+		}
+		routePattern := routeID
+		if routePattern == "" {
+			routePattern = trunkID
+		}
+
+		var outVars map[string]string
+		if len(vars) > 0 {
+			outVars = vars
+		}
+		payloadObj := map[string]any{
+			"call_id":         callID,
+			"phone":           phone,
+			"entry_id":        ent.ID,
+			"route_id":        routeID,
+			"trunk_id":        trunkID,
+			"caller":          caller,
+			"batch_id":        batchID,
+			"brief_id":        briefID,
+			"attempt_no":      attemptNo,
+			"variables":       outVars,
+			"reason":          reason,
+			"route_pattern":   routePattern,
+			"idempotency_key": dedupKey,
+			"targets": []batchOutboxTarget{{
+				CallID:    callID,
+				EntryID:   ent.ID,
+				BriefID:   briefID,
+				Phone:     phone,
+				Name:      custName,
+				Variables: outVars,
+			}},
+		}
+		payloadBytes, pErr := json.Marshal(payloadObj)
+		if pErr != nil {
+			return fmt.Errorf("marshal call_queue payload: %w", pErr)
+		}
+
+		if _, obErr := tx.Exec(ctx, `
+			INSERT INTO public.outbox (
+				tenant_id, topic, group_id, dedup_key, payload, status, next_at
+			) VALUES (
+				$1, 'call_queue', '', $2, $3::text::jsonb, 'pending', NOW()
+			)
+			ON CONFLICT (tenant_id, dedup_key) DO UPDATE SET
+				updated_at = outbox.updated_at
+		`, tid, dedupKey, string(payloadBytes)); obErr != nil {
+			return fmt.Errorf("enqueue call_queue outbox: %w", obErr)
+		}
+
+		if _, nErr := tx.Exec(ctx, "SELECT pg_notify($1, $2)", OutboxNotifyChannel, tid); nErr != nil {
+			return fmt.Errorf("notify call_queue outbox: %w", nErr)
+		}
+
+		out = OutboundEnqueueResult{
+			CallID:  callID,
+			EntryID: ent.ID,
+			RouteID: routeID,
+			TrunkID: trunkID,
+			Caller:  caller,
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ClaimCallForDial atomically transitions a single queued call to dialing under tenant RLS.
+// Returns true if this caller won the CAS transition, or false if already claimed/canceled/missing.
+func (s *Store) ClaimCallForDial(ctx context.Context, tenantID, callID string) (bool, error) {
+	cid := strings.TrimSpace(callID)
+	if cid == "" {
+		return false, fmt.Errorf("%w: call_id is required", ErrInvalidArgument)
+	}
+	var claimed bool
+	err := s.WithTx(ctx, tenantID, func(tx pgx.Tx) error {
+		tag, uErr := tx.Exec(ctx, `
+			UPDATE public.calls
+			SET status = 'dialing',
+			    started_at = COALESCE(started_at, NOW())
+			WHERE tenant_id = $1
+			  AND id = $2
+			  AND status = 'queued'
+		`, strings.TrimSpace(tenantID), cid)
+		if uErr != nil {
+			return fmt.Errorf("claim call for dial: %w", uErr)
+		}
+		claimed = tag.RowsAffected() == 1
+		return nil
+	})
+	return claimed, err
 }
 
 // QueuedCallTenants returns active tenant IDs with queued outbound calls via vox_sys.sys_queued_call_tenants().

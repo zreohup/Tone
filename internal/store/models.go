@@ -380,6 +380,8 @@ type Route struct {
 	DIDVerified   bool       `json:"did_verified,omitempty"`
 	DailyLimit    int        `json:"daily_limit,omitempty"`
 	CooldownUntil *time.Time `json:"cooldown_until,omitempty"`
+	MaxRetries    int        `json:"max_retries"`
+	RetryDelaySec int        `json:"retry_delay_sec"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
@@ -920,6 +922,10 @@ type CallStats struct {
 	InboundCalls     int64            `json:"inbound_calls"`
 	OutboundCalls    int64            `json:"outbound_calls"`
 	AnsweredCalls    int64            `json:"answered_calls"`
+	QueuedCalls      int64            `json:"queued_calls"`
+	DialingCalls     int64            `json:"dialing_calls"`
+	CanceledCalls    int64            `json:"canceled_calls"`
+	UnansweredCalls  int64            `json:"unanswered_calls"`
 	AnswerRate       float64          `json:"answer_rate"`
 	AvgDurationSec   float64          `json:"avg_duration_sec"`
 	AIAutoCount      int64            `json:"ai_auto_count"`
@@ -1005,4 +1011,28 @@ type Batch struct {
 	FailedCount   int64     `json:"failed_count"`
 	RecordCount   int64     `json:"record_count"`
 	SkippedOptOut int64     `json:"skipped_opt_out,omitempty"`
+}
+
+type OutboundEnqueueReq struct {
+	Phone        string            `json:"phone"`
+	CustomerName string            `json:"customer_name,omitempty"`
+	EntryID      string            `json:"entry_id,omitempty"`
+	RouteID      string            `json:"route_id,omitempty"`
+	TrunkID      string            `json:"trunk_id,omitempty"`
+	Caller       string            `json:"caller,omitempty"`
+	BatchID      string            `json:"batch_id,omitempty"`
+	BriefID      string            `json:"brief_id,omitempty"`
+	Reason       string            `json:"reason,omitempty"`
+	DedupKey     string            `json:"dedup_key,omitempty"`
+	AttemptNo    int               `json:"attempt_no,omitempty"`
+	Variables    map[string]string `json:"variables,omitempty"`
+}
+
+type OutboundEnqueueResult struct {
+	CallID        string `json:"call_id,omitempty"`
+	EntryID       string `json:"entry_id,omitempty"`
+	RouteID       string `json:"route_id,omitempty"`
+	TrunkID       string `json:"trunk_id,omitempty"`
+	Caller        string `json:"caller,omitempty"`
+	SkippedOptOut bool   `json:"skipped_opt_out,omitempty"`
 }

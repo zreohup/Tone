@@ -944,6 +944,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 	mediaBridge := newVoxMediaBridge(voxMediaConfig{
 		ESL:            eslCli,
 		Supervisor:     eslSup,
+		Store:          pgSt,
 		ASRURL:         cfg.ASRURL,
 		TTSURL:         cfg.TTSURL,
 		SIPSecret:      cfg.SIPSecret,
@@ -1994,6 +1995,7 @@ func ensureBootstrapToken(ctx context.Context, pgSt *store.Store, tokenPath stri
 type voxMediaConfig struct {
 	ESL            *sip.ESLClient
 	Supervisor     *sip.Supervisor
+	Store          *store.Store
 	ASRURL         string
 	TTSURL         string
 	SIPSecret      []byte
@@ -2006,6 +2008,7 @@ type voxMediaConfig struct {
 type voxMediaBridge struct {
 	esl            *sip.ESLClient
 	supervisor     *sip.Supervisor
+	store          *store.Store
 	overflow       *sip.OverflowBridge
 	asr            *speech.AsrServeClient
 	tts            *speech.CosyVoiceClient
@@ -2029,6 +2032,7 @@ func newVoxMediaBridge(cfg voxMediaConfig) *voxMediaBridge {
 	b := &voxMediaBridge{
 		esl:            cfg.ESL,
 		supervisor:     cfg.Supervisor,
+		store:          cfg.Store,
 		sipSecret:      cfg.SIPSecret,
 		sipDomain:      cfg.SIPDomain,
 		sipWSURL:       cfg.SIPWSURL,
@@ -2042,18 +2046,17 @@ func newVoxMediaBridge(cfg voxMediaConfig) *voxMediaBridge {
 	if cfg.TTSURL != "" {
 		b.tts = speech.NewCosyVoiceClient(cfg.TTSURL)
 	}
-	if cfg.ESL != nil {
-		b.overflow = &sip.OverflowBridge{
-			ESL: cfg.ESL,
-			OnAlert: func(_ context.Context, alert sip.OverflowAlert) {
-				b.emitWSSAlert(alert.TenantID, api.GuardAlertPayload{
-					CallID:        alert.CallID,
-					MatchedCode:   "overflow_" + alert.Level,
-					MatchedPhrase: alert.Reason,
-					Brief:         alert.DutyPhone,
-				})
-			},
-		}
+	b.overflow = &sip.OverflowBridge{
+		ESL:         cfg.ESL,
+		ESLProvider: b.activeESL,
+		OnAlert: func(_ context.Context, alert sip.OverflowAlert) {
+			b.emitWSSAlert(alert.TenantID, api.GuardAlertPayload{
+				CallID:        alert.CallID,
+				MatchedCode:   "overflow_" + alert.Level,
+				MatchedPhrase: alert.Reason,
+				Brief:         alert.DutyPhone,
+			})
+		},
 	}
 	return b
 }
@@ -2080,17 +2083,59 @@ func (b *voxMediaBridge) AttachMediaWS(ws *mediaWSServer) {
 	b.hubMu.Unlock()
 }
 
+func (b *voxMediaBridge) resolveSwitchLegUUID(ctx context.Context, tenantID, idOrExt string) string {
+	id := strings.TrimSpace(idOrExt)
+	if id == "" {
+		return ""
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" && ctx != nil {
+		if resolved, err := tenant.ResolveID(ctx, tenant.ModeCloud); err == nil && strings.TrimSpace(resolved) != "" {
+			tid = strings.TrimSpace(resolved)
+		}
+	}
+
+	b.hubMu.RLock()
+	ws := b.mediaWS
+	b.hubMu.RUnlock()
+
+	if ws != nil {
+		if tid != "" {
+			if switchID, ok := ws.ResolveSwitchUUID(tid, id); ok && strings.TrimSpace(switchID) != "" {
+				return strings.TrimSpace(switchID)
+			}
+		} else if handle, ok := ws.findActiveHandle(id); ok && handle != nil && strings.TrimSpace(handle.callID) != "" {
+			return strings.TrimSpace(handle.callID)
+		}
+	}
+
+	if b.store != nil && tid != "" {
+		qCtx := ctx
+		if qCtx == nil {
+			qCtx = context.Background()
+		}
+		if call, err := b.store.GetCallByAnyID(qCtx, tid, id); err == nil {
+			if ext := strings.TrimSpace(call.ExtCallID); ext != "" {
+				return ext
+			}
+		}
+	}
+	return id
+}
+
 // DisconnectAI immediately severs the active AI voice session (<35ms) and breaks ESL playback.
 func (b *voxMediaBridge) DisconnectAI(callID string) error {
+	cid := strings.TrimSpace(callID)
+	switchID := b.resolveSwitchLegUUID(context.Background(), "", cid)
 	b.hubMu.RLock()
 	ws := b.mediaWS
 	b.hubMu.RUnlock()
 	if ws != nil {
-		_ = ws.DisconnectAI(callID)
+		_ = ws.DisconnectAI(cid)
 	}
-	if cli := b.activeESL(); cli != nil && strings.TrimSpace(callID) != "" {
+	if cli := b.activeESL(); cli != nil && switchID != "" {
 		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
-		_ = cli.UUIDBreak(ctx, callID)
+		_ = cli.UUIDBreak(ctx, switchID)
 		cancel()
 	}
 	return nil
@@ -2144,9 +2189,10 @@ func (b *voxMediaBridge) emitTaskStatus(tenantID, callID, taskID, status string)
 // HandleRedlineBrake executes <35ms emergency flush: ESL UUIDBreak + WSS guard.alert fanout.
 func (b *voxMediaBridge) HandleRedlineBrake(ctx context.Context, tenantID string, alert speech.GuardAlert) {
 	if cli := b.activeESL(); cli != nil && strings.TrimSpace(alert.CallID) != "" {
+		legUUID := b.resolveSwitchLegUUID(ctx, tenantID, alert.CallID)
 		breakCtx, cancel := context.WithTimeout(ctx, 25*time.Millisecond)
-		if err := cli.UUIDBreak(breakCtx, alert.CallID); err != nil {
-			b.logger.Warn("esl uuid_break failed on redline", slog.String("call_id", alert.CallID), slog.Any("err", err))
+		if err := cli.UUIDBreak(breakCtx, legUUID); err != nil {
+			b.logger.Warn("esl uuid_break failed on redline", slog.String("call_id", legUUID), slog.Any("err", err))
 		}
 		cancel()
 	}
@@ -2229,8 +2275,9 @@ func (b *voxMediaBridge) BridgeCall(ctx context.Context, tenantID, callID, agent
 	if cli == nil {
 		return errors.New("voxd: freeswitch esl not connected")
 	}
-	if err := cli.UUIDBreak(ctx, cid); err != nil {
-		b.logger.Warn("esl uuid_break before bridge failed", slog.String("call_id", cid), slog.Any("err", err))
+	legAUUID := b.resolveSwitchLegUUID(ctx, tenantID, cid)
+	if err := cli.UUIDBreak(ctx, legAUUID); err != nil {
+		b.logger.Warn("esl uuid_break before bridge failed", slog.String("call_id", legAUUID), slog.Any("err", err))
 	}
 	target := fmt.Sprintf("user/%s@%s", uid, b.sipDomain)
 	vars := map[string]string{
@@ -2242,7 +2289,7 @@ func (b *voxMediaBridge) BridgeCall(ctx context.Context, tenantID, callID, agent
 	if err != nil {
 		return fmt.Errorf("voxd: originate agent leg: %w", err)
 	}
-	if err := cli.UUIDBridge(ctx, cid, legBUUID); err != nil {
+	if err := cli.UUIDBridge(ctx, legAUUID, legBUUID); err != nil {
 		_ = cli.UUIDKill(ctx, legBUUID, "DESTINATION_OUT_OF_ORDER")
 		return fmt.Errorf("voxd: bridge legs: %w", err)
 	}
@@ -2253,6 +2300,13 @@ func (b *voxMediaBridge) BridgeCall(ctx context.Context, tenantID, callID, agent
 func (b *voxMediaBridge) OverflowCall(ctx context.Context, req sip.OverflowRequest) (sip.OverflowResult, error) {
 	if b.overflow == nil {
 		return sip.OverflowResult{}, errors.New("voxd: overflow bridge unavailable (esl not connected)")
+	}
+	legKey := strings.TrimSpace(req.LegAUUID)
+	if legKey == "" {
+		legKey = strings.TrimSpace(req.CallID)
+	}
+	if legKey != "" {
+		req.LegAUUID = b.resolveSwitchLegUUID(ctx, req.TenantID, legKey)
 	}
 	return b.overflow.BridgeToDutyPhone(ctx, req)
 }
@@ -2452,9 +2506,54 @@ func main() {
 	}
 }
 
+func parseBriefNextAttempt(br store.Brief, prevCall store.Call) int {
+	next := 1
+	if prevCall.ID != "" && strings.EqualFold(strings.TrimSpace(prevCall.Direction), "outbound") {
+		prevAttempt := 1
+		if len(prevCall.Meta) > 0 {
+			var meta struct {
+				AttemptNo int `json:"attempt_no"`
+			}
+			if err := json.Unmarshal(prevCall.Meta, &meta); err == nil && meta.AttemptNo >= 1 {
+				prevAttempt = meta.AttemptNo
+			}
+		}
+		next = prevAttempt + 1
+	}
+	extract := func(raw string) int {
+		lower := strings.ToLower(strings.TrimSpace(raw))
+		for _, prefix := range []string{"attempt_no=", "attempt_no:", "attempt:"} {
+			idx := strings.Index(lower, prefix)
+			if idx < 0 {
+				continue
+			}
+			rest := lower[idx+len(prefix):]
+			end := 0
+			for end < len(rest) && rest[end] >= '0' && rest[end] <= '9' {
+				end++
+			}
+			if end > 0 {
+				if n, err := strconv.Atoi(rest[:end]); err == nil && n > 0 {
+					return n
+				}
+			}
+		}
+		return 0
+	}
+	for _, tag := range br.Tags {
+		if n := extract(tag); n > next {
+			next = n
+		}
+	}
+	if n := extract(br.LatestNote); n > next {
+		next = n
+	}
+	return next
+}
+
 // RunDueBriefPatrolOnce scans tenants with due scheduled briefs via vox_sys.sys_due_brief_tenants,
 // atomically marks each brief reminded, emits brief.reminder_due over WSHub, optionally enqueues
-// auto-callback into call_queue, and pushes a structured follow-up card to grp_general_ops via outbox.
+// auto-callback via single-tx EnqueueOutboundCall, and pushes a structured follow-up card via outbox.
 func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (int, error) {
 	if rt == nil || rt.PGStore == nil {
 		return 0, nil
@@ -2473,19 +2572,46 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 			rt.Logger.Warn("claim due briefs failed", slog.String("tenant_id", tid), slog.Any("err", lErr))
 			continue
 		}
+		if len(briefs) == 0 {
+			continue
+		}
 		groupID := "grp_general_ops"
 		if ten, tErr := rt.PGStore.GetTenant(ctx, tid); tErr == nil && strings.TrimSpace(ten.GroupID) != "" {
 			groupID = strings.TrimSpace(ten.GroupID)
 		}
+		entryByID := loadEntryIndex(ctx, rt.PGStore, tid)
 		for _, marked := range briefs {
 			fired++
 
+			var prevCall store.Call
 			phone := ""
+			customerName := ""
+			entryID := strings.TrimSpace(marked.EntryID)
+			outboundRouteID := ""
+			outboundTrunkID := ""
+
 			if marked.CallID != "" {
 				if c, cErr := rt.PGStore.GetCallByAnyID(ctx, tid, marked.CallID); cErr == nil {
-					phone = firstNonEmpty(c.Caller, c.Callee)
+					prevCall = c
+					phone = resolveCallPhone(c)
+					if entryID == "" {
+						entryID = strings.TrimSpace(c.EntryID)
+					}
+					if strings.EqualFold(strings.TrimSpace(c.Direction), "outbound") {
+						outboundRouteID = strings.TrimSpace(c.RouteID)
+						outboundTrunkID = strings.TrimSpace(c.TrunkID)
+					}
 				}
 			}
+			if entryID != "" && entryByID != nil {
+				if ent, ok := entryByID[entryID]; ok {
+					customerName = strings.TrimSpace(ent.Name)
+					if phone == "" {
+						phone = strings.TrimSpace(ent.Phone)
+					}
+				}
+			}
+
 			remindAtStr := ""
 			if marked.RemindAt != nil {
 				remindAtStr = marked.RemindAt.UTC().Format(time.RFC3339)
@@ -2496,7 +2622,7 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 				rt.Portal.Hub().EmitBriefReminder(tid, map[string]any{
 					"brief_id":      marked.ID,
 					"call_id":       marked.CallID,
-					"entry_id":      marked.EntryID,
+					"entry_id":      entryID,
 					"title":         marked.Title,
 					"phone":         phone,
 					"latest_note":   firstNonEmpty(marked.LatestNote, marked.Summary),
@@ -2506,29 +2632,43 @@ func (rt *Runtime) RunDueBriefPatrolOnce(ctx context.Context, now time.Time) (in
 				})
 			}
 
-			// 2. Optional AI auto-callback enqueue with historical follow-up context.
+			// 2. Optional AI auto-callback via single-tx EnqueueOutboundCall (real UUIDv7 call_id + call_queue + pg_notify).
 			if marked.AutoCallback && phone != "" {
-				cbPayload, pErr := json.Marshal(mcp.QueueCallsInput{
-					RoutePattern: "default",
-					Targets: []mcp.CallTarget{{
-						Phone: phone,
-						Variables: map[string]any{
-							"entry_id":    marked.EntryID,
-							"brief_id":    marked.ID,
-							"latest_note": firstNonEmpty(marked.LatestNote, marked.Summary),
-							"outcome_tag": marked.OutcomeTag,
-						},
-					}},
-				})
-				if pErr == nil {
-					if _, eErr := rt.PGStore.EnqueueOutbox(ctx, tid, store.OutboxItem{
-						Topic:    outbox.TopicCallQueue,
-						GroupID:  firstNonEmpty(marked.GroupID, groupID),
-						DedupKey: "brief_cb:" + marked.ID + ":" + remindAtStr,
-						Payload:  cbPayload,
-					}); eErr != nil {
-						rt.Logger.Warn("enqueue brief auto_callback failed", slog.String("brief_id", marked.ID), slog.Any("err", eErr))
-					}
+				latestNote := firstNonEmpty(marked.LatestNote, marked.Summary)
+				reason := firstNonEmpty(marked.LatestNote, marked.Summary, marked.Title)
+				nextAttempt := parseBriefNextAttempt(marked, prevCall)
+				vars := map[string]string{
+					"brief_id": marked.ID,
+				}
+				if entryID != "" {
+					vars["entry_id"] = entryID
+				}
+				if latestNote != "" {
+					vars["latest_note"] = latestNote
+				}
+				if marked.OutcomeTag != "" {
+					vars["outcome_tag"] = marked.OutcomeTag
+				}
+				if reason != "" {
+					vars["callback_reason"] = reason
+				}
+				dedupSuffix := remindAtStr
+				if dedupSuffix == "" {
+					dedupSuffix = now.UTC().Format(time.RFC3339)
+				}
+				if _, eErr := rt.PGStore.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+					Phone:        phone,
+					CustomerName: customerName,
+					EntryID:      entryID,
+					RouteID:      outboundRouteID,
+					TrunkID:      outboundTrunkID,
+					BriefID:      marked.ID,
+					Reason:       reason,
+					AttemptNo:    nextAttempt,
+					Variables:    vars,
+					DedupKey:     "brief_cb:" + marked.ID + ":" + dedupSuffix,
+				}); eErr != nil {
+					rt.Logger.Warn("enqueue brief auto_callback failed", slog.String("brief_id", marked.ID), slog.Any("err", eErr))
 				}
 			}
 

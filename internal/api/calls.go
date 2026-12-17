@@ -78,7 +78,23 @@ func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *aut
 		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "role cannot claim calls")
 		return
 	}
-	won, err := p.seats.ClaimCall(r.Context(), callID, ac.Claims.UID, 30*time.Second)
+	canonicalID := strings.TrimSpace(callID)
+	switchID := canonicalID
+	if p.store != nil {
+		if call, cErr := p.store.GetCallByAnyID(r.Context(), ac.Claims.TID, canonicalID); cErr == nil {
+			if strings.TrimSpace(call.ID) != "" {
+				canonicalID = strings.TrimSpace(call.ID)
+				switchID = canonicalID
+			}
+			if ext := strings.TrimSpace(call.ExtCallID); ext != "" {
+				switchID = ext
+			}
+		} else if !errors.Is(cErr, store.ErrNotFound) {
+			writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, cErr.Error())
+			return
+		}
+	}
+	won, err := p.seats.ClaimCall(r.Context(), canonicalID, ac.Claims.UID, 30*time.Second)
 	if err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
@@ -87,15 +103,15 @@ func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *aut
 		writeError(w, r, http.StatusConflict, ErrCodeConflict, "call already claimed")
 		return
 	}
-	if err := p.media.DisconnectAI(callID); err != nil {
+	if err := p.media.DisconnectAI(switchID); err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	if err := p.media.BridgeCall(r.Context(), ac.Claims.TID, callID, ac.Claims.UID); err != nil {
+	if err := p.media.BridgeCall(r.Context(), ac.Claims.TID, switchID, ac.Claims.UID); err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	p.hub.EmitGuardClaimed(ac.Claims.TID, callID, ac.Claims.UID)
+	p.hub.EmitGuardClaimed(ac.Claims.TID, canonicalID, ac.Claims.UID)
 	if p.store != nil {
 		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
 			ActorID:    ac.Claims.UID,
@@ -104,11 +120,16 @@ func (p *Portal) handleCallClaim(w http.ResponseWriter, r *http.Request, ac *aut
 			AuthFactor: ac.AuthFactor,
 			Action:     "call.claim",
 			TargetKind: "call",
-			TargetID:   callID,
+			TargetID:   canonicalID,
 			IPAddr:     clientIPFromRequest(r),
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"claimed": true, "call_id": callID, "claimed_by": ac.Claims.UID})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"claimed":        true,
+		"call_id":        canonicalID,
+		"switch_call_id": switchID,
+		"claimed_by":     ac.Claims.UID,
+	})
 }
 
 func (p *Portal) handleCallDetail(w http.ResponseWriter, r *http.Request, ac *authCtx, callID string) {

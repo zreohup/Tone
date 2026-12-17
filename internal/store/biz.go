@@ -739,7 +739,7 @@ func (s *Store) GetRoute(ctx context.Context, tenantID, idOrCode string) (Route,
 			SELECT tenant_id, id, code, name, direction, did,
 			       COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
 			       kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract,
-			       enabled, did_verified, daily_limit, cooldown_until, created_at, updated_at
+			       enabled, did_verified, daily_limit, cooldown_until, max_retries, retry_delay_sec, created_at, updated_at
 			FROM routes
 			WHERE tenant_id = $1 AND (id = $2 OR code = $2)
 			LIMIT 1
@@ -747,7 +747,7 @@ func (s *Store) GetRoute(ctx context.Context, tenantID, idOrCode string) (Route,
 			&r.TenantID, &r.ID, &r.Code, &r.Name, &r.Direction, &r.DID,
 			&r.TrunkID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
 			&r.KBID, &r.GroupID, &r.Greeting, &r.SystemPrompt, &r.SoothingText, &r.AutoExtract,
-			&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.CreatedAt, &r.UpdatedAt,
+			&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.MaxRetries, &r.RetryDelaySec, &r.CreatedAt, &r.UpdatedAt,
 		)
 		if errors.Is(qErr, pgx.ErrNoRows) {
 			return ErrNotFound
@@ -768,7 +768,7 @@ func (s *Store) ListRoutesRich(ctx context.Context, tenantID string) ([]Route, e
 			SELECT tenant_id, id, code, name, direction, did,
 			       COALESCE(trunk_id, ''), COALESCE(speech_id, ''), COALESCE(schema_id, ''), COALESCE(voice_id, ''),
 			       kb_id, group_id, greeting, system_prompt, soothing_text, auto_extract,
-			       enabled, did_verified, daily_limit, cooldown_until, created_at, updated_at
+			       enabled, did_verified, daily_limit, cooldown_until, max_retries, retry_delay_sec, created_at, updated_at
 			FROM routes
 			WHERE tenant_id = $1
 			ORDER BY code ASC
@@ -784,7 +784,7 @@ func (s *Store) ListRoutesRich(ctx context.Context, tenantID string) ([]Route, e
 				&r.TenantID, &r.ID, &r.Code, &r.Name, &r.Direction, &r.DID,
 				&r.TrunkID, &r.SpeechID, &r.SchemaID, &r.VoiceID,
 				&r.KBID, &r.GroupID, &r.Greeting, &r.SystemPrompt, &r.SoothingText, &r.AutoExtract,
-				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.CreatedAt, &r.UpdatedAt,
+				&r.Enabled, &r.DIDVerified, &r.DailyLimit, &r.CooldownUntil, &r.MaxRetries, &r.RetryDelaySec, &r.CreatedAt, &r.UpdatedAt,
 			); sErr != nil {
 				return fmt.Errorf("scan route rich: %w", sErr)
 			}
@@ -1136,6 +1136,10 @@ func (s *Store) GetCallStats(ctx context.Context, tenantID string, from, to *tim
 				COUNT(*) FILTER (WHERE direction = 'inbound')::bigint AS inbound_calls,
 				COUNT(*) FILTER (WHERE direction = 'outbound')::bigint AS outbound_calls,
 				COUNT(*) FILTER (WHERE answered_at IS NOT NULL OR duration_sec > 0 OR status IN ('completed', 'answered', 'active'))::bigint AS answered_calls,
+				COUNT(*) FILTER (WHERE status = 'queued')::bigint AS queued_calls,
+				COUNT(*) FILTER (WHERE status = 'dialing')::bigint AS dialing_calls,
+				COUNT(*) FILTER (WHERE status = 'canceled')::bigint AS canceled_calls,
+				COUNT(*) FILTER (WHERE resolution = 'unanswered' OR (status = 'failed' AND resolution IN ('', 'unanswered')))::bigint AS unanswered_calls,
 				COALESCE(AVG(duration_sec) FILTER (WHERE duration_sec > 0), 0)::float8 AS avg_duration_sec,
 				COUNT(*) FILTER (WHERE resolution = 'ai_auto')::bigint AS ai_auto_count,
 				COUNT(*) FILTER (WHERE resolution = 'human_takeover')::bigint AS takeover_count,
@@ -1146,6 +1150,7 @@ func (s *Store) GetCallStats(ctx context.Context, tenantID string, from, to *tim
 			  AND ($3::timestamptz IS NULL OR created_at <= $3)
 		`, tid, from, to).Scan(
 			&out.TotalCalls, &out.InboundCalls, &out.OutboundCalls, &out.AnsweredCalls,
+			&out.QueuedCalls, &out.DialingCalls, &out.CanceledCalls, &out.UnansweredCalls,
 			&out.AvgDurationSec, &out.AIAutoCount, &out.TakeoverCount, &out.GuardIntercepted,
 		)
 		if qErr != nil {

@@ -244,6 +244,8 @@ export interface RouteItem {
   collabGroupId: string
   reviewSig?: string
   cooldownUntil?: string
+  max_retries?: number
+  retry_delay_sec?: number
 }
 
 export interface VoiceItem {
@@ -323,6 +325,8 @@ export interface BatchCreateInput {
   source?: 'manual' | 'entries' | 'briefs'
   targets?: Array<string | BatchTargetInput>
   numbers_text?: string
+  entry_tag?: string
+  brief_ids?: string[]
   callback_reason?: string
   variables?: Record<string, string>
 }

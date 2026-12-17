@@ -6,9 +6,23 @@
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 13 全部闭环，19 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 13.1 全部闭环，19 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 13 呼入外呼全双工贯通与协同闭环（`specs/11-call-loop.md` + Gate 19 9/9 终审）
+### 1.0 Wave 13.1 生产真机九项跨泳道断链收口（`specs/11-call-loop.md` + 硬化 Gate 19 9/9 终审）
+1. **单事务原子入队与 CAS 防双拨（`internal/store/{call_loop,models,biz,ops,auth}.go`, `cmd/voxd/{main,store,call_loop}.go`）**：
+   - 新增 `store.EnqueueOutboundCall` 单 RLS 事务完成 `ensureEntryTx`（拦截 `opt_out`）、补齐默认外呼路由/线路/主叫、插入带合法 UUIDv7 `call_id` 与 `attempt_no` 的 `calls(queued)` 与 `outbox(call_queue)` + `pg_notify`；`RunDueBriefPatrolOnce` 与 `pgStore.QueueCalls` 全部切换至该单事务路径，彻底根除到期自动回拨无 `call_id` 拒拨与非事务孤儿单。
+   - 新增 `store.ClaimCallForDial` 原子 CAS（`queued -> dialing`），`enqueueCallQueueIntoDialPool` 入池前先抢占，彻底消除 `outbox.Relay` 与 `recoverQueuedCalls` 重启并发双拨并实时点亮管理台 `dialing_count`。
+2. **本地级联多轮记忆、`ESLSupervisor` 动态外溢与双通道 ID 精确映射（`internal/speech/rt_cascade.go`, `internal/sip/bridge.go`, `cmd/voxd/{media_ws,main,call_loop}.go`, `internal/api/calls.go`）**：
+   - `internal/speech/rt_cascade.go` 导出 `WithMemoryTurns`/`MemoryTurnsFromContext`，`cascadeSession` 维护并发安全的有界多轮历史（保留最新 `system` 指令），`defaultCascadeResponder` 完整拼装多轮 `llm.Message`，彻底打通离线级联多轮上下文与 `steer_call(speak_now=false)`。
+   - `sip.OverflowBridge` 新增 `ESLProvider func() *ESLClient`，`newVoxMediaBridge` 无条件绑定 `b.activeESL`，确保生产 `ESLSupervisor` 模式下值班手机外溢随时可用。
+   - 新增 `mediaWSServer.ResolveSwitchUUID` 与 `voxMediaBridge.resolveSwitchLegUUID`，在 `DisconnectAI`、`HandleRedlineBrake`、`BridgeCall`、`OverflowCall`、`TransferCall` 与 `POST /api/v1/calls/{id}/claim` 向 FreeSWITCH 发送 ESL 指令前统一将 `UUIDv7` 还原为真实 `UUIDv4` 通道标识。
+3. **SIP 呼入驻留、重呼策略贯通、不可信语音全锁、三源批次与 SQL 聚合统计（`deploy/onprem/{freeswitch.xml,compose.yaml}`, `internal/mcp/call_loop.go`, `internal/api/{admin,biz}.go`, `ui/src/pages/admin/{calls,routes}.tsx`, `ui/src/tests/call-loop.test.tsx`, `scripts/gate19_call_loop.sh`）**：
+   - `freeswitch.xml` 补齐 `vox_ai_inbound` 的 `answer` + `uuid_audio_stream`（含 `media_token`）+ `park` 驻留；`compose.yaml` 绑定 `127.0.0.1:8090:8090` 并透传 `VOX_MEDIA_TOKEN`。
+   - `routes.{max_retries,retry_delay_sec}` 贯通 SQL -> Store -> REST -> `routes.tsx` -> 未接通自动按 `quiet_hours` 顺延排期重呼（首轮红队查杀并修复 `isBatchAbortedInDB` 解析 `tenants.meta["batches"]` 数组格式的缺陷，补齐 `kv == nil` 急停批次零重呼回归测试）。
+   - `execTransferCall` 在 `UntrustedTurnFromContext == true` 下物理拦截全部 `seat` 与 `duty_phone` 模式；`calls.tsx` 与 `handleBatches` 精准分流 `manual`（`targets`）、`entries`（`entry_tag`）、`briefs`（`brief_ids`）；`GetCallStats` 单条 SQL `COUNT(*) FILTER (...)` 替代 `Limit: 1000` 内存遍历。
+   - **终验铁证**：硬化后的 `./scripts/gate19_call_loop.sh` 9/9 全绿（实时 PG17 零跳过，级联 Gate 18 8/8 与 Gate 17 6/6），Vitest 61/61 PASS，`VITE_TARGET=web` 入口 `20,261 B` / 未登录首屏总 JS `243,355 B` / `0 *.map`，终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 13 呼入外呼全双工贯通与协同闭环（`specs/11-call-loop.md` + Gate 19 9/9 终审）
 1. **外线信令透传与外呼应答媒体回连（`deploy/onprem/freeswitch.xml`, `internal/sip/{stream,stream_test,dynroute}.go`）**：
    - `deploy/onprem/freeswitch.xml` 补齐 `vox_tenant_id` 默认回落 `local`，并在呼入 `uuid_audio_stream` WebSocket 参数完整透传 `call_id`、`tenant_id`、`direction=inbound`、`caller`、`callee`（规范 `&amp;` 转义）。
    - `internal/sip/stream.go` 落地 `BuildMediaStreamURL`、`BuildOutboundAnswerExec`、`BuildOutboundDialVars`（经 `api_on_answer` 触发 `uuid_audio_stream` 携带全量业务参数与 `media_token` 回连 `/internal/media/ws`）及 `BuildStreamStartCmd`；`RedactDialVars` 对 `api_on_answer` 等非凭据键的值统一执行 `RedactESLCommand` 彻底脱敏 `media_token`。

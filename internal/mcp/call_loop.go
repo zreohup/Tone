@@ -245,7 +245,7 @@ func (g *Gateway) registerCallTools(srv *mcp.Server, boundTenant string) {
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "transfer_call",
-		Description: "Hand off an active call to an online human seat (mode=seat) or a registered duty phone (mode=duty_phone). Duty phone overflow is blocked on untrusted voice turns.",
+		Description: "Hand off an active call to an online human seat (mode=seat) or a registered duty phone (mode=duty_phone). Blocked on untrusted voice turns.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in TransferCallInput) (*mcp.CallToolResult, TransferCallOutput, error) {
 		ctx, tid, err := g.prepareToolContext(ctx, boundTenant)
 		if err != nil {
@@ -322,12 +322,12 @@ func (g *Gateway) execSteerCall(ctx context.Context, tid string, in SteerCallInp
 }
 
 func (g *Gateway) execTransferCall(ctx context.Context, tid string, in TransferCallInput) (TransferCallOutput, error) {
+	if _, untrusted := UntrustedTurnFromContext(ctx); untrusted {
+		return TransferCallOutput{}, fmt.Errorf("%w: transfer_call is forbidden during untrusted voice turns", ErrApprovalRequired)
+	}
 	mode := strings.ToLower(strings.TrimSpace(in.Mode))
 	if mode != TransferModeSeat && mode != TransferModeDutyPhone {
 		return TransferCallOutput{}, ErrInvalidTransferMode
-	}
-	if _, untrusted := UntrustedTurnFromContext(ctx); untrusted && mode == TransferModeDutyPhone {
-		return TransferCallOutput{}, fmt.Errorf("%w: transfer_call(mode=duty_phone) is forbidden during untrusted voice turns", ErrApprovalRequired)
 	}
 	hub := g.getCallHub()
 	if hub == nil {

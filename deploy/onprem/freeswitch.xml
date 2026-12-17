@@ -62,11 +62,17 @@
       </profiles>
     </configuration>
   </section>
-  <section name="dialplan" description="Customer-Leg Stereo Recording Lock">
+  <section name="dialplan" description="Customer-Leg Stereo Recording Lock and Inbound AI Media">
     <context name="default">
-      <extension name="vox_stereo_record_lock" continue="true">
+      <extension name="vox_ai_inbound">
         <condition field="${vox_tenant_id}" expression="^$" break="never">
           <action application="set" data="vox_tenant_id=local"/>
+        </condition>
+        <condition field="${vox_media_ws_host}" expression="^$" break="never">
+          <action application="set" data="vox_media_ws_host=127.0.0.1:8090"/>
+        </condition>
+        <condition field="${vox_media_token}" expression="^$" break="never">
+          <action application="set" data="vox_media_token=$${VOX_MEDIA_TOKEN}"/>
         </condition>
         <condition field="destination_number" expression="^.*$">
           <action application="set" data="RECORD_STEREO=true"/>
@@ -78,8 +84,10 @@
           <action application="set" data="RECORD_MIN_SEC=0"/>
           <action application="set" data="vox_call_id=${uuid}"/>
           <action application="set" data="vox_direction=inbound"/>
-          <action application="set" data="vox_media_ws_url=ws://voxd:8090/internal/media/ws?call_id=${uuid}&amp;tenant_id=${vox_tenant_id}&amp;direction=inbound&amp;caller=${caller_id_number}&amp;callee=${destination_number}"/>
+          <action application="answer"/>
+          <action application="set" data="vox_media_ws_url=ws://${vox_media_ws_host}/internal/media/ws?call_id=${uuid}&amp;tenant_id=${vox_tenant_id}&amp;direction=inbound&amp;caller=${caller_id_number}&amp;callee=${destination_number}&amp;media_token=${vox_media_token}"/>
           <action application="uuid_audio_stream" data="${uuid} start ${vox_media_ws_url} mono 8k"/>
+          <action application="park"/>
         </condition>
       </extension>
     </context>
