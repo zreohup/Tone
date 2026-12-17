@@ -90,7 +90,26 @@ func (p *Portal) handleEntries(w http.ResponseWriter, r *http.Request, ac *authC
 		if limit <= 0 || limit > 500 {
 			limit = 100
 		}
-		excludeOptOut := strings.EqualFold(strings.TrimSpace(q.Get("exclude_opt_out")), "true")
+		excludeOptOut := strings.EqualFold(strings.TrimSpace(q.Get("exclude_opt_out")), "true") ||
+			strings.EqualFold(strings.TrimSpace(q.Get("opt_out")), "false")
+		includeTags := store.ParseEntryTags(q.Get("include_tags"))
+		excludeTags := store.ParseEntryTags(q.Get("exclude_tags"))
+		if len(includeTags) > 0 || len(excludeTags) > 0 {
+			list, err := p.store.FindEntriesByTags(r.Context(), ac.Claims.TID, includeTags, excludeTags, excludeOptOut, limit)
+			if err != nil {
+				writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
+				return
+			}
+			if list == nil {
+				list = []store.Entry{}
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"items":   list,
+				"entries": list,
+				"total":   len(list),
+			})
+			return
+		}
 		list, err := p.store.FindEntries(r.Context(), ac.Claims.TID, store.EntryQuery{
 			Query:         strings.TrimSpace(q.Get("q")),
 			Region:        strings.TrimSpace(q.Get("region")),
@@ -104,7 +123,11 @@ func (p *Portal) handleEntries(w http.ResponseWriter, r *http.Request, ac *authC
 		if list == nil {
 			list = []store.Entry{}
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"entries": list})
+		writeJSON(w, http.StatusOK, map[string]any{
+			"entries": list,
+			"items":   list,
+			"total":   len(list),
+		})
 
 	case http.MethodPost:
 		if ac.Claims.Role != "org_admin" && ac.Claims.Role != "supervisor" {
@@ -175,6 +198,13 @@ func (p *Portal) handleEntriesSubroute(w http.ResponseWriter, r *http.Request, a
 	if rest == "import" && r.Method == http.MethodPost {
 		p.handleEntriesImport(w, r, ac)
 		return
+	}
+	if strings.HasSuffix(rest, "/tags") {
+		entryID := strings.TrimSuffix(rest, "/tags")
+		if entryID != "" && !strings.Contains(entryID, "/") {
+			p.handleEntryTags(w, r, ac, entryID)
+			return
+		}
 	}
 	if rest == "" || strings.Contains(rest, "/") {
 		writeError(w, r, http.StatusNotFound, ErrCodeNotFound, "unknown entry route")

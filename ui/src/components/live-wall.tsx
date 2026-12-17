@@ -11,11 +11,496 @@ import {
   transferLiveCall,
 } from '../lib/depts-api'
 import { useAppStore } from '../lib/store'
-import type { DeptQueueStat, LiveCallItem, TrunkLiveStat, UtteranceItem } from '../lib/types'
+import { getEntryTags, updateEntryTags } from '../lib/tags-api'
+import type {
+  CallTaggedEvent,
+  DeptQueueStat,
+  EntryTagsPayload,
+  LiveCallItem,
+  TagEventItem,
+  TrunkLiveStat,
+  UtteranceItem,
+} from '../lib/types'
 
 export interface LiveWallProps {
   onTakeover?: (call: LiveCallItem) => void | Promise<void>
+  onJumpCall?: (callId: string, utteranceSeq?: number | null) => void
   pollMs?: number
+}
+
+export function formatTagActorLabel(actorKind?: string): string {
+  switch (actorKind) {
+    case 'postcall_auto':
+      return '通话自动识别'
+    case 'rule_signal':
+      return '未接通规则'
+    case 'dsbot_im':
+      return '协同批示'
+    case 'manual':
+      return '人工调整'
+    case 'tag_merge':
+      return '标签合并'
+    default:
+      return '系统记录'
+  }
+}
+
+function dedupeTagList(...lists: Array<string[] | undefined>): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const list of lists) {
+    if (!list) continue
+    for (const raw of list) {
+      const tag = raw.trim()
+      if (!tag || seen.has(tag)) continue
+      seen.add(tag)
+      out.push(tag)
+    }
+  }
+  return out
+}
+
+export interface CustomerTagBadgesProps {
+  tags?: string[]
+  addedTags?: string[]
+  candidateTags?: string[]
+  onTagClick?: (tag: string) => void
+  size?: 'xs' | 'sm'
+}
+
+export function CustomerTagBadges({
+  tags,
+  addedTags,
+  candidateTags,
+  onTagClick,
+  size = 'xs',
+}: CustomerTagBadgesProps) {
+  const candidateSet = useMemo(
+    () => new Set((candidateTags ?? []).map((t) => t.trim()).filter(Boolean)),
+    [candidateTags],
+  )
+  const addedSet = useMemo(
+    () => new Set((addedTags ?? []).map((t) => t.trim()).filter(Boolean)),
+    [addedTags],
+  )
+  const merged = useMemo(
+    () => dedupeTagList(tags, addedTags, candidateTags),
+    [tags, addedTags, candidateTags],
+  )
+
+  if (merged.length === 0) return null
+
+  const padCls = size === 'sm' ? 'px-2 py-0.5 text-[11px]' : 'px-1.5 py-0.5 text-[10px]'
+
+  return (
+    <div className="flex flex-wrap items-center gap-1" data-testid="customer-tag-badges">
+      {merged.map((tag) => {
+        const isFresh = candidateSet.has(tag)
+        const isAdded = !isFresh && addedSet.has(tag)
+        const styleCls = isFresh
+          ? 'border-dashed border-lime-400/55 bg-[#C4F82A]/10 text-[#C4F82A]'
+          : isAdded
+            ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
+            : 'border-white/15 bg-white/[0.06] text-slate-200'
+
+        const content = (
+          <>
+            <span>{isAdded ? `+${tag}` : tag}</span>
+            {isFresh && <span className="ml-1 opacity-80">新提炼</span>}
+          </>
+        )
+
+        if (onTagClick) {
+          return (
+            <button
+              key={tag}
+              type="button"
+              data-testid={`tag-chip-${tag}`}
+              onClick={(e) => {
+                e.stopPropagation()
+                onTagClick(tag)
+              }}
+              className={`inline-flex items-center rounded-full border font-medium transition hover:brightness-110 ${padCls} ${styleCls}`}
+            >
+              {content}
+            </button>
+          )
+        }
+
+        return (
+          <span
+            key={tag}
+            data-testid={`tag-chip-${tag}`}
+            className={`inline-flex items-center rounded-full border font-medium ${padCls} ${styleCls}`}
+          >
+            {content}
+          </span>
+        )
+      })}
+    </div>
+  )
+}
+
+export interface CustomerTagsDrawerProps {
+  entryId: string
+  customerName?: string
+  phone?: string
+  onClose: () => void
+  onJumpCall?: (callId: string, utteranceSeq?: number | null) => void
+  onUpdated?: (payload: EntryTagsPayload) => void
+}
+
+function sortEventsNewestFirst(events: TagEventItem[]): TagEventItem[] {
+  return [...events].sort((a, b) => {
+    const ta = Date.parse(a.created_at || '')
+    const tb = Date.parse(b.created_at || '')
+    if (Number.isFinite(ta) && Number.isFinite(tb) && tb !== ta) {
+      return tb - ta
+    }
+    return 0
+  })
+}
+
+export function CustomerTagsDrawer({
+  entryId,
+  customerName,
+  phone,
+  onClose,
+  onJumpCall,
+  onUpdated,
+}: CustomerTagsDrawerProps) {
+  const { notify } = useAppStore()
+  const [data, setData] = useState<EntryTagsPayload | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [errorText, setErrorText] = useState('')
+  const [newTagText, setNewTagText] = useState('')
+
+  useEffect(() => {
+    let cancelled = false
+    setLoading(true)
+    setErrorText('')
+    void getEntryTags(entryId)
+      .then((res) => {
+        if (!cancelled) setData(res)
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setErrorText(formatUserError(err, '客户标签与变更记录加载失败，请稍后重试'))
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [entryId])
+
+  const lockedSet = useMemo(() => new Set(data?.locked_tags ?? []), [data?.locked_tags])
+  const sortedEvents = useMemo(
+    () => sortEventsNewestFirst(data?.events ?? []),
+    [data?.events],
+  )
+
+  const applyMutation = async (
+    payload: Parameters<typeof updateEntryTags>[1],
+    successTitle: string,
+    successDesc: string,
+  ) => {
+    setSaving(true)
+    setErrorText('')
+    try {
+      const updated = await updateEntryTags(entryId, payload)
+      setData(updated)
+      onUpdated?.(updated)
+      notify(successTitle, successDesc, 'success')
+    } catch (err) {
+      const msg = formatUserError(err, '标签变更未能保存，请稍后重试')
+      setErrorText(msg)
+      notify('标签更新失败', msg, 'error')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleAddTag = async () => {
+    const tag = newTagText.trim()
+    if (!tag) {
+      notify('请输入标签名称', '请先填写要添加的客户标签名称', 'error')
+      return
+    }
+    await applyMutation(
+      { add_tags: [tag], reason: '人工添加标签' },
+      '标签已添加',
+      `已为客户添加标签「${tag}」`,
+    )
+    setNewTagText('')
+  }
+
+  const handleToggleLock = async (tag: string, locked: boolean) => {
+    if (locked) {
+      await applyMutation(
+        { unlock_tags: [tag], reason: '人工解除锁定保护' },
+        '已解除标签锁定',
+        `标签「${tag}」已恢复允许自动更新`,
+      )
+    } else {
+      await applyMutation(
+        { lock_tags: [tag], reason: '人工锁定保护' },
+        '已开启锁定保护',
+        `标签「${tag}」已锁定保护，后续自动打标不会覆盖`,
+      )
+    }
+  }
+
+  const handleRemoveTag = async (tag: string) => {
+    await applyMutation(
+      { remove_tags: [tag], reason: '人工移除标签' },
+      '标签已移除',
+      `已从客户档案移除标签「${tag}」`,
+    )
+  }
+
+  return (
+    <div
+      data-testid="customer-tags-drawer-backdrop"
+      className="fixed inset-0 z-50 flex justify-end bg-black/60 backdrop-blur-xs"
+      onClick={onClose}
+    >
+      <aside
+        role="dialog"
+        aria-label="客户标签与变更记录"
+        data-testid="customer-tags-drawer"
+        onClick={(e) => e.stopPropagation()}
+        className="flex h-full w-full max-w-lg flex-col gap-4 overflow-y-auto border-l border-white/15 bg-[#0b1120] p-5 text-xs text-slate-200 shadow-2xl"
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="text-sm font-semibold text-white">客户标签与变更记录</h2>
+              {data?.opt_out && (
+                <span className="rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-medium text-rose-200">
+                  已免打扰禁呼
+                </span>
+              )}
+            </div>
+            <div className="text-[11px] text-slate-400">
+              {data?.entry_name || customerName || '客户档案'}
+              {data?.phone || phone ? ` · ${data?.phone || phone}` : ''}
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1]"
+          >
+            关闭
+          </button>
+        </div>
+
+        {errorText && (
+          <div className="rounded-xl border border-rose-500/35 bg-rose-500/10 px-3 py-2 text-rose-200">
+            {errorText}
+          </div>
+        )}
+
+        {loading ? (
+          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+            正在加载客户标签与变更记录...
+          </div>
+        ) : (
+          <>
+            <section className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-3.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-white">当前生效标签（{data?.tags.length ?? 0}）</h3>
+                <span className="text-[11px] text-slate-400">锁定后的标签不受自动打标覆盖</span>
+              </div>
+
+              {(data?.tags ?? []).length === 0 ? (
+                <div className="rounded-lg border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-400">
+                  当前客户暂无标签
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {(data?.tags ?? []).map((tag) => {
+                    const isLocked = lockedSet.has(tag)
+                    return (
+                      <div
+                        key={tag}
+                        data-testid={`drawer-current-tag-${tag}`}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
+                          isLocked
+                            ? 'border-amber-400/50 bg-amber-500/15 text-amber-100'
+                            : 'border-white/15 bg-white/[0.05] text-slate-100'
+                        }`}
+                      >
+                        <span className="font-medium">{tag}</span>
+                        <button
+                          type="button"
+                          disabled={saving}
+                          aria-label={isLocked ? `解锁标签 ${tag}` : `锁定保护标签 ${tag}`}
+                          onClick={() => void handleToggleLock(tag, isLocked)}
+                          className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] transition disabled:opacity-50 ${
+                            isLocked
+                              ? 'bg-amber-500/25 text-amber-200 hover:bg-amber-500/35'
+                              : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                          }`}
+                        >
+                          <svg
+                            viewBox="0 0 16 16"
+                            className="size-3"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="1.5"
+                            aria-hidden="true"
+                          >
+                            {isLocked ? (
+                              <>
+                                <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+                                <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+                              </>
+                            ) : (
+                              <>
+                                <rect x="3.5" y="7" width="9" height="6.5" rx="1.5" />
+                                <path d="M5.5 7V5a2.5 2.5 0 0 1 4.7-1.2" />
+                              </>
+                            )}
+                          </svg>
+                          <span>{isLocked ? '已锁定保护' : '锁定保护'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={saving || isLocked}
+                          aria-label={`移除标签 ${tag}`}
+                          onClick={() => void handleRemoveTag(tag)}
+                          className="rounded-full px-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+
+              <div className="flex items-end gap-2 border-t border-white/10 pt-2.5">
+                <Field className="flex min-w-0 flex-1 flex-col gap-1">
+                  <FieldLabel className="text-[11px] text-slate-300">新增客户标签</FieldLabel>
+                  <input
+                    aria-label="新增客户标签"
+                    value={newTagText}
+                    onChange={(e) => setNewTagText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault()
+                        void handleAddTag()
+                      }
+                    }}
+                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-sky-400"
+                  />
+                </Field>
+                <button
+                  type="button"
+                  disabled={saving}
+                  onClick={() => void handleAddTag()}
+                  className="h-9 shrink-0 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                >
+                  添加标签
+                </button>
+              </div>
+            </section>
+
+            <section className="space-y-2.5">
+              <div className="flex items-center justify-between">
+                <h3 className="font-semibold text-white">标签变更时间轴（{sortedEvents.length}）</h3>
+                <span className="text-[11px] text-slate-400">按时间倒序排列</span>
+              </div>
+
+              {sortedEvents.length === 0 ? (
+                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+                  暂无客户标签变更记录
+                </div>
+              ) : (
+                <ol className="space-y-2.5" data-testid="customer-tags-timeline">
+                  {sortedEvents.map((ev) => (
+                    <li
+                      key={ev.id}
+                      data-testid={`tag-event-${ev.id}`}
+                      className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                            {formatTagActorLabel(ev.actor_kind)}
+                          </span>
+                          {ev.actor_name && (
+                            <span className="text-[11px] text-slate-300">{ev.actor_name}</span>
+                          )}
+                        </div>
+                        <span className="font-mono text-[10px] text-slate-400">{ev.created_at}</span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {(ev.added_tags ?? []).map((t) => (
+                          <span
+                            key={`add-${t}`}
+                            className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-200"
+                          >
+                            +{t}
+                          </span>
+                        ))}
+                        {(ev.replaced_tags ?? []).map((r, idx) => (
+                          <span
+                            key={`rep-${idx}-${r.old}-${r.new}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-200"
+                          >
+                            <span>+{r.new}</span>
+                            <span className="text-amber-100/80">替换：{r.old}</span>
+                          </span>
+                        ))}
+                        {(ev.removed_tags ?? []).map((t) => (
+                          <span
+                            key={`rm-${t}`}
+                            className="rounded-full border border-rose-400/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-medium text-rose-200"
+                          >
+                            移除：{t}
+                          </span>
+                        ))}
+                      </div>
+
+                      {ev.quote && (
+                        <blockquote className="rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-[11px] text-slate-200">
+                          <div className="mb-0.5 text-[10px] text-emerald-300">
+                            客户原话{typeof ev.utterance_seq === 'number' ? ` · 第 ${ev.utterance_seq} 句` : ''}
+                          </div>
+                          <div>“{ev.quote}”</div>
+                        </blockquote>
+                      )}
+
+                      {ev.reason && <div className="text-[11px] text-slate-400">说明：{ev.reason}</div>}
+
+                      {ev.call_id && onJumpCall && (
+                        <div className="flex justify-end pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => onJumpCall(ev.call_id!, ev.utterance_seq)}
+                            className="rounded-lg border border-emerald-400/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-200 hover:bg-emerald-500/25"
+                          >
+                            跳听原声与通话记录
+                          </button>
+                        </div>
+                      )}
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+          </>
+        )}
+      </aside>
+    </div>
+  )
 }
 
 type WallFilter = 'all' | 'inbound' | 'outbound' | 'attention'
@@ -112,7 +597,7 @@ function computeElapsedSec(call: LiveCallItem, nowMs: number, baseMs: number): n
   return Math.max(0, (call.duration_sec || 0) + delta)
 }
 
-export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
+export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProps) {
   const { activeCalls, callUtterances, notify } = useAppStore()
   const { liteMode, fallbackActive } = useGlassEnv()
   const [trunks, setTrunks] = useState<TrunkLiveStat[]>([])
@@ -125,6 +610,12 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
   const [busyQueueKey, setBusyQueueKey] = useState('')
   const [filter, setFilter] = useState<WallFilter>('all')
   const [selectedCallId, setSelectedCallId] = useState('')
+  const [taggedByCall, setTaggedByCall] = useState<Record<string, CallTaggedEvent>>({})
+  const [tagDrawerTarget, setTagDrawerTarget] = useState<{
+    entryId: string
+    customerName?: string
+    phone?: string
+  } | null>(null)
 
   const [directiveText, setDirectiveText] = useState('')
   const [speakNow, setSpeakNow] = useState(false)
@@ -179,6 +670,33 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
     return () => clearInterval(timer)
   }, [])
 
+  useEffect(() => {
+    const onCallTagged = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object') return
+      const rec = raw as Record<string, unknown>
+      const payload = (rec.payload && typeof rec.payload === 'object' ? rec.payload : rec) as CallTaggedEvent
+      const cid = (payload.call_id ?? '').trim()
+      if (!cid) return
+      setTaggedByCall((prev) => ({ ...prev, [cid]: payload }))
+    }
+    const cleanups: Array<() => void> = []
+    if (typeof window !== 'undefined') {
+      const onEvt = window.runtime?.EventsOn
+      if (onEvt) {
+        const off = onEvt('call.tagged', onCallTagged)
+        if (off) cleanups.push(off)
+      }
+      const handleDom = (e: Event) => onCallTagged((e as CustomEvent).detail)
+      for (const evtName of ['call.tagged', 'vox:call.tagged']) {
+        window.addEventListener(evtName, handleDom)
+        cleanups.push(() => window.removeEventListener(evtName, handleDom))
+      }
+    }
+    return () => {
+      for (const fn of cleanups) fn()
+    }
+  }, [])
+
   const mergedCalls = useMemo(() => {
     const byId = new Map<string, LiveCallItem>()
     for (const c of snapCalls) {
@@ -191,6 +709,7 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
         ...(prev ?? {}),
         ...live,
         call_id: cid,
+        entry_id: live.entry_id || prev?.entry_id,
         direction: live.direction || prev?.direction || 'inbound',
         dept_id: live.dept_id || prev?.dept_id,
         dept_name: live.dept_name || prev?.dept_name,
@@ -200,6 +719,9 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
         purpose: live.purpose || prev?.purpose,
         started_at: live.started_at || prev?.started_at,
         duration_sec: live.duration_sec || prev?.duration_sec || 0,
+        tags: live.tags ?? prev?.tags,
+        added_tags: live.added_tags ?? prev?.added_tags,
+        candidate_tags: live.candidate_tags ?? prev?.candidate_tags,
         guard_hits: live.guard_hits ?? prev?.guard_hits,
         needs_attention: live.needs_attention ?? prev?.needs_attention,
         last_utterances: mergeCallUtterances(cid, prev?.last_utterances, callUtterances[cid] ?? live.last_utterances),
@@ -207,15 +729,23 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
     }
     for (const [cid, item] of byId.entries()) {
       const liveList = callUtterances[cid]
-      if (liveList && liveList.length > 0) {
+      const tagged = taggedByCall[cid]
+      if ((liveList && liveList.length > 0) || tagged) {
         byId.set(cid, {
           ...item,
-          last_utterances: mergeCallUtterances(cid, item.last_utterances, liveList),
+          entry_id: item.entry_id || tagged?.entry_id,
+          tags: tagged?.tags ?? item.tags,
+          added_tags: tagged?.added_tags ?? item.added_tags,
+          candidate_tags: tagged?.candidate_tags ?? item.candidate_tags,
+          last_utterances:
+            liveList && liveList.length > 0
+              ? mergeCallUtterances(cid, item.last_utterances, liveList)
+              : item.last_utterances,
         })
       }
     }
     return Array.from(byId.values())
-  }, [snapCalls, activeCalls, callUtterances])
+  }, [snapCalls, activeCalls, callUtterances, taggedByCall])
 
   const counts = useMemo(() => {
     let inbound = 0
@@ -525,12 +1055,19 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                 const chainBadge = resolveVoiceChainBadge(call)
 
                 return (
-                  <button
+                  <div
                     key={call.call_id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     data-testid={`live-call-card-${call.call_id}`}
                     onClick={() => setSelectedCallId(call.call_id)}
-                    className={`flex flex-col gap-2 rounded-xl border p-3 text-left transition ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        setSelectedCallId(call.call_id)
+                      }
+                    }}
+                    className={`flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition ${
                       isSelected
                         ? 'border-sky-400/70 bg-sky-500/15'
                         : attention
@@ -583,6 +1120,26 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                       )}
                     </div>
 
+                    {((call.tags?.length ?? 0) > 0 ||
+                      (call.added_tags?.length ?? 0) > 0 ||
+                      (call.candidate_tags?.length ?? 0) > 0) && (
+                      <CustomerTagBadges
+                        tags={call.tags}
+                        addedTags={call.added_tags}
+                        candidateTags={call.candidate_tags}
+                        onTagClick={
+                          call.entry_id
+                            ? () =>
+                                setTagDrawerTarget({
+                                  entryId: call.entry_id!,
+                                  customerName: call.customer_name,
+                                  phone: call.phone,
+                                })
+                            : undefined
+                        }
+                      />
+                    )}
+
                     <div
                       data-testid={`live-call-utts-${call.call_id}`}
                       className="space-y-1 rounded-lg border border-white/10 bg-slate-950/60 p-2 text-[11px]"
@@ -606,7 +1163,7 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                         ))
                       )}
                     </div>
-                  </button>
+                  </div>
                 )
               })}
             </div>
@@ -645,6 +1202,43 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
                   {selectedCall.dept_name || '默认总台'} · {selectedCall.seat_name || '当班专员'}
                   {selectedCall.purpose ? ` · ${selectedCall.purpose}` : ''}
                 </div>
+                {(((selectedCall.tags?.length ?? 0) > 0 ||
+                  (selectedCall.added_tags?.length ?? 0) > 0 ||
+                  (selectedCall.candidate_tags?.length ?? 0) > 0) ||
+                  selectedCall.entry_id) && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <CustomerTagBadges
+                      tags={selectedCall.tags}
+                      addedTags={selectedCall.added_tags}
+                      candidateTags={selectedCall.candidate_tags}
+                      onTagClick={
+                        selectedCall.entry_id
+                          ? () =>
+                              setTagDrawerTarget({
+                                entryId: selectedCall.entry_id!,
+                                customerName: selectedCall.customer_name,
+                                phone: selectedCall.phone,
+                              })
+                          : undefined
+                      }
+                    />
+                    {selectedCall.entry_id && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setTagDrawerTarget({
+                            entryId: selectedCall.entry_id!,
+                            customerName: selectedCall.customer_name,
+                            phone: selectedCall.phone,
+                          })
+                        }
+                        className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/20"
+                      >
+                        查看标签记录
+                      </button>
+                    )}
+                  </div>
+                )}
               </div>
               <button
                 type="button"
@@ -771,6 +1365,26 @@ export function LiveWall({ onTakeover, pollMs = 5000 }: LiveWallProps) {
           </aside>
         )}
       </div>
+
+      {tagDrawerTarget && (
+        <CustomerTagsDrawer
+          entryId={tagDrawerTarget.entryId}
+          customerName={tagDrawerTarget.customerName}
+          phone={tagDrawerTarget.phone}
+          onClose={() => setTagDrawerTarget(null)}
+          onJumpCall={(callId, utteranceSeq) => {
+            setTagDrawerTarget(null)
+            onJumpCall?.(callId, utteranceSeq)
+          }}
+          onUpdated={(updated) => {
+            setSnapCalls((prev) =>
+              prev.map((c) =>
+                c.entry_id === updated.entry_id ? { ...c, tags: updated.tags } : c,
+              ),
+            )
+          }}
+        />
+      )}
     </section>
   )
 }

@@ -40,9 +40,9 @@ const STATUS_STYLE: Record<
   },
   ok: {
     text: '正常',
-    dotColor: '#10B981',
-    badgeClass: 'border-emerald-400/30 bg-emerald-500/15 text-emerald-200',
-    glowColor: 'rgba(16, 185, 129, 0.55)',
+    dotColor: '#C4F82A',
+    badgeClass: 'border-[#C4F82A]/35 bg-[#C4F82A]/12 text-[#D9FB73]',
+    glowColor: 'rgba(196, 248, 42, 0.55)',
   },
   warn: {
     text: '注意',
@@ -136,16 +136,16 @@ function DotMatrixGlyph({
 }) {
   const pattern = MATRIX_PATTERNS[status] ?? MATRIX_PATTERNS.idle
   const style = STATUS_STYLE[status] ?? STATUS_STYLE.idle
-  const inactiveFill = isLite ? '#1E293B' : '#1A2233'
+  const inactiveFill = isLite ? '#23262E' : '#1E2128'
 
   return (
     <div
       aria-hidden="true"
       data-dot-matrix={status}
       data-lite={isLite ? 'true' : 'false'}
-      className="flex shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0B101B] p-1.5"
+      className="flex shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D0E11] p-1.5"
       style={{
-        boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+        boxShadow: 'inset 0 1px 0 rgba(196, 248, 42, 0.08)',
       }}
     >
       <svg
@@ -222,11 +222,11 @@ export function DotMatrixCheck({
             key={item.id}
             data-check-id={item.id}
             data-check-status={item.status}
-            className={`flex rounded-xl border border-white/10 bg-[#121722]/90 ${
+            className={`flex rounded-xl border border-white/10 bg-[#141518]/95 ${
               isFull ? 'flex-col gap-2.5 p-3.5' : 'items-center gap-2.5 p-2.5'
             }`}
             style={{
-              boxShadow: 'inset 0 1px 0 rgba(255, 255, 255, 0.06)',
+              boxShadow: 'inset 0 1px 0 rgba(196, 248, 42, 0.08)',
             }}
           >
             <div className={isFull ? 'flex items-center justify-between gap-2' : 'shrink-0'}>

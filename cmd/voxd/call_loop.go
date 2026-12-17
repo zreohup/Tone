@@ -20,6 +20,7 @@ import (
 	"vox/internal/outbox"
 	"vox/internal/seal"
 	"vox/internal/sip"
+	"vox/internal/speech"
 	"vox/internal/store"
 	"vox/internal/tenant"
 	"vox/internal/trunk"
@@ -1036,6 +1037,19 @@ func newRuntimeDialPool(deps dialPoolDeps) *trunk.DialPool {
 			}, time.Now(), deps.Logger)
 			briefID := retryRes.BriefID
 			autoScheduledAt := retryRes.AutoScheduledAt
+			resolvedEntryID := firstNonEmpty(retryRes.EntryID, task.EntryID)
+			resolvedDeptID := firstNonEmpty(retryRes.DeptID, task.DeptID)
+			tagRes, replacedTags := applyUnansweredSignalTags(
+				ctx,
+				deps.PGStore,
+				task.TenantID,
+				task.CallID,
+				resolvedEntryID,
+				resolvedDeptID,
+				retryRes.AttemptNo,
+				retryRes.Exhausted,
+				deps.Logger,
+			)
 			if autoScheduledAt == "" && retryRes.Exhausted && !retryRes.OptedOut && !retryRes.BatchAborted {
 				briefID = escalateExhaustedUnanswered(
 					ctx,
@@ -1045,18 +1059,20 @@ func newRuntimeDialPool(deps dialPoolDeps) *trunk.DialPool {
 					firstNonEmpty(retryRes.BatchID, task.BatchID),
 					briefID,
 					firstNonEmpty(retryRes.RouteID, task.RouteID),
-					firstNonEmpty(retryRes.DeptID, task.DeptID),
+					resolvedDeptID,
 					firstNonEmpty(retryRes.Phone, task.Phone),
 					firstNonEmpty(retryRes.CustomerName, task.Name),
 					firstNonEmpty(retryRes.CallbackReason, task.Variables["callback_reason"]),
 					retryRes.AttemptNo,
 					retryRes.MaxRetries,
+					tagRes,
+					replacedTags,
 					deps.Logger,
 				)
 			}
 			evPayload, mErr := json.Marshal(outbox.CallCompletedEvent{
 				CallID:          task.CallID,
-				EntryID:         task.EntryID,
+				EntryID:         resolvedEntryID,
 				BriefID:         briefID,
 				BatchID:         task.BatchID,
 				Direction:       "outbound",
@@ -1066,6 +1082,10 @@ func newRuntimeDialPool(deps dialPoolDeps) *trunk.DialPool {
 				Resolution:      dbResolution,
 				Summary:         strings.TrimSpace(reason),
 				AutoScheduledAt: autoScheduledAt,
+				CurrentTags:     tagRes.CurrentTags,
+				AddedTags:       tagRes.AddedTags,
+				ReplacedTags:    replacedTags,
+				CandidateTags:   tagRes.CandidateTags,
 			})
 			if mErr != nil {
 				return
@@ -1318,6 +1338,19 @@ func settleUnansweredOutboundLeg(ctx context.Context, pgSt *store.Store, tenantI
 	}, time.Now(), logger)
 	briefID := retryRes.BriefID
 	autoScheduledAt := retryRes.AutoScheduledAt
+	resolvedEntryID := firstNonEmpty(retryRes.EntryID, entryID)
+	resolvedDeptID := firstNonEmpty(retryRes.DeptID, deptID)
+	tagRes, replacedTags := applyUnansweredSignalTags(
+		ctx,
+		pgSt,
+		tid,
+		callID,
+		resolvedEntryID,
+		resolvedDeptID,
+		retryRes.AttemptNo,
+		retryRes.Exhausted,
+		logger,
+	)
 	if autoScheduledAt == "" && retryRes.Exhausted && !retryRes.OptedOut && !retryRes.BatchAborted {
 		briefID = escalateExhaustedUnanswered(
 			ctx,
@@ -1327,19 +1360,21 @@ func settleUnansweredOutboundLeg(ctx context.Context, pgSt *store.Store, tenantI
 			firstNonEmpty(retryRes.BatchID, batchID),
 			briefID,
 			firstNonEmpty(retryRes.RouteID, routeID),
-			firstNonEmpty(retryRes.DeptID, deptID),
+			resolvedDeptID,
 			firstNonEmpty(retryRes.Phone, phone),
 			retryRes.CustomerName,
 			retryRes.CallbackReason,
 			retryRes.AttemptNo,
 			retryRes.MaxRetries,
+			tagRes,
+			replacedTags,
 			logger,
 		)
 	}
 
 	payload, mErr := json.Marshal(outbox.CallCompletedEvent{
 		CallID:          callID,
-		EntryID:         entryID,
+		EntryID:         resolvedEntryID,
 		BriefID:         briefID,
 		BatchID:         batchID,
 		Direction:       "outbound",
@@ -1348,6 +1383,10 @@ func settleUnansweredOutboundLeg(ctx context.Context, pgSt *store.Store, tenantI
 		Resolution:      "unanswered",
 		Summary:         summary,
 		AutoScheduledAt: autoScheduledAt,
+		CurrentTags:     tagRes.CurrentTags,
+		AddedTags:       tagRes.AddedTags,
+		ReplacedTags:    replacedTags,
+		CandidateTags:   tagRes.CandidateTags,
 	})
 	if mErr != nil {
 		return
@@ -1379,6 +1418,7 @@ type unansweredRetryInput struct {
 }
 
 type unansweredRetryResult struct {
+	EntryID         string
 	BriefID         string
 	AutoScheduledAt string
 	BatchID         string
@@ -1487,6 +1527,7 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 	if attemptNo <= 0 {
 		attemptNo = 1
 	}
+	res.EntryID = entryID
 	res.BriefID = briefID
 	res.BatchID = batchID
 	res.RouteID = routeID
@@ -1542,6 +1583,7 @@ func scheduleUnansweredRetry(ctx context.Context, pgSt *store.Store, kv api.KVSt
 			`, tid, phone, digits).Scan(&eid, &oo, &tz); qErr == nil {
 				if entryID == "" {
 					entryID = eid
+					res.EntryID = eid
 				}
 				optedOut = oo
 				entryTimezone = strings.TrimSpace(tz)
@@ -1652,6 +1694,8 @@ func escalateExhaustedUnanswered(
 	pgSt *store.Store,
 	tid, callID, batchID, briefID, routeID, deptID, phone, customerName, callbackReason string,
 	attemptNo, maxRetries int,
+	tagRes store.TagApplyResult,
+	replacedTags []string,
 	logger *slog.Logger,
 ) string {
 	if pgSt == nil || strings.TrimSpace(callID) == "" {
@@ -1721,6 +1765,7 @@ func escalateExhaustedUnanswered(
 		Resolution:       "unanswered",
 		OutcomeTag:       "retries_exhausted",
 		RetriesExhausted: true,
+		TagEscalated:     tagRes.ShouldEscalateIM,
 		Direction:        "outbound",
 		DurationSec:      0,
 	})
@@ -1804,19 +1849,23 @@ func escalateExhaustedUnanswered(
 	}
 
 	escEv := outbox.EscalationEvent{
-		CallID:       cid,
-		BriefID:      briefID,
-		DeptID:       deptID,
-		DeptName:     strings.TrimSpace(dpt.Name),
-		SeatName:     strings.TrimSpace(dpt.SeatName),
-		GroupID:      groupID,
-		CustomerName: customerName,
-		Phone:        phone,
-		Direction:    "outbound",
-		Purpose:      callbackReason,
-		Reason:       attemptsText,
-		TriggerKind:  triggerKind,
-		Summary:      summary,
+		CallID:        cid,
+		BriefID:       briefID,
+		DeptID:        deptID,
+		DeptName:      strings.TrimSpace(dpt.Name),
+		SeatName:      strings.TrimSpace(dpt.SeatName),
+		GroupID:       groupID,
+		CustomerName:  customerName,
+		Phone:         phone,
+		Direction:     "outbound",
+		Purpose:       callbackReason,
+		Reason:        attemptsText,
+		TriggerKind:   triggerKind,
+		Summary:       summary,
+		CurrentTags:   tagRes.CurrentTags,
+		AddedTags:     tagRes.AddedTags,
+		ReplacedTags:  replacedTags,
+		CandidateTags: tagRes.CandidateTags,
 	}
 	if rawEsc, mErr := json.Marshal(escEv); mErr == nil {
 		if _, qErr := pgSt.EnqueueOutbox(ctx, tid, store.OutboxItem{
@@ -2540,4 +2589,493 @@ func loadDeptIndex(ctx context.Context, pgSt *store.Store, tenantID string) map[
 		}
 	}
 	return idx
+}
+
+func extractReplacedOldNames(reps []store.TagReplacement) []string {
+	if len(reps) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(reps))
+	for _, r := range reps {
+		if old := strings.TrimSpace(r.Old); old != "" {
+			out = append(out, old)
+		}
+	}
+	return out
+}
+
+func applyUnansweredSignalTags(
+	ctx context.Context,
+	pgSt *store.Store,
+	tenantID, callID, entryID, deptID string,
+	attemptNo int,
+	exhausted bool,
+	logger *slog.Logger,
+) (store.TagApplyResult, []string) {
+	eid := strings.TrimSpace(entryID)
+	if pgSt == nil || eid == "" {
+		return store.TagApplyResult{}, nil
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	if _, seedErr := pgSt.EnsureDefaultTags(ctx, tid); seedErr != nil && logger != nil {
+		logger.Warn("ensure default tags for signal tagging failed", slog.String("tenant_id", tid), slog.Any("err", seedErr))
+	}
+	sigMatches := speech.ExtractSignalTags(speech.SignalTagInput{
+		Answered:         false,
+		AttemptNo:        attemptNo,
+		RetriesExhausted: exhausted,
+	})
+	if len(sigMatches) == 0 {
+		return store.TagApplyResult{}, nil
+	}
+	addTags := make([]string, 0, len(sigMatches))
+	reason := ""
+	for _, m := range sigMatches {
+		if name := strings.TrimSpace(m.Name); name != "" {
+			addTags = append(addTags, name)
+		}
+		if reason == "" && strings.TrimSpace(m.Reason) != "" {
+			reason = strings.TrimSpace(m.Reason)
+		}
+	}
+	if len(addTags) == 0 {
+		return store.TagApplyResult{}, nil
+	}
+	res, err := pgSt.ApplyCustomerTags(ctx, tid, store.TagApplyInput{
+		EntryID:   eid,
+		CallID:    strings.TrimSpace(callID),
+		DeptID:    strings.TrimSpace(deptID),
+		ActorKind: "rule_signal",
+		ActorName: "外呼规则引擎",
+		AddTags:   addTags,
+		Reason:    reason,
+	})
+	if err != nil {
+		if !errors.Is(err, store.ErrNotFound) && logger != nil {
+			logger.Warn("apply unanswered signal tags failed",
+				slog.String("call_id", callID),
+				slog.String("entry_id", eid),
+				slog.Any("err", err),
+			)
+		}
+		return store.TagApplyResult{}, nil
+	}
+	return res, extractReplacedOldNames(res.ReplacedTags)
+}
+
+// voxTagHub implements mcp.TagHub for tenant-isolated tag dictionary inspection,
+// customer tagging/locking, candidate promotion/merging, and tag-targeted dialing.
+type voxTagHub struct {
+	pgStore  *store.Store
+	dialPool *trunk.DialPool
+	hub      *api.WSHub
+	logger   *slog.Logger
+}
+
+func newVoxTagHub(pgSt *store.Store, dialPool *trunk.DialPool, hub *api.WSHub, logger *slog.Logger) *voxTagHub {
+	return &voxTagHub{
+		pgStore:  pgSt,
+		dialPool: dialPool,
+		hub:      hub,
+		logger:   logger,
+	}
+}
+
+func (h *voxTagHub) resolveEntryByIDOrPhone(ctx context.Context, tid, entryID, phone string) (store.Entry, error) {
+	if eid := strings.TrimSpace(entryID); eid != "" {
+		return h.pgStore.GetEntry(ctx, tid, eid)
+	}
+	ph := strings.TrimSpace(phone)
+	if ph == "" {
+		return store.Entry{}, fmt.Errorf("%w: entry_id or phone is required", store.ErrInvalidArgument)
+	}
+	candidates, err := h.pgStore.FindEntries(ctx, tid, store.EntryQuery{
+		Query: ph,
+		Limit: 20,
+	})
+	if err != nil {
+		return store.Entry{}, err
+	}
+	targetDigits := digitsOnly(ph)
+	for _, ent := range candidates {
+		if strings.TrimSpace(ent.Phone) == ph || (targetDigits != "" && digitsOnly(ent.Phone) == targetDigits) {
+			return h.pgStore.GetEntry(ctx, tid, ent.ID)
+		}
+	}
+	return store.Entry{}, store.ErrNotFound
+}
+
+func (h *voxTagHub) ListTags(ctx context.Context, tenantID string, in mcp.ListTagsInput) (any, error) {
+	if h == nil || h.pgStore == nil {
+		return nil, errors.New("voxd: postgres store unavailable")
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	if _, seedErr := h.pgStore.EnsureDefaultTags(ctx, tid); seedErr != nil && h.logger != nil {
+		h.logger.Warn("ensure default tags in list_tags failed", slog.String("tenant_id", tid), slog.Any("err", seedErr))
+	}
+
+	if strings.TrimSpace(in.EntryID) != "" || strings.TrimSpace(in.Phone) != "" {
+		ent, err := h.resolveEntryByIDOrPhone(ctx, tid, in.EntryID, in.Phone)
+		if err != nil {
+			return nil, err
+		}
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 50
+		}
+		events, err := h.pgStore.ListTagEvents(ctx, tid, ent.ID, limit)
+		if err != nil {
+			return nil, err
+		}
+		return map[string]any{
+			"mode":          "timeline",
+			"entry_id":      ent.ID,
+			"customer_name": ent.Name,
+			"phone":         ent.Phone,
+			"current_tags":  store.ParseEntryTags(ent.Tags),
+			"locked_tags":   ent.LockedTags,
+			"opt_out":       ent.OptOut,
+			"events":        events,
+			"total":         len(events),
+		}, nil
+	}
+
+	if len(in.IncludeTags) > 0 || len(in.ExcludeTags) > 0 {
+		limit := in.Limit
+		if limit <= 0 {
+			limit = 100
+		}
+		entries, err := h.pgStore.FindEntriesByTags(ctx, tid, in.IncludeTags, in.ExcludeTags, false, limit)
+		if err != nil {
+			return nil, err
+		}
+		items := make([]map[string]any, 0, len(entries))
+		for _, ent := range entries {
+			items = append(items, map[string]any{
+				"entry_id":    ent.ID,
+				"name":        ent.Name,
+				"phone":       ent.Phone,
+				"tags":        store.ParseEntryTags(ent.Tags),
+				"locked_tags": ent.LockedTags,
+				"opt_out":     ent.OptOut,
+			})
+		}
+		return map[string]any{
+			"mode":         "entries",
+			"include_tags": in.IncludeTags,
+			"exclude_tags": in.ExcludeTags,
+			"entries":      items,
+			"total":        len(items),
+		}, nil
+	}
+
+	defs, err := h.pgStore.ListTagDefs(ctx, tid, in.DeptID, in.Kind)
+	if err != nil {
+		return nil, err
+	}
+	if in.Limit > 0 && len(defs) > in.Limit {
+		defs = defs[:in.Limit]
+	}
+	return map[string]any{
+		"mode":    "defs",
+		"dept_id": strings.TrimSpace(in.DeptID),
+		"kind":    strings.TrimSpace(in.Kind),
+		"tags":    defs,
+		"total":   len(defs),
+	}, nil
+}
+
+func (h *voxTagHub) TagCustomer(ctx context.Context, tenantID string, in mcp.TagCustomerInput) (any, error) {
+	if h == nil || h.pgStore == nil {
+		return nil, errors.New("voxd: postgres store unavailable")
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	action := strings.ToLower(strings.TrimSpace(in.Action))
+	if action == "" {
+		action = "tag"
+	}
+
+	switch action {
+	case "promote":
+		deptScope := strings.TrimSpace(in.DeptID)
+		pIn := store.TagPromoteInput{
+			DeptID:    &deptScope,
+			GroupCode: strings.TrimSpace(in.GroupCode),
+		}
+		if in.Exclusive {
+			ex := true
+			pIn.Exclusive = &ex
+		}
+		if in.AutoOptOut {
+			ao := true
+			pIn.AutoOptOut = &ao
+		}
+		if in.EscalateIM {
+			es := true
+			pIn.EscalateIM = &es
+		}
+		promoted, err := h.pgStore.PromoteCandidateTag(ctx, tid, in.TagID, pIn)
+		if err != nil {
+			return nil, err
+		}
+		h.writeTagAudit(ctx, tid, "tag.promote", "tag_def", promoted.ID, map[string]any{
+			"tag_id":       promoted.ID,
+			"name":         promoted.Name,
+			"dept_id":      promoted.DeptID,
+			"group_code":   promoted.GroupCode,
+			"exclusive":    promoted.Exclusive,
+			"auto_opt_out": promoted.AutoOptOut,
+			"escalate_im":  promoted.EscalateIM,
+			"reason":       strings.TrimSpace(in.Reason),
+		})
+		return map[string]any{
+			"action": "promote",
+			"tag":    promoted,
+		}, nil
+
+	case "merge":
+		affected, err := h.pgStore.MergeTagDefs(ctx, tid, in.TagID, in.TargetTagID, "协同批示")
+		if err != nil {
+			return nil, err
+		}
+		h.writeTagAudit(ctx, tid, "tag.merge", "tag_def", strings.TrimSpace(in.TargetTagID), map[string]any{
+			"source_tag_id":    strings.TrimSpace(in.TagID),
+			"target_tag_id":    strings.TrimSpace(in.TargetTagID),
+			"affected_entries": affected,
+			"reason":           strings.TrimSpace(in.Reason),
+		})
+		return map[string]any{
+			"action":           "merge",
+			"source_tag_id":    strings.TrimSpace(in.TagID),
+			"target_tag_id":    strings.TrimSpace(in.TargetTagID),
+			"affected_entries": affected,
+		}, nil
+
+	default:
+		ent, err := h.resolveEntryByIDOrPhone(ctx, tid, in.EntryID, in.Phone)
+		if err != nil {
+			return nil, err
+		}
+		if _, seedErr := h.pgStore.EnsureDefaultTags(ctx, tid); seedErr != nil && h.logger != nil {
+			h.logger.Warn("ensure default tags in tag_customer failed", slog.String("tenant_id", tid), slog.Any("err", seedErr))
+		}
+		res, err := h.pgStore.ApplyCustomerTags(ctx, tid, store.TagApplyInput{
+			EntryID:     ent.ID,
+			DeptID:      strings.TrimSpace(in.DeptID),
+			ActorKind:   "dsbot_im",
+			ActorName:   "协同批示",
+			AddTags:     in.AddTags,
+			RemoveTags:  in.RemoveTags,
+			LockTags:    in.LockTags,
+			UnlockTags:  in.UnlockTags,
+			ForceUnlock: len(in.UnlockTags) > 0,
+			Reason:      strings.TrimSpace(in.Reason),
+		})
+		if err != nil {
+			return nil, err
+		}
+		replacedNames := extractReplacedOldNames(res.ReplacedTags)
+		if h.hub != nil && (len(res.AddedTags) > 0 || len(replacedNames) > 0 || len(res.CandidateTags) > 0) {
+			h.hub.EmitCallTagged(tid, "", ent.ID, res.AddedTags, replacedNames, res.CandidateTags)
+		}
+		h.writeTagAudit(ctx, tid, "tag.customer", "entry", ent.ID, map[string]any{
+			"entry_id":       ent.ID,
+			"added_tags":     res.AddedTags,
+			"removed_tags":   res.RemovedTags,
+			"replaced_tags":  res.ReplacedTags,
+			"locked_tags":    res.LockedTags,
+			"auto_opted_out": res.AutoOptedOut,
+			"event_id":       res.EventID,
+			"reason":         strings.TrimSpace(in.Reason),
+		})
+		return map[string]any{
+			"action":         "tag",
+			"entry_id":       res.EntryID,
+			"current_tags":   res.CurrentTags,
+			"added_tags":     res.AddedTags,
+			"replaced_tags":  res.ReplacedTags,
+			"removed_tags":   res.RemovedTags,
+			"locked_tags":    res.LockedTags,
+			"auto_opted_out": res.AutoOptedOut,
+			"event_id":       res.EventID,
+		}, nil
+	}
+}
+
+func (h *voxTagHub) QueueByTags(ctx context.Context, tenantID string, in mcp.QueueByTagsInput) (any, error) {
+	if h == nil || h.pgStore == nil {
+		return nil, errors.New("voxd: postgres store unavailable")
+	}
+	tid := strings.TrimSpace(tenantID)
+	if tid == "" {
+		tid = tenant.LocalID
+	}
+	directive := strings.TrimSpace(in.Directive)
+	if directive == "" {
+		return nil, errors.New("voxd: directive is required")
+	}
+	if len(in.IncludeTags) == 0 {
+		return nil, errors.New("voxd: include_tags must contain at least one tag")
+	}
+	priority := in.Priority
+	if priority <= 0 {
+		priority = mcp.DefaultTagQueuePriority
+	} else if priority > 100 {
+		priority = 100
+	}
+	limit := in.Limit
+	if limit <= 0 {
+		limit = 200
+	} else if limit > 2000 {
+		limit = 2000
+	}
+
+	deptID := strings.TrimSpace(in.DeptID)
+	deptMaxOut := 0
+	if deptID == "" {
+		if defDept, dErr := h.pgStore.EnsureDefaultDept(ctx, tid); dErr == nil {
+			deptID = strings.TrimSpace(defDept.ID)
+			deptMaxOut = defDept.MaxOutbound
+		}
+	} else if d, dErr := h.pgStore.GetDept(ctx, tid, deptID); dErr == nil {
+		deptID = strings.TrimSpace(d.ID)
+		deptMaxOut = d.MaxOutbound
+	}
+	if deptID == "" {
+		deptID = "default"
+	}
+	queueKey := "dept:" + deptID
+
+	matched, err := h.pgStore.FindEntriesByTags(ctx, tid, in.IncludeTags, in.ExcludeTags, true, limit)
+	if err != nil {
+		return nil, err
+	}
+
+	callIDs := make([]string, 0, len(matched))
+	submittedNow := 0
+	for _, ent := range matched {
+		phone := strings.TrimSpace(ent.Phone)
+		if digitsOnly(phone) == "" {
+			continue
+		}
+		vars := map[string]string{
+			"callback_reason": directive,
+			"dept_id":         deptID,
+			"source":          "tags",
+		}
+		enqRes, eErr := h.pgStore.EnqueueOutboundCall(ctx, tid, store.OutboundEnqueueReq{
+			Phone:        phone,
+			CustomerName: ent.Name,
+			EntryID:      ent.ID,
+			DeptID:       deptID,
+			QueueKey:     queueKey,
+			Priority:     priority,
+			Reason:       directive,
+			Variables:    vars,
+		})
+		if eErr != nil {
+			if h.logger != nil {
+				h.logger.Warn("enqueue tag-targeted outbound call failed",
+					slog.String("entry_id", ent.ID),
+					slog.Any("err", eErr),
+				)
+			}
+			continue
+		}
+		if enqRes.SkippedOptOut || strings.TrimSpace(enqRes.CallID) == "" {
+			continue
+		}
+		callIDs = append(callIDs, enqRes.CallID)
+		if h.dialPool != nil {
+			claimed, cErr := h.pgStore.ClaimCallForDial(ctx, tid, enqRes.CallID)
+			if cErr == nil && claimed {
+				maxRetries, retryDelaySec := loadRouteRetryPolicy(ctx, h.pgStore, tid, enqRes.RouteID)
+				task := trunk.DialTask{
+					TenantID:        tid,
+					CallID:          enqRes.CallID,
+					RouteID:         enqRes.RouteID,
+					TrunkID:         enqRes.TrunkID,
+					EntryID:         enqRes.EntryID,
+					DeptID:          deptID,
+					QueueKey:        queueKey,
+					Priority:        priority,
+					DeptMaxOutbound: deptMaxOut,
+					Phone:           phone,
+					Name:            ent.Name,
+					AttemptNo:       1,
+					MaxRetries:      maxRetries,
+					RetryDelaySec:   retryDelaySec,
+					Variables:       vars,
+				}
+				if sErr := h.dialPool.Submit(ctx, task); sErr != nil {
+					if h.logger != nil {
+						h.logger.Warn("submit tag-targeted dial task failed",
+							slog.String("call_id", enqRes.CallID),
+							slog.Any("err", sErr),
+						)
+					}
+				} else {
+					submittedNow++
+				}
+			}
+		}
+	}
+
+	h.writeTagAudit(ctx, tid, "queue.by_tags", "queue", deptID, map[string]any{
+		"include_tags":  in.IncludeTags,
+		"exclude_tags":  in.ExcludeTags,
+		"dept_id":       deptID,
+		"queue_key":     queueKey,
+		"priority":      priority,
+		"directive":     directive,
+		"matched_count": len(matched),
+		"queued_count":  len(callIDs),
+		"submitted_now": submittedNow,
+		"call_ids":      callIDs,
+	})
+
+	return map[string]any{
+		"matched_count": len(matched),
+		"queued_count":  len(callIDs),
+		"submitted_now": submittedNow,
+		"dept_id":       deptID,
+		"queue_key":     queueKey,
+		"priority":      priority,
+		"directive":     directive,
+		"call_ids":      callIDs,
+	}, nil
+}
+
+func (h *voxTagHub) writeTagAudit(ctx context.Context, tenantID, action, targetKind, targetID string, detail map[string]any) {
+	if h == nil || h.pgStore == nil {
+		return
+	}
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return
+	}
+	if aErr := h.pgStore.AppendAudit(ctx, tenantID, store.AuditEntry{
+		ActorID:    "ds-bot",
+		ActorRole:  "bot",
+		AuthFactor: "mcp",
+		Action:     action,
+		TargetKind: targetKind,
+		TargetID:   targetID,
+		Detail:     raw,
+	}); aErr != nil && h.logger != nil {
+		h.logger.Warn("append tag hub audit failed",
+			slog.String("action", action),
+			slog.String("target_id", targetID),
+			slog.Any("err", aErr),
+		)
+	}
 }

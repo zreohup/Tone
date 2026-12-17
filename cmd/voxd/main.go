@@ -1342,6 +1342,7 @@ func Assemble(ctx context.Context, cfg Config, logger *slog.Logger, deps Depende
 		mediaWS:   mediaWS,
 		logger:    logger,
 	})
+	mcpGW.SetTagHub(newVoxTagHub(pgSt, dialPool, portal.Hub(), logger))
 	diagDeps.EnsureDiagGroup = portal.EnsureSysDiagGroup
 	diagDeps.TenantID = portal.OpsTenantID()
 

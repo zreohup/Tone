@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Tone logo mark">
+  <rect width="256" height="256" rx="48" fill="#141518" />
+  <g fill="#C4F82A" transform="translate(35.425 59) scale(1.15)">
+    <polygon points="8,58 21,50 15,74 2,82" />
+    <polygon points="32,43 45,35 41.2,52 28.2,52" />
+    <polygon points="26.2,60 39.2,60 31.8,92 18.8,100" />
+    <polygon points="56,28 69,20 61.6,52 48.6,52" />
+    <polygon points="46.6,60 59.6,60 50,101 37,109" />
+    <polygon points="81,10 95,2 71,110 57,118" />
+    <polygon points="103,26 116,18 108.6,52 95.6,52" />
+    <polygon points="93.6,60 106.6,60 97,99 84,107" />
+    <polygon points="127,40 140,32 135.4,52 122.4,52" />
+    <polygon points="120.4,60 133.4,60 126.4,90 113.4,98" />
+    <polygon points="146,56 159,48 153,73 140,81" />
+  </g>
+</svg>

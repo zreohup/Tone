@@ -64,6 +64,7 @@ export type WsMessage =
   | ({ type: 'brief.reminder_due'; payload?: BriefReminderEvent } & Partial<BriefReminderEvent>)
   | ({ type: 'call.steered'; payload?: CallSteeredEvent } & Partial<CallSteeredEvent>)
   | ({ type: 'call.transfer'; payload?: CallTransferEvent } & Partial<CallTransferEvent>)
+  | ({ type: 'call.tagged'; payload?: Record<string, unknown> } & Record<string, unknown>)
   | { type: 'ws.hello'; conn_id?: string; payload?: { conn_id?: string } }
   | { type: 'ws.ready'; conn_id?: string; payload?: { conn_id?: string } }
 
@@ -207,6 +208,7 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
         'brief.reminder_due',
         'call.steered',
         'call.transfer',
+        'call.tagged',
       ] as const
     ).map((type) =>
       onEvt(type, (raw) => {
@@ -325,7 +327,8 @@ export function dispatchControlMessage(msg: WsMessage, sink: ControlMessageSink)
       break
     }
     case 'call.steered':
-    case 'call.transfer': {
+    case 'call.transfer':
+    case 'call.tagged': {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent(msg.type, { detail: msg.payload ?? msg }))
       }

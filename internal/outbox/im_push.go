@@ -26,27 +26,32 @@ type EscalationInput struct {
 	NeedsDecision    bool   `json:"needs_decision"`
 	RetriesExhausted bool   `json:"retries_exhausted"`
 	HighValueRecord  bool   `json:"high_value_record"`
+	TagEscalated     bool   `json:"tag_escalated"`
 	Direction        string `json:"direction"`
 	DurationSec      int    `json:"duration_sec"`
 }
 
 // EscalationEvent carries the structured payload relayed to ds-bot for external IM action cards.
 type EscalationEvent struct {
-	CallID       string         `json:"call_id"`
-	BriefID      string         `json:"brief_id,omitempty"`
-	DeptID       string         `json:"dept_id,omitempty"`
-	DeptName     string         `json:"dept_name,omitempty"`
-	SeatName     string         `json:"seat_name,omitempty"`
-	GroupID      string         `json:"group_id,omitempty"`
-	CustomerName string         `json:"customer_name,omitempty"`
-	Phone        string         `json:"phone,omitempty"`
-	Direction    string         `json:"direction,omitempty"`
-	Purpose      string         `json:"purpose,omitempty"`
-	Reason       string         `json:"reason,omitempty"`
-	TriggerKind  string         `json:"trigger_kind,omitempty"`
-	Summary      string         `json:"summary,omitempty"`
-	Transcript   string         `json:"transcript,omitempty"`
-	Fields       map[string]any `json:"fields,omitempty"`
+	CallID        string         `json:"call_id"`
+	BriefID       string         `json:"brief_id,omitempty"`
+	DeptID        string         `json:"dept_id,omitempty"`
+	DeptName      string         `json:"dept_name,omitempty"`
+	SeatName      string         `json:"seat_name,omitempty"`
+	GroupID       string         `json:"group_id,omitempty"`
+	CustomerName  string         `json:"customer_name,omitempty"`
+	Phone         string         `json:"phone,omitempty"`
+	Direction     string         `json:"direction,omitempty"`
+	Purpose       string         `json:"purpose,omitempty"`
+	Reason        string         `json:"reason,omitempty"`
+	TriggerKind   string         `json:"trigger_kind,omitempty"`
+	Summary       string         `json:"summary,omitempty"`
+	Transcript    string         `json:"transcript,omitempty"`
+	Fields        map[string]any `json:"fields,omitempty"`
+	CurrentTags   []string       `json:"current_tags,omitempty"`
+	AddedTags     []string       `json:"added_tags,omitempty"`
+	ReplacedTags  []string       `json:"replaced_tags,omitempty"`
+	CandidateTags []string       `json:"candidate_tags,omitempty"`
 }
 
 // ShouldEscalateToIM evaluates whether a call should trigger an external IM escalation card
@@ -115,6 +120,9 @@ func matchUrgentTrigger(in EscalationInput) string {
 	}
 	if strings.EqualFold(strings.TrimSpace(in.BriefLevel), "urgent") {
 		return "brief_urgent"
+	}
+	if in.TagEscalated {
+		return "tag_escalated"
 	}
 	return ""
 }
@@ -206,6 +214,12 @@ func formatEscalationCard(ev EscalationEvent) (body string, wrapped string, salt
 		customerLine = strings.Join(custParts, " ")
 	}
 	line2 := "2. 联系对象：" + customerLine
+	if v := formatTagDeltaSummary(ev.AddedTags, ev.ReplacedTags, ev.CandidateTags); v != "" {
+		line2 += "｜" + v
+	}
+	if v := formatCurrentTagsSummary(ev.CurrentTags); v != "" {
+		line2 += "｜" + v
+	}
 
 	reasonParts := make([]string, 0, 3)
 	lbl := formatTriggerLabel(ev.TriggerKind)
@@ -271,6 +285,8 @@ func formatTriggerLabel(kind string) string {
 		return "重拨耗尽未接通"
 	case "high_value_record":
 		return "高价值业务线索"
+	case "tag_escalated":
+		return "命中重点关注标签"
 	case "call_completed":
 		return "通话完成摘要"
 	default:
@@ -331,6 +347,35 @@ func NewCallEscalateHandler(dsbot *DSBotClient, resolver GroupResolver) TopicHan
 			threadKey = callID
 		}
 
+		payload := map[string]any{
+			"call_id":       callID,
+			"brief_id":      strings.TrimSpace(ev.BriefID),
+			"dept_id":       strings.TrimSpace(ev.DeptID),
+			"dept_name":     strings.TrimSpace(ev.DeptName),
+			"seat_name":     strings.TrimSpace(ev.SeatName),
+			"customer_name": strings.TrimSpace(ev.CustomerName),
+			"phone":         strings.TrimSpace(ev.Phone),
+			"direction":     strings.TrimSpace(ev.Direction),
+			"purpose":       strings.TrimSpace(ev.Purpose),
+			"reason":        strings.TrimSpace(ev.Reason),
+			"trigger_kind":  strings.TrimSpace(ev.TriggerKind),
+			"untrusted":     true,
+			"salt":          salt,
+			"transcript":    wrapped,
+		}
+		if tags := cleanTagList(ev.CurrentTags); len(tags) > 0 {
+			payload["current_tags"] = tags
+		}
+		if tags := cleanTagList(ev.AddedTags); len(tags) > 0 {
+			payload["added_tags"] = tags
+		}
+		if tags := cleanTagList(ev.ReplacedTags); len(tags) > 0 {
+			payload["replaced_tags"] = tags
+		}
+		if tags := cleanTagList(ev.CandidateTags); len(tags) > 0 {
+			payload["candidate_tags"] = tags
+		}
+
 		_, err := dsbot.IngestEvent(ctx, EventRequest{
 			Source:    "vox.call",
 			Type:      "call.escalation",
@@ -339,23 +384,8 @@ func NewCallEscalateHandler(dsbot *DSBotClient, resolver GroupResolver) TopicHan
 			Title:     buildEscalationTitle(ev),
 			Summary:   buildEscalationSummary(ev),
 			Body:      body,
-			Payload: map[string]any{
-				"call_id":       callID,
-				"brief_id":      strings.TrimSpace(ev.BriefID),
-				"dept_id":       strings.TrimSpace(ev.DeptID),
-				"dept_name":     strings.TrimSpace(ev.DeptName),
-				"seat_name":     strings.TrimSpace(ev.SeatName),
-				"customer_name": strings.TrimSpace(ev.CustomerName),
-				"phone":         strings.TrimSpace(ev.Phone),
-				"direction":     strings.TrimSpace(ev.Direction),
-				"purpose":       strings.TrimSpace(ev.Purpose),
-				"reason":        strings.TrimSpace(ev.Reason),
-				"trigger_kind":  strings.TrimSpace(ev.TriggerKind),
-				"untrusted":     true,
-				"salt":          salt,
-				"transcript":    wrapped,
-			},
-			Target: EventTarget{Kind: "group", ID: groupID},
+			Payload:   payload,
+			Target:    EventTarget{Kind: "group", ID: groupID},
 		}, idem)
 		return err
 	}

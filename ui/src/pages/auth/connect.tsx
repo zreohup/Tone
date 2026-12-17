@@ -5,7 +5,7 @@ import { DotMatrixCheck, type DotCheckItem, type DotCheckStatus } from '../../co
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ToneMark, type ToneMarkStatus } from '../../components/tone-mark'
+import { ToneLockup, ToneMark, type ToneMarkStatus } from '../../components/tone-mark'
 import { formatUserError } from '../../err/auth-err'
 import {
   discoverMeta,
@@ -250,15 +250,20 @@ export function ConnectPage() {
   return (
     <div data-testid="page-p1-connect" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4 py-6">
       <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <ToneMark size={36} status={markStatus} />
+        <div className="mb-5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <ToneLockup size={36} variant="dark" />
+            <GlassBadge tint={0.5}>{meta?.certPinned ? '已核验' : '直连'}</GlassBadge>
+          </div>
+          <div className="flex items-center gap-2.5">
+            <ToneMark size={24} status={markStatus} variant="lime-on-dark" />
             <div>
               <h1 className="text-lg font-semibold text-white">机构空间连接与发现</h1>
-              <p className="text-xs text-slate-400">自动探测局域网服务节点并校验安全证书指纹</p>
+              <p className="text-xs text-slate-400">
+                {meta?.brandName ?? 'Tone 企业语音协同工作台'} · 自动探测局域网服务节点并校验安全证书指纹
+              </p>
             </div>
           </div>
-          <GlassBadge tint={0.5}>{meta?.certPinned ? '已核验' : '直连'}</GlassBadge>
         </div>
 
         <DotMatrixCheck

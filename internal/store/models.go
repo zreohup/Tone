@@ -416,20 +416,21 @@ type Route struct {
 }
 
 type Entry struct {
-	TenantID  string          `json:"tenant_id"`
-	ID        string          `json:"id"`
-	ExtID     string          `json:"ext_id"`
-	Name      string          `json:"name"`
-	Phone     string          `json:"phone"`
-	Region    string          `json:"region"`
-	Tags      string          `json:"tags"`
-	Attrs     json.RawMessage `json:"attrs"`
-	OptOut    bool            `json:"opt_out"`
-	Timezone  string          `json:"timezone,omitempty"`
-	GateMode  string          `json:"gate_mode,omitempty"`
-	VoiceID   string          `json:"voice_id,omitempty"`
-	CreatedAt time.Time       `json:"created_at"`
-	UpdatedAt time.Time       `json:"updated_at"`
+	TenantID   string          `json:"tenant_id"`
+	ID         string          `json:"id"`
+	ExtID      string          `json:"ext_id"`
+	Name       string          `json:"name"`
+	Phone      string          `json:"phone"`
+	Region     string          `json:"region"`
+	Tags       string          `json:"tags"`
+	LockedTags []string        `json:"locked_tags,omitempty"`
+	Attrs      json.RawMessage `json:"attrs"`
+	OptOut     bool            `json:"opt_out"`
+	Timezone   string          `json:"timezone,omitempty"`
+	GateMode   string          `json:"gate_mode,omitempty"`
+	VoiceID    string          `json:"voice_id,omitempty"`
+	CreatedAt  time.Time       `json:"created_at"`
+	UpdatedAt  time.Time       `json:"updated_at"`
 }
 
 type EntryQuery struct {
@@ -1017,18 +1018,20 @@ type BatchTarget struct {
 }
 
 type BatchCreate struct {
-	ID        string            `json:"id,omitempty"`
-	Name      string            `json:"name"`
-	Source    string            `json:"source"`
-	RouteID   string            `json:"route_id,omitempty"`
-	TrunkID   string            `json:"trunk_id,omitempty"`
-	DeptID    string            `json:"dept_id,omitempty"`
-	QueueKey  string            `json:"queue_key,omitempty"`
-	Priority  int               `json:"priority,omitempty"`
-	Caller    string            `json:"caller,omitempty"`
-	CreatedBy string            `json:"created_by,omitempty"`
-	Variables map[string]string `json:"variables,omitempty"`
-	Targets   []BatchTarget     `json:"targets"`
+	ID          string            `json:"id,omitempty"`
+	Name        string            `json:"name"`
+	Source      string            `json:"source"`
+	RouteID     string            `json:"route_id,omitempty"`
+	TrunkID     string            `json:"trunk_id,omitempty"`
+	DeptID      string            `json:"dept_id,omitempty"`
+	QueueKey    string            `json:"queue_key,omitempty"`
+	Priority    int               `json:"priority,omitempty"`
+	Caller      string            `json:"caller,omitempty"`
+	CreatedBy   string            `json:"created_by,omitempty"`
+	Variables   map[string]string `json:"variables,omitempty"`
+	IncludeTags []string          `json:"include_tags,omitempty"`
+	ExcludeTags []string          `json:"exclude_tags,omitempty"`
+	Targets     []BatchTarget     `json:"targets"`
 }
 
 type Batch struct {
@@ -1080,4 +1083,89 @@ type OutboundEnqueueResult struct {
 	Priority      int    `json:"priority,omitempty"`
 	Caller        string `json:"caller,omitempty"`
 	SkippedOptOut bool   `json:"skipped_opt_out,omitempty"`
+}
+
+type TagDef struct {
+	TenantID   string    `json:"tenant_id"`
+	ID         string    `json:"id"`
+	DeptID     string    `json:"dept_id"`
+	Code       string    `json:"code"`
+	Name       string    `json:"name"`
+	GroupCode  string    `json:"group_code"`
+	Exclusive  bool      `json:"exclusive"`
+	Kind       string    `json:"kind"`
+	Color      string    `json:"color"`
+	Criteria   string    `json:"criteria"`
+	AutoOptOut bool      `json:"auto_opt_out"`
+	EscalateIM bool      `json:"escalate_im"`
+	HitCount   int64     `json:"hit_count"`
+	Enabled    bool      `json:"enabled"`
+	CreatedAt  time.Time `json:"created_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+}
+
+type TagReplacement struct {
+	Old       string `json:"old"`
+	New       string `json:"new"`
+	GroupCode string `json:"group_code,omitempty"`
+}
+
+type TagEvent struct {
+	TenantID     string           `json:"tenant_id"`
+	ID           string           `json:"id"`
+	EntryID      string           `json:"entry_id"`
+	CallID       string           `json:"call_id,omitempty"`
+	DeptID       string           `json:"dept_id,omitempty"`
+	ActorKind    string           `json:"actor_kind"`
+	ActorName    string           `json:"actor_name,omitempty"`
+	AddedTags    []string         `json:"added_tags"`
+	ReplacedTags []TagReplacement `json:"replaced_tags"`
+	RemovedTags  []string         `json:"removed_tags"`
+	AfterTags    []string         `json:"after_tags"`
+	UtteranceSeq *int             `json:"utterance_seq,omitempty"`
+	Quote        string           `json:"quote,omitempty"`
+	Reason       string           `json:"reason,omitempty"`
+	CreatedAt    time.Time        `json:"created_at"`
+}
+
+type TagApplyInput struct {
+	EntryID        string   `json:"entry_id"`
+	CallID         string   `json:"call_id,omitempty"`
+	DeptID         string   `json:"dept_id,omitempty"`
+	ActorKind      string   `json:"actor_kind"`
+	ActorName      string   `json:"actor_name,omitempty"`
+	AddTags        []string `json:"add_tags,omitempty"`
+	RemoveTags     []string `json:"remove_tags,omitempty"`
+	CandidateNames []string `json:"candidate_names,omitempty"`
+	LockTags       []string `json:"lock_tags,omitempty"`
+	UnlockTags     []string `json:"unlock_tags,omitempty"`
+	ForceUnlock    bool     `json:"force_unlock,omitempty"`
+	UtteranceSeq   *int     `json:"utterance_seq,omitempty"`
+	Quote          string   `json:"quote,omitempty"`
+	Reason         string   `json:"reason,omitempty"`
+}
+
+type TagApplyResult struct {
+	EntryID          string           `json:"entry_id"`
+	CurrentTags      []string         `json:"current_tags"`
+	AddedTags        []string         `json:"added_tags"`
+	ReplacedTags     []TagReplacement `json:"replaced_tags"`
+	RemovedTags      []string         `json:"removed_tags"`
+	CandidateTags    []string         `json:"candidate_tags"`
+	LockedTags       []string         `json:"locked_tags"`
+	AutoOptedOut     bool             `json:"auto_opted_out"`
+	ShouldEscalateIM bool             `json:"should_escalate_im"`
+	EventID          string           `json:"event_id,omitempty"`
+}
+
+type TagPromoteInput struct {
+	DeptID     *string `json:"dept_id,omitempty"`
+	Name       string  `json:"name,omitempty"`
+	Code       string  `json:"code,omitempty"`
+	GroupCode  string  `json:"group_code,omitempty"`
+	Exclusive  *bool   `json:"exclusive,omitempty"`
+	Color      string  `json:"color,omitempty"`
+	Criteria   string  `json:"criteria,omitempty"`
+	AutoOptOut *bool   `json:"auto_opt_out,omitempty"`
+	EscalateIM *bool   `json:"escalate_im,omitempty"`
 }

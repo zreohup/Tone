@@ -1423,3 +1423,47 @@ func TestWSSConsecutiveFailureTriggersDiagReport(t *testing.T) {
 		t.Fatalf("expected wsFailStreak reset to 0 after ws.ready, got %d", streakAfterReady)
 	}
 }
+
+func TestOfficialToneBrandAssets(t *testing.T) {
+	iconBytes := loadAppIconFromFS(os.DirFS("."), toneIconAssetRelPath)
+	if !isPNGBytes(iconBytes) {
+		t.Fatalf("official Tone 2048px PNG icon missing or invalid at %s (len=%d)", toneIconAssetRelPath, len(iconBytes))
+	}
+	if len(iconBytes) < 1024 {
+		t.Fatalf("official Tone 2048px PNG icon unexpectedly small: %d bytes", len(iconBytes))
+	}
+
+	buildIcon := loadAppIconFromFS(os.DirFS("."), toneBuildIconRelPath)
+	if !isPNGBytes(buildIcon) {
+		t.Fatalf("Wails build appicon.png missing or invalid at %s (len=%d)", toneBuildIconRelPath, len(buildIcon))
+	}
+	if string(buildIcon) != string(iconBytes) {
+		t.Fatalf("Wails build/appicon.png differs from official Tone 2048px PNG icon")
+	}
+
+	faviconPath := filepath.Join("..", "..", "ui", "public", "tone-mark.svg")
+	svgRaw, err := os.ReadFile(faviconPath)
+	if err != nil {
+		t.Fatalf("read ui/public/tone-mark.svg: %v", err)
+	}
+	svgText := string(svgRaw)
+	if !strings.Contains(svgText, "#141518") || !strings.Contains(svgText, "#C4F82A") {
+		t.Fatalf("ui/public/tone-mark.svg must contain #141518 and #C4F82A")
+	}
+	if gotPolys := strings.Count(svgText, "<polygon"); gotPolys != 11 {
+		t.Fatalf("ui/public/tone-mark.svg must contain 11 acoustic wave polygons, got %d", gotPolys)
+	}
+
+	indexPath := filepath.Join("..", "..", "ui", "index.html")
+	htmlRaw, err := os.ReadFile(indexPath)
+	if err != nil {
+		t.Fatalf("read ui/index.html: %v", err)
+	}
+	htmlText := string(htmlRaw)
+	if !strings.Contains(htmlText, `<link rel="icon" type="image/svg+xml" href="/tone-mark.svg" />`) {
+		t.Fatalf("ui/index.html missing official /tone-mark.svg favicon link")
+	}
+	if !strings.Contains(htmlText, `<title>Tone 企业语音协同工作台</title>`) {
+		t.Fatalf("ui/index.html must preserve Tone title")
+	}
+}

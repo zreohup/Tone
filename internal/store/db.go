@@ -282,7 +282,7 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 }
 
 // EnsureAppRole creates or updates a non-superuser NOBYPASSRLS login role and grants
-// DML and sequence privileges across all 24 public tables so RLS policies physically apply.
+// DML and sequence privileges across all 26 public tables so RLS policies physically apply.
 func EnsureAppRole(ctx context.Context, adminPool *pgxpool.Pool, roleName, password string) error {
 	if adminPool == nil {
 		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
@@ -329,7 +329,8 @@ $role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassL
 			schedules, guards, schemas, records, briefs,
 			speech_cfg, voices, calls, utterances, outbox,
 			users, devices, licenses, audits, diag_incidents,
-			kb_docs, kb_chunks, provider_creds, depts
+			kb_docs, kb_chunks, provider_creds, depts,
+			tag_defs, tag_events
 			TO %s`, quotedIdent),
 		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
 		fmt.Sprintf("GRANT USAGE ON SCHEMA vox_sys TO %s", quotedIdent),

@@ -173,9 +173,13 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-[#0b1120] px-4">
         <div className="flex items-center gap-3">
-          <ToneMark size={32} status={toneMarkStatus} />
+          <ToneMark size={32} status={toneMarkStatus} variant="lime-on-dark" />
           <div className="leading-tight">
-            <div className="text-xs font-semibold text-white">{session.tenantName}</div>
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
+              <span className="tracking-tight text-[#C4F82A]">Tone</span>
+              <span className="text-slate-500">·</span>
+              <span>{session.tenantName}</span>
+            </div>
             <div className="text-[11px] text-slate-400">
               {session.displayName} · {formatRoleLabel(session.role)}
             </div>

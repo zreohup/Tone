@@ -1,14 +1,30 @@
-# HANDOFF.md — Vox / Tone 工程交付状态与 21 道发布门禁闭环基线
+# HANDOFF.md — Vox / Tone 工程交付状态与 22 道发布门禁闭环基线
 
-> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 15 全量闭环）
+> **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 16 全量闭环）
 > **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
-> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/13-omni-tone.md`
+> **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/14-auto-tags.md`
 
 ---
 
-## 1. 当前交付状态（Wave 0 ～ Wave 15 全部闭环，21 道发布门禁全绿，13/13 记名全票通过）
+## 1. 当前交付状态（Wave 0 ～ Wave 16 全部闭环，22 道发布门禁全绿，13/13 记名全票通过）
 
-### 1.0 Wave 15 本地原生全模态语音引擎（`DriverLocalOmni`）与 `Tone` 工业声学界面（`specs/13-omni-tone.md` + Gate 21 10/10 终审）
+### 1.0 Wave 16 客户全周期自动打标、`ds-bot` 按标双向外呼与官方 `Tone` 酸绿声波徽标正式换装（`specs/14-auto-tags.md` + Gate 22 10/10 终审）
+1. **第 25、26 张强制 RLS 表与两级标签字典存储底座（`migrations/013_auto_tags.sql`, `internal/store/{tags,tags_test,db,models,biz}.go`）**：
+   - 新增 `migrations/013_auto_tags.sql`（13 个迁移，26/26/26 张强制 RLS 业务表，同步更新 `GEMINI.md` 与 `EnsureAppRole` 显式授权）：落地 `public.tag_defs`（支持全局 `dept_id=''` 与部门专属两级标签字典、`kind`、`exclusive_group`、`auto_opt_out`、`escalate_im`、`status` `active/candidate/merged`）与 `public.tag_events`（完整变更时间轴，含 `actor_kind`、`call_id`、`utterance_seq`、`evidence_quote`、`reason`），并在 `public.entries` 增加 `locked_tags TEXT[] NOT NULL DEFAULT '{}'`。
+   - `internal/store/tags.go` 实现 `UpsertTagDef`、`ListTagDefs`、`DeleteTagDef`、`ApplyCallTags`（同互斥组自动新替旧 + `locked_tags` 锁标防覆写 + `auto_opt_out` 自动联动 `entries.opt_out=true` + 候选新标自动登记）、`ManualPatchEntryTags`（人工增删改锁标）、`PromoteCandidateTag`、`MergeTagDefs`（迁移所有客户标签与 `locked_tags` 并标旧字典 `merged`）、`ListEntryTagEvents`、`FindEntriesByTags` 与 `CreateBatch(source="tags")`（支持 `include_tags` / `exclude_tags` 且物理跳过 `opt_out=true`）。
+2. **双阶段证据链打标引擎与挂机/未接全链路闭环（`internal/speech/tag_extract.go`, `cmd/voxd/{media_ws,call_loop,main}.go`）**：
+   - `internal/speech/tag_extract.go` 实现 `ExtractCallTags`（3s 有界 LLM 结构化提炼 + 否定前缀豁免确定性回退 + 强制绑定右声道 `Channel=1` 真实 `utterance_seq` 原话证据 + 单通最多 2 个净化候选新标）与零算力 `ExtractSignalTags`（未接通/秒挂信号标签）。
+   - `cmd/voxd/media_ws.go` 在 `finalizeCallAndExtract` 自动执行打标并落库，自动注入下一通电话第 0 秒 `cc.Tags` 记忆、命中 `escalate_im` 自动触发 `TopicCallEscalate`（`TagEscalated=true`）并实时广播 `WSHub.EmitCallTagged`；`cmd/voxd/call_loop.go` 在未接通/重拨耗尽结算路径零算力补打信号标签；`cmd/voxd/main.go` 装配 `voxTagHub`。
+3. **`ds-bot` 出入双向联动、正交 `SetTagHub` 与 REST/WS 闭环（`internal/outbox/{call_ev,im_push}.go`, `internal/mcp/{tags,server}.go`, `packs/default/skills/call-ops/SKILL.md`, `internal/api/{tags_api,entries,admin,router,ws}.go`）**：
+   - `CallCompletedEvent` 附带本次新增/变更与当前标签摘要（安全隔离于随机盐 `<untrusted_transcript>` 信封），`EscalationEvent` 新增 `TagEscalated -> "tag_escalated"`（`"命中重点关注标签"`，尊重 `im_notify_mode="off"`）。
+   - `:8090/mcp` 经正交 `Gateway.SetTagHub` 挂载 `list_tags`、`tag_customer`、`queue_by_tags` 3 工具（全挂载 23 工具，10/15/18/20/23 零回归，零 `tenant_id` 入参，不可信语音轮次 100% 物理拦截），同步升级 `packs/default/skills/call-ops/SKILL.md`。
+   - REST 层开放 `/api/v1/tags` CRUD/转正/合并、`/api/v1/entries/{id}/tags` 时间轴与人工锁标、`GET /api/v1/entries` 按标筛选、`POST /api/v1/batches` (`source="tags"`) 及 `WSHub.EmitCallTagged`（首轮审计查实并补齐 `ui/src/lib/ws.ts` 对 `call.tagged` 的 Web/Desktop 双端转发）。
+4. **官方 `Tone` `#141518` 深炭底 + `#C4F82A` 酸绿 11 多边形声波徽标全站换装与前端闭环（`ui/public/tone-mark.svg`, `cmd/voxapp/*`, `ui/src/**`, `scripts/gate22_tags.sh`）**：
+   - 基于 `cmd/voxapp/assets/tone-logo/` 官方矢量与 2048px 图标，统一换装 `ToneMark`、`ToneLockup`、Web Favicon（`ui/public/tone-mark.svg`）、桌面图标（`cmd/voxapp/build/appicon.png`）及登录/连接/初始化/锁屏/导航栏，完整保留 `data-tone-mark`/`data-tone-led` 契约与 0 WebGL2。
+   - 新增懒加载 `ui/src/lib/tags-api.ts`、部门页两级标签字典与候选转正/合并管理（`depts.tsx`）、实况墙/通话记录/坐席台「客户标签与变更记录」时间轴抽屉（`live-wall.tsx`、`calls.tsx`、`phone.tsx`）及按标签筛选建外呼批次（`calls.tsx`）。
+   - **终验铁证**：`./scripts/gate22_tags.sh` **`[GATE 22 PASS] ALL 10 CHECKS PASSED.`**（实时 PG17 零跳过，完整级联 Gate 21 -> 20 -> 19 -> 18 -> 17），Vitest **13 文件 / 86/86 PASS**，`VITE_TARGET=web` 入口 `index-DEDRBywh.js = 11,067 B`（`<= 81,920 B`）、未登录首屏静态总 JS **`234,161 B`**（`<= 236,000 B`、`tags-api` 零静态渗入、`0 *.map`、`0` 软电话符号），终审 **13/13 APPROVE**。
+
+### 1.0.0 Wave 15 本地原生全模态语音引擎（`DriverLocalOmni`）与 `Tone` 工业声学界面（`specs/13-omni-tone.md` + Gate 21 10/10 终审）
 1. **数据约束演进与私有化内网出网边界（`migrations/012_omni_tone.sql`, `internal/store/*`, `internal/seal/netguard.go`, `internal/llm/{source,sniff}.go`）**：
    - 新增 `migrations/012_omni_tone.sql`（12 个迁移，严守 `24/24/24` 强制 RLS 表零新增）：将 `provider_creds_protocol_chk` 扩至 15 种合法协议纳入 `'local_omni'`；`NetPolicy.CheckLocalOmniURL` 与 `LocalOmniDialControl`/`SafeLocalOmniClient` 在 `onprem` 下仅放行回环与私网网段（防 DNS 重绑定），硬阻断公网 IP 及内部受保护端口（`8081/18080/5432/6379/17830`）。
    - `internal/llm/sniff.go` 扩展 `:8007` 全模态端口及 `:8000` 全模态音频模型（`Qwen3-Omni`、`Ming-flash-omni` 等）自动发现并附带 `ws_realtime` / `http_audio` 传输提示。

@@ -814,7 +814,16 @@ func (s *Store) EnsureEntryByPhone(ctx context.Context, tenantID, phone, fallbac
 		}
 		var eErr error
 		out, created, eErr = ensureEntryTx(ctx, tx, tenantID, "", phone, preferredName, prefix)
-		return eErr
+		if eErr != nil {
+			return eErr
+		}
+		var lockedRaw string
+		if lErr := tx.QueryRow(ctx, `SELECT locked_tags::text FROM entries WHERE tenant_id = $1 AND id = $2`, strings.TrimSpace(tenantID), out.ID).Scan(&lockedRaw); lErr == nil {
+			out.LockedTags = decodeStringSliceJSON(lockedRaw)
+		} else {
+			out.LockedTags = []string{}
+		}
+		return nil
 	})
 	return out, created, err
 }
@@ -1786,12 +1795,12 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 	if name == "" {
 		return Batch{}, fmt.Errorf("%w: batch name is required", ErrInvalidArgument)
 	}
-	if len(in.Targets) == 0 {
-		return Batch{}, fmt.Errorf("%w: batch requires at least one target", ErrInvalidArgument)
-	}
 	source := strings.TrimSpace(in.Source)
 	if source == "" {
 		source = "phones"
+	}
+	if len(in.Targets) == 0 && !(source == "tags" && (len(in.IncludeTags) > 0 || len(in.ExcludeTags) > 0)) {
+		return Batch{}, fmt.Errorf("%w: batch requires at least one target", ErrInvalidArgument)
 	}
 	batchID := strings.TrimSpace(in.ID)
 	if batchID == "" {
@@ -1843,12 +1852,31 @@ func (s *Store) CreateBatch(ctx context.Context, tenantID string, in BatchCreate
 			}
 		}
 
+		targets := in.Targets
+		if source == "tags" && len(targets) == 0 {
+			matchedEntries, mErr := findEntriesByTagsTx(ctx, tx, tid, in.IncludeTags, in.ExcludeTags, false, 2000)
+			if mErr != nil {
+				return mErr
+			}
+			targets = make([]BatchTarget, 0, len(matchedEntries))
+			for _, ent := range matchedEntries {
+				targets = append(targets, BatchTarget{
+					EntryID: ent.ID,
+					Name:    ent.Name,
+					Phone:   ent.Phone,
+				})
+			}
+			if len(targets) == 0 {
+				return fmt.Errorf("%w: no matching entries for tag filter", ErrInvalidArgument)
+			}
+		}
+
 		var (
 			createdCalls  int64
 			skippedOptOut int64
-			outboxTargets = make([]batchOutboxTarget, 0, len(in.Targets))
+			outboxTargets = make([]batchOutboxTarget, 0, len(targets))
 		)
-		for _, tgt := range in.Targets {
+		for _, tgt := range targets {
 			phone := strings.TrimSpace(tgt.Phone)
 			if normalizePhoneDigits(phone) == "" {
 				continue

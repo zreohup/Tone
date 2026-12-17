@@ -71,6 +71,8 @@ func (p *Portal) buildMainHandler() http.Handler {
 	mux.HandleFunc("/api/v1/routes", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleRoutes))
 	mux.HandleFunc("/api/v1/depts", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleDepts))
 	mux.HandleFunc("/api/v1/depts/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleDeptsSubroute))
+	mux.HandleFunc("/api/v1/tags", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleTags))
+	mux.HandleFunc("/api/v1/tags/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleTagsSubroute))
 	mux.HandleFunc("/api/v1/queues/live", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleQueuesLive))
 	mux.HandleFunc("/api/v1/queues/", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleQueuesSubroute))
 	mux.HandleFunc("/api/v1/voices", p.requireAuth(authOpts{requirePoP: true, allowBootstrap: false}, p.handleVoices))

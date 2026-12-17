@@ -7,7 +7,8 @@ import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { deleteDept, listDepts, upsertDept } from '../../lib/depts-api'
 import { useAppStore } from '../../lib/store'
-import type { AmbientKind, DeptItem, DialectMode, IMPolicy } from '../../lib/types'
+import { deleteTag, listTags, mergeTag, promoteTag, upsertTag } from '../../lib/tags-api'
+import type { AmbientKind, DeptItem, DialectMode, IMPolicy, TagDefItem } from '../../lib/types'
 
 const DIALECT_OPTIONS: Array<{ value: DialectMode; label: string }> = [
   { value: 'mandarin_clear', label: '亲切清晰普通话' },
@@ -39,6 +40,18 @@ function ambientLabel(kind: AmbientKind): string {
 
 function imPolicyLabel(policy: IMPolicy): string {
   return IM_POLICY_OPTIONS.find((o) => o.value === policy)?.label ?? '需人工介入事项'
+}
+
+const GROUP_DISPLAY_LABELS: Record<string, string> = {
+  intent: '客户意向度',
+  reach: '触达状态',
+  risk: '风险与拒访',
+}
+
+function groupDisplayLabel(code: string): string {
+  const clean = code.trim()
+  if (!clean) return ''
+  return GROUP_DISPLAY_LABELS[clean] ?? clean
 }
 
 function parseHotwords(raw: string): string[] {
@@ -81,6 +94,21 @@ export function DeptsPage() {
   const [groupId, setGroupId] = useState('')
   const [imPolicy, setImPolicy] = useState<IMPolicy>('actionable')
   const [enabled, setEnabled] = useState(true)
+
+  const [tags, setTags] = useState<TagDefItem[]>([])
+  const [tagsLoading, setTagsLoading] = useState(false)
+  const [tagsError, setTagsError] = useState('')
+  const [tagScope, setTagScope] = useState('')
+  const [editingTagId, setEditingTagId] = useState('')
+  const [tagName, setTagName] = useState('')
+  const [tagGroup, setTagGroup] = useState('')
+  const [tagExclusive, setTagExclusive] = useState(false)
+  const [tagCriteria, setTagCriteria] = useState('')
+  const [tagAutoOptOut, setTagAutoOptOut] = useState(false)
+  const [tagEscalateIm, setTagEscalateIm] = useState(false)
+  const [tagEnabled, setTagEnabled] = useState(true)
+  const [busyTagId, setBusyTagId] = useState('')
+  const [mergeTargets, setMergeTargets] = useState<Record<string, string>>({})
 
   const mountedRef = useRef(true)
 
@@ -135,14 +163,56 @@ export function DeptsPage() {
     setEnabled(true)
   }, [])
 
+  const resetTagForm = useCallback(() => {
+    setEditingTagId('')
+    setTagName('')
+    setTagGroup('')
+    setTagExclusive(false)
+    setTagCriteria('')
+    setTagAutoOptOut(false)
+    setTagEscalateIm(false)
+    setTagEnabled(true)
+  }, [])
+
+  const applyTagToForm = useCallback((t: TagDefItem) => {
+    setEditingTagId(t.id)
+    setTagScope(t.dept_id || '')
+    setTagName(t.name)
+    setTagGroup(t.group_code || '')
+    setTagExclusive(Boolean(t.exclusive))
+    setTagCriteria(t.criteria || '')
+    setTagAutoOptOut(Boolean(t.auto_opt_out))
+    setTagEscalateIm(Boolean(t.escalate_im))
+    setTagEnabled(t.enabled !== false)
+  }, [])
+
+  const loadTags = useCallback(async () => {
+    if (!mountedRef.current) return
+    setTagsLoading(true)
+    setTagsError('')
+    try {
+      const list = await listTags()
+      if (mountedRef.current) {
+        setTags(Array.isArray(list) ? list : [])
+      }
+    } catch (err) {
+      if (mountedRef.current) {
+        setTagsError(formatUserError(err, '客户标签字典加载失败，请稍后重试'))
+      }
+    } finally {
+      if (mountedRef.current) setTagsLoading(false)
+    }
+  }, [])
+
   const loadAll = useCallback(async () => {
     if (!mountedRef.current) return
     setLoading(true)
     setLoadError('')
     try {
-      const [deptRes, voiceRes] = await Promise.allSettled([
+      const [deptRes, voiceRes, tagRes] = await Promise.allSettled([
         listDepts(),
         apiFetch<{ items?: VoiceItemExt[]; voices?: VoiceItemExt[] }>('GET', '/api/v1/voices', undefined, true),
+        listTags(),
       ])
       if (!mountedRef.current) return
 
@@ -155,6 +225,13 @@ export function DeptsPage() {
       if (voiceRes.status === 'fulfilled') {
         const list = (voiceRes.value.voices ?? voiceRes.value.items ?? []).filter(isVoiceEnabled)
         setVoices(list)
+      }
+
+      if (tagRes.status === 'fulfilled') {
+        setTags(Array.isArray(tagRes.value) ? tagRes.value : [])
+        setTagsError('')
+      } else {
+        setTagsError(formatUserError(tagRes.reason, '客户标签字典加载失败，请稍后重试'))
       }
     } catch (err) {
       if (mountedRef.current) {
@@ -231,6 +308,114 @@ export function DeptsPage() {
       if (mountedRef.current) setDeletingId('')
     }
   }
+
+  const handleSaveTag = async () => {
+    const cleanName = tagName.trim()
+    if (!cleanName) {
+      notify('请填写标签名称', '请输入清晰简明的客户标签中文名称', 'error')
+      return
+    }
+    const cleanGroup = tagGroup.trim()
+    try {
+      const saved = await upsertTag({
+        id: editingTagId || undefined,
+        dept_id: tagScope,
+        name: cleanName,
+        group_code: cleanGroup,
+        exclusive: cleanGroup ? tagExclusive : false,
+        kind: 'preset',
+        criteria: tagCriteria.trim(),
+        auto_opt_out: tagAutoOptOut,
+        escalate_im: tagEscalateIm,
+        enabled: tagEnabled,
+      })
+      notify(
+        editingTagId ? '标签配置已更新' : '正式标签已创建',
+        `「${saved.name || cleanName}」已同步至当前作用域打标字典`,
+        'success',
+      )
+      await loadTags()
+      resetTagForm()
+    } catch (err) {
+      notify('标签保存失败', formatUserError(err, '无法保存客户标签配置，请检查是否重名后重试'), 'error')
+    }
+  }
+
+  const handleDeleteTag = async (t: TagDefItem) => {
+    setBusyTagId(t.id)
+    try {
+      await deleteTag(t.id)
+      notify('标签已删除', `已移除标签「${t.name}」`, 'success')
+      if (editingTagId === t.id) {
+        resetTagForm()
+      }
+      await loadTags()
+    } catch (err) {
+      notify('无法删除标签', formatUserError(err, '删除客户标签失败，请稍后重试'), 'error')
+    } finally {
+      if (mountedRef.current) setBusyTagId('')
+    }
+  }
+
+  const handlePromoteTag = async (t: TagDefItem) => {
+    setBusyTagId(t.id)
+    try {
+      const targetDept = tagScope || t.dept_id || ''
+      await promoteTag(t.id, { dept_id: targetDept })
+      notify(
+        '新标签已转正入库',
+        `「${t.name}」已转为${targetDept ? '部门专属正式标签' : '全局通用正式标签'}`,
+        'success',
+      )
+      await loadTags()
+    } catch (err) {
+      notify('标签转正失败', formatUserError(err, '无法将该提炼标签转正入库，请稍后重试'), 'error')
+    } finally {
+      if (mountedRef.current) setBusyTagId('')
+    }
+  }
+
+  const handleMergeTag = async (t: TagDefItem) => {
+    const targetId = mergeTargets[t.id] || presetAll.find((p) => p.id !== t.id)?.id || ''
+    if (!targetId) {
+      notify('请选择合并目标', '请先选择一条已有的正式标签作为合并目标', 'error')
+      return
+    }
+    const targetTag = presetAll.find((p) => p.id === targetId)
+    setBusyTagId(t.id)
+    try {
+      const res = await mergeTag(t.id, targetId)
+      const countText =
+        typeof res.updated_entries === 'number' ? `，已同步更新 ${res.updated_entries} 位客户档案` : ''
+      notify(
+        '标签已合并',
+        `已将「${t.name}」合并至「${targetTag?.name ?? '目标正式标签'}」${countText}`,
+        'success',
+      )
+      await loadTags()
+    } catch (err) {
+      notify('标签合并失败', formatUserError(err, '无法完成标签合并，请稍后重试'), 'error')
+    } finally {
+      if (mountedRef.current) setBusyTagId('')
+    }
+  }
+
+  const deptNameById = (id: string): string => {
+    if (!id) return '全局通用'
+    return depts.find((d) => d.id === id)?.name ?? '部门专属'
+  }
+
+  const presetAll = tags
+    .filter((t) => t.kind === 'preset')
+    .sort((a, b) => (b.hit_count || 0) - (a.hit_count || 0) || a.name.localeCompare(b.name, 'zh-CN'))
+
+  const scopedPresets = presetAll.filter((t) => (t.dept_id || '') === tagScope)
+
+  const candidateTags = tags
+    .filter((t) => t.kind === 'candidate' && (tagScope === '' ? true : (t.dept_id || '') === tagScope))
+    .sort((a, b) => (b.hit_count || 0) - (a.hit_count || 0) || a.name.localeCompare(b.name, 'zh-CN'))
+
+  const currentScopeLabel = tagScope ? `${deptNameById(tagScope)}专属标签` : '全局通用标签'
 
   return (
     <div data-testid="page-admin-depts" className="space-y-4">
@@ -585,6 +770,348 @@ export function DeptsPage() {
           </div>
         </section>
       </div>
+
+      <section
+        data-testid="section-tags-dict"
+        className="space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+          <div>
+            <h2 className="text-sm font-semibold text-white">客户标签字典与新标转正</h2>
+            <p className="text-xs text-slate-400">
+              维护全局通用与各部门专属客户标签，配置互斥新替旧规则、自动免打扰与负责人消息升级，并审定通话提炼的新标签
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void loadTags()}
+              className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+            >
+              刷新标签
+            </button>
+            <button
+              type="button"
+              onClick={resetTagForm}
+              className="rounded-full border border-lime-400/40 bg-lime-400/15 px-3.5 py-1.5 text-xs font-medium text-lime-200 hover:bg-lime-400/25"
+            >
+              新建标签
+            </button>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <button
+            type="button"
+            data-testid="tag-scope-global"
+            onClick={() => {
+              setTagScope('')
+              if (editingTagId) resetTagForm()
+            }}
+            className={`rounded-full border px-3.5 py-1.5 font-medium transition ${
+              tagScope === ''
+                ? 'border-lime-400/60 bg-lime-400/15 text-lime-200'
+                : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+            }`}
+          >
+            全局通用标签
+          </button>
+          {depts.map((d) => (
+            <button
+              key={d.id}
+              type="button"
+              data-testid={`tag-scope-${d.id}`}
+              onClick={() => {
+                setTagScope(d.id)
+                if (editingTagId) resetTagForm()
+              }}
+              className={`rounded-full border px-3.5 py-1.5 font-medium transition ${
+                tagScope === d.id
+                  ? 'border-lime-400/60 bg-lime-400/15 text-lime-200'
+                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+              }`}
+            >
+              {d.name}专属标签
+            </button>
+          ))}
+        </div>
+
+        {tagsError && (
+          <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-200">
+            {tagsError}
+          </div>
+        )}
+
+        <div
+          data-testid="candidate-tags-panel"
+          className="space-y-3 rounded-xl border border-amber-400/30 bg-amber-500/[0.06] p-4 text-xs"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="font-semibold text-amber-200">
+                待确认新提炼标签（{candidateTags.length}）
+              </span>
+              <span className="rounded-full border border-amber-400/30 bg-amber-400/10 px-2 py-0.5 text-[10px] text-amber-100">
+                按命中频次排序
+              </span>
+            </div>
+            <span className="text-[11px] text-slate-400">
+              核实后可一键转正为正式标签，或合并至已有正式标签并自动更新历史档案
+            </span>
+          </div>
+
+          {candidateTags.length === 0 ? (
+            <div className="rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2.5 text-slate-400">
+              当前作用域暂无待确认的新提炼标签
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {candidateTags.map((t) => {
+                const isBusy = busyTagId === t.id
+                const mergeOptions = presetAll.filter((p) => p.id !== t.id)
+                const selectedTarget = mergeTargets[t.id] ?? mergeOptions[0]?.id ?? ''
+                return (
+                  <div
+                    key={t.id}
+                    data-testid={`candidate-tag-${t.id}`}
+                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-400/25 bg-slate-950/60 p-3"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-white">{t.name}</span>
+                          <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300">
+                            {deptNameById(t.dept_id)}
+                          </span>
+                        </div>
+                        {t.criteria && (
+                          <p className="text-[11px] text-slate-400">{t.criteria}</p>
+                        )}
+                      </div>
+                      <span className="shrink-0 rounded-full border border-lime-400/35 bg-lime-400/10 px-2 py-0.5 font-mono text-[11px] text-lime-200">
+                        命中 {t.hit_count} 次
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={() => void handlePromoteTag(t)}
+                        className="rounded-lg border border-lime-400/45 bg-lime-400/15 px-2.5 py-1 text-[11px] font-medium text-lime-200 hover:bg-lime-400/25 disabled:opacity-50"
+                      >
+                        转正入库
+                      </button>
+
+                      {mergeOptions.length > 0 && (
+                        <div className="flex flex-1 flex-wrap items-center gap-1.5">
+                          <Field className="min-w-[120px] flex-1">
+                            <FieldLabel className="sr-only">合并目标正式标签</FieldLabel>
+                            <select
+                              aria-label={`合并目标正式标签 ${t.name}`}
+                              value={selectedTarget}
+                              onChange={(e) =>
+                                setMergeTargets((prev) => ({ ...prev, [t.id]: e.target.value }))
+                              }
+                              className="h-7 w-full rounded-lg border border-white/15 bg-slate-950 px-2 text-[11px] text-slate-200"
+                            >
+                              {mergeOptions.map((opt) => (
+                                <option key={opt.id} value={opt.id}>
+                                  {opt.name}（{deptNameById(opt.dept_id)}）
+                                </option>
+                              ))}
+                            </select>
+                          </Field>
+                          <button
+                            type="button"
+                            disabled={isBusy || !selectedTarget}
+                            onClick={() => void handleMergeTag(t)}
+                            className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                          >
+                            合并至已有标签
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="grid grid-cols-12 gap-4">
+          <div className="col-span-5 space-y-2.5 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-semibold text-white">
+                {currentScopeLabel}（{scopedPresets.length}）
+              </span>
+              {tagsLoading && <span className="text-[11px] text-slate-400">加载中...</span>}
+            </div>
+
+            {scopedPresets.length === 0 ? (
+              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+                当前作用域暂无正式标签，可在右侧新增或将上方提炼标签转正入库
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {scopedPresets.map((t) => {
+                  const isEditing = editingTagId === t.id
+                  return (
+                    <div
+                      key={t.id}
+                      data-testid={`preset-tag-${t.id}`}
+                      className={`rounded-xl border p-3 transition ${
+                        isEditing
+                          ? 'border-lime-400/60 bg-lime-400/10'
+                          : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => applyTagToForm(t)}
+                        className="w-full text-left"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-white">{t.name}</span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            命中 {t.hit_count} 次 · {t.enabled !== false ? '已启用' : '已停用'}
+                          </span>
+                        </div>
+                        {t.criteria && (
+                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{t.criteria}</p>
+                        )}
+                        <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px]">
+                          {t.group_code && (
+                            <span className="rounded-full border border-white/10 bg-slate-950/60 px-2 py-0.5 text-slate-300">
+                              {t.exclusive ? '互斥组' : '分组'} · {groupDisplayLabel(t.group_code)}
+                            </span>
+                          )}
+                          {t.auto_opt_out && (
+                            <span className="rounded-full border border-rose-400/35 bg-rose-500/15 px-2 py-0.5 text-rose-200">
+                              命中自动免打扰
+                            </span>
+                          )}
+                          {t.escalate_im && (
+                            <span className="rounded-full border border-amber-400/35 bg-amber-500/15 px-2 py-0.5 text-amber-200">
+                              命中推送负责人消息
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      <div className="mt-2 flex justify-end border-t border-white/10 pt-2">
+                        <button
+                          type="button"
+                          disabled={busyTagId === t.id}
+                          onClick={() => void handleDeleteTag(t)}
+                          className="rounded-lg border border-rose-400/35 bg-rose-500/10 px-2.5 py-0.5 text-[11px] text-rose-200 hover:bg-rose-500/20 disabled:opacity-50"
+                        >
+                          {busyTagId === t.id ? '处理中...' : '删除标签'}
+                        </button>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="col-span-7 flex flex-col justify-between gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs">
+            <div className="space-y-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-white">
+                  {editingTagId ? `编辑标签「${tagName}」` : `新增${currentScopeLabel}`}
+                </span>
+                {editingTagId && (
+                  <button
+                    type="button"
+                    onClick={resetTagForm}
+                    className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
+                  >
+                    切换为新建标签
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-3.5">
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">标签名称</FieldLabel>
+                  <input
+                    aria-label="标签名称"
+                    value={tagName}
+                    onChange={(e) => setTagName(e.target.value)}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
+                  />
+                </Field>
+
+                <Field className="flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">互斥组名称</FieldLabel>
+                  <input
+                    aria-label="互斥组名称"
+                    value={tagGroup}
+                    onChange={(e) => {
+                      const v = e.target.value
+                      setTagGroup(v)
+                      if (v.trim() && !tagGroup.trim()) {
+                        setTagExclusive(true)
+                      }
+                    }}
+                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
+                  />
+                </Field>
+
+                <Field className="col-span-2 flex flex-col gap-1.5">
+                  <FieldLabel className="text-slate-300">判定口径</FieldLabel>
+                  <textarea
+                    aria-label="判定口径"
+                    rows={3}
+                    value={tagCriteria}
+                    onChange={(e) => setTagCriteria(e.target.value)}
+                    className="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white outline-none focus:border-lime-400"
+                  />
+                </Field>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <SwitchField
+                  label="同互斥组自动新替旧"
+                  checked={tagExclusive}
+                  onCheckedChange={setTagExclusive}
+                />
+                <SwitchField
+                  label="启用该标签"
+                  checked={tagEnabled}
+                  onCheckedChange={setTagEnabled}
+                />
+                <SwitchField
+                  label="命中自动免打扰"
+                  checked={tagAutoOptOut}
+                  onCheckedChange={setTagAutoOptOut}
+                />
+                <SwitchField
+                  label="命中推送负责人消息"
+                  checked={tagEscalateIm}
+                  onCheckedChange={setTagEscalateIm}
+                />
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-white/10 pt-3">
+              <GlassActionButton
+                size="md"
+                material="tinted"
+                className="bg-lime-500 text-slate-950"
+                pendingLabel={editingTagId ? '保存中' : '创建中'}
+                successLabel={editingTagId ? '已保存' : '已创建'}
+                resetAfter={1200}
+                onAction={handleSaveTag}
+              >
+                {editingTagId ? '保存标签配置' : '创建客户标签'}
+              </GlassActionButton>
+            </div>
+          </div>
+        </div>
+      </section>
     </div>
   )
 }

@@ -27,7 +27,7 @@ const AURA_KEYFRAMES = `
 `
 
 const LITE_BORDER_COLOR: Record<Exclude<ToneAuraState, 'idle'>, string> = {
-  listening: 'rgba(56, 189, 248, 0.55)',
+  listening: 'rgba(196, 248, 42, 0.55)',
   speaking: 'rgba(255, 90, 31, 0.62)',
   attention: 'rgba(251, 113, 133, 0.72)',
 }
@@ -89,7 +89,7 @@ export function ToneAura({
     visualStyle = {
       pointerEvents: 'none',
       boxShadow:
-        'inset 0 0 14px 2px rgba(56, 189, 248, 0.22), inset 0 0 0 1px rgba(56, 189, 248, 0.28)',
+        'inset 0 0 14px 2px rgba(196, 248, 42, 0.22), inset 0 0 0 1px rgba(196, 248, 42, 0.30)',
       animation: 'tone-aura-breathe 3.2s ease-in-out infinite',
       willChange: 'opacity',
     }

@@ -319,6 +319,7 @@ type Config struct {
 	VoiceHub          VoiceHub
 	CallHub           CallHub
 	QueueHub          QueueHub
+	TagHub            TagHub
 	HybridKB          *kb.HybridRetriever
 	TenantHeader      string
 	BearerToken       string
@@ -359,6 +360,7 @@ type Gateway struct {
 	voiceHub      VoiceHub
 	callHub       CallHub
 	queueHub      QueueHub
+	tagHub        TagHub
 	localServer   *mcp.Server
 	tenantServers sync.Map // map[string]*mcp.Server
 	streamHandler *mcp.StreamableHTTPHandler
@@ -427,9 +429,10 @@ func NewGateway(cfg Config) (*Gateway, error) {
 		voiceHub:          cfg.VoiceHub,
 		callHub:           cfg.CallHub,
 		queueHub:          cfg.QueueHub,
+		tagHub:            cfg.TagHub,
 	}
 
-	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil, cfg.CallHub != nil, cfg.QueueHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, cfg.VoiceHub != nil, cfg.CallHub != nil, cfg.QueueHub != nil, cfg.TagHub != nil)
 	g.streamHandler = mcp.NewStreamableHTTPHandler(
 		func(r *http.Request) *mcp.Server {
 			tid := g.readTenant(r.Context(), "")
@@ -446,8 +449,9 @@ func NewGateway(cfg Config) (*Gateway, error) {
 			hasVH := g.voiceHub != nil
 			hasCH := g.callHub != nil
 			hasQH := g.queueHub != nil
+			hasTH := g.tagHub != nil
 			g.voiceHubMu.RUnlock()
-			created := g.buildMCPServer(tid, hasVH, hasCH, hasQH)
+			created := g.buildMCPServer(tid, hasVH, hasCH, hasQH, hasTH)
 			actual, _ := g.tenantServers.LoadOrStore(tid, created)
 			return actual.(*mcp.Server)
 		},
@@ -476,7 +480,7 @@ func (g *Gateway) SetVoiceHub(h VoiceHub) {
 	}
 	g.voiceHubMu.Lock()
 	g.voiceHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil, g.tagHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -492,7 +496,7 @@ func (g *Gateway) SetCallHub(h CallHub) {
 	}
 	g.voiceHubMu.Lock()
 	g.callHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil, g.tagHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -508,7 +512,23 @@ func (g *Gateway) SetQueueHub(h QueueHub) {
 	}
 	g.voiceHubMu.Lock()
 	g.queueHub = h
-	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil)
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil, g.tagHub != nil)
+	g.tenantServers.Range(func(key, _ any) bool {
+		g.tenantServers.Delete(key)
+		return true
+	})
+	g.voiceHubMu.Unlock()
+}
+
+// SetTagHub attaches an optional TagHub exposing list_tags, tag_customer, and queue_by_tags.
+// Passing nil removes the tag tools while preserving any other attached hubs.
+func (g *Gateway) SetTagHub(h TagHub) {
+	if g == nil {
+		return
+	}
+	g.voiceHubMu.Lock()
+	g.tagHub = h
+	g.localServer = g.buildMCPServer(LocalTenantID, g.voiceHub != nil, g.callHub != nil, g.queueHub != nil, g.tagHub != nil)
 	g.tenantServers.Range(func(key, _ any) bool {
 		g.tenantServers.Delete(key)
 		return true
@@ -836,7 +856,7 @@ func isBatchSMS(in SendSMSInput) bool {
 	return false
 }
 
-func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub, withQueueHub bool) *mcp.Server {
+func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub, withQueueHub, withTagHub bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
 		Name:    "vox-mcp",
 		Version: "3.0.0",
@@ -1038,6 +1058,9 @@ func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub, 
 	}
 	if withQueueHub {
 		g.registerQueueTools(srv, boundTenant)
+	}
+	if withTagHub {
+		g.registerTagTools(srv, boundTenant)
 	}
 
 	return srv
@@ -1258,6 +1281,27 @@ func (g *Gateway) InvokeTool(ctx context.Context, tenantID, toolName string, raw
 			return "", fmt.Errorf("mcp: decode queue_callback: %w", err)
 		}
 		return marshalOut(g.execQueueCallback(ctx, tid, in))
+
+	case "list_tags":
+		var in ListTagsInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode list_tags: %w", err)
+		}
+		return marshalOut(g.execListTags(ctx, tid, in))
+
+	case "tag_customer":
+		var in TagCustomerInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode tag_customer: %w", err)
+		}
+		return marshalOut(g.execTagCustomer(ctx, tid, in))
+
+	case "queue_by_tags":
+		var in QueueByTagsInput
+		if err := json.Unmarshal(rawArgs, &in); err != nil {
+			return "", fmt.Errorf("mcp: decode queue_by_tags: %w", err)
+		}
+		return marshalOut(g.execQueueByTags(ctx, tid, in))
 
 	default:
 		return "", fmt.Errorf("mcp: unknown tool %q", toolName)

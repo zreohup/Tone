@@ -3333,6 +3333,21 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 	}
 
 	// Real name auto-upgrade from right-channel evidence (never overwrites human-entered names).
+	customerPhone := meta.Caller
+	fallbackPrefix := "来电客户"
+	if strings.EqualFold(meta.Direction, "outbound") {
+		customerPhone = meta.Callee
+		fallbackPrefix = "外呼客户"
+	}
+	resolvedPhone := firstNonEmpty(customerPhone, sp.Context.Phone)
+	if !strings.EqualFold(meta.Direction, "loopback_test") && strings.TrimSpace(entryID) == "" && strings.TrimSpace(resolvedPhone) != "" {
+		if ent, _, eErr := s.cfg.PGStore.EnsureEntryByPhone(ctx, tenantID, resolvedPhone, fallbackPrefix); eErr == nil {
+			entryID = ent.ID
+		} else {
+			log.Warn("ensure entry during finalize failed", slog.String("db_call_id", dbCallID), slog.Any("err", eErr))
+		}
+	}
+
 	customerName := speech.CleanCustomerName(sp.Context.CustomerName)
 	if extractedName := extractCustomerNameFromEvidence(extractedFields, rightUtters); extractedName != "" {
 		if strings.TrimSpace(entryID) != "" {
@@ -3347,6 +3362,15 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 		}
 	}
 
+	// Post-call automatic customer tagging (Global ∪ CallDept defs, LLM + deterministic fallback + reachability signals).
+	var (
+		tagRes        store.TagApplyResult
+		replacedNames []string
+	)
+	if !strings.EqualFold(meta.Direction, "loopback_test") && strings.TrimSpace(entryID) != "" {
+		tagRes, replacedNames = s.applyPostCallAutoTags(ctx, log, tenantID, dbCallID, entryID, meta, sp, rightUtters, fm)
+	}
+
 	// Spoken callback auto-scheduling from right-channel utterances (quiet-hours aware).
 	loc := loadCallLocation(sp.Timezone)
 	quietHours := s.resolveCallQuietHours(ctx, tenantID, meta.TrunkID)
@@ -3356,19 +3380,15 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 	// Transaction 3: Create follow-up brief (isolated from FinalizeCall & UpsertRecord).
 	var savedBriefID string
 	briefLevel := "normal"
-	if len(rightUtters) > 0 || fm.GuardHits > 0 || fm.Resolution != "ai_auto" || cbMatched || fm.OutcomeTag != "" {
+	if len(rightUtters) > 0 || fm.GuardHits > 0 || fm.Resolution != "ai_auto" || cbMatched || fm.OutcomeTag != "" || len(tagRes.AddedTags) > 0 || tagRes.ShouldEscalateIM {
 		if fm.GuardHits > 0 || fm.Resolution == "guard_intercepted" {
 			briefLevel = "urgent"
-		}
-		customerPhone := meta.Caller
-		if strings.EqualFold(meta.Direction, "outbound") {
-			customerPhone = meta.Callee
 		}
 		title := "通话跟进简报"
 		if customerName != "" {
 			title = fmt.Sprintf("通话跟进 (%s)", customerName)
-		} else if customerPhone != "" {
-			title = fmt.Sprintf("通话跟进 (%s)", customerPhone)
+		} else if resolvedPhone != "" {
+			title = fmt.Sprintf("通话跟进 (%s)", resolvedPhone)
 		}
 		tags := []string{fm.Resolution}
 		if fm.GuardHits > 0 {
@@ -3394,6 +3414,7 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 				briefSummary = summary + "；约定回访：" + cbReason
 			}
 		}
+		tags = mergeUniqueTagStrings(tags, tagRes.CurrentTags)
 		if savedBrief, bErr := s.cfg.PGStore.CreateBrief(ctx, tenantID, store.Brief{
 			CallID:       dbCallID,
 			EntryID:      entryID,
@@ -3419,11 +3440,6 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 
 	// Transaction 4: Enqueue structured call_completed outbox event to wake ds-bot collaboration group.
 	if !strings.EqualFold(meta.Direction, "loopback_test") {
-		customerPhone := meta.Caller
-		if strings.EqualFold(meta.Direction, "outbound") {
-			customerPhone = meta.Callee
-		}
-		resolvedPhone := firstNonEmpty(customerPhone, sp.Context.Phone)
 		groupID := firstNonEmpty(sp.Spec.GroupID, sp.GroupID, s.cfg.DefaultGroupID)
 		ev := outbox.CallCompletedEvent{
 			CallID:          dbCallID,
@@ -3441,6 +3457,10 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 			Fields:          extractedFields,
 			AutoScheduledAt: autoScheduledAt,
 			GroupID:         groupID,
+			CurrentTags:     tagRes.CurrentTags,
+			AddedTags:       tagRes.AddedTags,
+			ReplacedTags:    replacedNames,
+			CandidateTags:   tagRes.CandidateTags,
 		}
 		if payloadJSON, mErr := json.Marshal(ev); mErr == nil {
 			if eErr := s.cfg.PGStore.EnqueueCallCompleted(ctx, tenantID, dbCallID, payloadJSON); eErr != nil {
@@ -3457,26 +3477,31 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 			OutcomeTag:      fm.OutcomeTag,
 			NeedsDecision:   cbMatched || (briefLevel == "warn" && fm.OutcomeTag != speech.DialectUnclearOutcomeTag),
 			HighValueRecord: savedRecordID != "" && inferCallIntent(rightUtters) == "high",
+			TagEscalated:    tagRes.ShouldEscalateIM,
 			Direction:       meta.Direction,
 			DurationSec:     fm.DurationSec,
 		}
 		if shouldEsc, triggerKind := outbox.ShouldEscalateToIM(escIn); shouldEsc {
 			escEv := outbox.EscalationEvent{
-				CallID:       dbCallID,
-				BriefID:      savedBriefID,
-				DeptID:       sp.Spec.DeptID,
-				DeptName:     sp.Spec.DeptName,
-				SeatName:     sp.Spec.SeatName,
-				GroupID:      groupID,
-				CustomerName: customerName,
-				Phone:        resolvedPhone,
-				Direction:    meta.Direction,
-				Purpose:      sp.Spec.CallPurpose,
-				Reason:       fm.OutcomeTag,
-				TriggerKind:  triggerKind,
-				Summary:      summary,
-				Transcript:   strings.Join(rightTexts, "\n"),
-				Fields:       extractedFields,
+				CallID:        dbCallID,
+				BriefID:       savedBriefID,
+				DeptID:        sp.Spec.DeptID,
+				DeptName:      sp.Spec.DeptName,
+				SeatName:      sp.Spec.SeatName,
+				GroupID:       groupID,
+				CustomerName:  customerName,
+				Phone:         resolvedPhone,
+				Direction:     meta.Direction,
+				Purpose:       sp.Spec.CallPurpose,
+				Reason:        fm.OutcomeTag,
+				TriggerKind:   triggerKind,
+				Summary:       summary,
+				Transcript:    strings.Join(rightTexts, "\n"),
+				Fields:        extractedFields,
+				CurrentTags:   tagRes.CurrentTags,
+				AddedTags:     tagRes.AddedTags,
+				ReplacedTags:  replacedNames,
+				CandidateTags: tagRes.CandidateTags,
 			}
 			if rawEsc, mErr := json.Marshal(escEv); mErr == nil {
 				if _, qErr := s.cfg.PGStore.EnqueueOutbox(ctx, tenantID, store.OutboxItem{
@@ -3491,6 +3516,191 @@ func (s *mediaWSServer) finalizeCallAndExtract(
 		}
 	}
 	return extractedFields
+}
+
+func (s *mediaWSServer) applyPostCallAutoTags(
+	ctx context.Context,
+	log *slog.Logger,
+	tenantID, dbCallID, entryID string,
+	meta mediaSessionMeta,
+	sp callSpeechProfile,
+	rightUtters []store.Utterance,
+	fm callFinalizeMeta,
+) (store.TagApplyResult, []string) {
+	if s.cfg.PGStore == nil || strings.TrimSpace(entryID) == "" {
+		return store.TagApplyResult{}, nil
+	}
+	entry, err := s.cfg.PGStore.GetEntry(ctx, tenantID, entryID)
+	if err != nil {
+		log.Warn("load entry for auto-tagging failed", slog.String("entry_id", entryID), slog.Any("err", err))
+		return store.TagApplyResult{}, nil
+	}
+	if _, seedErr := s.cfg.PGStore.EnsureDefaultTags(ctx, tenantID); seedErr != nil {
+		log.Warn("ensure default tags failed", slog.String("tenant_id", tenantID), slog.Any("err", seedErr))
+	}
+	deptID := firstNonEmpty(sp.Spec.DeptID, sp.DeptID, meta.DeptID)
+	scope := deptID
+	if scope == "" {
+		scope = "global"
+	}
+	defs, dErr := s.cfg.PGStore.ListTagDefs(ctx, tenantID, scope, "")
+	if dErr != nil {
+		log.Warn("list tag defs for auto-tagging failed", slog.String("dept_id", deptID), slog.Any("err", dErr))
+	}
+	defSpecs := make([]speech.TagDefSpec, 0, len(defs))
+	for _, d := range defs {
+		if !d.Enabled {
+			continue
+		}
+		defSpecs = append(defSpecs, speech.TagDefSpec{
+			Name:       d.Name,
+			GroupCode:  d.GroupCode,
+			Exclusive:  d.Exclusive,
+			Criteria:   d.Criteria,
+			Kind:       d.Kind,
+			AutoOptOut: d.AutoOptOut,
+			EscalateIM: d.EscalateIM,
+		})
+	}
+
+	tagUtters := make([]speech.TagUtterance, 0, len(rightUtters))
+	for _, u := range rightUtters {
+		tagUtters = append(tagUtters, speech.TagUtterance{
+			Seq:     u.Seq,
+			Channel: int(u.Channel),
+			Text:    u.Text,
+		})
+	}
+
+	var llmFn func(ctx context.Context, systemPrompt, userPrompt string) (string, error)
+	if activeLLM := s.activeLLM(); activeLLM != nil {
+		llmFn = func(llmCtx context.Context, systemPrompt, userPrompt string) (string, error) {
+			var sb strings.Builder
+			msgs := make([]llm.Message, 0, 2)
+			if strings.TrimSpace(systemPrompt) != "" {
+				msgs = append(msgs, llm.Message{Role: "system", Content: systemPrompt})
+			}
+			msgs = append(msgs, llm.Message{Role: "user", Content: userPrompt})
+			_, sErr := activeLLM.Stream(tenant.WithID(llmCtx, tenantID), llm.TurnReq{
+				Messages: msgs,
+			}, func(delta string) error {
+				sb.WriteString(delta)
+				return nil
+			})
+			if sErr != nil {
+				return "", sErr
+			}
+			return sb.String(), nil
+		}
+	}
+
+	extractOut := speech.ExtractCallTags(ctx, speech.TagExtractInput{
+		Utterances:  tagUtters,
+		Direction:   meta.Direction,
+		DurationSec: fm.DurationSec,
+		Resolution:  fm.Resolution,
+		CurrentTags: store.ParseEntryTags(entry.Tags),
+		LockedTags:  entry.LockedTags,
+		Defs:        defSpecs,
+		LLMFunc:     llmFn,
+	})
+	signalMatches := speech.ExtractSignalTags(speech.SignalTagInput{
+		Answered:           true,
+		DurationSec:        fm.DurationSec,
+		CustomerUtterances: len(rightUtters),
+	})
+
+	var (
+		addTags        []string
+		candidateNames []string
+		primarySeq     *int
+		primaryQuote   string
+		primaryReason  string
+	)
+	for _, m := range extractOut.Matched {
+		addTags = append(addTags, m.Name)
+		if primarySeq == nil && m.UtteranceSeq > 0 {
+			seqVal := m.UtteranceSeq
+			primarySeq = &seqVal
+			primaryQuote = m.Quote
+			primaryReason = m.Reason
+		}
+	}
+	for _, c := range extractOut.Candidates {
+		candidateNames = append(candidateNames, c.Name)
+		if primarySeq == nil && c.UtteranceSeq > 0 {
+			seqVal := c.UtteranceSeq
+			primarySeq = &seqVal
+			primaryQuote = c.Quote
+			primaryReason = c.Reason
+		}
+	}
+	for _, sm := range signalMatches {
+		addTags = append(addTags, sm.Name)
+		if primaryReason == "" && sm.Reason != "" {
+			primaryReason = sm.Reason
+		}
+	}
+
+	if len(addTags) == 0 && len(candidateNames) == 0 {
+		return store.TagApplyResult{
+			EntryID:     entryID,
+			CurrentTags: store.ParseEntryTags(entry.Tags),
+			LockedTags:  entry.LockedTags,
+		}, nil
+	}
+
+	seatName := firstNonEmpty(sp.Spec.SeatName, "值班专员")
+	res, aErr := s.cfg.PGStore.ApplyCustomerTags(ctx, tenantID, store.TagApplyInput{
+		EntryID:        entryID,
+		CallID:         dbCallID,
+		DeptID:         deptID,
+		ActorKind:      "postcall_auto",
+		ActorName:      seatName,
+		AddTags:        addTags,
+		CandidateNames: candidateNames,
+		UtteranceSeq:   primarySeq,
+		Quote:          primaryQuote,
+		Reason:         primaryReason,
+	})
+	if aErr != nil {
+		log.Warn("apply post-call auto tags failed", slog.String("entry_id", entryID), slog.String("db_call_id", dbCallID), slog.Any("err", aErr))
+		return store.TagApplyResult{
+			EntryID:     entryID,
+			CurrentTags: store.ParseEntryTags(entry.Tags),
+			LockedTags:  entry.LockedTags,
+		}, nil
+	}
+
+	replacedNames := make([]string, 0, len(res.ReplacedTags))
+	for _, rep := range res.ReplacedTags {
+		if old := strings.TrimSpace(rep.Old); old != "" {
+			replacedNames = append(replacedNames, old)
+		}
+	}
+	if hub := s.wsHub(); hub != nil && (len(res.AddedTags) > 0 || len(replacedNames) > 0 || len(res.CandidateTags) > 0) {
+		hub.EmitCallTagged(tenantID, dbCallID, entryID, res.AddedTags, replacedNames, res.CandidateTags)
+	}
+	return res, replacedNames
+}
+
+func mergeUniqueTagStrings(base, extra []string) []string {
+	out := make([]string, 0, len(base)+len(extra))
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, list := range [][]string{base, extra} {
+		for _, raw := range list {
+			v := strings.TrimSpace(raw)
+			if v == "" {
+				continue
+			}
+			if _, dup := seen[v]; dup {
+				continue
+			}
+			seen[v] = struct{}{}
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func extractCustomerNameFromEvidence(extractedFields map[string]any, rightUtters []store.Utterance) string {

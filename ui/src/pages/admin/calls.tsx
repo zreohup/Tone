@@ -1,7 +1,7 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { type ChangeEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField } from '../../components/controls-gate'
-import { LiveWall } from '../../components/live-wall'
+import { CustomerTagBadges, CustomerTagsDrawer, LiveWall } from '../../components/live-wall'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
 import { GlassSearch } from '../../components/liquid-glass/glass-search'
@@ -10,6 +10,7 @@ import { formatUserError } from '../../err/biz-err'
 import type { TrackSoloMode } from '../../lib/audio-player'
 import { apiFetch, downloadWithPoP } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
+import { listTags, previewTagEntries } from '../../lib/tags-api'
 import type {
   AuditItem,
   BatchAbortResponse,
@@ -18,6 +19,7 @@ import type {
   CallItem,
   RouteItem,
   SchemaFieldSpec,
+  TagDefItem,
 } from '../../lib/types'
 
 interface CallStatsSummary {
@@ -52,6 +54,7 @@ type CallWithMeta = CallItem & {
   voiceMode?: string
   cost_micros?: number
   costMicros?: number
+  candidate_tags?: string[]
 }
 
 function formatRmbFromMicros(micros?: number): string {
@@ -318,11 +321,22 @@ export function CallsPage() {
   // Real batch builder inputs
   const [batchName, setBatchName] = useState('')
   const [batchRouteId, setBatchRouteId] = useState('')
-  const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs'>('manual')
+  const [batchSource, setBatchSource] = useState<'manual' | 'entries' | 'briefs' | 'tags'>('manual')
   const [batchNumbers, setBatchNumbers] = useState('')
   const [batchEntryTag, setBatchEntryTag] = useState('')
   const [batchBriefIds, setBatchBriefIds] = useState<string[]>([])
+  const [batchIncludeTags, setBatchIncludeTags] = useState<string[]>([])
+  const [batchExcludeTags, setBatchExcludeTags] = useState<string[]>([])
+  const [tagDefs, setTagDefs] = useState<TagDefItem[]>([])
+  const [tagPreviewCount, setTagPreviewCount] = useState<number | null>(null)
+  const [tagPreviewLoading, setTagPreviewLoading] = useState(false)
+  const [tagPreviewError, setTagPreviewError] = useState('')
   const [batchReason, setBatchReason] = useState('')
+  const [tagDrawerTarget, setTagDrawerTarget] = useState<{
+    entryId: string
+    customerName?: string
+    phone?: string
+  } | null>(null)
 
   // Customer entries CRUD + CSV import inputs
   const [editingEntryId, setEditingEntryId] = useState('')
@@ -359,7 +373,7 @@ export function CallsPage() {
     if (!mountedRef.current) return
     setLoadError('')
     try {
-      const [statRes, batRes, rtRes, entRes, callRes, recRes, brfRes, audRes, schRes] = await Promise.allSettled([
+      const [statRes, batRes, rtRes, entRes, callRes, recRes, brfRes, audRes, schRes, tagRes] = await Promise.allSettled([
         apiFetch<CallStatsSummary>('GET', '/api/v1/calls/stats?days=7', undefined, true),
         apiFetch<{ items?: BatchRecord[]; batches?: BatchRecord[] }>('GET', '/api/v1/batches', undefined, true),
         apiFetch<{ items?: RouteItem[]; routes?: RouteItem[] }>('GET', '/api/v1/routes', undefined, true),
@@ -374,6 +388,7 @@ export function CallsPage() {
           undefined,
           true,
         ),
+        listTags(),
       ])
       if (!mountedRef.current) return
 
@@ -415,6 +430,9 @@ export function CallsPage() {
         }
         setSchemaFieldLabels(map)
       }
+      if (tagRes.status === 'fulfilled') {
+        setTagDefs(tagRes.value)
+      }
     } catch (err) {
       if (mountedRef.current) {
         setLoadError(formatUserError(err, '加载外呼与质检数据失败，请稍后重试'))
@@ -425,6 +443,50 @@ export function CallsPage() {
   useEffect(() => {
     void loadAll()
   }, [loadAll])
+
+  useEffect(() => {
+    if (batchSource !== 'tags') return
+    if (tagDefs.length === 0) {
+      void listTags()
+        .then((items) => {
+          if (mountedRef.current) setTagDefs(items)
+        })
+        .catch(() => {})
+    }
+  }, [batchSource, tagDefs.length])
+
+  useEffect(() => {
+    if (batchSource !== 'tags') return
+    if (batchIncludeTags.length === 0 && batchExcludeTags.length === 0) {
+      setTagPreviewCount(null)
+      setTagPreviewError('')
+      setTagPreviewLoading(false)
+      return
+    }
+    let cancelled = false
+    setTagPreviewLoading(true)
+    setTagPreviewError('')
+    void previewTagEntries(batchIncludeTags, batchExcludeTags)
+      .then((res) => {
+        if (!cancelled && mountedRef.current) {
+          setTagPreviewCount(res.total)
+        }
+      })
+      .catch((err) => {
+        if (!cancelled && mountedRef.current) {
+          setTagPreviewCount(null)
+          setTagPreviewError(formatUserError(err, '预览命中客户数失败，请稍后重试'))
+        }
+      })
+      .finally(() => {
+        if (!cancelled && mountedRef.current) {
+          setTagPreviewLoading(false)
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [batchSource, batchIncludeTags, batchExcludeTags])
 
   const entryById = useMemo(() => new Map(entries.map((e) => [e.id, e])), [entries])
   const entryByPhone = useMemo(() => {
@@ -482,6 +544,57 @@ export function CallsPage() {
   const toggleBatchBriefId = (id: string) => {
     setBatchBriefIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]))
   }
+
+  const toggleBatchIncludeTag = (name: string) => {
+    setBatchIncludeTags((prev) => (prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]))
+    setBatchExcludeTags((prev) => prev.filter((item) => item !== name))
+  }
+
+  const toggleBatchExcludeTag = (name: string) => {
+    setBatchExcludeTags((prev) => (prev.includes(name) ? prev.filter((item) => item !== name) : [...prev, name]))
+    setBatchIncludeTags((prev) => prev.filter((item) => item !== name))
+  }
+
+  const resolveCallEntry = useCallback(
+    (call: CallItem | null): EntryRow | undefined => {
+      if (!call) return undefined
+      const directId = call.entryId || call.entry_id
+      if (directId) {
+        const hit = entryById.get(directId)
+        if (hit) return hit
+      }
+      const phone = call.direction === 'inbound' ? call.caller : call.callee
+      const digits = normalizePhoneDigits(phone)
+      return digits ? entryByPhone.get(digits) : undefined
+    },
+    [entryById, entryByPhone],
+  )
+
+  const handleJumpToCall = useCallback(
+    (callId: string, utteranceSeq?: number | null) => {
+      setTagDrawerTarget(null)
+      setSelectedCallId(callId)
+      setViewMode('qa')
+      const targetCall = callById.get(callId)
+      if (targetCall) {
+        const matchedUtt =
+          typeof utteranceSeq === 'number'
+            ? targetCall.utterances.find((u) => u.seq === utteranceSeq)
+            : targetCall.utterances.find((u) => u.channel === 1)
+        if (matchedUtt) {
+          setPosMs(matchedUtt.startMs)
+          setSolo('ch1')
+          player.setSoloMode('ch1')
+          player.jumpToRange(matchedUtt.startMs, matchedUtt.endMs)
+          setPlaying(true)
+          notify('已跳转关联通话原声', `第 ${matchedUtt.seq} 句客户原话`, 'info')
+          return
+        }
+      }
+      notify('已定位关联通话', `已切换至通话 ${callId} 的双轨质检视图`, 'info')
+    },
+    [callById, notify, player],
+  )
 
   const durationMs = Math.max(1000, (selectedCall?.durationSec ?? 1) * 1000)
 
@@ -581,6 +694,16 @@ export function CallsPage() {
         return
       }
       payload.entry_tag = tag
+    } else if (batchSource === 'tags') {
+      if (batchIncludeTags.length === 0) {
+        notify('请选择包含标签', '按客户标签圈选至少需要勾选一个包含标签', 'error')
+        return
+      }
+      payload.include_tags = [...batchIncludeTags]
+      if (batchExcludeTags.length > 0) {
+        payload.exclude_tags = [...batchExcludeTags]
+      }
+      fallbackCount = tagPreviewCount ?? 0
     } else {
       const selectedIds = batchBriefIds.length > 0 ? batchBriefIds : pendingBriefs.map((b) => b.id)
       if (selectedIds.length === 0) {
@@ -597,6 +720,9 @@ export function CallsPage() {
       setBatchNumbers('')
       setBatchEntryTag('')
       setBatchBriefIds([])
+      setBatchIncludeTags([])
+      setBatchExcludeTags([])
+      setTagPreviewCount(null)
       setBatchReason('')
       const skippedCount = res.skipped_opt_out ?? 0
       const queuedCount = res.total_count ?? res.queued_count ?? res.queued ?? fallbackCount
@@ -818,7 +944,7 @@ export function CallsPage() {
       </section>
 
       {/* Dual-platform multi-queue & concurrent live call wall */}
-      <LiveWall />
+      <LiveWall onJumpCall={handleJumpToCall} />
 
       {/* Batch Builder + Active Batches */}
       <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
@@ -853,12 +979,13 @@ export function CallsPage() {
             <select
               aria-label="目标名单来源"
               value={batchSource}
-              onChange={(e) => setBatchSource(e.target.value as 'manual' | 'entries' | 'briefs')}
+              onChange={(e) => setBatchSource(e.target.value as 'manual' | 'entries' | 'briefs' | 'tags')}
               className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
             >
               <option value="manual">粘贴号码列表</option>
               <option value="entries">按档案标签筛选</option>
               <option value="briefs">待回访简报队列</option>
+              <option value="tags">按客户标签圈选</option>
             </select>
           </Field>
           {batchSource === 'manual' && (
@@ -961,6 +1088,99 @@ export function CallsPage() {
                 </div>
               )}
             </Field>
+          )}
+          {batchSource === 'tags' && (
+            <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 md:col-span-12" data-testid="batch-tags-builder">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium text-white">按客户标签组合圈选可外呼客群</span>
+                <span
+                  data-testid="batch-tag-preview-count"
+                  className="rounded-full border border-emerald-400/35 bg-emerald-500/10 px-2.5 py-0.5 tabular-nums text-[11px] font-medium text-emerald-200"
+                >
+                  {tagPreviewLoading
+                    ? '正在测算命中客户数...'
+                    : tagPreviewError
+                      ? tagPreviewError
+                      : tagPreviewCount !== null
+                        ? `预计命中可外呼客户 ${tagPreviewCount} 人（已排除退订）`
+                        : '请选择包含标签以实时预览命中客户数'}
+                </span>
+              </div>
+
+              {tagDefs.length === 0 ? (
+                <div className="rounded-lg border border-white/10 bg-slate-950/50 px-3 py-2 text-slate-400">
+                  暂无可用客户标签字典，请先在「部门与岗位」页维护客户标签
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                  <Field className="flex flex-col gap-1.5">
+                    <FieldLabel className="text-slate-300">包含标签（需命中已选标签）</FieldLabel>
+                    <div
+                      role="group"
+                      aria-label="包含标签"
+                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/10 bg-slate-950/50 p-2"
+                    >
+                      {tagDefs
+                        .filter((t) => t.enabled !== false)
+                        .map((t) => {
+                          const active = batchIncludeTags.includes(t.name)
+                          return (
+                            <button
+                              key={`inc-${t.id}`}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleBatchIncludeTag(t.name)}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                active
+                                  ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
+                                  : t.kind === 'candidate'
+                                    ? 'border-dashed border-lime-400/45 bg-[#C4F82A]/5 text-[#C4F82A] hover:bg-[#C4F82A]/15'
+                                    : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/[0.1]'
+                              }`}
+                            >
+                              <span>{t.name}</span>
+                              {t.kind === 'candidate' && <span className="text-[9px] opacity-80">新提炼</span>}
+                            </button>
+                          )
+                        })}
+                    </div>
+                  </Field>
+
+                  <Field className="flex flex-col gap-1.5">
+                    <FieldLabel className="text-slate-300">排除标签（命中则自动剔除）</FieldLabel>
+                    <div
+                      role="group"
+                      aria-label="排除标签"
+                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/10 bg-slate-950/50 p-2"
+                    >
+                      {tagDefs
+                        .filter((t) => t.enabled !== false)
+                        .map((t) => {
+                          const active = batchExcludeTags.includes(t.name)
+                          return (
+                            <button
+                              key={`exc-${t.id}`}
+                              type="button"
+                              aria-pressed={active}
+                              onClick={() => toggleBatchExcludeTag(t.name)}
+                              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
+                                active
+                                  ? 'border-rose-400/60 bg-rose-500/20 text-rose-100'
+                                  : t.kind === 'candidate'
+                                    ? 'border-dashed border-lime-400/45 bg-[#C4F82A]/5 text-[#C4F82A] hover:bg-[#C4F82A]/15'
+                                    : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/[0.1]'
+                              }`}
+                            >
+                              <span>{t.name}</span>
+                              {t.kind === 'candidate' && <span className="text-[9px] opacity-80">新提炼</span>}
+                            </button>
+                          )
+                        })}
+                    </div>
+                  </Field>
+                </div>
+              )}
+            </div>
           )}
           <Field className="flex flex-col gap-1 md:col-span-12">
             <FieldLabel className="text-slate-300">回访事由与背景说明</FieldLabel>
@@ -1075,6 +1295,82 @@ export function CallsPage() {
       </section>
 
       {viewMode === 'qa' && (
+        <div className="space-y-4">
+          {calls.length > 0 && (
+            <section
+              data-testid="qa-calls-list"
+              className="rounded-2xl border border-white/10 bg-[#0d1424] p-3 text-xs"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="font-semibold text-white">质检话单列表（{calls.length}）</span>
+                <span className="text-[11px] text-slate-400">点选话单查看波形，点击标签打开客户变更记录</span>
+              </div>
+              <div className="flex gap-2 overflow-x-auto pb-1">
+                {calls
+                  .filter((c) => !query || c.callee.includes(query) || c.caller.includes(query) || c.id.includes(query))
+                  .slice(0, 12)
+                  .map((c) => {
+                    const cMeta = c as CallWithMeta
+                    const cEntry = resolveCallEntry(c)
+                    const cEntryId = c.entryId || c.entry_id || cEntry?.id || ''
+                    const cName = c.customerName || c.customer_name || c.entryName || c.entry_name || cEntry?.name || c.callee
+                    const cPhone = c.direction === 'inbound' ? c.caller : c.callee
+                    const cTags = [...normalizeTags(c.tags), ...normalizeTags(cEntry?.tags)]
+                    const isSel = selectedCall?.id === c.id
+                    return (
+                      <div
+                        key={c.id}
+                        role="button"
+                        tabIndex={0}
+                        data-testid={`qa-call-item-${c.id}`}
+                        onClick={() => setSelectedCallId(c.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault()
+                            setSelectedCallId(c.id)
+                          }
+                        }}
+                        className={`min-w-52 shrink-0 cursor-pointer space-y-1.5 rounded-xl border p-2.5 text-left transition ${
+                          isSel
+                            ? 'border-sky-400/60 bg-sky-500/15'
+                            : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-medium text-white">{cName}</span>
+                          <span className="tabular-nums text-[10px] text-slate-400">{c.durationSec}秒</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                          <span className="font-mono">{cPhone}</span>
+                          {cEntryId && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setTagDrawerTarget({ entryId: cEntryId, customerName: cName, phone: cPhone })
+                              }}
+                              className="text-[10px] text-sky-300 hover:underline"
+                            >
+                              查看标签记录
+                            </button>
+                          )}
+                        </div>
+                        <CustomerTagBadges
+                          tags={cTags}
+                          addedTags={c.added_tags}
+                          candidateTags={cMeta.candidate_tags}
+                          onTagClick={
+                            cEntryId
+                              ? () => setTagDrawerTarget({ entryId: cEntryId, customerName: cName, phone: cPhone })
+                              : undefined
+                          }
+                        />
+                      </div>
+                    )
+                  })}
+              </div>
+            </section>
+          )}
         <div className="grid grid-cols-12 gap-4">
           <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -1101,6 +1397,55 @@ export function CallsPage() {
               </div>
               <span className="font-mono text-emerald-300">{selectedCall?.watermarkPayload || '未选中通话'}</span>
             </div>
+
+            {selectedCall && (() => {
+              const selMeta = selectedCall as CallWithMeta
+              const selEntry = resolveCallEntry(selectedCall)
+              const selEntryId = selectedCall.entryId || selectedCall.entry_id || selEntry?.id || ''
+              const selName =
+                selectedCall.customerName ||
+                selectedCall.customer_name ||
+                selectedCall.entryName ||
+                selectedCall.entry_name ||
+                selEntry?.name ||
+                selectedCall.callee
+              const selPhone = selectedCall.direction === 'inbound' ? selectedCall.caller : selectedCall.callee
+              const selTags = [...normalizeTags(selectedCall.tags), ...normalizeTags(selEntry?.tags)]
+              if (
+                selTags.length === 0 &&
+                (selectedCall.added_tags?.length ?? 0) === 0 &&
+                (selMeta.candidate_tags?.length ?? 0) === 0 &&
+                !selEntryId
+              ) {
+                return null
+              }
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-xs">
+                  <CustomerTagBadges
+                    tags={selTags}
+                    addedTags={selectedCall.added_tags}
+                    candidateTags={selMeta.candidate_tags}
+                    size="sm"
+                    onTagClick={
+                      selEntryId
+                        ? () => setTagDrawerTarget({ entryId: selEntryId, customerName: selName, phone: selPhone })
+                        : undefined
+                    }
+                  />
+                  {selEntryId && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTagDrawerTarget({ entryId: selEntryId, customerName: selName, phone: selPhone })
+                      }
+                      className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                    >
+                      查看标签记录
+                    </button>
+                  )}
+                </div>
+              )
+            })()}
 
             <canvas
               ref={canvasRef}
@@ -1240,6 +1585,7 @@ export function CallsPage() {
               ))
             )}
           </section>
+        </div>
         </div>
       )}
 
@@ -1384,13 +1730,36 @@ export function CallsPage() {
                       <tr key={e.id} className="h-9 hover:bg-white/[0.03]">
                         <td className="px-3 text-white">{e.name}</td>
                         <td className="px-3 font-mono text-sky-300">{e.phone}</td>
-                        <td className="px-3 text-slate-300">{normalizeTags(e.tags).join('、') || '—'}</td>
+                        <td className="px-3 py-1.5 text-slate-300">
+                          {normalizeTags(e.tags).length > 0 ? (
+                            <>
+                              <span className="sr-only">{normalizeTags(e.tags).join('、')}</span>
+                              <CustomerTagBadges
+                                tags={normalizeTags(e.tags)}
+                                onTagClick={() =>
+                                  setTagDrawerTarget({ entryId: e.id, customerName: e.name, phone: e.phone })
+                                }
+                              />
+                            </>
+                          ) : (
+                            '—'
+                          )}
+                        </td>
                         <td className="px-3">
                           <span className={e.opt_out ? 'text-rose-300' : 'text-emerald-300'}>
                             {e.opt_out ? '已退订禁呼' : '可外呼'}
                           </span>
                         </td>
                         <td className="flex items-center gap-2 px-3 py-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setTagDrawerTarget({ entryId: e.id, customerName: e.name, phone: e.phone })
+                            }
+                            className="text-emerald-300 hover:underline"
+                          >
+                            查看标签记录
+                          </button>
                           <button
                             type="button"
                             onClick={() => {
@@ -1708,6 +2077,28 @@ export function CallsPage() {
             </tbody>
           </table>
         </section>
+      )}
+      {tagDrawerTarget && (
+        <CustomerTagsDrawer
+          entryId={tagDrawerTarget.entryId}
+          customerName={tagDrawerTarget.customerName}
+          phone={tagDrawerTarget.phone}
+          onClose={() => setTagDrawerTarget(null)}
+          onJumpCall={handleJumpToCall}
+          onUpdated={(updated) => {
+            setEntries((prev) =>
+              prev.map((item) =>
+                item.id === updated.entry_id
+                  ? {
+                      ...item,
+                      tags: updated.tags,
+                      opt_out: typeof updated.opt_out === 'boolean' ? updated.opt_out : item.opt_out,
+                    }
+                  : item,
+              ),
+            )
+          }}
+        />
       )}
     </div>
   )

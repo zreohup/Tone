@@ -28,8 +28,8 @@ func TestDeptQueuesMigration24TablesForcedRLS(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 12 {
-		t.Fatalf("expected 12 migrations, got %d", migCnt)
+	if migCnt != 13 {
+		t.Fatalf("expected 13 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `
@@ -43,8 +43,8 @@ func TestDeptQueuesMigration24TablesForcedRLS(t *testing.T) {
 	`).Scan(&pubTables, &rlsEnabled, &rlsForced); err != nil {
 		t.Fatalf("inspect public RLS tables: %v", err)
 	}
-	if pubTables != 24 || rlsEnabled != 24 || rlsForced != 24 {
-		t.Fatalf("expected 24/24/24 forced RLS tables, got %d/%d/%d", pubTables, rlsEnabled, rlsForced)
+	if pubTables != 26 || rlsEnabled != 26 || rlsForced != 26 {
+		t.Fatalf("expected 26/26/26 forced RLS tables, got %d/%d/%d", pubTables, rlsEnabled, rlsForced)
 	}
 
 	for _, idx := range []struct {

@@ -1,7 +1,7 @@
 import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField, SwitchField, useGlassEnv } from '../../components/controls-gate'
-import { LiveWall } from '../../components/live-wall'
+import { CustomerTagBadges, CustomerTagsDrawer, LiveWall } from '../../components/live-wall'
 import { ToneAura, type ToneAuraState } from '../../components/tone-aura'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
@@ -10,9 +10,11 @@ import { GlassSelect } from '../../components/liquid-glass/glass-select'
 import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
+import { getEntryTags } from '../../lib/tags-api'
 import type {
   BriefItem,
   CallSteeredEvent,
+  CallTaggedEvent,
   CallTransferEvent,
   GateState,
   LiveCallItem,
@@ -188,6 +190,7 @@ export function PhonePage() {
     setVoiceCallState,
     seatState,
     setSeatState,
+    activeCalls,
     liveUtterances,
     audioLevels,
     openModal,
@@ -221,6 +224,17 @@ export function PhonePage() {
   const [steerNotice, setSteerNotice] = useState<CallSteeredEvent | null>(null)
   const [transferCard, setTransferCard] = useState<CallTransferEvent | null>(null)
   const [acceptingTransfer, setAcceptingTransfer] = useState(false)
+  const [activeEntryTags, setActiveEntryTags] = useState<{
+    entryId: string
+    tags: string[]
+    addedTags: string[]
+    candidateTags: string[]
+  }>({ entryId: '', tags: [], addedTags: [], candidateTags: [] })
+  const [tagDrawerTarget, setTagDrawerTarget] = useState<{
+    entryId: string
+    customerName?: string
+    phone?: string
+  } | null>(null)
 
   useEffect(() => {
     const ctrl = createSoftphoneController(
@@ -260,19 +274,38 @@ export function PhonePage() {
       setVoiceCallState('takeover')
       notify('协同转人工交接', ev.reason, 'info')
     }
+    const onCallTagged = (raw: unknown) => {
+      const rec = unwrapEventRecord(raw)
+      if (!rec) return
+      const payload = rec as unknown as CallTaggedEvent
+      const eid = String(payload.entry_id ?? '').trim()
+      if (!eid) return
+      setActiveEntryTags((prev) => {
+        if (prev.entryId && prev.entryId !== eid) return prev
+        return {
+          entryId: eid,
+          tags: payload.tags ?? prev.tags,
+          addedTags: payload.added_tags ?? prev.addedTags,
+          candidateTags: payload.candidate_tags ?? prev.candidateTags,
+        }
+      })
+    }
 
     const cleanups: Array<() => void> = []
     const onEvt = typeof window !== 'undefined' ? window.runtime?.EventsOn : undefined
     if (onEvt) {
       const offSteer = onEvt('call.steered', onSteered)
       const offTransfer = onEvt('call.transfer', onTransfer)
+      const offTagged = onEvt('call.tagged', onCallTagged)
       if (offSteer) cleanups.push(offSteer)
       if (offTransfer) cleanups.push(offTransfer)
+      if (offTagged) cleanups.push(offTagged)
     }
 
     if (typeof window !== 'undefined') {
       const handleSteerDom = (e: Event) => onSteered((e as CustomEvent).detail)
       const handleTransferDom = (e: Event) => onTransfer((e as CustomEvent).detail)
+      const handleTaggedDom = (e: Event) => onCallTagged((e as CustomEvent).detail)
       for (const evtName of ['call.steered', 'vox:call.steered']) {
         window.addEventListener(evtName, handleSteerDom)
         cleanups.push(() => window.removeEventListener(evtName, handleSteerDom))
@@ -280,6 +313,10 @@ export function PhonePage() {
       for (const evtName of ['call.transfer', 'vox:call.transfer']) {
         window.addEventListener(evtName, handleTransferDom)
         cleanups.push(() => window.removeEventListener(evtName, handleTransferDom))
+      }
+      for (const evtName of ['call.tagged', 'vox:call.tagged']) {
+        window.addEventListener(evtName, handleTaggedDom)
+        cleanups.push(() => window.removeEventListener(evtName, handleTaggedDom))
       }
     }
 
@@ -562,6 +599,64 @@ export function PhonePage() {
   }
 
   const activeBrief = briefs.find((b) => b.id === selectedBriefId) ?? briefs[0]
+  const activeCallMeta = activeCallId ? activeCalls[activeCallId] : undefined
+  const activeEntryId =
+    activeCallMeta?.entry_id ||
+    activeBrief?.entryId ||
+    (activeBrief as unknown as { entry_id?: string } | undefined)?.entry_id ||
+    ''
+  const activeCustomerName =
+    activeCallMeta?.customer_name ||
+    activeBrief?.customer_name ||
+    activeBrief?.entry_name ||
+    activeBrief?.entryLabel ||
+    ''
+  const activeCustomerPhone = activeCallMeta?.phone || activeBrief?.phone || dialQuery
+
+  useEffect(() => {
+    if (!activeEntryId) {
+      setActiveEntryTags({ entryId: '', tags: [], addedTags: [], candidateTags: [] })
+      return
+    }
+    let cancelled = false
+    void getEntryTags(activeEntryId)
+      .then((res) => {
+        if (!cancelled) {
+          setActiveEntryTags({
+            entryId: activeEntryId,
+            tags: res.tags,
+            addedTags: activeCallMeta?.added_tags ?? [],
+            candidateTags: activeCallMeta?.candidate_tags ?? [],
+          })
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActiveEntryTags({
+            entryId: activeEntryId,
+            tags: activeCallMeta?.tags ?? [],
+            addedTags: activeCallMeta?.added_tags ?? [],
+            candidateTags: activeCallMeta?.candidate_tags ?? [],
+          })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeEntryId, activeCallMeta?.tags, activeCallMeta?.added_tags, activeCallMeta?.candidate_tags])
+
+  const displayPhoneTags =
+    activeEntryTags.entryId === activeEntryId && activeEntryTags.tags.length > 0
+      ? activeEntryTags.tags
+      : activeCallMeta?.tags ?? []
+  const displayPhoneAddedTags =
+    activeEntryTags.entryId === activeEntryId && activeEntryTags.addedTags.length > 0
+      ? activeEntryTags.addedTags
+      : activeCallMeta?.added_tags ?? []
+  const displayPhoneCandidateTags =
+    activeEntryTags.entryId === activeEntryId && activeEntryTags.candidateTags.length > 0
+      ? activeEntryTags.candidateTags
+      : activeCallMeta?.candidate_tags ?? []
 
   return (
     <div data-testid="page-p2" className="space-y-4">
@@ -807,6 +902,56 @@ export function PhonePage() {
             </span>
           </div>
         </div>
+
+        {(activeEntryId ||
+          displayPhoneTags.length > 0 ||
+          displayPhoneAddedTags.length > 0 ||
+          displayPhoneCandidateTags.length > 0) && (
+          <div
+            data-testid="phone-customer-tags-bar"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-slate-400">客户标签</span>
+              {displayPhoneTags.length > 0 ||
+              displayPhoneAddedTags.length > 0 ||
+              displayPhoneCandidateTags.length > 0 ? (
+                <CustomerTagBadges
+                  tags={displayPhoneTags}
+                  addedTags={displayPhoneAddedTags}
+                  candidateTags={displayPhoneCandidateTags}
+                  onTagClick={
+                    activeEntryId
+                      ? () =>
+                          setTagDrawerTarget({
+                            entryId: activeEntryId,
+                            customerName: activeCustomerName,
+                            phone: activeCustomerPhone,
+                          })
+                      : undefined
+                  }
+                />
+              ) : (
+                <span className="text-[11px] text-slate-500">暂无标签</span>
+              )}
+            </div>
+            {activeEntryId && (
+              <button
+                type="button"
+                onClick={() =>
+                  setTagDrawerTarget({
+                    entryId: activeEntryId,
+                    customerName: activeCustomerName,
+                    phone: activeCustomerPhone,
+                  })
+                }
+                className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+              >
+                查看标签记录
+              </button>
+            )}
+          </div>
+        )}
 
         {transferCard && (
           <div
@@ -1061,45 +1206,76 @@ export function PhonePage() {
                   {loadError || '当前暂无待回拨的风险简报'}
                 </div>
               ) : (
-                briefs.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedBriefId(b.id)
-                      setActiveBriefId(b.id)
-                    }}
-                    className={`flex w-full gap-2.5 rounded-xl border p-2.5 text-left text-xs ${
-                      selectedBriefId === b.id
-                        ? 'border-sky-400/60 bg-sky-500/10'
-                        : 'border-white/10 bg-white/[0.03]'
-                    }`}
-                  >
-                    <span
-                      className={`w-1 shrink-0 rounded-full ${
-                        b.risk === 'critical'
-                          ? 'bg-rose-500'
-                          : b.risk === 'high'
-                            ? 'bg-amber-400'
-                            : 'bg-sky-400'
+                briefs.map((b) => {
+                  const briefEntryId =
+                    b.entryId || (b as unknown as { entry_id?: string }).entry_id || ''
+                  const briefCustomerName = b.customer_name || b.entry_name || b.entryLabel || b.phone
+                  return (
+                    <div
+                      key={b.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => {
+                        setSelectedBriefId(b.id)
+                        setActiveBriefId(b.id)
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault()
+                          setSelectedBriefId(b.id)
+                          setActiveBriefId(b.id)
+                        }
+                      }}
+                      className={`flex w-full cursor-pointer gap-2.5 rounded-xl border p-2.5 text-left text-xs ${
+                        selectedBriefId === b.id
+                          ? 'border-sky-400/60 bg-sky-500/10'
+                          : 'border-white/10 bg-white/[0.03]'
                       }`}
-                    />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center justify-between gap-1.5 font-medium text-white">
-                        <span className="truncate">{b.customer_name || b.entry_name || b.entryLabel || b.phone}</span>
-                        <div className="flex shrink-0 items-center gap-1.5">
-                          {b.auto_callback && b.status === 'scheduled' && (
-                            <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                              到点自动回拨
-                            </span>
-                          )}
-                          <span className="text-[11px] text-slate-400">{b.claimedUntil ?? briefRiskLabel(b.risk)}</span>
+                    >
+                      <span
+                        className={`w-1 shrink-0 rounded-full ${
+                          b.risk === 'critical'
+                            ? 'bg-rose-500'
+                            : b.risk === 'high'
+                              ? 'bg-amber-400'
+                              : 'bg-sky-400'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex items-center justify-between gap-1.5 font-medium text-white">
+                          <span className="truncate">{briefCustomerName}</span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            {b.auto_callback && b.status === 'scheduled' && (
+                              <span className="rounded-full border border-emerald-400/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                                到点自动回拨
+                              </span>
+                            )}
+                            <span className="text-[11px] text-slate-400">{b.claimedUntil ?? briefRiskLabel(b.risk)}</span>
+                          </div>
                         </div>
+                        <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
+                        {briefEntryId && (
+                          <div className="flex justify-end pt-0.5">
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                setTagDrawerTarget({
+                                  entryId: briefEntryId,
+                                  customerName: briefCustomerName,
+                                  phone: b.phone,
+                                })
+                              }}
+                              className="text-[10px] text-sky-300 hover:underline"
+                            >
+                              查看标签记录
+                            </button>
+                          </div>
+                        )}
                       </div>
-                      <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
                     </div>
-                  </button>
-                ))
+                  )
+                })
               )}
             </div>
 
@@ -1152,6 +1328,24 @@ export function PhonePage() {
         )}
       </section>
       </div>
+
+      {tagDrawerTarget && (
+        <CustomerTagsDrawer
+          entryId={tagDrawerTarget.entryId}
+          customerName={tagDrawerTarget.customerName}
+          phone={tagDrawerTarget.phone}
+          onClose={() => setTagDrawerTarget(null)}
+          onUpdated={(updated) => {
+            if (updated.entry_id === activeEntryId) {
+              setActiveEntryTags((prev) => ({
+                ...prev,
+                entryId: updated.entry_id,
+                tags: updated.tags,
+              }))
+            }
+          }}
+        />
+      )}
     </div>
   )
 }

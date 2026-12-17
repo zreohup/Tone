@@ -3,12 +3,39 @@ package main
 import (
 	"context"
 	"flag"
+	"io/fs"
 	"log"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 )
+
+const (
+	toneIconAssetRelPath = "assets/tone-logo/tone-mark-lime-on-dark-2048.png"
+	toneBuildIconRelPath = "build/appicon.png"
+	pngMagicHeader       = "\x89PNG\r\n\x1a\n"
+)
+
+func isPNGBytes(data []byte) bool {
+	return len(data) >= len(pngMagicHeader) && string(data[:len(pngMagicHeader)]) == pngMagicHeader
+}
+
+func loadAppIconFromFS(fsys fs.FS, paths ...string) []byte {
+	if fsys == nil {
+		return nil
+	}
+	for _, p := range paths {
+		if p == "" {
+			continue
+		}
+		data, err := fs.ReadFile(fsys, p)
+		if err == nil && isPNGBytes(data) {
+			return data
+		}
+	}
+	return nil
+}
 
 // WindowCtrl abstracts Wails runtime window and event primitives for desktop and headless tests.
 type WindowCtrl interface {

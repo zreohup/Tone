@@ -10,6 +10,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"math"
@@ -24,6 +25,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vox/internal/llm"
@@ -2711,5 +2713,257 @@ func TestMediaWSLocalOmniMidCallFallbackToCascadePG(t *testing.T) {
 	detailStr := string(audits[0].Detail)
 	if !strings.Contains(detailStr, speech.DriverLocalOmni) || !strings.Contains(detailStr, speech.DriverLocalCascade) {
 		t.Fatalf("audit detail missing failover drivers: %s", detailStr)
+	}
+}
+
+func TestFinalizeCallAutoTaggingSecondCallMemoryAndEscalationPG(t *testing.T) {
+	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	if dsn == "" {
+		t.Skip("VOX_TEST_PG_DSN is not set; skipping PG auto-tagging test")
+	}
+	ctx := context.Background()
+	adminPool, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatalf("open admin pool: %v", err)
+	}
+	t.Cleanup(func() { adminPool.Close() })
+
+	if err := store.Migrate(ctx, adminPool); err != nil {
+		t.Fatalf("store.Migrate: %v", err)
+	}
+	const roleName = "vox_media_test_app"
+	const rolePass = "vox_media_test_secret_2026"
+	if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
+		t.Fatalf("store.EnsureAppRole: %v", err)
+	}
+	appCfg, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatalf("parse dsn: %v", err)
+	}
+	appCfg.ConnConfig.User = roleName
+	appCfg.ConnConfig.Password = rolePass
+	appPool, err := pgxpool.NewWithConfig(ctx, appCfg)
+	if err != nil {
+		t.Fatalf("open app pool: %v", err)
+	}
+	t.Cleanup(func() { appPool.Close() })
+
+	pg, err := store.New(appPool)
+	if err != nil {
+		t.Fatalf("store.New: %v", err)
+	}
+
+	suffix := store.NewUUIDv7()[24:]
+	tid := "t_tag_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Auto Tag Org",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  "grp_tag_" + suffix,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dept, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "sales_" + suffix,
+		Name:        "企业销售部",
+		SeatName:    "周晴",
+		SeatRole:    "方案顾问",
+		DialectMode: "mandarin_clear",
+		AmbientKind: "office_desk",
+		AmbientDB:   -40,
+		IMPolicy:    "actionable",
+		GroupID:     "grp_tag_" + suffix,
+		MaxInbound:  4,
+		MaxOutbound: 4,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+
+	srv := newMediaWSServer(mediaWSConfig{
+		Edition:        "onprem",
+		PGStore:        pg,
+		DefaultGroupID: "grp_tag_" + suffix,
+		Logger:         NewLogger(&bytes.Buffer{}, slog.LevelError),
+	})
+
+	phone := "1390000" + suffix[len(suffix)-4:]
+	if len(phone) != 11 {
+		phone = "13900007788"
+	}
+	now := time.Now().UTC()
+	call1, err := pg.UpsertCallTrack(ctx, tid, store.Call{
+		Direction: "inbound",
+		DeptID:    dept.ID,
+		Caller:    phone,
+		Callee:    "02188889999",
+		Status:    "active",
+		StartedAt: &now,
+	})
+	if err != nil {
+		t.Fatalf("UpsertCallTrack: %v", err)
+	}
+	utters1 := []store.Utterance{
+		{TenantID: tid, CallID: call1.ID, Seq: 1, Channel: 0, Text: "您好，这里是企业销售部，请问有什么可以帮您？"},
+		{TenantID: tid, CallID: call1.ID, Seq: 2, Channel: 1, Text: "我叫陈刚，对你们的方案很有兴趣，准备签约，请安排人工回电把合同发我"},
+	}
+	sp1 := callSpeechProfile{
+		AutoExtract: true,
+		DeptID:      dept.ID,
+		GroupID:     "grp_tag_" + suffix,
+		Timezone:    "Asia/Shanghai",
+		Context:     speech.CallContext{Direction: "inbound", Phone: phone},
+		Spec: speech.SessionSpec{
+			DeptID:   dept.ID,
+			DeptName: dept.Name,
+			SeatName: dept.SeatName,
+			IMPolicy: dept.IMPolicy,
+			GroupID:  dept.GroupID,
+		},
+	}
+
+	// Pass empty entryID to prove unknown inbound caller auto-creates entry and persists tags.
+	srv.finalizeCallAndExtract(ctx, srv.cfg.Logger, tid, call1.ID, "", mediaSessionMeta{
+		Direction: "inbound",
+		DeptID:    dept.ID,
+		Caller:    phone,
+		Callee:    "02188889999",
+	}, sp1, utters1, callFinalizeMeta{
+		DurationSec: 48,
+		Resolution:  "ai_auto",
+		AITurns:     1,
+		CustTurns:   1,
+	})
+
+	// 1. Verify customer entry auto-created with tags & name upgraded.
+	entries, err := pg.FindEntries(ctx, tid, store.EntryQuery{Query: phone, Limit: 5})
+	if err != nil || len(entries) == 0 {
+		t.Fatalf("FindEntries: err=%v len=%d", err, len(entries))
+	}
+	ent := entries[0]
+	if ent.Name != "陈刚" {
+		t.Fatalf("expected upgraded name 陈刚, got %q", ent.Name)
+	}
+	entTags := store.ParseEntryTags(ent.Tags)
+	tagSet := make(map[string]bool, len(entTags))
+	for _, tg := range entTags {
+		tagSet[tg] = true
+	}
+	for _, want := range []string{"高意向", "需人工回电", "已接通"} {
+		if !tagSet[want] {
+			t.Fatalf("expected entry tags to contain %q, got %v", want, entTags)
+		}
+	}
+
+	// 2. Verify tag_events bound to call_id and right-channel utterance_seq == 2.
+	events, err := pg.ListTagEvents(ctx, tid, ent.ID, 10)
+	if err != nil || len(events) == 0 {
+		t.Fatalf("ListTagEvents: err=%v len=%d", err, len(events))
+	}
+	ev0 := events[0]
+	if ev0.CallID != call1.ID || ev0.ActorKind != "postcall_auto" {
+		t.Fatalf("unexpected tag_event: call_id=%q actor_kind=%q", ev0.CallID, ev0.ActorKind)
+	}
+	if ev0.UtteranceSeq == nil || *ev0.UtteranceSeq != 2 {
+		t.Fatalf("expected tag_event utterance_seq=2, got %v", ev0.UtteranceSeq)
+	}
+	if strings.TrimSpace(ev0.Quote) == "" {
+		t.Fatalf("expected non-empty quote in tag_event")
+	}
+
+	// 3. Verify brief carries synced tags.
+	briefs, err := pg.ListBriefsFiltered(ctx, tid, store.BriefFilter{CallID: call1.ID, Limit: 5})
+	if err != nil || len(briefs) == 0 {
+		t.Fatalf("ListBriefsFiltered: err=%v len=%d", err, len(briefs))
+	}
+	briefTagStr := strings.Join(briefs[0].Tags, ",")
+	if !strings.Contains(briefTagStr, "高意向") || !strings.Contains(briefTagStr, "需人工回电") {
+		t.Fatalf("expected brief tags to include 高意向 & 需人工回电, got %v", briefs[0].Tags)
+	}
+
+	// 4. Verify outbox carries CallCompletedEvent tag deltas AND TopicCallEscalate (tag_escalated).
+	var (
+		sawCompleted bool
+		sawEscalate  bool
+	)
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `
+			SELECT topic, payload::text
+			FROM outbox
+			WHERE tenant_id = $1
+			ORDER BY id ASC
+		`, tid)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var topic, raw string
+			if sErr := rows.Scan(&topic, &raw); sErr != nil {
+				return sErr
+			}
+			switch topic {
+			case outbox.TopicCallCompleted:
+				var ce outbox.CallCompletedEvent
+				if uErr := json.Unmarshal([]byte(raw), &ce); uErr != nil {
+					return uErr
+				}
+				if ce.CallID == call1.ID {
+					sawCompleted = true
+					joined := strings.Join(ce.AddedTags, ",")
+					if !strings.Contains(joined, "高意向") || !strings.Contains(joined, "需人工回电") {
+						return fmt.Errorf("CallCompletedEvent missing tags: added=%v current=%v", ce.AddedTags, ce.CurrentTags)
+					}
+				}
+			case outbox.TopicCallEscalate:
+				var ee outbox.EscalationEvent
+				if uErr := json.Unmarshal([]byte(raw), &ee); uErr != nil {
+					return uErr
+				}
+				if ee.CallID == call1.ID {
+					sawEscalate = true
+					if ee.TriggerKind != "tag_escalated" {
+						return fmt.Errorf("expected TriggerKind=tag_escalated, got %q", ee.TriggerKind)
+					}
+					joined := strings.Join(ee.AddedTags, ",")
+					if !strings.Contains(joined, "需人工回电") {
+						return fmt.Errorf("EscalationEvent missing 需人工回电 in added_tags=%v", ee.AddedTags)
+					}
+				}
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("verify outbox events: %v", err)
+	}
+	if !sawCompleted {
+		t.Fatalf("expected call_completed outbox event for %s", call1.ID)
+	}
+	if !sawEscalate {
+		t.Fatalf("expected call_escalate outbox event triggered by tag_escalated for %s", call1.ID)
+	}
+
+	// 5. Verify second call from the same phone injects updated tags into CompileRolePrompt at Turn 0.
+	ent2, created2, err := pg.EnsureEntryByPhone(ctx, tid, phone, "来电客户")
+	if err != nil {
+		t.Fatalf("second call EnsureEntryByPhone: %v", err)
+	}
+	if created2 {
+		t.Fatalf("expected second call to reuse existing entry %s", ent.ID)
+	}
+	meta2 := mediaSessionMeta{
+		Direction: "inbound",
+		DeptID:    dept.ID,
+		Caller:    phone,
+		Callee:    "02188889999",
+	}
+	sp2 := srv.resolveCallSpeechProfile(ctx, tid, meta2)
+	cc2 := buildCallContext(meta2, &ent2, nil, &briefs[0])
+	applyCallContext(&sp2, cc2)
+	srv.loadCallSessionSpec(ctx, tid, meta2, &sp2, &ent2, dept.ID)
+	if !strings.Contains(sp2.RolePrompt, "高意向") || !strings.Contains(sp2.RolePrompt, "需人工回电") {
+		t.Fatalf("expected Turn-0 RolePrompt on second call to contain 高意向 and 需人工回电, got:\n%s", sp2.RolePrompt)
 	}
 }

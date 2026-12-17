@@ -1258,6 +1258,8 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		Targets        []json.RawMessage `json:"targets"`
 		NumbersText    string            `json:"numbers_text"`
 		EntryTag       string            `json:"entry_tag"`
+		IncludeTags    []string          `json:"include_tags"`
+		ExcludeTags    []string          `json:"exclude_tags"`
 		BriefIDs       []string          `json:"brief_ids"`
 		CallbackReason string            `json:"callback_reason"`
 		Variables      map[string]string `json:"variables"`
@@ -1272,7 +1274,11 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 		source = "manual"
 	}
 
-	var batchTargets []store.BatchTarget
+	var (
+		batchTargets []store.BatchTarget
+		includeTags  []string
+		excludeTags  []string
+	)
 	switch source {
 	case "manual":
 		parsed, tErr := parseBatchTargets(req.Targets)
@@ -1376,35 +1382,52 @@ func (p *Portal) handleBatches(w http.ResponseWriter, r *http.Request, ac *authC
 				})
 			}
 		}
+	case "tags":
+		includeTags = store.ParseEntryTags(strings.Join(req.IncludeTags, ","))
+		excludeTags = store.ParseEntryTags(strings.Join(req.ExcludeTags, ","))
+		if len(includeTags) == 0 && len(excludeTags) == 0 {
+			writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "include_tags or exclude_tags required")
+			return
+		}
 	default:
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "unsupported batch source")
 		return
 	}
-	if len(batchTargets) == 0 {
+	if source != "tags" && len(batchTargets) == 0 {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "non-empty targets required")
 		return
 	}
 	if p.edition == EditionCloud {
-		if _, err := p.billing.AcquireCallLease(r.Context(), ac.Claims.TID, "batch_probe", int64(len(batchTargets))*10000, false); err != nil {
-			if errors.Is(err, store.ErrInsufficientFunds) {
-				writeError(w, r, http.StatusPaymentRequired, ErrCodeInsufficientFunds, "insufficient balance for outbound batch")
-				return
+		leaseCount := len(batchTargets)
+		if source == "tags" && p.store != nil {
+			if matched, mErr := p.store.FindEntriesByTags(r.Context(), ac.Claims.TID, includeTags, excludeTags, true, 2000); mErr == nil {
+				leaseCount = len(matched)
+			}
+		}
+		if leaseCount > 0 {
+			if _, err := p.billing.AcquireCallLease(r.Context(), ac.Claims.TID, "batch_probe", int64(leaseCount)*10000, false); err != nil {
+				if errors.Is(err, store.ErrInsufficientFunds) {
+					writeError(w, r, http.StatusPaymentRequired, ErrCodeInsufficientFunds, "insufficient balance for outbound batch")
+					return
+				}
 			}
 		}
 	}
 	batchVars := cleanStringVars(req.Variables, req.CallbackReason)
 	if p.store != nil {
 		batch, err := p.store.CreateBatch(r.Context(), ac.Claims.TID, store.BatchCreate{
-			Name:      nonEmptyOr(req.Name, "外呼批次"),
-			Source:    source,
-			RouteID:   strings.TrimSpace(req.RouteID),
-			TrunkID:   strings.TrimSpace(req.TrunkID),
-			DeptID:    strings.TrimSpace(req.DeptID),
-			QueueKey:  strings.TrimSpace(req.QueueKey),
-			Priority:  req.Priority,
-			CreatedBy: ac.Claims.UID,
-			Variables: batchVars,
-			Targets:   batchTargets,
+			Name:        nonEmptyOr(req.Name, "外呼批次"),
+			Source:      source,
+			RouteID:     strings.TrimSpace(req.RouteID),
+			TrunkID:     strings.TrimSpace(req.TrunkID),
+			DeptID:      strings.TrimSpace(req.DeptID),
+			QueueKey:    strings.TrimSpace(req.QueueKey),
+			Priority:    req.Priority,
+			CreatedBy:   ac.Claims.UID,
+			Variables:   batchVars,
+			Targets:     batchTargets,
+			IncludeTags: includeTags,
+			ExcludeTags: excludeTags,
 		})
 		if err != nil {
 			if errors.Is(err, store.ErrInvalidArgument) {

@@ -4,7 +4,7 @@ import { SwitchField } from '../../components/controls-gate'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassBadge } from '../../components/liquid-glass/glass-badge'
 import { GlassInput, GlassInputError } from '../../components/liquid-glass/glass-input'
-import { ToneMark } from '../../components/tone-mark'
+import { ToneLockup } from '../../components/tone-mark'
 import { formatUserError } from '../../err/auth-err'
 import { apiFetch } from '../../lib/bridge'
 import { useAppStore } from '../../lib/store'
@@ -238,21 +238,22 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
   return (
     <div data-testid="page-p1-bootstrap" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4 py-6">
       <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
-        <div className="mb-5 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <ToneMark size={36} status="ready" />
-            <div>
-              <h1 className="text-lg font-semibold text-white">
-                {mode === 'bootstrap' ? '系统首次启用引导' : '首次登录口令更新'}
-              </h1>
-              <p className="text-xs text-slate-400">
-                {mode === 'bootstrap'
-                  ? '一次性完成授权导入、首位管理员创建与安全校验配置'
-                  : '当前使用初始临时口令，完成新口令设置后即可进入工作台'}
-              </p>
-            </div>
+        <div className="mb-5 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <ToneLockup size={36} variant="dark" />
+            <GlassBadge tint={0.5}>加密通道</GlassBadge>
           </div>
-          <GlassBadge tint={0.5}>加密通道</GlassBadge>
+          <div>
+            <h1 className="text-lg font-semibold text-white">
+              {mode === 'bootstrap' ? '系统首次启用引导' : '首次登录口令更新'}
+            </h1>
+            <p className="text-xs text-slate-400">
+              Tone 企业语音协同工作台 ·{' '}
+              {mode === 'bootstrap'
+                ? '一次性完成授权导入、首位管理员创建与安全校验配置'
+                : '当前使用初始临时口令，完成新口令设置后即可进入工作台'}
+            </p>
+          </div>
         </div>
 
         {clockSkewSec !== null && (

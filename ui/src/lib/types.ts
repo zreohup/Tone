@@ -324,10 +324,12 @@ export interface BatchTargetInput {
 export interface BatchCreateInput {
   name: string
   route_id: string
-  source?: 'manual' | 'entries' | 'briefs'
+  source?: 'manual' | 'entries' | 'briefs' | 'tags'
   targets?: Array<string | BatchTargetInput>
   numbers_text?: string
   entry_tag?: string
+  include_tags?: string[]
+  exclude_tags?: string[]
   brief_ids?: string[]
   callback_reason?: string
   variables?: Record<string, string>
@@ -418,6 +420,8 @@ export interface CallItem {
   watermarkPayload: string
   gateState: GateState
   protectedMeta?: string
+  tags?: string[]
+  added_tags?: string[]
   utterances: UtteranceItem[]
   records: RecordFieldItem[]
 }
@@ -632,6 +636,7 @@ export interface DeptQueueStat {
 
 export interface LiveCallItem {
   call_id: string
+  entry_id?: string
   direction: 'inbound' | 'outbound'
   dept_id?: string
   dept_name?: string
@@ -641,6 +646,9 @@ export interface LiveCallItem {
   purpose?: string
   started_at?: string
   duration_sec: number
+  tags?: string[]
+  added_tags?: string[]
+  candidate_tags?: string[]
   last_utterances?: UtteranceItem[]
   guard_hits?: number
   needs_attention?: boolean
@@ -650,5 +658,121 @@ export interface QueuesLiveSnapshot {
   trunks: TrunkLiveStat[]
   queues: DeptQueueStat[]
   active_calls: LiveCallItem[]
+  server_ts?: number
+}
+
+export type TagKind = 'preset' | 'candidate'
+
+export type TagActorKind = 'postcall_auto' | 'rule_signal' | 'dsbot_im' | 'manual' | 'tag_merge'
+
+export interface TagDefItem {
+  id: string
+  tenant_id?: string
+  dept_id: string
+  code: string
+  name: string
+  group_code: string
+  exclusive: boolean
+  kind: TagKind
+  color: string
+  criteria: string
+  auto_opt_out: boolean
+  escalate_im: boolean
+  hit_count: number
+  enabled: boolean
+  created_at?: string
+  updated_at?: string
+}
+
+export interface TagReplacementItem {
+  old: string
+  new: string
+  group_code?: string
+}
+
+export interface TagEventItem {
+  id: string
+  tenant_id?: string
+  entry_id: string
+  call_id?: string
+  dept_id?: string
+  actor_kind: TagActorKind | string
+  actor_name?: string
+  added_tags: string[]
+  replaced_tags: TagReplacementItem[]
+  removed_tags: string[]
+  after_tags: string[]
+  utterance_seq?: number | null
+  quote?: string
+  reason?: string
+  created_at: string
+}
+
+export interface EntryItem {
+  id: string
+  tenant_id?: string
+  name: string
+  phone: string
+  tags: string[] | string
+  locked_tags?: string[]
+  opt_out?: boolean
+  notes?: string
+  created_at?: string
+  updated_at?: string
+}
+
+export interface EntryTagsPayload {
+  entry_id: string
+  entry_name?: string
+  phone?: string
+  tags: string[]
+  locked_tags: string[]
+  opt_out?: boolean
+  events: TagEventItem[]
+}
+
+export interface EntryTagsUpdateInput {
+  add_tags?: string[]
+  remove_tags?: string[]
+  lock_tags?: string[]
+  unlock_tags?: string[]
+  reason?: string
+}
+
+export interface TagUpsertInput {
+  id?: string
+  dept_id?: string
+  code?: string
+  name: string
+  group_code?: string
+  exclusive?: boolean
+  kind?: TagKind
+  color?: string
+  criteria?: string
+  auto_opt_out?: boolean
+  escalate_im?: boolean
+  enabled?: boolean
+}
+
+export interface TagPromoteInput {
+  dept_id?: string
+  name?: string
+  group_code?: string
+  exclusive?: boolean
+  color?: string
+  criteria?: string
+  auto_opt_out?: boolean
+  escalate_im?: boolean
+}
+
+export interface CallTaggedEvent {
+  call_id?: string
+  entry_id?: string
+  phone?: string
+  tags?: string[]
+  added_tags?: string[]
+  replaced_tags?: TagReplacementItem[]
+  candidate_tags?: string[]
+  auto_opted_out?: boolean
   server_ts?: number
 }

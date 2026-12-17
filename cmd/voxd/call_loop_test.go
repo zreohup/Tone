@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net"
 	"net/url"
 	"os"
@@ -2292,5 +2295,345 @@ func TestVoxQueueLiveDualTenantDefaultDeptIsolationPG(t *testing.T) {
 	mu.Unlock()
 	if finalA != 1 || finalB != 1 {
 		t.Fatalf("expected final originated tidA=1 tidB=1, got tidA=%d tidB=%d", finalA, finalB)
+	}
+}
+
+func TestVoxTagHubListPromoteMergeAndQueueByTagsPG(t *testing.T) {
+	pg := openCallLoopTestPG(t)
+	ctx := context.Background()
+	suffix := store.NewUUIDv7()[24:]
+	tid := "org_taghub_" + suffix
+	if _, err := pg.UpsertTenant(ctx, store.Tenant{
+		TenantID: tid,
+		Name:     "Tag Hub Test Org",
+		Edition:  "onprem",
+		Status:   "active",
+		GroupID:  "grp_taghub_" + suffix,
+	}); err != nil {
+		t.Fatalf("UpsertTenant: %v", err)
+	}
+	dept, err := pg.UpsertDept(ctx, tid, store.Dept{
+		Code:        "vip_" + suffix,
+		Name:        "大客户服务部",
+		SeatName:    "韩雪",
+		SeatRole:    "大客户顾问",
+		DialectMode: "mandarin_clear",
+		AmbientKind: "office_desk",
+		AmbientDB:   -40,
+		IMPolicy:    "actionable",
+		GroupID:     "grp_taghub_" + suffix,
+		MaxInbound:  4,
+		MaxOutbound: 5,
+		Priority:    30,
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertDept: %v", err)
+	}
+	trunkID := "trk_taghub_" + suffix
+	if _, err := pg.UpsertTrunk(ctx, tid, store.Trunk{
+		ID:          trunkID,
+		Name:        "测试外线",
+		Mode:        "register",
+		Host:        "sip.example.test",
+		Port:        5060,
+		Transport:   "udp",
+		Callers:     []string{"01088885678"},
+		CPSLimit:    8,
+		MaxLines:    10,
+		InboundResv: 2,
+		RetryCap24h: 3,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("UpsertTrunk: %v", err)
+	}
+	routeID := "rt_taghub_" + suffix
+	if _, err := pg.BindRoute(ctx, tid, store.Route{
+		ID:            routeID,
+		Code:          routeID,
+		Name:          "大客户外呼路由",
+		Direction:     "outbound",
+		DID:           "01088885678",
+		TrunkID:       trunkID,
+		DeptID:        dept.ID,
+		MaxRetries:    2,
+		RetryDelaySec: 600,
+		Enabled:       true,
+	}); err != nil {
+		t.Fatalf("BindRoute: %v", err)
+	}
+
+	// Seed 3 entries for cohort filtering: e1 matches, e2 excluded by tag, e3 excluded by opt_out.
+	e1, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_th1_" + suffix,
+		Name:  "王总",
+		Phone: "13800190001",
+		Tags:  "高意向",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry e1: %v", err)
+	}
+	if _, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_th2_" + suffix,
+		Name:  "李总",
+		Phone: "13800190002",
+		Tags:  "高意向,暂不需要",
+	}); err != nil {
+		t.Fatalf("UpsertEntry e2: %v", err)
+	}
+	if _, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:     "ent_th3_" + suffix,
+		Name:   "张总",
+		Phone:  "13800190003",
+		Tags:   "高意向",
+		OptOut: true,
+	}); err != nil {
+		t.Fatalf("UpsertEntry e3: %v", err)
+	}
+
+	// Apply two candidate tags onto e1 to test promote + merge.
+	if _, err := pg.ApplyCustomerTags(ctx, tid, store.TagApplyInput{
+		EntryID:        e1.ID,
+		DeptID:         dept.ID,
+		ActorKind:      "postcall_auto",
+		ActorName:      "韩雪",
+		CandidateNames: []string{"异地转入", "跨省迁移"},
+		Reason:         "通话自动提炼",
+	}); err != nil {
+		t.Fatalf("ApplyCustomerTags candidates: %v", err)
+	}
+
+	dispatchedCh := make(chan trunk.DialTask, 4)
+	pool := trunk.NewDialPool(trunk.DialPoolConfig{
+		Workers:     2,
+		QueueCap:    16,
+		BaseBackoff: 10 * time.Millisecond,
+		MaxBackoff:  50 * time.Millisecond,
+	}, trunk.DialHooks{
+		Reserve: func(_ context.Context, _ trunk.DialTask) (trunk.Decision, error) {
+			return trunk.Decision{Allowed: true}, nil
+		},
+		Originate: func(_ context.Context, task trunk.DialTask) error {
+			dispatchedCh <- task
+			return nil
+		},
+	})
+	poolCtx, poolCancel := context.WithCancel(ctx)
+	defer poolCancel()
+	pool.Start(poolCtx)
+	defer func() {
+		dCtx, dCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = pool.Drain(dCtx)
+		dCancel()
+	}()
+
+	hub := newVoxTagHub(pg, pool, nil, NewLogger(&bytes.Buffer{}, slog.LevelError))
+
+	// 1. ListTags: candidate defs lookup.
+	rawDefs, err := hub.ListTags(ctx, tid, mcp.ListTagsInput{DeptID: dept.ID, Kind: "candidate"})
+	if err != nil {
+		t.Fatalf("ListTags candidate defs: %v", err)
+	}
+	defsMap := rawDefs.(map[string]any)
+	candDefs := defsMap["tags"].([]store.TagDef)
+	var candA, candB store.TagDef
+	for _, d := range candDefs {
+		if d.Name == "异地转入" {
+			candA = d
+		}
+		if d.Name == "跨省迁移" {
+			candB = d
+		}
+	}
+	if candA.ID == "" || candB.ID == "" {
+		t.Fatalf("expected both candidate tags in ListTags, got %+v", candDefs)
+	}
+
+	// 2. TagCustomer promote candA -> preset.
+	promRaw, err := hub.TagCustomer(ctx, tid, mcp.TagCustomerInput{
+		Action: "promote",
+		TagID:  candA.ID,
+		DeptID: dept.ID,
+		Reason: "主管转正高频标签",
+	})
+	if err != nil {
+		t.Fatalf("TagCustomer promote: %v", err)
+	}
+	promoted := promRaw.(map[string]any)["tag"].(store.TagDef)
+	if promoted.Kind != "preset" || promoted.DeptID != dept.ID {
+		t.Fatalf("unexpected promoted tag: %+v", promoted)
+	}
+
+	// 3. TagCustomer merge candB -> promoted candA.
+	mergeRaw, err := hub.TagCustomer(ctx, tid, mcp.TagCustomerInput{
+		Action:      "merge",
+		TagID:       candB.ID,
+		TargetTagID: promoted.ID,
+		Reason:      "合并同义候选标签",
+	})
+	if err != nil {
+		t.Fatalf("TagCustomer merge: %v", err)
+	}
+	if affected := mergeRaw.(map[string]any)["affected_entries"].(int); affected != 1 {
+		t.Fatalf("expected 1 affected entry on merge, got %d", affected)
+	}
+
+	// 4. TagCustomer lock 高意向 on e1 via phone.
+	lockRaw, err := hub.TagCustomer(ctx, tid, mcp.TagCustomerInput{
+		Action:   "tag",
+		Phone:    e1.Phone,
+		LockTags: []string{"高意向"},
+		Reason:   "主管锁定重点意向",
+	})
+	if err != nil {
+		t.Fatalf("TagCustomer lock: %v", err)
+	}
+	lockedSlice := lockRaw.(map[string]any)["locked_tags"].([]string)
+	if len(lockedSlice) != 1 || lockedSlice[0] != "高意向" {
+		t.Fatalf("expected locked_tags=[高意向], got %v", lockedSlice)
+	}
+
+	// 5. ListTags timeline by phone.
+	tlRaw, err := hub.ListTags(ctx, tid, mcp.ListTagsInput{Phone: e1.Phone})
+	if err != nil {
+		t.Fatalf("ListTags timeline: %v", err)
+	}
+	tlMap := tlRaw.(map[string]any)
+	if tlMap["mode"] != "timeline" || tlMap["total"].(int) == 0 {
+		t.Fatalf("unexpected timeline response: %+v", tlMap)
+	}
+
+	// 6. QueueByTags selects ONLY non-opted-out matching e1 into DialPool.
+	qRaw, err := hub.QueueByTags(ctx, tid, mcp.QueueByTagsInput{
+		IncludeTags: []string{"高意向", "异地转入"},
+		ExcludeTags: []string{"暂不需要"},
+		DeptID:      dept.ID,
+		Directive:   "大客户高意向专项回访",
+		Priority:    80,
+		Limit:       20,
+	})
+	if err != nil {
+		t.Fatalf("QueueByTags: %v", err)
+	}
+	qMap := qRaw.(map[string]any)
+	if qMap["matched_count"].(int) != 1 || qMap["queued_count"].(int) != 1 || qMap["submitted_now"].(int) != 1 {
+		t.Fatalf("unexpected QueueByTags result: %+v", qMap)
+	}
+	select {
+	case task := <-dispatchedCh:
+		if task.EntryID != e1.ID || task.Phone != e1.Phone || task.DeptID != dept.ID || task.Variables["callback_reason"] != "大客户高意向专项回访" {
+			t.Fatalf("unexpected dispatched DialTask: %+v", task)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for QueueByTags task to reach DialPool")
+	}
+
+	// Verify queue.by_tags audit entry persisted.
+	audits, err := pg.ListAudits(ctx, tid, store.AuditFilter{Action: "queue.by_tags", Limit: 5})
+	if err != nil || len(audits) == 0 {
+		t.Fatalf("expected queue.by_tags audit entry, err=%v len=%d", err, len(audits))
+	}
+
+	// 7. Unanswered signal tagging progression: 未接通 -> 连续未接 -> 重拨耗尽 + EscalationEvent tags.
+	e4, err := pg.UpsertEntry(ctx, tid, store.Entry{
+		ID:    "ent_th4_" + suffix,
+		Name:  "周女士",
+		Phone: "13800190004",
+	})
+	if err != nil {
+		t.Fatalf("UpsertEntry e4: %v", err)
+	}
+	runUnansweredAttempt := func(attemptNo int) string {
+		cid := store.NewUUIDv7()
+		metaJSON := `{"callback_reason":"专项回访","dept_id":"` + dept.ID + `"}`
+		if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+			_, iErr := tx.Exec(ctx, `
+				INSERT INTO public.calls (tenant_id, id, route_id, trunk_id, entry_id, dept_id, direction, caller, callee, status, attempt_no, meta)
+				VALUES ($1, $2, $3, $4, $5, $6, 'outbound', '01088885678', $7, 'dialing', $8, $9::jsonb)
+			`, tid, cid, routeID, trunkID, e4.ID, dept.ID, e4.Phone, attemptNo, metaJSON)
+			return iErr
+		}); err != nil {
+			t.Fatalf("seed unanswered attempt %d: %v", attemptNo, err)
+		}
+		ev := &sip.Event{
+			Headers: map[string]string{
+				"Event-Name":                "CHANNEL_HANGUP_COMPLETE",
+				"Caller-Destination-Number": e4.Phone,
+				"variable_vox_entry_id":     e4.ID,
+				"variable_vox_route_id":     routeID,
+				"variable_vox_trunk_id":     trunkID,
+				"variable_vox_dept_id":      dept.ID,
+				"Hangup-Cause":              "NO_ANSWER",
+			},
+		}
+		settleUnansweredOutboundLeg(ctx, pg, tid, cid, ev, NewLogger(&bytes.Buffer{}, slog.LevelError))
+		return cid
+	}
+
+	_ = runUnansweredAttempt(1)
+	entAfter1, err := pg.GetEntry(ctx, tid, e4.ID)
+	if err != nil {
+		t.Fatalf("GetEntry after attempt 1: %v", err)
+	}
+	if entAfter1.Tags != "未接通" {
+		t.Fatalf("expected tags=未接通 after attempt 1, got %q", entAfter1.Tags)
+	}
+
+	_ = runUnansweredAttempt(2)
+	entAfter2, err := pg.GetEntry(ctx, tid, e4.ID)
+	if err != nil {
+		t.Fatalf("GetEntry after attempt 2: %v", err)
+	}
+	if entAfter2.Tags != "连续未接" {
+		t.Fatalf("expected tags=连续未接 after attempt 2, got %q", entAfter2.Tags)
+	}
+
+	call3ID := runUnansweredAttempt(3)
+	entAfter3, err := pg.GetEntry(ctx, tid, e4.ID)
+	if err != nil {
+		t.Fatalf("GetEntry after attempt 3: %v", err)
+	}
+	if entAfter3.Tags != "重拨耗尽" {
+		t.Fatalf("expected tags=重拨耗尽 after attempt 3, got %q", entAfter3.Tags)
+	}
+
+	// Verify attempt 3 enqueued both CallCompletedEvent and EscalationEvent with tag deltas.
+	var sawCall3Comp, sawCall3Esc bool
+	if err := pg.WithTx(ctx, tid, func(tx pgx.Tx) error {
+		rows, qErr := tx.Query(ctx, `SELECT topic, payload::text FROM outbox WHERE tenant_id = $1`, tid)
+		if qErr != nil {
+			return qErr
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var topic, raw string
+			if sErr := rows.Scan(&topic, &raw); sErr != nil {
+				return sErr
+			}
+			if topic == outbox.TopicCallCompleted {
+				var ce outbox.CallCompletedEvent
+				if json.Unmarshal([]byte(raw), &ce) == nil && ce.CallID == call3ID {
+					sawCall3Comp = true
+					if strings.Join(ce.AddedTags, ",") != "重拨耗尽" || strings.Join(ce.ReplacedTags, ",") != "连续未接" {
+						return fmt.Errorf("unexpected call3 CallCompletedEvent tags: added=%v replaced=%v", ce.AddedTags, ce.ReplacedTags)
+					}
+				}
+			}
+			if topic == outbox.TopicCallEscalate {
+				var ee outbox.EscalationEvent
+				if json.Unmarshal([]byte(raw), &ee) == nil && ee.CallID == call3ID {
+					sawCall3Esc = true
+					if strings.Join(ee.AddedTags, ",") != "重拨耗尽" || strings.Join(ee.ReplacedTags, ",") != "连续未接" {
+						return fmt.Errorf("unexpected call3 EscalationEvent tags: added=%v replaced=%v", ee.AddedTags, ee.ReplacedTags)
+					}
+				}
+			}
+		}
+		return rows.Err()
+	}); err != nil {
+		t.Fatalf("verify call3 outbox: %v", err)
+	}
+	if !sawCall3Comp || !sawCall3Esc {
+		t.Fatalf("expected both call_completed and call_escalate for exhausted call3, got comp=%v esc=%v", sawCall3Comp, sawCall3Esc)
 	}
 }

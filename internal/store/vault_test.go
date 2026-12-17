@@ -85,8 +85,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if migCnt != 12 {
-		t.Fatalf("expected 12 migrations, got %d", migCnt)
+	if migCnt != 13 {
+		t.Fatalf("expected 13 migrations, got %d", migCnt)
 	}
 
 	if err := adminPool.QueryRow(ctx, `
@@ -100,8 +100,8 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	`).Scan(&pubTables, &rlsEnabled, &rlsForced); err != nil {
 		t.Fatalf("inspect public tables rls: %v", err)
 	}
-	if pubTables != 24 || rlsEnabled != 24 || rlsForced != 24 {
-		t.Fatalf("expected 24/24/24 RLS tables, got total=%d enabled=%d forced=%d", pubTables, rlsEnabled, rlsForced)
+	if pubTables != 26 || rlsEnabled != 26 || rlsForced != 26 {
+		t.Fatalf("expected 26/26/26 RLS tables, got total=%d enabled=%d forced=%d", pubTables, rlsEnabled, rlsForced)
 	}
 
 	if err := adminPool.QueryRow(ctx, `

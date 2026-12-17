@@ -14,6 +14,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/menu/keys"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
+	"github.com/wailsapp/wails/v2/pkg/options/linux"
 	"github.com/wailsapp/wails/v2/pkg/options/mac"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -122,6 +123,7 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 	if err != nil {
 		return err
 	}
+	appIcon := loadAppIconFromFS(embedAssets, toneIconAssetRelPath)
 
 	return wails.Run(&options.App{
 		Title:                            "Tone",
@@ -147,12 +149,23 @@ func runWailsShell(_ context.Context, bridge *Bridge, tray *TrayState) error {
 			TitleBar:             mac.TitleBarHiddenInset(),
 			WebviewIsTransparent: true,
 			WindowIsTranslucent:  true,
+			About: &mac.AboutInfo{
+				Title:   "Tone",
+				Message: "Tone 企业语音协同工作台",
+				Icon:    appIcon,
+			},
 		},
 		Windows: &windows.Options{
 			WebviewIsTransparent: true,
 			WindowIsTranslucent:  true,
+			DisableWindowIcon:    false,
 			BackdropType:         windows.Acrylic,
 			Theme:                windows.Dark,
+		},
+		Linux: &linux.Options{
+			Icon:                appIcon,
+			WindowIsTranslucent: true,
+			ProgramName:         "voxapp",
 		},
 		Bind: []any{bridge},
 		OnStartup: func(ctx context.Context) {

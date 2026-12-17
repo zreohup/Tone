@@ -721,6 +721,37 @@ func (h *WSHub) EmitCallTransfer(tenantID, callID, mode, target, reason, summary
 	})
 }
 
+// EmitCallTagged broadcasts a call.tagged event to tenant seats and fans out via Pub/Sub.
+func (h *WSHub) EmitCallTagged(tenantID, callID, entryID string, added, replaced, candidates []string) {
+	if h == nil || strings.TrimSpace(tenantID) == "" {
+		return
+	}
+	if added == nil {
+		added = []string{}
+	}
+	if replaced == nil {
+		replaced = []string{}
+	}
+	if candidates == nil {
+		candidates = []string{}
+	}
+	payload := map[string]any{
+		"type":           "call.tagged",
+		"call_id":        callID,
+		"entry_id":       entryID,
+		"added_tags":     added,
+		"replaced_tags":  replaced,
+		"candidate_tags": candidates,
+		"server_ts":      h.nowFn().UTC().UnixMilli(),
+	}
+	h.broadcastTenant(tenantID, payload)
+	h.publishFanout(wsFanoutMsg{
+		Kind:     "broadcast",
+		TenantID: tenantID,
+		Payload:  payload,
+	})
+}
+
 func (p *Portal) handleWS(w http.ResponseWriter, r *http.Request, ac *authCtx) {
 	if !strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "websocket upgrade required")
