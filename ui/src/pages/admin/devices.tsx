@@ -102,7 +102,7 @@ export function DevicesPage() {
           <button
             type="button"
             onClick={() => navigate('/admin/users')}
-            className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-xs text-sky-300 hover:bg-white/[0.1]"
+            className="rounded-full border border-white/[0.16] bg-white/[0.04] px-3 py-1 text-xs text-[#81ff07] hover:bg-white/[0.1]"
           >
             返回成员管理
           </button>
@@ -138,7 +138,7 @@ export function DevicesPage() {
           <GlassActionButton
             size="lg"
             material="tinted"
-            className="bg-sky-600 text-white"
+            className="bg-[#81ff07] font-semibold text-black"
             pendingLabel="签发中"
             successLabel="已签发"
             resetAfter={1200}
@@ -149,15 +149,15 @@ export function DevicesPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-[#0d1424] px-4 py-2.5 text-xs">
-        <div className="tabular-nums text-slate-200">
-          设备池水位：物理机 <strong className="text-sky-300">{physicalCount}</strong> · 桌面槽位{' '}
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-[#171717] px-4 py-2.5 text-xs">
+        <div className="tabular-nums text-white/85">
+          设备池水位：物理机 <strong className="text-[#81ff07]">{physicalCount}</strong> · 桌面槽位{' '}
           <strong className="text-amber-300">{vdiCount}</strong> · 总上限 <strong>{maxDevices}</strong>
         </div>
-        <div className="tabular-nums text-slate-300">
+        <div className="tabular-nums text-[#c4c4c4]">
           当前并发在线：<strong className="text-emerald-300">{onlineSeats}</strong> · 席位上限 <strong>{maxSeats}</strong>
           {activationCode && (
-            <span className="ml-4 rounded bg-sky-500/20 px-2 py-0.5 font-mono text-sky-200">
+            <span className="ml-4 rounded bg-[#81ff07]/10 px-2 py-0.5 font-mono text-[#c4c4c4]">
               六位配对码：{activationCode}
             </span>
           )}
@@ -165,9 +165,9 @@ export function DevicesPage() {
       </div>
 
       <div className="grid grid-cols-12 gap-4">
-        <section className="col-span-8 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+        <section className="col-span-8 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+            <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
               <tr className="h-9">
                 <th className="px-3">终端标签</th>
                 <th className="px-3">类型</th>
@@ -180,7 +180,7 @@ export function DevicesPage() {
             <tbody className="divide-y divide-white/5">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-3 py-8 text-center text-[#9b9b9b]">
                     {loading ? '正在加载终端台账...' : loadError || '暂无已入池终端'}
                   </td>
                 </tr>
@@ -190,14 +190,14 @@ export function DevicesPage() {
                     key={d.id}
                     onClick={() => setSelectedId(d.id)}
                     className={`h-9 cursor-pointer ${
-                      selected?.id === d.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                      selected?.id === d.id ? 'bg-[#81ff07]/10' : 'hover:bg-white/[0.03]'
                     }`}
                   >
                     <td className="px-3 text-white">{d.label}</td>
-                    <td className="px-3 text-slate-300">{deviceKindLabel(d.kind)}</td>
-                    <td className="px-3 font-mono text-sky-300">{d.fpPrefix}</td>
-                    <td className="px-3 text-slate-200">{d.activeUserLogin ?? '空闲'}</td>
-                    <td className="px-3 font-mono text-slate-400">{d.lastIp || '—'}</td>
+                    <td className="px-3 text-[#c4c4c4]">{deviceKindLabel(d.kind)}</td>
+                    <td className="px-3 font-mono text-[#81ff07]">{d.fpPrefix}</td>
+                    <td className="px-3 text-white/85">{d.activeUserLogin ?? '空闲'}</td>
+                    <td className="px-3 font-mono text-[#9b9b9b]">{d.lastIp || '—'}</td>
                     <td className="px-3">
                       <span className={d.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
                         {deviceStatusLabel(d.status)}
@@ -210,10 +210,10 @@ export function DevicesPage() {
           </table>
         </section>
 
-        <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <aside className="col-span-4 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <h2 className="font-semibold text-white">终端详情与远程吊销</h2>
           {selected ? (
-            <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
+            <div className="space-y-2 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
               <div>标签：{selected.label}</div>
               <div>指纹：{selected.fpPrefix}</div>
               <div>槽位绑定：{selected.slotKey ?? '物理绑定'}</div>
@@ -251,7 +251,7 @@ export function DevicesPage() {
               </div>
             </div>
           ) : (
-            <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3 text-[#9b9b9b]">
               选中左侧终端后可查看硬件指纹与吊销操作
             </div>
           )}

@@ -248,8 +248,8 @@ export function ConnectPage() {
   ])
 
   return (
-    <div data-testid="page-p1-connect" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4 py-6">
-      <div className="w-full max-w-xl rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
+    <div data-testid="page-p1-connect" className="flex min-h-screen flex-col items-center justify-center gap-6 bg-[#0a0a0a] px-4 py-6">
+      <div className="w-full max-w-xl glow-frame rounded-[10px] p-7">
         <div className="mb-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <ToneLockup size={36} variant="dark" />
@@ -259,7 +259,7 @@ export function ConnectPage() {
             <ToneMark size={24} status={markStatus} variant="lime-on-dark" />
             <div>
               <h1 className="text-lg font-semibold text-white">机构空间连接与发现</h1>
-              <p className="text-xs text-slate-400">
+              <p className="text-xs text-[#9b9b9b]">
                 {meta?.brandName ?? 'Tone 企业语音协同工作台'} · 自动探测局域网服务节点并校验安全证书指纹
               </p>
             </div>
@@ -280,13 +280,13 @@ export function ConnectPage() {
             className="mb-4 space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-200"
           >
             <div>
-              当前为非加密网页访问，浏览器已禁用本机密钥签名与麦克风采集。请切换至{' '}
+              当前连接未加密，请切换至{' '}
               <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或使用桌面客户端。
             </div>
             <div>
               <a
                 href="/api/v1/public/ca.crt"
-                className="text-sky-300 underline hover:text-sky-200"
+                className="text-[#81ff07] underline hover:text-[#c4c4c4]"
               >
                 下载内网安全根证书
               </a>
@@ -294,14 +294,14 @@ export function ConnectPage() {
           </div>
         )}
 
-        <div className="mb-4 space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+        <div className="mb-4 space-y-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
           <div className="flex items-center justify-between">
-            <span className="text-xs font-medium text-slate-200">局域网主动发现</span>
+            <span className="text-xs font-medium text-white/85">局域网主动发现</span>
             <button
               type="button"
               disabled={probingLan}
               onClick={() => void scanLan()}
-              className="text-[11px] text-sky-300 hover:underline disabled:opacity-40"
+              className="text-[11px] text-[#81ff07] hover:underline disabled:opacity-40"
             >
               {probingLan ? '正在探测网段...' : '重新扫描'}
             </button>
@@ -312,17 +312,17 @@ export function ConnectPage() {
               {lanNodes.map((node) => (
                 <div
                   key={`${node.endpoint}-${node.tlsCertSha256}`}
-                  className="flex items-center justify-between gap-2 rounded-lg border border-sky-400/25 bg-sky-500/10 px-3 py-2 text-xs"
+                  className="flex items-center justify-between gap-2 rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-2 text-xs"
                 >
                   <div className="min-w-0">
                     <div className="truncate font-medium text-white">
                       检测到内网服务节点：{node.brandName || node.tenantCode || '默认机构'}
                     </div>
-                    <div className="truncate font-mono text-[11px] text-slate-300">
+                    <div className="truncate font-mono text-[11px] text-[#c4c4c4]">
                       {node.endpoint} · {node.latencyMs} 毫秒
                     </div>
                     {node.tlsCertSha256 && (
-                      <div className="truncate font-mono text-[10px] text-slate-400">
+                      <div className="truncate font-mono text-[10px] text-[#9b9b9b]">
                         证书指纹：{node.tlsCertSha256.slice(0, 16)}
                       </div>
                     )}
@@ -331,7 +331,7 @@ export function ConnectPage() {
                     type="button"
                     disabled={connectingUrl === node.endpoint}
                     onClick={() => void handleSelectLanNode(node)}
-                    className="shrink-0 rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                    className="shrink-0 rounded-lg bg-[#81ff07] px-3 py-1.5 text-[11px] font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                   >
                     {connectingUrl === node.endpoint ? '连接中' : '一键连接'}
                   </button>
@@ -339,28 +339,28 @@ export function ConnectPage() {
               ))}
             </div>
           ) : (
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[#9b9b9b]">
               {probingLan
                 ? '正在扫描当前局域网内的语音服务节点...'
-                : '暂未自动发现局域网节点，可在下方手工输入服务端地址或机构短码。'}
+                : '未发现局域网节点，请手动输入地址。'}
             </div>
           )}
         </div>
 
         <div className="space-y-4">
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">服务端接入地址</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">服务端接入地址</FieldLabel>
             <input
               aria-label="服务端接入地址"
               value={serverAddr}
               onChange={(e) => setServerAddr(e.target.value)}
-              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
-            <span className="text-[11px] text-slate-400">支持内网加密地址（如 https://192.168.1.10:8443）或云端域名</span>
+            <span className="text-[11px] text-[#9b9b9b]">输入内网地址或域名</span>
           </Field>
 
           <Field invalid={Boolean(errMsg)} className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">机构空间短码（选填）</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">机构空间短码（选填）</FieldLabel>
             <GlassInput
               size="md"
               clearable
@@ -373,9 +373,9 @@ export function ConnectPage() {
             {errMsg && <GlassInputError match>{errMsg}</GlassInputError>}
           </Field>
 
-          <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3 text-[11px] text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3 text-[11px] text-[#9b9b9b]">
             <div>连接方式：{SOURCE_LABELS[meta?.discoverySource ?? 'manual'] ?? '手工输入地址'}</div>
-            <div className="truncate font-mono text-slate-300">
+            <div className="truncate font-mono text-[#c4c4c4]">
               证书指纹：{meta?.certFingerprint || '未固定'}
             </div>
           </div>
@@ -384,7 +384,7 @@ export function ConnectPage() {
             <button
               type="button"
               onClick={() => navigate('/bootstrap')}
-              className="text-xs text-slate-400 hover:text-sky-300"
+              className="text-xs text-[#9b9b9b] hover:text-[#81ff07]"
             >
               首次启用系统引导
             </button>
@@ -392,7 +392,7 @@ export function ConnectPage() {
             <GlassActionButton
               size="md"
               material="tinted"
-              className="bg-sky-600 text-white"
+              className="bg-[#81ff07] font-semibold text-black"
               pendingLabel="核验中"
               successLabel="已连接"
               sweep={{ change: () => navigate('/login'), from: 'center' }}
@@ -403,6 +403,9 @@ export function ConnectPage() {
           </div>
         </div>
       </div>
+      <footer className="text-center text-[11px] text-[#737373]">
+        版权所有 浙江星瀚云科技有限公司
+      </footer>
     </div>
   )
 }

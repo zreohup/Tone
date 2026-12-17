@@ -373,7 +373,7 @@ export function SchemasPage() {
                 type="button"
                 onClick={() => setSection(k)}
                 className={`rounded-full px-3 py-1 ${
-                  section === k ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300'
+                  section === k ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4]'
                 }`}
               >
                 {lbl}
@@ -396,9 +396,9 @@ export function SchemasPage() {
 
       {section === 'schedule' && (
         <div className="grid grid-cols-12 gap-4">
-          <section className="col-span-8 space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <section className="col-span-8 space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
             {visibleSlots.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-6 text-center text-[#9b9b9b]">
                 {loadError || '当前日期暂无排班时段，可在下方新建排班资源与时段'}
               </div>
             ) : (
@@ -420,7 +420,7 @@ export function SchemasPage() {
                         {s.sourceRank === 3 ? '主管锁定' : s.sourceRank === 2 ? '同步排班' : '默认排班'}
                       </span>
                     </div>
-                    <div className="mt-2 flex items-center justify-between text-slate-300">
+                    <div className="mt-2 flex items-center justify-between text-[#c4c4c4]">
                       <span>
                         已约 {s.quotaUsed} · 配额 {s.quotaTotal}
                       </span>
@@ -437,25 +437,25 @@ export function SchemasPage() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 gap-3 border-t border-white/10 pt-3 md:grid-cols-2">
-              <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="grid grid-cols-1 gap-3 border-t border-white/[0.09] pt-3 md:grid-cols-2">
+              <div className="space-y-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
                 <div className="font-semibold text-white">新建排班资源</div>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">资源或值班组名称</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">资源或值班组名称</FieldLabel>
                   <input
                     aria-label="资源或值班组名称"
                     value={newResName}
                     onChange={(e) => setNewResName(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">资源类型</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">资源类型</FieldLabel>
                   <select
                     aria-label="资源类型"
                     value={newResKind}
                     onChange={(e) => setNewResKind(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white"
                   >
                     <option value="service_group">综合服务组</option>
                     <option value="specialist">专席值班窗口</option>
@@ -465,21 +465,21 @@ export function SchemasPage() {
                 <button
                   type="button"
                   onClick={() => void createResource()}
-                  className="w-full rounded-lg bg-sky-600 py-1.5 font-medium text-white hover:bg-sky-500"
+                  className="w-full rounded-lg bg-[#81ff07] py-1.5 font-medium text-black font-semibold hover:brightness-105"
                 >
                   添加排班资源
                 </button>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+              <div className="space-y-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
                 <div className="font-semibold text-white">新建排班时段（{dateVal}）</div>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">所属排班资源</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">所属排班资源</FieldLabel>
                   <select
                     aria-label="所属排班资源"
                     value={newSlotResId}
                     onChange={(e) => setNewSlotResId(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white"
                   >
                     <option value="">请选择资源</option>
                     {resources.map((r) => (
@@ -491,23 +491,23 @@ export function SchemasPage() {
                 </Field>
                 <div className="grid grid-cols-2 gap-2">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">时段窗口</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">时段窗口</FieldLabel>
                     <input
                       aria-label="时段窗口"
                       value={newSlotWindow}
                       onChange={(e) => setNewSlotWindow(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">预约总配额</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">预约总配额</FieldLabel>
                     <input
                       aria-label="预约总配额"
                       type="number"
                       min={1}
                       value={newSlotQuota}
                       onChange={(e) => setNewSlotQuota(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -522,7 +522,7 @@ export function SchemasPage() {
             </div>
           </section>
 
-          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
             <div className="font-semibold text-white">排期日期与租户静默日历</div>
             <GlassDateReel
               mode="date"
@@ -532,23 +532,23 @@ export function SchemasPage() {
             />
             <div className="grid grid-cols-2 gap-2">
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">静默开始时间</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">静默开始时间</FieldLabel>
                 <input
                   aria-label="静默开始时间"
                   type="time"
                   value={quietStart}
                   onChange={(e) => setQuietStart(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">静默结束时间</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">静默结束时间</FieldLabel>
                 <input
                   aria-label="静默结束时间"
                   type="time"
                   value={quietEnd}
                   onChange={(e) => setQuietEnd(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
             </div>
@@ -560,9 +560,9 @@ export function SchemasPage() {
 
       {section === 'schema' && (
         <div className="grid grid-cols-12 gap-4">
-          <section className="col-span-7 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+          <section className="col-span-7 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717]">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                 <tr className="h-9">
                   <th className="px-3">字段键名</th>
                   <th className="px-3">显示标签</th>
@@ -573,16 +573,16 @@ export function SchemasPage() {
               <tbody className="divide-y divide-white/5">
                 {fields.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-3 py-6 text-center text-slate-400">
+                    <td colSpan={4} className="px-3 py-6 text-center text-[#9b9b9b]">
                       暂无已发布采集字段，可在右侧添加并发布
                     </td>
                   </tr>
                 ) : (
                   fields.map((f) => (
                     <tr key={f.key} className="h-9">
-                      <td className="px-3 font-mono text-sky-300">{f.key}</td>
+                      <td className="px-3 font-mono text-[#81ff07]">{f.key}</td>
                       <td className="px-3 text-white">{f.label}</td>
-                      <td className="px-3 text-slate-300">{f.dataType}</td>
+                      <td className="px-3 text-[#c4c4c4]">{f.dataType}</td>
                       <td className="px-3 text-emerald-300">{f.needEvidence ? '强制客户原声核验' : '可选'}</td>
                     </tr>
                   ))
@@ -591,23 +591,23 @@ export function SchemasPage() {
             </table>
           </section>
 
-          <aside className="col-span-5 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <aside className="col-span-5 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">新增字段键名</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">新增字段键名</FieldLabel>
               <input
                 aria-label="新增字段键名"
                 value={newKey}
                 onChange={(e) => setNewKey(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">字段中文名称</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">字段中文名称</FieldLabel>
               <input
                 aria-label="字段中文名称"
                 value={newLabel}
                 onChange={(e) => setNewLabel(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <CheckboxField label="强制客户原声证据核验" checked={newEvidence} onCheckedChange={setNewEvidence} />
@@ -616,11 +616,11 @@ export function SchemasPage() {
       )}
 
       {section === 'kb' && (
-        <div className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <div className="grid grid-cols-12 gap-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="col-span-5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-white">上传或粘贴知识文档（离线自动切片）</span>
-              <label className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25">
+              <label className="cursor-pointer rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25">
                 导入本地文件
                 <input
                   type="file"
@@ -631,24 +631,24 @@ export function SchemasPage() {
                 />
               </label>
             </div>
-            <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="space-y-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
               <div className="grid grid-cols-3 gap-2">
                 <Field className="col-span-2 flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">文档标题</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">文档标题</FieldLabel>
                   <input
                     aria-label="文档标题"
                     value={kbDocTitle}
                     onChange={(e) => setKbDocTitle(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">格式</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">格式</FieldLabel>
                   <select
                     aria-label="知识文档格式"
                     value={kbDocKind}
                     onChange={(e) => setKbDocKind(e.target.value as 'markdown' | 'txt' | 'csv' | 'faq')}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2 text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2 text-white"
                   >
                     <option value="markdown">Markdown</option>
                     <option value="faq">FAQ 问答</option>
@@ -658,13 +658,13 @@ export function SchemasPage() {
                 </Field>
               </div>
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">文档正文内容</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">文档正文内容</FieldLabel>
                 <textarea
                   aria-label="文档正文内容"
                   rows={4}
                   value={kbDocText}
                   onChange={(e) => setKbDocText(e.target.value)}
-                  className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+                  className="rounded-lg border border-white/[0.09] bg-white/[0.04] p-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
               <button
@@ -699,7 +699,7 @@ export function SchemasPage() {
                     notify('文档入库失败', formatUserError(err, '知识库文档写入失败，请稍后重试'), 'error')
                   }
                 }}
-                className="w-full rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500"
+                className="w-full rounded-lg bg-[#81ff07] py-2 font-medium text-black font-semibold hover:brightness-105"
               >
                 上传并自动切片训练
               </button>
@@ -707,16 +707,16 @@ export function SchemasPage() {
 
             <div className="font-semibold text-white">已入库文档（{docs.length}）</div>
             {docs.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
                 暂无已索引知识库文档
               </div>
             ) : (
               <div className="max-h-48 space-y-2 overflow-y-auto">
                 {docs.map((d) => (
-                  <div key={d.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] p-2.5">
+                  <div key={d.id} className="flex items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.03] p-2.5">
                     <div>
                       <div className="text-white">{d.title}</div>
-                      <div className="mt-0.5 text-[11px] text-slate-400">
+                      <div className="mt-0.5 text-[11px] text-[#9b9b9b]">
                         切片 {d.chunks} · {d.status === 'failed' ? '索引异常' : '已就绪'}
                       </div>
                     </div>
@@ -743,25 +743,25 @@ export function SchemasPage() {
 
           <div className="col-span-7 space-y-3">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">测试问题</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">测试问题</FieldLabel>
               <input
                 aria-label="测试问题"
                 value={kbQuery}
                 onChange={(e) => setKbQuery(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <SliderField label="混合检索相似度阈值" value={kbThreshold} min={30} max={95} onValueChange={setKbThreshold} />
             <div className="space-y-1.5">
               {kbHits.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
                   输入测试问题后点击下方「检索」验证离线中文短词与全文混合召回
                 </div>
               ) : (
                 kbHits.map((h, i) => (
                   <div key={i} className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-2.5 text-emerald-100">
                     {(h.title || h.heading) && (
-                      <div className="mb-1 text-[11px] font-semibold text-sky-200">
+                      <div className="mb-1 text-[11px] font-semibold text-[#c4c4c4]">
                         {h.title}
                         {h.heading ? ` · ${h.heading}` : ''}
                       </div>
@@ -779,7 +779,7 @@ export function SchemasPage() {
         </div>
       )}
 
-      <div className="flex h-10 items-center justify-between border-t border-white/10 pt-3">
+      <div className="flex h-10 items-center justify-between border-t border-white/[0.09] pt-3">
         <GlassButtonGroup size="md">
           <GlassButtonGroupItem
             onClick={async () => {
@@ -809,7 +809,7 @@ export function SchemasPage() {
         <GlassActionButton
           size="md"
           material="tinted"
-          className="bg-sky-600 text-white"
+          className="bg-[#81ff07] font-semibold text-black"
           pendingLabel="提交中"
           successLabel="已保存"
           resetAfter={1000}

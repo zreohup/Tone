@@ -150,7 +150,7 @@ function probeBadgeClass(status?: string): string {
   if (status === 'error' || status === 'failed' || status === 'offline') {
     return 'border-rose-400/40 bg-rose-500/15 text-rose-300'
   }
-  return 'border-white/15 bg-white/[0.06] text-slate-300'
+  return 'border-white/[0.16] bg-white/[0.06] text-[#c4c4c4]'
 }
 
 function probeStatusLabel(status?: string): string {
@@ -559,12 +559,12 @@ export function VaultPanel({
   return (
     <section
       data-testid="tenant-vault-panel"
-      className="space-y-4 rounded-2xl border border-white/10 bg-[#0d1424]/90 p-4 text-xs backdrop-blur-md"
+      className="space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717]/90 p-4 text-xs backdrop-blur-md"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <h2 className="text-sm font-semibold text-white">机构加密凭据金库</h2>
-          <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-slate-300">
+          <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2.5 py-0.5 text-[11px] text-[#c4c4c4]">
             只写不读 · 零明文回显
           </span>
         </div>
@@ -573,7 +573,7 @@ export function VaultPanel({
             type="button"
             onClick={() => setTab('creds')}
             className={`rounded-full px-3 py-1 transition-colors ${
-              tab === 'creds' ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
+              tab === 'creds' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4] hover:bg-white/[0.1]'
             }`}
           >
             模型与语音通道（{creds.length}）
@@ -582,7 +582,7 @@ export function VaultPanel({
             type="button"
             onClick={() => setTab('trunks')}
             className={`rounded-full px-3 py-1 transition-colors ${
-              tab === 'trunks' ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
+              tab === 'trunks' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4] hover:bg-white/[0.1]'
             }`}
           >
             语音中继线路（{trunks.length}）
@@ -614,7 +614,7 @@ export function VaultPanel({
                   type="button"
                   onClick={() => setCatFilter(cat)}
                   className={`rounded-full px-2.5 py-1 text-[11px] ${
-                    catFilter === cat ? 'bg-sky-500/25 text-sky-200' : 'bg-white/[0.04] text-slate-400'
+                    catFilter === cat ? 'bg-sky-500/25 text-[#c4c4c4]' : 'bg-white/[0.04] text-[#9b9b9b]'
                   }`}
                 >
                   {cat === 'all' ? '全部通道' : CATEGORY_LABELS[cat]}
@@ -640,13 +640,13 @@ export function VaultPanel({
                 {scannedProviders.map((sp, idx) => (
                   <div
                     key={`${sp.base_url}-${idx}`}
-                    className="flex items-center justify-between rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2"
+                    className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2"
                   >
                     <div>
                       <div className="font-medium text-white">
                         {sp.name} · {CATEGORY_LABELS[sp.category] ?? '语音服务'}
                       </div>
-                      <div className="font-mono text-[11px] text-slate-300">
+                      <div className="font-mono text-[11px] text-[#c4c4c4]">
                         {sp.base_url}
                         {sp.models && sp.models.length > 0 ? ` · ${sp.models[0]}` : ''}
                       </div>
@@ -677,7 +677,7 @@ export function VaultPanel({
           <div className="grid grid-cols-12 gap-4">
             <div className="col-span-12 space-y-2 lg:col-span-7">
               {visibleCreds.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
                   暂无已配置的模型或语音凭据，当前自动沿用平台默认池
                 </div>
               ) : (
@@ -686,15 +686,15 @@ export function VaultPanel({
                   return (
                     <div
                       key={c.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3"
                     >
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-white">{c.name}</span>
-                          <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-sky-200">
+                          <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-[#c4c4c4]">
                             {CATEGORY_LABELS[c.category] ?? '语音服务'}
                           </span>
-                          <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-slate-300">
+                          <span className="rounded bg-white/[0.06] px-2 py-0.5 text-[11px] text-[#c4c4c4]">
                             {protocolLabel(c.protocol)}
                           </span>
                           {c.is_default && (
@@ -707,9 +707,9 @@ export function VaultPanel({
                           </span>
                         </div>
                         {isOps ? (
-                          <div className="text-[11px] text-slate-400">由平台总后台统一托管 · 连接地址与凭据已隐藏</div>
+                          <div className="text-[11px] text-[#9b9b9b]">由平台总后台统一托管 · 连接地址与凭据已隐藏</div>
                         ) : (
-                          <div className="font-mono text-[11px] text-slate-400">
+                          <div className="font-mono text-[11px] text-[#9b9b9b]">
                             {c.base_url} {c.model_name ? `· ${c.model_name}` : ''} ·{' '}
                             {c.auth_scheme === 'none'
                               ? '内网免密'
@@ -726,14 +726,14 @@ export function VaultPanel({
                             type="button"
                             disabled={testingCredId === c.id}
                             onClick={() => void testCred(c.id)}
-                            className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                            className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25 disabled:opacity-50"
                           >
                             {testingCredId === c.id ? '测速中' : '测速'}
                           </button>
                           <button
                             type="button"
                             onClick={() => startEditCred(c)}
-                            className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.12]"
+                            className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.12]"
                           >
                             编辑
                           </button>
@@ -771,13 +771,13 @@ export function VaultPanel({
               )}
             </div>
 
-            <div className="col-span-12 space-y-2.5 rounded-xl border border-white/10 bg-slate-950/60 p-3.5 lg:col-span-5">
+            <div className="col-span-12 space-y-2.5 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3.5 lg:col-span-5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
                   {editingCredId ? '编辑模型与语音凭据' : '新增模型与语音凭据'}
                 </span>
                 {editingCredId && (
-                  <button type="button" onClick={resetCredForm} className="text-[11px] text-sky-300 hover:underline">
+                  <button type="button" onClick={resetCredForm} className="text-[11px] text-[#81ff07] hover:underline">
                     取消编辑
                   </button>
                 )}
@@ -785,13 +785,13 @@ export function VaultPanel({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">通道类型</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">通道类型</FieldLabel>
                   <select
                     aria-label="通道类型"
                     disabled={modelMode === 'ops_managed'}
                     value={credCategory}
                     onChange={(e) => setCredCategory(e.target.value as CredCategory)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white disabled:opacity-50"
                   >
                     {(Object.keys(CATEGORY_LABELS) as CredCategory[]).map((k) => (
                       <option key={k} value={k}>
@@ -801,7 +801,7 @@ export function VaultPanel({
                   </select>
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">协议适配</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">协议适配</FieldLabel>
                   <select
                     aria-label="协议适配"
                     disabled={modelMode === 'ops_managed'}
@@ -810,7 +810,7 @@ export function VaultPanel({
                       setCredProtocol(e.target.value as CredProtocol)
                       setDraftProbe(null)
                     }}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white disabled:opacity-50"
                   >
                     {(Object.keys(PROTOCOL_LABELS) as CredProtocol[]).map((k) => (
                       <option key={k} value={k}>
@@ -831,49 +831,49 @@ export function VaultPanel({
               )}
 
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">通道名称</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">通道名称</FieldLabel>
                 <input
                   aria-label="通道名称"
                   disabled={modelMode === 'ops_managed'}
                   value={credName}
                   onChange={(e) => setCredName(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">服务端点地址</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">服务端点地址</FieldLabel>
                 <input
                   aria-label="服务端点地址"
                   disabled={modelMode === 'ops_managed'}
                   value={credBaseUrl}
                   onChange={(e) => setCredBaseUrl(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                 />
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#9b9b9b]">
                   {isOnprem ? '支持内网算力地址与 HTTPS 云端接口' : '云端模式仅允许标准 HTTPS 或 WSS 安全地址'}
                 </span>
               </Field>
 
               <div className="grid grid-cols-2 gap-2.5">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">模型或音色标识</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">模型或音色标识</FieldLabel>
                   <input
                     aria-label="模型或音色标识"
                     disabled={modelMode === 'ops_managed'}
                     value={credModel}
                     onChange={(e) => setCredModel(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                   />
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">鉴权方式</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">鉴权方式</FieldLabel>
                   <select
                     aria-label="鉴权方式"
                     disabled={modelMode === 'ops_managed'}
                     value={credAuthScheme}
                     onChange={(e) => setCredAuthScheme(e.target.value as AuthScheme)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white disabled:opacity-50"
                   >
                     {(Object.keys(AUTH_SCHEME_LABELS) as AuthScheme[]).map((k) => (
                       <option key={k} value={k}>
@@ -886,20 +886,20 @@ export function VaultPanel({
 
               {credAuthScheme === 'header' && (
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">自定义鉴权请求头</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">自定义鉴权请求头</FieldLabel>
                   <input
                     aria-label="自定义鉴权请求头"
                     disabled={modelMode === 'ops_managed'}
                     value={credAuthHeader}
                     onChange={(e) => setCredAuthHeader(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                   />
                 </Field>
               )}
 
               {credAuthScheme !== 'none' && (
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">访问密钥（加密存储不回显）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">访问密钥（加密存储不回显）</FieldLabel>
                   <input
                     aria-label="访问密钥"
                     type="password"
@@ -907,9 +907,9 @@ export function VaultPanel({
                     disabled={modelMode === 'ops_managed'}
                     value={credSecret}
                     onChange={(e) => setCredSecret(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                   />
-                  <span className="text-[11px] text-slate-400">
+                  <span className="text-[11px] text-[#9b9b9b]">
                     {editingCredId
                       ? '留空将沿用原密文；若修改了服务地址或鉴权头则必须重新输入完整密钥'
                       : '仅写入加密金库，保存后任何界面均不再展示明文'}
@@ -928,7 +928,7 @@ export function VaultPanel({
               )}
 
               <div className="flex items-center justify-between pt-1">
-                <label className="inline-flex items-center gap-2 text-slate-300">
+                <label className="inline-flex items-center gap-2 text-[#c4c4c4]">
                   <input
                     type="checkbox"
                     disabled={modelMode === 'ops_managed'}
@@ -943,7 +943,7 @@ export function VaultPanel({
                     type="button"
                     disabled={modelMode === 'ops_managed' || testingCredId === 'draft'}
                     onClick={() => void testCred()}
-                    className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-slate-200 hover:bg-white/[0.12] disabled:opacity-40"
+                    className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-3 py-1.5 text-white/85 hover:bg-white/[0.12] disabled:opacity-40"
                   >
                     {testingCredId === 'draft' ? '测速中' : '先测速'}
                   </button>
@@ -951,7 +951,7 @@ export function VaultPanel({
                     type="button"
                     disabled={modelMode === 'ops_managed' || busySave}
                     onClick={() => void saveCred()}
-                    className="rounded-lg bg-sky-600 px-3.5 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                    className="rounded-lg bg-[#81ff07] px-3.5 py-1.5 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-40"
                   >
                     {busySave ? '保存中' : '加密保存'}
                   </button>
@@ -1008,16 +1008,16 @@ export function VaultPanel({
           )}
 
           {isOnprem && sipMode !== 'ops_managed' && (
-            <div className="flex flex-wrap items-end justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="flex flex-wrap items-end justify-between gap-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
               <Field className="flex min-w-52 flex-1 flex-col gap-1">
-                <FieldLabel className="text-slate-300">按需扫描内网语音网关（选填私网网段）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">按需扫描内网语音网关（选填私网网段）</FieldLabel>
                 <input
                   aria-label="内网扫描网段"
                   value={scanCidr}
                   onChange={(e) => setScanCidr(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
-                <span className="text-[11px] text-slate-400">留空则自动探测本机所在内网网段 5060 与 5061 端口</span>
+                <span className="text-[11px] text-[#9b9b9b]">留空则自动探测本机所在内网网段 5060 与 5061 端口</span>
               </Field>
               <button
                 type="button"
@@ -1037,13 +1037,13 @@ export function VaultPanel({
                 {scannedTrunks.map((st, idx) => (
                   <div
                     key={`${st.ip}:${st.port}-${idx}`}
-                    className="flex items-center justify-between rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2"
+                    className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2"
                   >
                     <div>
                       <div className="font-mono text-white">
                         {st.ip}:{st.port}
                       </div>
-                      <div className="text-[11px] text-slate-300">
+                      <div className="text-[11px] text-[#c4c4c4]">
                         {st.vendor_hint || st.vendor || st.user_agent || '标准语音网关'}
                         {typeof st.rtt_ms === 'number' ? ` · ${st.rtt_ms}ms` : ''}
                       </div>
@@ -1072,7 +1072,7 @@ export function VaultPanel({
           <div className="grid grid-cols-12 gap-4">
             <div className="col-span-12 space-y-2 lg:col-span-7">
               {trunks.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
                   暂无已纳管语音线路
                 </div>
               ) : (
@@ -1081,12 +1081,12 @@ export function VaultPanel({
                   return (
                     <div
                       key={t.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3"
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3"
                     >
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="font-semibold text-white">{t.name}</span>
-                          <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-sky-200">
+                          <span className="rounded bg-white/10 px-2 py-0.5 text-[11px] text-[#c4c4c4]">
                             {TRUNK_MODE_LABELS[t.mode] ?? '标准接入'}
                           </span>
                           <span className={`rounded-full border px-2 py-0.5 text-[11px] ${probeBadgeClass(t.probe_status)}`}>
@@ -1095,9 +1095,9 @@ export function VaultPanel({
                           </span>
                         </div>
                         {isOps ? (
-                          <div className="text-[11px] text-slate-400">由平台总后台托管 · 网关地址与凭据已隐藏</div>
+                          <div className="text-[11px] text-[#9b9b9b]">由平台总后台托管 · 网关地址与凭据已隐藏</div>
                         ) : (
-                          <div className="font-mono text-[11px] text-slate-400">
+                          <div className="font-mono text-[11px] text-[#9b9b9b]">
                             {t.mode === 'reverse_reg'
                               ? t.reg_source_addr
                                 ? `源地址 ${t.reg_source_addr} · ${t.reg_user_agent || '已注册'}`
@@ -1114,14 +1114,14 @@ export function VaultPanel({
                             type="button"
                             disabled={testingTrunkId === t.id}
                             onClick={() => void probeTrunk(t.id)}
-                            className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                            className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25 disabled:opacity-50"
                           >
                             {testingTrunkId === t.id ? '拨测中' : '信令拨测'}
                           </button>
                           <button
                             type="button"
                             onClick={() => startEditTrunk(t)}
-                            className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.12]"
+                            className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.12]"
                           >
                             编辑
                           </button>
@@ -1159,13 +1159,13 @@ export function VaultPanel({
               )}
             </div>
 
-            <div className="col-span-12 space-y-2.5 rounded-xl border border-white/10 bg-slate-950/60 p-3.5 lg:col-span-5">
+            <div className="col-span-12 space-y-2.5 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3.5 lg:col-span-5">
               <div className="flex items-center justify-between">
                 <span className="font-semibold text-white">
                   {editingTrunkId ? '编辑语音中继线路' : '新增语音中继线路'}
                 </span>
                 {editingTrunkId && (
-                  <button type="button" onClick={resetTrunkForm} className="text-[11px] text-sky-300 hover:underline">
+                  <button type="button" onClick={resetTrunkForm} className="text-[11px] text-[#81ff07] hover:underline">
                     取消编辑
                   </button>
                 )}
@@ -1173,23 +1173,23 @@ export function VaultPanel({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">线路名称</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">线路名称</FieldLabel>
                   <input
                     aria-label="线路名称"
                     disabled={sipMode === 'ops_managed'}
                     value={trunkName}
                     onChange={(e) => setTrunkName(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                   />
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">接入方式</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">接入方式</FieldLabel>
                   <select
                     aria-label="接入方式"
                     disabled={sipMode === 'ops_managed'}
                     value={trunkMode}
                     onChange={(e) => setTrunkMode(e.target.value as TrunkMode)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white disabled:opacity-50"
                   >
                     <option value="static">静态地址直连</option>
                     <option value="byoc_tls">自持加密专线</option>
@@ -1201,23 +1201,23 @@ export function VaultPanel({
               {trunkMode !== 'reverse_reg' && (
                 <div className="grid grid-cols-3 gap-2">
                   <Field className="col-span-2 flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">网关主机地址</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">网关主机地址</FieldLabel>
                     <input
                       aria-label="网关主机地址"
                       disabled={sipMode === 'ops_managed'}
                       value={trunkHost}
                       onChange={(e) => setTrunkHost(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">端口</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">端口</FieldLabel>
                     <input
                       aria-label="端口"
                       disabled={sipMode === 'ops_managed'}
                       value={trunkPort}
                       onChange={(e) => setTrunkPort(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                     />
                   </Field>
                 </div>
@@ -1225,13 +1225,13 @@ export function VaultPanel({
 
               <div className="grid grid-cols-2 gap-2.5">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">传输协议</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">传输协议</FieldLabel>
                   <select
                     aria-label="传输协议"
                     disabled={sipMode === 'ops_managed'}
                     value={trunkTransport}
                     onChange={(e) => setTrunkTransport(e.target.value as 'udp' | 'tcp' | 'tls')}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white disabled:opacity-50"
                   >
                     <option value="udp">UDP 标准信令</option>
                     <option value="tcp">TCP 可靠信令</option>
@@ -1239,7 +1239,7 @@ export function VaultPanel({
                   </select>
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">每秒并发上限</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">每秒并发上限</FieldLabel>
                   <input
                     aria-label="每秒并发上限"
                     type="number"
@@ -1248,7 +1248,7 @@ export function VaultPanel({
                     disabled={sipMode === 'ops_managed'}
                     value={trunkCps}
                     onChange={(e) => setTrunkCps(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                   />
                 </Field>
               </div>
@@ -1256,17 +1256,17 @@ export function VaultPanel({
               {trunkMode !== 'reverse_reg' ? (
                 <div className="grid grid-cols-2 gap-2.5">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">SIP 鉴权账号（选填）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">SIP 鉴权账号（选填）</FieldLabel>
                     <input
                       aria-label="SIP 鉴权账号"
                       disabled={sipMode === 'ops_managed'}
                       value={trunkAuthUser}
                       onChange={(e) => setTrunkAuthUser(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">SIP 注册密钥（选填）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">SIP 注册密钥（选填）</FieldLabel>
                     <input
                       aria-label="SIP 注册密钥"
                       type="password"
@@ -1274,12 +1274,12 @@ export function VaultPanel({
                       disabled={sipMode === 'ops_managed'}
                       value={trunkSecret}
                       onChange={(e) => setTrunkSecret(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400 disabled:opacity-50"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)] disabled:opacity-50"
                     />
                   </Field>
                 </div>
               ) : (
-                <div className="rounded-lg border border-sky-400/30 bg-sky-500/10 p-2.5 text-[11px] text-sky-200">
+                <div className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 p-2.5 text-[11px] text-[#c4c4c4]">
                   保存后系统将自动生成全局唯一的反向注册账号与高熵密钥，供弱电井动态地址语音网关主动注册接入。
                 </div>
               )}
@@ -1289,7 +1289,7 @@ export function VaultPanel({
                   type="button"
                   disabled={sipMode === 'ops_managed' || busySave}
                   onClick={() => void saveTrunk()}
-                  className="rounded-lg bg-sky-600 px-3.5 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+                  className="rounded-lg bg-[#81ff07] px-3.5 py-1.5 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-40"
                 >
                   {busySave ? '保存中' : trunkMode === 'reverse_reg' && !editingTrunkId ? '生成反向注册凭据' : '加密保存线路'}
                 </button>

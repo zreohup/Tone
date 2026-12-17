@@ -348,17 +348,17 @@ export function RoutesPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-white">线路向导与路由编排</h1>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-[#9b9b9b]">
             {session?.edition === 'onprem'
               ? '私有化内网语音网关接入、反向注册、路由编排与离线许可证管理'
               : '自持加密专线与平台托管线路统一路由编排'}
           </p>
         </div>
-        <div className="flex items-center gap-2 text-xs text-slate-300">
+        <div className="flex items-center gap-2 text-xs text-[#c4c4c4]">
           <button
             type="button"
             onClick={() => setShowVault((v) => !v)}
-            className="rounded-full border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25"
+            className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1 text-[#c4c4c4] hover:brightness-105/25"
           >
             {showVault ? '收起语音线路金库' : '展开语音线路与算力金库'}
           </button>
@@ -366,7 +366,7 @@ export function RoutesPage() {
             <span
               key={n}
               className={`rounded-full px-3 py-1 ${
-                step === n ? 'bg-sky-600 text-white' : step > n ? 'bg-emerald-600/30 text-emerald-200' : 'bg-white/[0.06] text-slate-400'
+                step === n ? 'bg-[#81ff07] font-semibold text-black' : step > n ? 'bg-emerald-600/30 text-emerald-200' : 'bg-white/[0.06] text-[#9b9b9b]'
               }`}
             >
               步骤 {n}
@@ -387,7 +387,7 @@ export function RoutesPage() {
       {showVault && (
         <Suspense
           fallback={
-            <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+            <div className="rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs text-[#9b9b9b]">
               正在加载机构线路金库...
             </div>
           }
@@ -397,10 +397,10 @@ export function RoutesPage() {
       )}
 
       <div className="grid grid-cols-12 gap-4">
-        <aside className="col-span-4 space-y-2 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <aside className="col-span-4 space-y-2 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="font-semibold text-white">中继与路由列表</div>
           {trunks.length === 0 && routes.length === 0 && (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
               {loadError || '暂无已配置中继与路由，可在右侧或线路金库中完成接入'}
             </div>
           )}
@@ -414,8 +414,8 @@ export function RoutesPage() {
               }}
               className={`w-full rounded-xl border p-3 text-left ${
                 selectedTrunkId === t.id
-                  ? 'border-sky-400/60 bg-sky-500/15'
-                  : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                  ? 'border-sky-400/60 bg-[#81ff07]/10'
+                  : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
               }`}
             >
               <div className="flex items-center justify-between font-medium text-white">
@@ -424,7 +424,7 @@ export function RoutesPage() {
                   {t.probe_status === 'ok' || t.status === 'online' ? '在线' : t.probe_status || '待拨测'}
                 </span>
               </div>
-              <div className="mt-1 font-mono text-[11px] text-slate-300">
+              <div className="mt-1 font-mono text-[11px] text-[#c4c4c4]">
                 {t.managed_by === 'ops'
                   ? '平台托管中继 · 地址已保护'
                   : `${t.host || '反向注册'}:${t.port || 5060}${
@@ -446,23 +446,23 @@ export function RoutesPage() {
                 className={`w-full rounded-xl border p-3 text-left transition ${
                   isEditing
                     ? 'border-emerald-400/60 bg-emerald-500/15'
-                    : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                    : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="truncate font-medium text-slate-100">{r.name}</span>
-                  <span className="shrink-0 text-[10px] text-sky-300">{isEditing ? '编辑中' : '点击编辑'}</span>
+                  <span className="truncate font-medium text-white">{r.name}</span>
+                  <span className="shrink-0 text-[10px] text-[#81ff07]">{isEditing ? '编辑中' : '点击编辑'}</span>
                 </div>
-                <div className="mt-1 font-mono text-[11px] text-slate-400">
+                <div className="mt-1 font-mono text-[11px] text-[#9b9b9b]">
                   {r.direction === 'inbound' ? '呼入' : '外呼'} · {r.did ?? r.didOrPrefix}
                 </div>
                 {boundDept && (
-                  <div className="mt-1 text-[11px] text-sky-200">
+                  <div className="mt-1 text-[11px] text-[#c4c4c4]">
                     归属部门：{boundDept.name}（{boundDept.seat_name || '值班专员'}）
                   </div>
                 )}
                 {r.direction === 'outbound' && (
-                  <div className="mt-1 text-[11px] text-slate-400">
+                  <div className="mt-1 text-[11px] text-[#9b9b9b]">
                     未接自动重拨 {typeof r.max_retries === 'number' ? r.max_retries : 2} 次 · 间隔{' '}
                     {retryDelaySecToMin(r.retry_delay_sec)} 分钟
                   </div>
@@ -474,7 +474,7 @@ export function RoutesPage() {
                     >
                       {sourceKindLabel(normalizeSourceKind(boundVoice))}
                     </span>
-                    <span className="truncate text-slate-300">{boundVoice.name}</span>
+                    <span className="truncate text-[#c4c4c4]">{boundVoice.name}</span>
                   </div>
                 )}
               </button>
@@ -484,16 +484,16 @@ export function RoutesPage() {
           {session?.edition === 'onprem' && session.role !== 'agent' && (
             <div className="mt-4 space-y-2 rounded-xl border border-amber-400/30 bg-amber-500/10 p-3">
               <div className="font-semibold text-amber-200">私有化离线许可证</div>
-              <div className="text-[11px] text-slate-300">
+              <div className="text-[11px] text-[#c4c4c4]">
                 授权级别 {session.licenseLevel} · 剩余 {session.licenseDaysLeft} 天
               </div>
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-[11px] text-slate-300">离线许可证载荷</FieldLabel>
+                <FieldLabel className="text-[11px] text-[#c4c4c4]">离线许可证载荷</FieldLabel>
                 <input
                   aria-label="离线许可证载荷"
                   value={licPayload}
                   onChange={(e) => setLicPayload(e.target.value)}
-                  className="h-8 rounded-lg border border-white/10 bg-black/30 px-2 text-[11px] text-white outline-none focus:border-amber-400"
+                  className="h-8 rounded-lg border border-white/[0.09] bg-black/30 px-2 text-[11px] text-white outline-none focus:border-amber-400"
                 />
               </Field>
               <div className="flex gap-2">
@@ -536,14 +536,14 @@ export function RoutesPage() {
           )}
         </aside>
 
-        <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5">
+        <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-5">
           {editingRouteId && (
             <div className="flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-100">
               <span>正在编辑已上线路由（{did || editingRouteCode || editingRouteId}），可直接切换合成音色并保存</span>
               <button
                 type="button"
                 onClick={resetRouteEditor}
-                className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
+                className="rounded-lg border border-white/[0.16] bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
               >
                 切换为新建路由
               </button>
@@ -562,22 +562,22 @@ export function RoutesPage() {
             />
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">主叫或呼入号码</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">主叫或呼入号码</FieldLabel>
               <input
                 aria-label="主叫或呼入号码"
                 value={did}
                 onChange={(e) => setDid(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">绑定语音中继线路</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">绑定语音中继线路</FieldLabel>
               <select
                 aria-label="绑定语音中继线路"
                 value={selectedTrunkId}
                 onChange={(e) => setSelectedTrunkId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">请选择已纳管线路</option>
                 {trunks.map((t) => (
@@ -589,12 +589,12 @@ export function RoutesPage() {
             </Field>
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">归属部门</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">归属部门</FieldLabel>
               <select
                 aria-label="归属部门"
                 value={selectedDeptId}
                 onChange={(e) => setSelectedDeptId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">默认总台部门</option>
                 {depts.map((d) => (
@@ -606,12 +606,12 @@ export function RoutesPage() {
             </Field>
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">绑定语音人设</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">绑定语音人设</FieldLabel>
               <select
                 aria-label="绑定语音人设"
                 value={selectedSpeechId}
                 onChange={(e) => setSelectedSpeechId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">使用机构默认人设</option>
                 {speechCfgs.map((c) => (
@@ -634,12 +634,12 @@ export function RoutesPage() {
             />
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">绑定采集表单（选填）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">绑定采集表单（选填）</FieldLabel>
               <select
                 aria-label="绑定采集表单"
                 value={selectedSchemaId}
                 onChange={(e) => setSelectedSchemaId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">暂不绑定采集表单</option>
                 {schemas.map((s) => (
@@ -651,12 +651,12 @@ export function RoutesPage() {
             </Field>
 
             <Field className="col-span-2 flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">转人工接管技能组（选填）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">转人工接管技能组（选填）</FieldLabel>
               <select
                 aria-label="转人工接管技能组"
                 value={selectedGroupId}
                 onChange={(e) => setSelectedGroupId(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">暂不指定专属转人工组</option>
                 {resources.map((r) => (
@@ -670,56 +670,56 @@ export function RoutesPage() {
             {sipMode !== 'ops_managed' && (
               <>
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">语音网关地址（快速更新当前自配线路）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">语音网关地址（快速更新当前自配线路）</FieldLabel>
                   <input
                     aria-label="语音网关地址"
                     value={host}
                     onChange={(e) => setHost(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">SIP 鉴权账号</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">SIP 鉴权账号</FieldLabel>
                   <input
                     aria-label="SIP 鉴权账号"
                     value={authName}
                     onChange={(e) => setAuthName(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <Field className="col-span-2 flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">SIP 注册密钥（修改主机地址时须重新输入）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">SIP 注册密钥（修改主机地址时须重新输入）</FieldLabel>
                   <input
                     aria-label="SIP 注册密钥"
                     type="password"
                     autoComplete="new-password"
                     value={sipSecret}
                     onChange={(e) => setSipSecret(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
               </>
             )}
 
             <Field className="col-span-2 flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">路由专属系统人设覆盖（选填）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">路由专属系统人设覆盖（选填）</FieldLabel>
               <input
                 aria-label="路由专属系统人设覆盖"
                 value={routePrompt}
                 onChange={(e) => setRoutePrompt(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-slate-300">路由专属安抚话术（选填）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">路由专属安抚话术（选填）</FieldLabel>
               <input
                 aria-label="路由专属安抚话术"
                 value={routeSoothing}
                 onChange={(e) => setRouteSoothing(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
@@ -730,7 +730,7 @@ export function RoutesPage() {
             {direction === 'outbound' && (
               <>
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">未接通自动重拨次数（0 至 5 次）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">未接通自动重拨次数（0 至 5 次）</FieldLabel>
                   <input
                     aria-label="未接通自动重拨次数"
                     type="number"
@@ -740,12 +740,12 @@ export function RoutesPage() {
                     value={maxRetriesInput}
                     onChange={(e) => setMaxRetriesInput(e.target.value)}
                     onBlur={() => setMaxRetriesInput(String(parseRetriesInput(maxRetriesInput)))}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">重拨间隔（分钟）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">重拨间隔（分钟）</FieldLabel>
                   <input
                     aria-label="重拨间隔（分钟）"
                     type="number"
@@ -755,23 +755,23 @@ export function RoutesPage() {
                     value={retryDelayMinInput}
                     onChange={(e) => setRetryDelayMinInput(e.target.value)}
                     onBlur={() => setRetryDelayMinInput(String(parseRetryMinInput(retryDelayMinInput)))}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
               </>
             )}
 
-            <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="col-span-2 grid grid-cols-2 items-center gap-4 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
               <SliderField label="每秒并发速率上限" value={cps} min={1} max={50} onValueChange={setCps} />
               <SwitchField label="空号自动冷却保护" checked={cooldown} onCheckedChange={setCooldown} />
             </div>
 
-            <div className="col-span-2 rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-emerald-300">
+            <div className="col-span-2 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-emerald-300">
               {probeMsg}
             </div>
           </div>
 
-          <div className="flex items-center justify-between border-t border-white/10 pt-3">
+          <div className="flex items-center justify-between border-t border-white/[0.09] pt-3">
             <GlassButtonGroup size="md">
               <GlassButtonGroupItem onClick={() => setStep((s) => Math.max(1, s - 1))}>
                 上一步

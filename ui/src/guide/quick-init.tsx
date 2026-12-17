@@ -1252,13 +1252,13 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
   return (
     <div
       data-testid="quick-init-wizard"
-      className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-md"
+      className="fixed inset-0 z-40 flex items-center justify-center bg-[#0a0a0a]/75 p-4 backdrop-blur-md"
     >
-      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/15 bg-[#0d1424]/95 shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-6 py-4">
+      <div className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-white/[0.16] bg-[#171717]/95 shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.09] px-6 py-4">
           <div>
             <h2 className="text-base font-semibold text-white">首次开通引导向导</h2>
-            <p className="text-xs text-slate-400">四步完成线路接入、算力绑定、业务模板装配与真机语音验收</p>
+            <p className="text-xs text-[#9b9b9b]">四步完成线路接入、算力绑定、业务模板装配与真机语音验收</p>
           </div>
           <button
             type="button"
@@ -1266,13 +1266,13 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
               cleanupLoopback()
               onClose()
             }}
-            className="rounded-lg border border-white/15 px-3 py-1.5 text-xs text-slate-300 hover:bg-white/[0.08]"
+            className="rounded-lg border border-white/[0.16] px-3 py-1.5 text-xs text-[#c4c4c4] hover:bg-white/[0.08]"
           >
             稍后继续
           </button>
         </div>
 
-        <div className="grid grid-cols-4 gap-2 border-b border-white/10 bg-slate-950/50 px-6 py-3 text-xs">
+        <div className="grid grid-cols-4 gap-2 border-b border-white/[0.09] bg-[#0a0a0a]/50 px-6 py-3 text-xs">
           {STEPS.map((s) => {
             const done =
               (s.num === 1 && readiness.has_trunk) ||
@@ -1291,10 +1291,10 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 }}
                 className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition ${
                   active
-                    ? 'border-sky-400/60 bg-sky-500/15 text-white'
+                    ? 'border-sky-400/60 bg-[#81ff07]/10 text-black font-semibold'
                     : done
                       ? 'border-emerald-400/30 bg-emerald-500/10 text-emerald-200'
-                      : 'border-white/10 bg-white/[0.03] text-slate-400 hover:bg-white/[0.06]'
+                      : 'border-white/[0.09] bg-white/[0.03] text-[#9b9b9b] hover:bg-white/[0.06]'
                 }`}
               >
                 <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-white/10 text-[11px] font-semibold">
@@ -1322,7 +1322,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       setStepErrNeedsVault(false)
                       setStep(2)
                     }}
-                    className="rounded-lg border border-sky-300/40 bg-sky-400/15 px-2.5 py-1 text-[11px] font-medium text-sky-100 hover:bg-sky-400/25"
+                    className="rounded-lg border border-sky-300/40 bg-sky-400/15 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-sky-400/25"
                   >
                     返回第 2 步配置引擎
                   </button>
@@ -1344,29 +1344,29 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
           {step === 1 && (
             <div className="space-y-4">
               {isOnprem && (
-                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="font-semibold text-white">局域网语音网关按需扫描</div>
-                      <div className="text-[11px] text-slate-400">仅在您点击时探测内网常见语音端口，自动识别网关品牌并一键纳管</div>
+                      <div className="text-[11px] text-[#9b9b9b]">仅在您点击时探测内网常见语音端口，自动识别网关品牌并一键纳管</div>
                     </div>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleScanGateways()}
-                      className="rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                      className="rounded-lg bg-[#81ff07] px-3 py-1.5 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                     >
                       {busy ? '扫描中...' : '扫描局域网网关'}
                     </button>
                   </div>
 
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">指定私有网段（留空则自动识别本机所在网段）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">指定私有网段（留空则自动识别本机所在网段）</FieldLabel>
                     <input
                       aria-label="指定私有网段"
                       value={scanCidr}
                       onChange={(e) => setScanCidr(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
 
@@ -1375,13 +1375,13 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       {gwHits.map((hit) => (
                         <div
                           key={`${hit.ip}-${hit.port}`}
-                          className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                          className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.03] px-3 py-2"
                         >
                           <div>
                             <div className="font-medium text-white">
                               {hit.vendor_hint || hit.vendor || '标准语音网关'} · {hit.ip}:{hit.port}
                             </div>
-                            <div className="text-[11px] text-slate-400">
+                            <div className="text-[11px] text-[#9b9b9b]">
                               传输协议 {hit.transport.toUpperCase()} · 延迟 {hit.rtt_ms ?? 0} 毫秒
                             </div>
                           </div>
@@ -1400,26 +1400,26 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 </div>
               )}
 
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4">
                 <div className="font-semibold text-white">动态地址网关反向注册</div>
-                <p className="text-[11px] text-slate-400">
+                <p className="text-[11px] text-[#9b9b9b]">
                   适用于弱电井动态地址语音网关：一键生成专属注册账号与高强度密码，网关主动注册后自动锁定回程地址。
                 </p>
                 <div className="flex items-end gap-3">
                   <Field className="flex flex-1 flex-col gap-1">
-                    <FieldLabel className="text-slate-300">线路显示名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">线路显示名称</FieldLabel>
                     <input
                       aria-label="线路显示名称"
                       value={revName}
                       onChange={(e) => setRevName(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <button
                     type="button"
                     disabled={busy}
                     onClick={() => void handleGenerateReverseReg()}
-                    className="h-9 rounded-lg bg-indigo-600 px-3.5 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    className="h-9 rounded-lg bg-indigo-600 px-3.5 font-medium text-white hover:brightness-105 disabled:opacity-50"
                   >
                     生成反向注册凭据
                   </button>
@@ -1466,17 +1466,17 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
           {step === 2 && (
             <div className="space-y-4">
               {isOnprem && (
-                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+                <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="font-semibold text-white">一键嗅探本机与内网算力服务</div>
-                      <div className="text-[11px] text-slate-400">自动发现本地原生全模态语音、对话推理、语音识别与语音合成端口并拉取可用模型清单</div>
+                      <div className="text-[11px] text-[#9b9b9b]">自动发现本地原生全模态语音、对话推理、语音识别与语音合成端口并拉取可用模型清单</div>
                     </div>
                     <button
                       type="button"
                       disabled={busy}
                       onClick={() => void handleSniffProviders()}
-                      className="rounded-lg bg-sky-600 px-3 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                      className="rounded-lg bg-[#81ff07] px-3 py-1.5 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                     >
                       {busy ? '探测中...' : '嗅探本地算力'}
                     </button>
@@ -1489,7 +1489,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         return (
                           <div
                             key={`${ep.category}-${ep.protocol}-${ep.base_url}`}
-                            className="flex items-center justify-between rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                            className="flex items-center justify-between rounded-lg border border-white/[0.09] bg-white/[0.03] px-3 py-2"
                           >
                             <div>
                               <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
@@ -1502,7 +1502,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                                   </span>
                                 )}
                               </div>
-                              <div className="font-mono text-[11px] text-slate-400">
+                              <div className="font-mono text-[11px] text-[#9b9b9b]">
                                 {ep.base_url} · {ep.latency_ms ?? 0} 毫秒
                               </div>
                             </div>
@@ -1522,16 +1522,16 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 </div>
               )}
 
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4">
                 <div className="font-semibold text-white">手工接入模型或语音通道</div>
                 <div className="grid grid-cols-2 gap-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">通道类型</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">通道类型</FieldLabel>
                     <select
                       aria-label="通道类型"
                       value={credCategory}
                       onChange={(e) => setCredCategory(e.target.value as 'chat' | 'realtime' | 'asr' | 'tts')}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     >
                       <option value="chat">对话模型</option>
                       <option value="realtime">实时语音模型</option>
@@ -1540,7 +1540,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">接口协议</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">接口协议</FieldLabel>
                     <select
                       aria-label="接口协议"
                       value={credProtocol}
@@ -1554,7 +1554,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                           }
                         }
                       }}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     >
                       {WIZARD_PROTOCOLS.map((p) => (
                         <option key={p.value} value={p.value}>
@@ -1564,21 +1564,21 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">通道显示名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">通道显示名称</FieldLabel>
                     <input
                       aria-label="通道显示名称"
                       value={credName}
                       onChange={(e) => setCredName(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">模型标识名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">模型标识名称</FieldLabel>
                     <input
                       aria-label="模型标识名称"
                       value={credModel}
                       onChange={(e) => setCredModel(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -1590,12 +1590,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     </div>
                     <div className="grid grid-cols-3 gap-2.5">
                       <Field className="flex flex-col gap-1">
-                        <FieldLabel className="text-slate-200">传输方式</FieldLabel>
+                        <FieldLabel className="text-white/85">传输方式</FieldLabel>
                         <select
                           aria-label="传输方式"
                           value={omniTransport}
                           onChange={(e) => setOmniTransport(e.target.value as 'auto' | 'ws_realtime' | 'http_audio')}
-                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                          className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                         >
                           <option value="auto">自动识别</option>
                           <option value="ws_realtime">实时双向流</option>
@@ -1603,12 +1603,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         </select>
                       </Field>
                       <Field className="flex flex-col gap-1">
-                        <FieldLabel className="text-slate-200">发声方式</FieldLabel>
+                        <FieldLabel className="text-white/85">发声方式</FieldLabel>
                         <select
                           aria-label="发声方式"
                           value={omniVoiceOut}
                           onChange={(e) => setOmniVoiceOut(e.target.value as 'auto' | 'native_audio' | 'hybrid_tts')}
-                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                          className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                         >
                           <option value="auto">自动联动</option>
                           <option value="native_audio">原生音频直出</option>
@@ -1616,12 +1616,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         </select>
                       </Field>
                       <Field className="flex flex-col gap-1">
-                        <FieldLabel className="text-slate-200">原生说话人</FieldLabel>
+                        <FieldLabel className="text-white/85">原生说话人</FieldLabel>
                         <input
                           aria-label="原生说话人"
                           value={omniVoice}
                           onChange={(e) => setOmniVoice(e.target.value)}
-                          className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+                          className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                         />
                       </Field>
                     </div>
@@ -1638,23 +1638,23 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 )}
 
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">服务访问地址</FieldLabel>
                   <input
                     aria-label="服务访问地址"
                     value={credBaseUrl}
                     onChange={(e) => setCredBaseUrl(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">访问密钥（内网免密服务可留空，保存后永不明文回显）</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">访问密钥（内网免密服务可留空，保存后永不明文回显）</FieldLabel>
                   <input
                     aria-label="访问密钥"
                     type="password"
                     value={credSecret}
                     onChange={(e) => setCredSecret(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
@@ -1669,7 +1669,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     type="button"
                     disabled={busy}
                     onClick={() => void handleTestProvider()}
-                    className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+                    className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-3 py-1.5 text-white/85 hover:bg-white/[0.1]"
                   >
                     当场首字测速
                   </button>
@@ -1677,7 +1677,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     type="button"
                     disabled={busy}
                     onClick={() => void handleSaveProvider()}
-                    className="rounded-lg bg-sky-600 px-3.5 py-1.5 font-medium text-white hover:bg-sky-500"
+                    className="rounded-lg bg-[#81ff07] px-3.5 py-1.5 font-medium text-black font-semibold hover:brightness-105"
                   >
                     加密保存并下一步
                   </button>
@@ -1698,22 +1698,22 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       onClick={() => setSelectedPack(tpl.id)}
                       className={`rounded-xl border p-4 text-left transition ${
                         chosen
-                          ? 'border-sky-400 bg-sky-500/15 text-white'
-                          : 'border-white/10 bg-slate-950/50 text-slate-300 hover:bg-white/[0.04]'
+                          ? 'border-sky-400 bg-[#81ff07]/10 text-black font-semibold'
+                          : 'border-white/[0.09] bg-[#0a0a0a]/50 text-[#c4c4c4] hover:bg-white/[0.04]'
                       }`}
                     >
                       <div className="font-semibold text-white">{tpl.name}</div>
-                      <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">{tpl.summary}</p>
+                      <p className="mt-1.5 text-[11px] leading-relaxed text-[#c4c4c4]">{tpl.summary}</p>
                     </button>
                   )
                 })}
               </div>
 
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-semibold text-white">选择坐席声音</div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[#9b9b9b]">
                       无需录制真人声音，直接试听并选用官方推荐预置音色，或用一句话定制专属坐席声音
                     </div>
                   </div>
@@ -1727,7 +1727,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                 </div>
 
                 {catalogLoading ? (
-                  <div className="py-3 text-center text-[11px] text-slate-400">正在加载推荐预置音色...</div>
+                  <div className="py-3 text-center text-[11px] text-[#9b9b9b]">正在加载推荐预置音色...</div>
                 ) : (
                   <div className="grid grid-cols-3 gap-2.5">
                     {recommendedPresets.map((item) => {
@@ -1743,7 +1743,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                           className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3 transition ${
                             isSelected
                               ? 'border-emerald-400/60 bg-emerald-500/15'
-                              : 'border-white/10 bg-white/[0.03]'
+                              : 'border-white/[0.09] bg-white/[0.03]'
                           }`}
                         >
                           <div className="space-y-1">
@@ -1757,7 +1757,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                                 </span>
                               )}
                             </div>
-                            <div className="flex flex-wrap gap-1 text-[10px] text-slate-300">
+                            <div className="flex flex-wrap gap-1 text-[10px] text-[#c4c4c4]">
                               <span className="rounded bg-white/10 px-1.5 py-0.5">
                                 {engineKindLabel(item.engine_kind)}
                               </span>
@@ -1771,7 +1771,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                               type="button"
                               disabled={isLoading}
                               onClick={() => void handlePreviewPreset(item)}
-                              className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-100 hover:bg-white/[0.12] disabled:opacity-50"
+                              className="rounded-md border border-white/[0.16] bg-white/[0.06] px-2 py-1 text-[11px] text-white hover:bg-white/[0.12] disabled:opacity-50"
                             >
                               {isLoading ? '合成中...' : isPlaying ? '停止' : '试听'}
                             </button>
@@ -1780,7 +1780,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                               disabled={isAdopting}
                               onClick={() => void handleAdoptWizardPreset(item)}
                               className={`rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50 ${
-                                isSelected ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-sky-600 hover:bg-sky-500'
+                                isSelected ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-[#81ff07] hover:brightness-105'
                               }`}
                             >
                               {isAdopting ? '选用中...' : isSelected ? '已选用' : '选用'}
@@ -1797,12 +1797,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     <div className="font-medium text-violet-100">一句话定制专属声音</div>
                     <div className="grid grid-cols-2 gap-3">
                       <Field className="flex flex-col gap-1">
-                        <FieldLabel className="text-slate-300">音色设计引擎</FieldLabel>
+                        <FieldLabel className="text-[#c4c4c4]">音色设计引擎</FieldLabel>
                         <select
                           aria-label="音色设计引擎"
                           value={designEngine}
                           onChange={(e) => setDesignEngine(e.target.value)}
-                          className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-violet-400"
+                          className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-violet-400"
                         >
                           {WIZARD_DESIGN_ENGINES.map((eng) => (
                             <option key={eng.value} value={eng.value}>
@@ -1812,12 +1812,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                         </select>
                       </Field>
                       <Field className="flex flex-col gap-1">
-                        <FieldLabel className="text-slate-300">专属音色名称</FieldLabel>
+                        <FieldLabel className="text-[#c4c4c4]">专属音色名称</FieldLabel>
                         <input
                           aria-label="专属音色名称"
                           value={designName}
                           onChange={(e) => setDesignName(e.target.value)}
-                          className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                          className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
                         />
                       </Field>
                     </div>
@@ -1833,7 +1833,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                             step="0.02"
                             value={designEmoAlpha}
                             onChange={(e) => setDesignEmoAlpha(e.target.value)}
-                            className="h-8 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 font-mono text-white outline-none"
+                            className="h-8 rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 font-mono text-white outline-none"
                           />
                         </Field>
                         <Field className="flex flex-col gap-1">
@@ -1846,14 +1846,14 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                             step="1"
                             value={designCfmSteps}
                             onChange={(e) => setDesignCfmSteps(e.target.value)}
-                            className="h-8 rounded-lg border border-white/15 bg-slate-950/70 px-2.5 font-mono text-white outline-none"
+                            className="h-8 rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 font-mono text-white outline-none"
                           />
                         </Field>
                       </div>
                     )}
 
                     {designEngine === 'local_ming' && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-400/30 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+                      <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-2 text-[11px] text-black font-semibold">
                         <span>
                           {designMingMode === 'freeform'
                             ? '导演自由表达模式已开启（与音色属性互斥）'
@@ -1864,7 +1864,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                             type="button"
                             onClick={() => setDesignMingMode('attribute')}
                             className={`rounded px-2 py-0.5 ${
-                              designMingMode === 'attribute' ? 'bg-sky-600 text-white' : 'bg-white/10 text-slate-300'
+                              designMingMode === 'attribute' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/10 text-[#c4c4c4]'
                             }`}
                           >
                             音色属性
@@ -1873,7 +1873,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                             type="button"
                             onClick={() => setDesignMingMode('freeform')}
                             className={`rounded px-2 py-0.5 ${
-                              designMingMode === 'freeform' ? 'bg-sky-600 text-white' : 'bg-white/10 text-slate-300'
+                              designMingMode === 'freeform' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/10 text-[#c4c4c4]'
                             }`}
                           >
                             导演自由表达
@@ -1883,21 +1883,21 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     )}
 
                     <Field className="flex flex-col gap-1">
-                      <FieldLabel className="text-slate-300">音色风格描述（性别、年龄、口音、语速与情绪）</FieldLabel>
+                      <FieldLabel className="text-[#c4c4c4]">音色风格描述（性别、年龄、口音、语速与情绪）</FieldLabel>
                       <input
                         aria-label="音色风格描述"
                         value={designPrompt}
                         onChange={(e) => setDesignPrompt(e.target.value)}
-                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                        className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
                       />
                     </Field>
                     <Field className="flex flex-col gap-1">
-                      <FieldLabel className="text-slate-300">试听台词</FieldLabel>
+                      <FieldLabel className="text-[#c4c4c4]">试听台词</FieldLabel>
                       <input
                         aria-label="试听台词"
                         value={designPreviewText}
                         onChange={(e) => setDesignPreviewText(e.target.value)}
-                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
+                        className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-violet-400"
                       />
                     </Field>
                     <div className="flex justify-end">
@@ -1919,11 +1919,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                           return (
                             <div
                               key={cand.index}
-                              className="flex flex-col justify-between gap-2 rounded-lg border border-white/10 bg-slate-950/70 p-2.5"
+                              className="flex flex-col justify-between gap-2 rounded-lg border border-white/[0.09] bg-white/[0.04] p-2.5"
                             >
                               <div>
                                 <div className="font-medium text-white">候选方案 {cand.index + 1}</div>
-                                <div className="text-[10px] text-slate-400">
+                                <div className="text-[10px] text-[#9b9b9b]">
                                   {typeof cand.duration_ms === 'number'
                                     ? `时长 ${(cand.duration_ms / 1000).toFixed(1)} 秒`
                                     : '带水印试听切片'}
@@ -1934,7 +1934,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                                 <button
                                   type="button"
                                   onClick={() => void handlePreviewDesignCandidate(cand)}
-                                  className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-100 hover:bg-white/[0.12]"
+                                  className="rounded-md border border-white/[0.16] bg-white/[0.06] px-2 py-1 text-[11px] text-white hover:bg-white/[0.12]"
                                 >
                                   {playing ? '停止' : '试听'}
                                 </button>
@@ -1988,7 +1988,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                   type="button"
                   onClick={() => setVerifyMode('loopback')}
                   className={`rounded-full px-3.5 py-1.5 font-medium ${
-                    verifyMode === 'loopback' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                    verifyMode === 'loopback' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
                   }`}
                 >
                   内网麦克风真机回环试拨（免外线）
@@ -1997,7 +1997,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                   type="button"
                   onClick={() => setVerifyMode('dial')}
                   className={`rounded-full px-3.5 py-1.5 font-medium ${
-                    verifyMode === 'dial' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                    verifyMode === 'dial' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
                   }`}
                 >
                   拨打外部手机号或内网分机
@@ -2005,11 +2005,11 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
               </div>
 
               {verifyMode === 'loopback' ? (
-                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+                <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-4">
                   <div className="flex items-center justify-between">
                     <div>
                       <div className="font-semibold text-white">免外线真机回环试拨</div>
-                      <div className="text-[11px] text-slate-400">
+                      <div className="text-[11px] text-[#9b9b9b]">
                         直连正式语音会话管线，支持首句问候、实时语音打断、录音封存与挂机后表单字段自动提取，且不计入正式业务指标。
                       </div>
                     </div>
@@ -2043,9 +2043,9 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     </div>
                   </div>
 
-                  <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-white/10 bg-[#080C14] p-3">
+                  <div className="max-h-48 space-y-1.5 overflow-y-auto rounded-lg border border-white/[0.09] bg-[#0a0a0a] p-3">
                     {loopLines.length === 0 ? (
-                      <div className="text-slate-400">
+                      <div className="text-[#9b9b9b]">
                         {loopState === 'connecting'
                           ? '正在建立加密语音回环通道...'
                           : loopState === 'live'
@@ -2055,10 +2055,10 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                     ) : (
                       loopLines.map((line) => (
                         <div key={line.seq} className="flex gap-2">
-                          <span className={line.role === 'assistant' ? 'text-sky-300' : 'text-emerald-300'}>
+                          <span className={line.role === 'assistant' ? 'text-[#81ff07]' : 'text-emerald-300'}>
                             {line.role === 'assistant' ? '智能应答：' : '本机测试：'}
                           </span>
-                          <span className="text-slate-200">{line.text}</span>
+                          <span className="text-white/85">{line.text}</span>
                         </div>
                       ))
                     )}
@@ -2074,7 +2074,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                           {loopFields.map((f) => (
                             <span
                               key={f.key}
-                              className="rounded-full border border-emerald-300/30 bg-slate-950/60 px-2.5 py-1 text-[11px] text-emerald-100"
+                              className="rounded-full border border-emerald-300/30 bg-white/[0.04] px-2.5 py-1 text-[11px] text-emerald-100"
                             >
                               {f.label || f.key}：{f.value}
                             </span>
@@ -2085,15 +2085,15 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                   )}
                 </div>
               ) : (
-                <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+                <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-4">
                   <div className="grid grid-cols-2 gap-3">
                     <Field className="flex flex-col gap-1">
-                      <FieldLabel className="text-slate-300">选择测试路由</FieldLabel>
+                      <FieldLabel className="text-[#c4c4c4]">选择测试路由</FieldLabel>
                       <select
                         aria-label="选择测试路由"
                         value={dialRouteId}
                         onChange={(e) => setDialRouteId(e.target.value)}
-                        className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                        className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                       >
                         <option value="">自动匹配默认路由</option>
                         {routes.map((r) => (
@@ -2104,12 +2104,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       </select>
                     </Field>
                     <Field className="flex flex-col gap-1">
-                      <FieldLabel className="text-slate-300">目标手机号或内网分机号</FieldLabel>
+                      <FieldLabel className="text-[#c4c4c4]">目标手机号或内网分机号</FieldLabel>
                       <input
                         aria-label="目标手机号或内网分机号"
                         value={dialNumber}
                         onChange={(e) => setDialNumber(e.target.value)}
-                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                        className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                       />
                     </Field>
                   </div>
@@ -2123,7 +2123,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
                       type="button"
                       disabled={busy}
                       onClick={() => void handleExternalDial()}
-                      className="rounded-lg bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                      className="rounded-lg bg-[#81ff07] px-4 py-1.5 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                     >
                       发起外呼验收
                     </button>
@@ -2134,12 +2134,12 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-white/10 bg-slate-950/50 px-6 py-3.5 text-xs">
+        <div className="flex items-center justify-between border-t border-white/[0.09] bg-[#0a0a0a]/50 px-6 py-3.5 text-xs">
           <button
             type="button"
             disabled={step === 1}
             onClick={() => setStep((prev) => (prev > 1 ? ((prev - 1) as 1 | 2 | 3 | 4) : 1))}
-            className="rounded-lg border border-white/15 px-3.5 py-1.5 text-slate-300 hover:bg-white/[0.08] disabled:opacity-40"
+            className="rounded-lg border border-white/[0.16] px-3.5 py-1.5 text-[#c4c4c4] hover:bg-white/[0.08] disabled:opacity-40"
           >
             上一步
           </button>
@@ -2149,7 +2149,7 @@ export function QuickInitWizard({ onClose, onCompleted }: QuickInitWizardProps) 
               <button
                 type="button"
                 onClick={() => setStep((prev) => (prev < 4 ? ((prev + 1) as 1 | 2 | 3 | 4) : 4))}
-                className="rounded-lg bg-sky-600 px-4 py-1.5 font-medium text-white hover:bg-sky-500"
+                className="rounded-lg bg-[#81ff07] px-4 py-1.5 font-medium text-black font-semibold hover:brightness-105"
               >
                 下一步
               </button>

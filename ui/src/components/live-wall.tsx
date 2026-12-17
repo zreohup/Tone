@@ -101,7 +101,7 @@ export function CustomerTagBadges({
           ? 'border-dashed border-lime-400/55 bg-[#C4F82A]/10 text-[#C4F82A]'
           : isAdded
             ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-            : 'border-white/15 bg-white/[0.06] text-slate-200'
+            : 'border-white/[0.16] bg-white/[0.06] text-white/85'
 
         const content = (
           <>
@@ -273,9 +273,9 @@ export function CustomerTagsDrawer({
         aria-label="客户标签与变更记录"
         data-testid="customer-tags-drawer"
         onClick={(e) => e.stopPropagation()}
-        className="flex h-full w-full max-w-lg flex-col gap-4 overflow-y-auto border-l border-white/15 bg-[#0b1120] p-5 text-xs text-slate-200 shadow-2xl"
+        className="flex h-full w-full max-w-lg flex-col gap-4 overflow-y-auto border-l border-white/[0.16] bg-[#171717] p-5 text-xs text-white/85 shadow-2xl"
       >
-        <div className="flex items-start justify-between gap-3 border-b border-white/10 pb-3">
+        <div className="flex items-start justify-between gap-3 border-b border-white/[0.09] pb-3">
           <div className="space-y-1">
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-sm font-semibold text-white">客户标签与变更记录</h2>
@@ -285,7 +285,7 @@ export function CustomerTagsDrawer({
                 </span>
               )}
             </div>
-            <div className="text-[11px] text-slate-400">
+            <div className="text-[11px] text-[#9b9b9b]">
               {data?.entry_name || customerName || '客户档案'}
               {data?.phone || phone ? ` · ${data?.phone || phone}` : ''}
             </div>
@@ -293,7 +293,7 @@ export function CustomerTagsDrawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1]"
+            className="rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.1]"
           >
             关闭
           </button>
@@ -306,19 +306,19 @@ export function CustomerTagsDrawer({
         )}
 
         {loading ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
             正在加载客户标签与变更记录...
           </div>
         ) : (
           <>
-            <section className="space-y-2.5 rounded-xl border border-white/10 bg-white/[0.02] p-3.5">
+            <section className="space-y-2.5 rounded-xl border border-white/[0.09] bg-white/[0.02] p-3.5">
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-white">当前生效标签（{data?.tags.length ?? 0}）</h3>
-                <span className="text-[11px] text-slate-400">锁定后的标签不受自动打标覆盖</span>
+                <span className="text-[11px] text-[#9b9b9b]">锁定后的标签不受自动打标覆盖</span>
               </div>
 
               {(data?.tags ?? []).length === 0 ? (
-                <div className="rounded-lg border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-400">
+                <div className="rounded-lg border border-white/[0.09] bg-[#0a0a0a]/50 px-3 py-2 text-[11px] text-[#9b9b9b]">
                   当前客户暂无标签
                 </div>
               ) : (
@@ -332,7 +332,7 @@ export function CustomerTagsDrawer({
                         className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] ${
                           isLocked
                             ? 'border-amber-400/50 bg-amber-500/15 text-amber-100'
-                            : 'border-white/15 bg-white/[0.05] text-slate-100'
+                            : 'border-white/[0.16] bg-white/[0.05] text-white'
                         }`}
                       >
                         <span className="font-medium">{tag}</span>
@@ -344,7 +344,7 @@ export function CustomerTagsDrawer({
                           className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] transition disabled:opacity-50 ${
                             isLocked
                               ? 'bg-amber-500/25 text-amber-200 hover:bg-amber-500/35'
-                              : 'bg-white/10 text-slate-300 hover:bg-white/20'
+                              : 'bg-white/10 text-[#c4c4c4] hover:bg-white/20'
                           }`}
                         >
                           <svg
@@ -374,7 +374,7 @@ export function CustomerTagsDrawer({
                           disabled={saving || isLocked}
                           aria-label={`移除标签 ${tag}`}
                           onClick={() => void handleRemoveTag(tag)}
-                          className="rounded-full px-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
+                          className="rounded-full px-1 text-[#9b9b9b] hover:bg-rose-500/20 hover:text-rose-200 disabled:cursor-not-allowed disabled:opacity-35"
                         >
                           ×
                         </button>
@@ -384,9 +384,9 @@ export function CustomerTagsDrawer({
                 </div>
               )}
 
-              <div className="flex items-end gap-2 border-t border-white/10 pt-2.5">
+              <div className="flex items-end gap-2 border-t border-white/[0.09] pt-2.5">
                 <Field className="flex min-w-0 flex-1 flex-col gap-1">
-                  <FieldLabel className="text-[11px] text-slate-300">新增客户标签</FieldLabel>
+                  <FieldLabel className="text-[11px] text-[#c4c4c4]">新增客户标签</FieldLabel>
                   <input
                     aria-label="新增客户标签"
                     value={newTagText}
@@ -397,14 +397,14 @@ export function CustomerTagsDrawer({
                         void handleAddTag()
                       }
                     }}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
                 <button
                   type="button"
                   disabled={saving}
                   onClick={() => void handleAddTag()}
-                  className="h-9 shrink-0 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="h-9 shrink-0 rounded-lg bg-[#81ff07] px-3 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                 >
                   添加标签
                 </button>
@@ -414,11 +414,11 @@ export function CustomerTagsDrawer({
             <section className="space-y-2.5">
               <div className="flex items-center justify-between">
                 <h3 className="font-semibold text-white">标签变更时间轴（{sortedEvents.length}）</h3>
-                <span className="text-[11px] text-slate-400">按时间倒序排列</span>
+                <span className="text-[11px] text-[#9b9b9b]">按时间倒序排列</span>
               </div>
 
               {sortedEvents.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
                   暂无客户标签变更记录
                 </div>
               ) : (
@@ -427,18 +427,18 @@ export function CustomerTagsDrawer({
                     <li
                       key={ev.id}
                       data-testid={`tag-event-${ev.id}`}
-                      className="space-y-2 rounded-xl border border-white/10 bg-white/[0.03] p-3"
+                      className="space-y-2 rounded-xl border border-white/[0.09] bg-white/[0.03] p-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="rounded-full border border-sky-400/35 bg-sky-500/15 px-2 py-0.5 text-[10px] font-medium text-sky-200">
+                          <span className="rounded-full border border-sky-400/35 bg-[#81ff07]/10 px-2 py-0.5 text-[10px] font-medium text-[#c4c4c4]">
                             {formatTagActorLabel(ev.actor_kind)}
                           </span>
                           {ev.actor_name && (
-                            <span className="text-[11px] text-slate-300">{ev.actor_name}</span>
+                            <span className="text-[11px] text-[#c4c4c4]">{ev.actor_name}</span>
                           )}
                         </div>
-                        <span className="font-mono text-[10px] text-slate-400">{ev.created_at}</span>
+                        <span className="font-mono text-[10px] text-[#9b9b9b]">{ev.created_at}</span>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-1.5">
@@ -470,7 +470,7 @@ export function CustomerTagsDrawer({
                       </div>
 
                       {ev.quote && (
-                        <blockquote className="rounded-lg border border-white/10 bg-slate-950/60 px-2.5 py-2 text-[11px] text-slate-200">
+                        <blockquote className="rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-2 text-[11px] text-white/85">
                           <div className="mb-0.5 text-[10px] text-emerald-300">
                             客户原话{typeof ev.utterance_seq === 'number' ? ` · 第 ${ev.utterance_seq} 句` : ''}
                           </div>
@@ -478,7 +478,7 @@ export function CustomerTagsDrawer({
                         </blockquote>
                       )}
 
-                      {ev.reason && <div className="text-[11px] text-slate-400">说明：{ev.reason}</div>}
+                      {ev.reason && <div className="text-[11px] text-[#9b9b9b]">说明：{ev.reason}</div>}
 
                       {ev.call_id && onJumpCall && (
                         <div className="flex justify-end pt-0.5">
@@ -531,7 +531,7 @@ function resolveVoiceChainBadge(call: LiveCallItem | null | undefined): VoiceCha
     case 'local_omni_hybrid':
       return {
         label: '音色联动',
-        className: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+        className: 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4]',
       }
     case 'local_cascade':
       return {
@@ -879,7 +879,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
   return (
     <section
       data-testid="live-wall"
-      className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs"
+      className="space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
@@ -892,7 +892,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
           type="button"
           onClick={() => void fetchSnapshot(false)}
           disabled={loading}
-          className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1] disabled:opacity-50"
+          className="rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.1] disabled:opacity-50"
         >
           {loading ? '刷新中...' : '刷新实况'}
         </button>
@@ -906,9 +906,9 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
 
       {/* Trunk bidirectional lane occupancy bars */}
       <div className="space-y-2">
-        <div className="text-[11px] font-medium text-slate-300">外线中继双向车道占用</div>
+        <div className="text-[11px] font-medium text-[#c4c4c4]">外线中继双向车道占用</div>
         {trunks.length === 0 ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] px-3 py-2 text-[11px] text-[#9b9b9b]">
             暂无在线外线中继统计
           </div>
         ) : (
@@ -922,11 +922,11 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                 <div
                   key={t.trunk_id}
                   data-testid={`trunk-lane-${t.trunk_id}`}
-                  className="space-y-1.5 rounded-xl border border-white/10 bg-slate-950/50 p-2.5"
+                  className="space-y-1.5 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-2.5"
                 >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="font-medium text-white">{t.name || t.trunk_id}</span>
-                    <span className="tabular-nums text-[11px] text-slate-300">
+                    <span className="tabular-nums text-[11px] text-[#c4c4c4]">
                       总计 {t.max_lines} 线 · 呼入保底 {t.inbound_resv} 线 · 呼入 {t.inbound_active} · 外呼 {t.outbound_active}
                     </span>
                   </div>
@@ -956,9 +956,9 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
 
       {/* Per-department queue control pills */}
       <div className="space-y-2">
-        <div className="text-[11px] font-medium text-slate-300">部门队列实时水位与调度控制</div>
+        <div className="text-[11px] font-medium text-[#c4c4c4]">部门队列实时水位与调度控制</div>
         {queues.length === 0 ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-[11px] text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] px-3 py-2 text-[11px] text-[#9b9b9b]">
             暂无活跃部门队列
           </div>
         ) : (
@@ -972,7 +972,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                   className={`flex flex-wrap items-center gap-2 rounded-xl border px-3 py-1.5 ${
                     q.paused
                       ? 'border-amber-400/40 bg-amber-500/10'
-                      : 'border-white/10 bg-white/[0.03]'
+                      : 'border-white/[0.09] bg-white/[0.03]'
                   }`}
                 >
                   <span
@@ -981,7 +981,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                   <span className="font-medium text-white">
                     {q.dept_name || q.dept_id || q.queue_key}
                   </span>
-                  <span className="tabular-nums text-[11px] text-slate-300">
+                  <span className="tabular-nums text-[11px] text-[#c4c4c4]">
                     呼入 {q.inbound_active} · 外呼 {q.outbound_active} · 排队 {q.outbound_queued}
                   </span>
                   {q.paused && (
@@ -1009,7 +1009,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
       </div>
 
       {/* Filter tabs */}
-      <div className="flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-3">
+      <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.09] pt-3">
         {(
           [
             ['all', `全部（${counts.all}）`],
@@ -1024,8 +1024,8 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
             onClick={() => setFilter(key)}
             className={`rounded-full px-3 py-1 text-[11px] font-medium transition ${
               filter === key
-                ? 'bg-sky-600 text-white'
-                : 'border border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                ? 'bg-[#81ff07] font-semibold text-black'
+                : 'border border-white/[0.09] bg-white/[0.03] text-[#c4c4c4] hover:bg-white/[0.08]'
             }`}
           >
             {label}
@@ -1037,7 +1037,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
       <div className={selectedCall ? 'grid grid-cols-1 gap-3 lg:grid-cols-12' : ''}>
         <div className={selectedCall ? 'lg:col-span-7' : ''}>
           {filteredCalls.length === 0 ? (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
               当前筛选条件下暂无在途并发通话
             </div>
           ) : (
@@ -1069,10 +1069,10 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                     }}
                     className={`flex cursor-pointer flex-col gap-2 rounded-xl border p-3 text-left transition ${
                       isSelected
-                        ? 'border-sky-400/70 bg-sky-500/15'
+                        ? 'border-sky-400/70 bg-[#81ff07]/10'
                         : attention
                           ? 'border-amber-400/50 bg-amber-500/10 hover:bg-amber-500/15'
-                          : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                          : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -1081,7 +1081,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                           className={`rounded-full px-2 py-0.5 text-[10px] font-medium ${
                             call.direction === 'inbound'
                               ? 'border border-emerald-400/40 bg-emerald-500/15 text-emerald-200'
-                              : 'border border-sky-400/40 bg-sky-500/15 text-sky-200'
+                              : 'border border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4]'
                           }`}
                         >
                           {call.direction === 'inbound' ? '呼入' : '外呼'}
@@ -1105,18 +1105,18 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                             需关注
                           </span>
                         )}
-                        <span className="tabular-nums text-[11px] text-slate-300">
+                        <span className="tabular-nums text-[11px] text-[#c4c4c4]">
                           {formatDuration(elapsed)}
                         </span>
                       </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-slate-200">
+                    <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-white/85">
                       <span className="font-medium">
                         {call.customer_name || '来电客户'} · {call.phone || '未知号码'}
                       </span>
                       {call.purpose && (
-                        <span className="truncate text-slate-400">{call.purpose}</span>
+                        <span className="truncate text-[#9b9b9b]">{call.purpose}</span>
                       )}
                     </div>
 
@@ -1142,10 +1142,10 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
 
                     <div
                       data-testid={`live-call-utts-${call.call_id}`}
-                      className="space-y-1 rounded-lg border border-white/10 bg-slate-950/60 p-2 text-[11px]"
+                      className="space-y-1 rounded-lg border border-white/[0.09] bg-white/[0.04] p-2 text-[11px]"
                     >
                       {latestTwo.length === 0 ? (
-                        <div className="text-slate-500">等待实时双轨字幕...</div>
+                        <div className="text-[#737373]">等待实时双轨字幕...</div>
                       ) : (
                         latestTwo.map((u) => (
                           <div key={`${u.callId}-${u.seq}-${u.channel}`} className="truncate">
@@ -1153,12 +1153,12 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                               className={
                                 u.channel === 1
                                   ? 'mr-1.5 font-medium text-emerald-300'
-                                  : 'mr-1.5 font-medium text-sky-300'
+                                  : 'mr-1.5 font-medium text-[#81ff07]'
                               }
                             >
                               {u.channel === 1 ? '客户' : '专员'}
                             </span>
-                            <span className="text-slate-200">{u.text}</span>
+                            <span className="text-white/85">{u.text}</span>
                           </div>
                         ))
                       )}
@@ -1173,20 +1173,20 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
         {selectedCall && (
           <aside
             data-testid="live-wall-drawer"
-            className="relative flex flex-col gap-3 overflow-hidden rounded-xl border border-sky-400/40 bg-slate-950/80 p-3.5 lg:col-span-5"
+            className="relative flex flex-col gap-3 overflow-hidden rounded-xl border border-[#81ff07]/40 bg-[#0a0a0a]/90 p-3.5 lg:col-span-5"
           >
             <ToneAura
               scope="panel"
               state={drawerAuraState}
               liteMode={liteMode || fallbackActive}
             />
-            <div className="flex items-start justify-between gap-2 border-b border-white/10 pb-2.5">
+            <div className="flex items-start justify-between gap-2 border-b border-white/[0.09] pb-2.5">
               <div className="space-y-0.5">
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span className="font-semibold text-white">
                     {selectedCall.customer_name || '来电客户'} · {selectedCall.phone || '未知号码'}
                   </span>
-                  <span className="rounded-full border border-white/15 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300">
+                  <span className="rounded-full border border-white/[0.16] bg-white/5 px-2 py-0.5 text-[10px] text-[#c4c4c4]">
                     {selectedCall.direction === 'inbound' ? '呼入接听中' : '外呼通话中'}
                   </span>
                   {selectedChainBadge && (
@@ -1198,7 +1198,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-[#9b9b9b]">
                   {selectedCall.dept_name || '默认总台'} · {selectedCall.seat_name || '当班专员'}
                   {selectedCall.purpose ? ` · ${selectedCall.purpose}` : ''}
                 </div>
@@ -1232,7 +1232,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                             phone: selectedCall.phone,
                           })
                         }
-                        className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-[10px] font-medium text-sky-200 hover:bg-sky-500/20"
+                        className="rounded-lg border border-sky-400/35 bg-[#81ff07]/10 px-2 py-0.5 text-[10px] font-medium text-[#c4c4c4] hover:brightness-105/20"
                       >
                         查看标签记录
                       </button>
@@ -1243,7 +1243,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
               <button
                 type="button"
                 onClick={() => setSelectedCallId('')}
-                className="rounded-lg border border-white/15 px-2 py-0.5 text-[11px] text-slate-300 hover:bg-white/10"
+                className="rounded-lg border border-white/[0.16] px-2 py-0.5 text-[11px] text-[#c4c4c4] hover:bg-white/10"
               >
                 关闭详情
               </button>
@@ -1251,10 +1251,10 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
 
             <div
               data-testid="live-wall-drawer-transcript"
-              className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-white/10 bg-[#0b1120] p-2.5"
+              className="max-h-56 space-y-1.5 overflow-y-auto rounded-lg border border-white/[0.09] bg-[#171717] p-2.5"
             >
               {selectedUtterances.length === 0 ? (
-                <div className="text-center text-[11px] text-slate-500">暂无该路通话字幕</div>
+                <div className="text-center text-[11px] text-[#737373]">暂无该路通话字幕</div>
               ) : (
                 selectedUtterances.map((u) => (
                   <div
@@ -1262,7 +1262,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                     className={`rounded-lg px-2.5 py-1.5 text-[11px] ${
                       u.channel === 1
                         ? 'border border-emerald-400/20 bg-emerald-500/10 text-emerald-100'
-                        : 'border border-sky-400/20 bg-sky-500/10 text-sky-100'
+                        : 'border border-[#81ff07]/40 bg-[#81ff07]/10 text-black font-semibold'
                     }`}
                   >
                     <div className="mb-0.5 flex items-center justify-between text-[10px] opacity-80">
@@ -1275,23 +1275,23 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
               )}
             </div>
 
-            <div className="space-y-2 border-t border-white/10 pt-2.5">
+            <div className="space-y-2 border-t border-white/[0.09] pt-2.5">
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-[11px] text-slate-300">实时话术指引</FieldLabel>
+                <FieldLabel className="text-[11px] text-[#c4c4c4]">实时话术指引</FieldLabel>
                 <input
                   aria-label="实时话术指引"
                   value={directiveText}
                   onChange={(e) => setDirectiveText(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-sky-400"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
               <div className="flex items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-300">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[#c4c4c4]">
                   <input
                     type="checkbox"
                     checked={speakNow}
                     onChange={(e) => setSpeakNow(e.target.checked)}
-                    className="rounded border-white/20 bg-slate-900"
+                    className="rounded border-white/20 bg-[#171717]"
                   />
                   立即口播插话
                 </label>
@@ -1299,45 +1299,45 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
                   type="button"
                   disabled={steering}
                   onClick={() => void handleSteer()}
-                  className="rounded-lg bg-sky-600 px-3 py-1.5 text-[11px] font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="rounded-lg bg-[#81ff07] px-3 py-1.5 text-[11px] font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                 >
                   {steering ? '下发中...' : '发送指引'}
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2 border-t border-white/10 pt-2.5">
+            <div className="space-y-2 border-t border-white/[0.09] pt-2.5">
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-[11px] text-slate-300">转接方式</FieldLabel>
+                  <FieldLabel className="text-[11px] text-[#c4c4c4]">转接方式</FieldLabel>
                   <select
                     aria-label="转接方式"
                     value={transferMode}
                     onChange={(e) => setTransferMode(e.target.value as 'seat' | 'duty_phone')}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-xs text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-xs text-white"
                   >
                     <option value="seat">转接人工专席</option>
                     <option value="duty_phone">转接值班专线</option>
                   </select>
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-[11px] text-slate-300">转接原因说明</FieldLabel>
+                  <FieldLabel className="text-[11px] text-[#c4c4c4]">转接原因说明</FieldLabel>
                   <input
                     aria-label="转接原因说明"
                     value={transferReason}
                     onChange={(e) => setTransferReason(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
               </div>
               {transferMode === 'duty_phone' && (
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-[11px] text-slate-300">值班专线号码</FieldLabel>
+                  <FieldLabel className="text-[11px] text-[#c4c4c4]">值班专线号码</FieldLabel>
                   <input
                     aria-label="值班专线号码"
                     value={transferTarget}
                     onChange={(e) => setTransferTarget(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-xs text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
               )}

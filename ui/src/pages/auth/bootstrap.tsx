@@ -236,8 +236,8 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
   }
 
   return (
-    <div data-testid="page-p1-bootstrap" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4 py-6">
-      <div className="w-full max-w-lg rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
+    <div data-testid="page-p1-bootstrap" className="flex min-h-screen items-center justify-center bg-[#0a0a0a] px-4 py-6">
+      <div className="w-full max-w-lg rounded-2xl border border-white/[0.09] bg-[#171717] p-7 shadow-2xl">
         <div className="mb-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <ToneLockup size={36} variant="dark" />
@@ -247,7 +247,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
             <h1 className="text-lg font-semibold text-white">
               {mode === 'bootstrap' ? '系统首次启用引导' : '首次登录口令更新'}
             </h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#9b9b9b]">
               Tone 企业语音协同工作台 ·{' '}
               {mode === 'bootstrap'
                 ? '一次性完成授权导入、首位管理员创建与安全校验配置'
@@ -269,7 +269,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
           {mode === 'bootstrap' ? (
             <>
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-xs text-slate-300">一次性安装引导码</FieldLabel>
+                <FieldLabel className="text-xs text-[#c4c4c4]">一次性安装引导码</FieldLabel>
                 <input
                   aria-label="一次性安装引导码"
                   value={token}
@@ -277,9 +277,9 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                     setToken(e.target.value)
                     setSetupAutoFilled(false)
                   }}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm font-mono text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
-                <span className="text-[11px] text-slate-400">
+                <span className="text-[11px] text-[#9b9b9b]">
                   {setupAutoFilled
                     ? '已从激活链接自动载入引导码并清理地址栏记录，提交后即刻失效。'
                     : '请粘贴安装完成界面输出的 64 位一次性引导码。'}
@@ -288,34 +288,34 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
 
               <div className="grid grid-cols-2 gap-3">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-xs text-slate-300">首位机构管理员工号</FieldLabel>
+                  <FieldLabel className="text-xs text-[#c4c4c4]">首位机构管理员工号</FieldLabel>
                   <input
                     aria-label="首位机构管理员工号"
                     value={adminLogin}
                     onChange={(e) => setAdminLogin(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-xs text-slate-300">管理员姓名</FieldLabel>
+                  <FieldLabel className="text-xs text-[#c4c4c4]">管理员姓名</FieldLabel>
                   <input
                     aria-label="管理员姓名"
                     value={adminName}
                     onChange={(e) => setAdminName(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
               </div>
 
-              <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
+              <div className="space-y-2 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium text-slate-200">系统授权许可方式</span>
+                  <span className="text-xs font-medium text-white/85">系统授权许可方式</span>
                   <div className="flex gap-1.5 text-[11px]">
                     <button
                       type="button"
                       onClick={() => setLicenseMode('eval')}
                       className={`rounded-full px-2.5 py-1 ${
-                        licenseMode === 'eval' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                        licenseMode === 'eval' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
                       }`}
                     >
                       30 天评估许可
@@ -324,7 +324,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                       type="button"
                       onClick={() => setLicenseMode('commercial')}
                       className={`rounded-full px-2.5 py-1 ${
-                        licenseMode === 'commercial' ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+                        licenseMode === 'commercial' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
                       }`}
                     >
                       导入商业许可
@@ -333,14 +333,14 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                 </div>
 
                 {licenseMode === 'eval' ? (
-                  <p className="text-[11px] leading-relaxed text-slate-400">
+                  <p className="text-[11px] leading-relaxed text-[#9b9b9b]">
                     一键签发绑定本机硬件特征的 30 天标准评估许可，开通后可立即开展试拨与业务配置，后续随时升级正式商业许可。
                   </p>
                 ) : (
                   <Field className="flex flex-col gap-1.5">
                     <div className="flex items-center justify-between">
-                      <FieldLabel className="text-xs text-slate-300">正式商业许可内容</FieldLabel>
-                      <label className="cursor-pointer text-[11px] text-sky-300 hover:underline">
+                      <FieldLabel className="text-xs text-[#c4c4c4]">正式商业许可内容</FieldLabel>
+                      <label className="cursor-pointer text-[11px] text-[#81ff07] hover:underline">
                         从本地读取许可文件
                         <input
                           type="file"
@@ -355,7 +355,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                       rows={2}
                       value={licContent}
                       onChange={(e) => setLicContent(e.target.value)}
-                      className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5 text-xs font-mono text-white outline-none focus:border-sky-400"
+                      className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-2.5 text-xs font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 )}
@@ -363,42 +363,42 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
             </>
           ) : (
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">当前初始临时口令</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">当前初始临时口令</FieldLabel>
               <input
                 aria-label="当前初始临时口令"
                 type="password"
                 value={oldPassword}
                 onChange={(e) => setOldPassword(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
           )}
 
           <div className="grid grid-cols-2 gap-3">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">设置新强口令（不少于 10 位）</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">设置新强口令（不少于 10 位）</FieldLabel>
               <input
                 aria-label="设置新强口令"
                 type="password"
                 value={newPassword}
                 onChange={(e) => setNewPassword(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">再次确认新口令</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">再次确认新口令</FieldLabel>
               <input
                 aria-label="再次确认新口令"
                 type="password"
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
           </div>
 
           {mode === 'bootstrap' ? (
-            <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+            <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
               <SwitchField
                 label="启用手机动态验证码（可选，默认关闭）"
                 checked={enableTotp}
@@ -406,7 +406,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
               />
 
               {enableTotp && (
-                <div className="flex items-start gap-4 border-t border-white/10 pt-3">
+                <div className="flex items-start gap-4 border-t border-white/[0.09] pt-3">
                   <div className="shrink-0 rounded-lg bg-white p-1.5">
                     {qrSvg ? (
                       <svg
@@ -427,11 +427,11 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                     )}
                   </div>
                   <div className="min-w-0 flex-1 space-y-2">
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[#9b9b9b]">
                       使用手机验证器扫描左侧二维码，或手工录入密钥：
                     </div>
                     <div className="flex items-center gap-2">
-                      <code className="truncate rounded bg-white/[0.06] px-2 py-1 font-mono text-[11px] text-sky-200">
+                      <code className="truncate rounded bg-white/[0.06] px-2 py-1 font-mono text-[11px] text-[#c4c4c4]">
                         {totpSecret}
                       </code>
                       <button
@@ -440,13 +440,13 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
                           void navigator.clipboard?.writeText(totpSecret)
                           notify('已复制验证器密钥', '可粘贴至手机验证器完成绑定', 'info')
                         }}
-                        className="shrink-0 text-[11px] text-sky-300 hover:underline"
+                        className="shrink-0 text-[11px] text-[#81ff07] hover:underline"
                       >
                         复制
                       </button>
                     </div>
                     <Field invalid={Boolean(errMsg)} className="flex flex-col gap-1">
-                      <FieldLabel className="text-xs text-slate-300">手机六位动态核验码</FieldLabel>
+                      <FieldLabel className="text-xs text-[#c4c4c4]">手机六位动态核验码</FieldLabel>
                       <GlassInput
                         size="md"
                         inputMode="numeric"
@@ -463,7 +463,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
             </div>
           ) : (
             <Field invalid={Boolean(errMsg)} className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">手机六位动态核验码（如已绑定）</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">手机六位动态核验码（如已绑定）</FieldLabel>
               <GlassInput
                 size="md"
                 inputMode="numeric"
@@ -486,7 +486,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
             <button
               type="button"
               onClick={() => navigate('/login')}
-              className="text-xs text-slate-400 hover:text-white"
+              className="text-xs text-[#9b9b9b] hover:text-white"
             >
               返回登录页
             </button>

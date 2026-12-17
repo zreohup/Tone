@@ -64,7 +64,7 @@ function voiceSourceBadge(kind: VoiceSourceKind): { label: string; cls: string }
     return { label: '预置', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' }
   }
   if (kind === 'designed') {
-    return { label: '一句话定制', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30' }
+    return { label: '一句话定制', cls: 'bg-[#81ff07]/10 text-[#81ff07] border-[#81ff07]/40' }
   }
   return { label: '真人克隆', cls: 'bg-violet-500/20 text-violet-300 border-violet-400/30' }
 }
@@ -801,13 +801,13 @@ export function SpeechPage() {
   return (
     <div data-testid="page-p4-3" className="grid grid-cols-12 gap-4">
       <div className="col-span-12 flex items-center justify-between">
-        <div className="text-xs text-slate-400">
+        <div className="text-xs text-[#9b9b9b]">
           统一管理三模态音色工坊、默认坐席人设、活体声纹建档、敏感词转接规则以及本机构模型与语音加密凭据
         </div>
         <button
           type="button"
           onClick={() => setShowVault((v) => !v)}
-          className="rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+          className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-3.5 py-1.5 text-xs font-medium text-[#c4c4c4] hover:brightness-105/25"
         >
           {showVault ? '收起模型与语音凭据金库' : '展开模型与语音凭据金库'}
         </button>
@@ -817,7 +817,7 @@ export function SpeechPage() {
         <div className="col-span-12">
           <Suspense
             fallback={
-              <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+              <div className="rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs text-[#9b9b9b]">
                 正在加载机构凭据金库...
               </div>
             }
@@ -829,7 +829,7 @@ export function SpeechPage() {
 
       <section
         data-testid="local-omni-panel"
-        className="col-span-12 space-y-3 rounded-2xl border border-emerald-400/20 bg-[#0d1424] p-4 text-xs"
+        className="col-span-12 space-y-3 rounded-2xl border border-emerald-400/20 bg-[#171717] p-4 text-xs"
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -839,7 +839,7 @@ export function SpeechPage() {
                 免独立语音识别直入
               </span>
             </div>
-            <p className="mt-0.5 text-[11px] text-slate-400">
+            <p className="mt-0.5 text-[11px] text-[#9b9b9b]">
               直连内网原生全模态音频模型，无需部署独立语音识别服务；支持原生音频直出或联动本机构自定义音色
             </p>
           </div>
@@ -848,7 +848,7 @@ export function SpeechPage() {
               type="button"
               disabled={omniScanning}
               onClick={() => void scanLocalOmni()}
-              className="h-9 rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+              className="h-9 rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-3.5 text-xs font-medium text-[#c4c4c4] hover:brightness-105/25 disabled:opacity-50"
             >
               {omniScanning ? '扫描内网中...' : '一键扫描内网全模态'}
             </button>
@@ -856,7 +856,7 @@ export function SpeechPage() {
               type="button"
               disabled={omniProbing}
               onClick={() => void probeLocalOmni()}
-              className="h-9 rounded-full border border-white/15 bg-white/[0.06] px-3.5 text-xs font-medium text-slate-100 hover:bg-white/[0.12] disabled:opacity-50"
+              className="h-9 rounded-full border border-white/[0.16] bg-white/[0.06] px-3.5 text-xs font-medium text-white hover:bg-white/[0.12] disabled:opacity-50"
             >
               {omniProbing ? '探活中...' : '连通探活'}
             </button>
@@ -872,21 +872,21 @@ export function SpeechPage() {
         </div>
 
         {omniHits.length > 0 && (
-          <div className="space-y-1.5 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-            <div className="text-[11px] font-medium text-slate-300">已发现的内网原生全模态服务端点</div>
+          <div className="space-y-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
+            <div className="text-[11px] font-medium text-[#c4c4c4]">已发现的内网原生全模态服务端点</div>
             {omniHits.map((ep) => (
               <div
                 key={`${ep.base_url}-${ep.name}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.09] bg-white/[0.03] px-3 py-2"
               >
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
                     <span>{ep.name || '本地原生全模态语音'}</span>
-                    <span className="rounded border border-sky-400/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-200">
+                    <span className="rounded border border-[#81ff07]/40 bg-[#81ff07]/10 px-1.5 py-0.5 text-[10px] text-[#c4c4c4]">
                       {omniTransportLabel(ep.transport)}
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-slate-400">
+                  <div className="font-mono text-[11px] text-[#9b9b9b]">
                     {ep.base_url}
                     {ep.models?.[0] ? ` · ${ep.models[0]}` : ''}
                     {typeof ep.latency_ms === 'number' ? ` · ${ep.latency_ms} 毫秒` : ''}
@@ -903,7 +903,7 @@ export function SpeechPage() {
                         setOmniTransport(ep.transport)
                       }
                     }}
-                    className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1]"
+                    className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.1]"
                   >
                     填入表单
                   </button>
@@ -923,39 +923,39 @@ export function SpeechPage() {
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">通道显示名称</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">通道显示名称</FieldLabel>
             <input
               aria-label="通道显示名称"
               value={omniName}
               onChange={(e) => setOmniName(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">服务访问地址</FieldLabel>
             <input
               aria-label="全模态服务访问地址"
               value={omniBaseUrl}
               onChange={(e) => setOmniBaseUrl(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">模型标识名称</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">模型标识名称</FieldLabel>
             <input
               aria-label="全模态模型标识名称"
               value={omniModel}
               onChange={(e) => setOmniModel(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">传输方式</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">传输方式</FieldLabel>
             <select
               aria-label="传输方式"
               value={omniTransport}
               onChange={(e) => setOmniTransport(e.target.value as OmniTransport)}
-              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             >
               <option value="auto">自动识别</option>
               <option value="ws_realtime">实时双向流</option>
@@ -963,12 +963,12 @@ export function SpeechPage() {
             </select>
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">发声方式</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">发声方式</FieldLabel>
             <select
               aria-label="发声方式"
               value={omniVoiceOut}
               onChange={(e) => setOmniVoiceOut(e.target.value as OmniVoiceOut)}
-              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             >
               <option value="auto">自动联动</option>
               <option value="native_audio">原生音频直出</option>
@@ -976,24 +976,24 @@ export function SpeechPage() {
             </select>
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">原生说话人</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">原生说话人</FieldLabel>
             <input
               aria-label="原生说话人"
               value={omniVoice}
               onChange={(e) => setOmniVoice(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
         </div>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">内网访问密钥（免密部署可留空，保存后不回显明文）</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">内网访问密钥（免密部署可留空，保存后不回显明文）</FieldLabel>
           <input
             aria-label="全模态内网访问密钥"
             type="password"
             value={omniSecret}
             onChange={(e) => setOmniSecret(e.target.value)}
-            className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+            className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           />
         </Field>
 
@@ -1011,16 +1011,16 @@ export function SpeechPage() {
         )}
       </section>
 
-      <section className="col-span-12 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+      <section className="col-span-12 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
         <div className="flex items-center justify-between">
           <div>
             <h2 className="text-sm font-semibold text-white">智能语音人设与首轮开场白</h2>
-            <p className="text-[11px] text-slate-400">实时通话接通后自动下发默认坐席音色、首轮开场白、业务目标与后台查询安抚语</p>
+            <p className="text-[11px] text-[#9b9b9b]">实时通话接通后自动下发默认坐席音色、首轮开场白、业务目标与后台查询安抚语</p>
           </div>
           <button
             type="button"
             onClick={() => void saveSpeechConfig()}
-            className="h-9 rounded-full bg-sky-600 px-4 text-xs font-medium text-white hover:bg-sky-500"
+            className="h-9 rounded-full bg-[#81ff07] px-4 text-xs font-medium text-black font-semibold hover:brightness-105"
           >
             保存人设配置
           </button>
@@ -1028,22 +1028,22 @@ export function SpeechPage() {
 
         <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">配置名称</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">配置名称</FieldLabel>
             <input
               aria-label="配置名称"
               value={cfgName}
               onChange={(e) => setCfgName(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">默认坐席音色</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">默认坐席音色</FieldLabel>
             <div className="flex items-center gap-2">
               <select
                 aria-label="默认坐席音色"
                 value={cfgVoiceId}
                 onChange={(e) => setCfgVoiceId(e.target.value)}
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="">使用机构默认标准音色</option>
                 {activeVoices.map((v) => (
@@ -1060,13 +1060,13 @@ export function SpeechPage() {
                     void previewVoiceWav(selectedDefaultVoice.id, selectedDefaultVoice.name)
                   }
                 }}
-                className="h-9 shrink-0 rounded-lg border border-sky-400/40 bg-sky-500/10 px-3 text-xs font-medium text-sky-200 hover:bg-sky-500/20 disabled:opacity-40"
+                className="h-9 shrink-0 rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 text-xs font-medium text-[#c4c4c4] hover:brightness-105/20 disabled:opacity-40"
               >
                 {selectedDefaultVoice && previewingId === selectedDefaultVoice.id ? '试听中' : '试听'}
               </button>
             </div>
             {selectedDefaultVoice && (
-              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-400">
+              <div className="mt-1 flex items-center gap-1.5 text-[11px] text-[#9b9b9b]">
                 <span
                   className={`rounded-full border px-1.5 py-0.5 text-[10px] ${voiceSourceBadge(selectedDefaultVoice.sourceKind).cls}`}
                 >
@@ -1077,41 +1077,41 @@ export function SpeechPage() {
             )}
           </Field>
           <Field className="flex flex-col gap-1">
-            <FieldLabel className="text-slate-300">业务沟通目标</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">业务沟通目标</FieldLabel>
             <input
               aria-label="业务沟通目标"
               value={cfgObjective}
               onChange={(e) => setCfgObjective(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1 md:col-span-2">
-            <FieldLabel className="text-slate-300">系统人设提示词</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">系统人设提示词</FieldLabel>
             <textarea
               aria-label="系统人设提示词"
               rows={2}
               value={cfgPrompt}
               onChange={(e) => setCfgPrompt(e.target.value)}
-              className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+              className="rounded-lg border border-white/[0.09] bg-white/[0.04] p-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <div className="flex flex-col justify-between gap-2">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">接通首轮开场白</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">接通首轮开场白</FieldLabel>
               <input
                 aria-label="接通首轮开场白"
                 value={cfgGreeting}
                 onChange={(e) => setCfgGreeting(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">后台查询安抚语</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">后台查询安抚语</FieldLabel>
               <input
                 aria-label="后台查询安抚语"
                 value={cfgSoothing}
                 onChange={(e) => setCfgSoothing(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
           </div>
@@ -1126,7 +1126,7 @@ export function SpeechPage() {
 
       <Suspense
         fallback={
-          <div className="col-span-12 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-400">
+          <div className="col-span-12 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs text-[#9b9b9b]">
             正在加载三模态音色工坊...
           </div>
         }
@@ -1150,19 +1150,19 @@ export function SpeechPage() {
         />
       </Suspense>
 
-      <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section className="col-span-5 flex flex-col gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
         <div className="flex items-center justify-between">
           <h1 className="text-base font-semibold text-white">活体音色与声纹建档</h1>
-          <span className="text-xs text-slate-400">{isRecording10s ? '采样中' : '就绪'}</span>
+          <span className="text-xs text-[#9b9b9b]">{isRecording10s ? '采样中' : '就绪'}</span>
         </div>
 
-        <div className="rounded-xl border border-sky-400/30 bg-sky-500/10 p-3 text-xs">
-          <div className="text-slate-400">10 秒一次性随机活体口令（两分钟内有效）：</div>
-          <div className="mt-1 text-sm font-semibold text-sky-200">{challengePhrase}</div>
+        <div className="rounded-xl border border-[#81ff07]/40 bg-[#81ff07]/10 p-3 text-xs">
+          <div className="text-[#9b9b9b]">10 秒一次性随机活体口令（两分钟内有效）：</div>
+          <div className="mt-1 text-sm font-semibold text-[#c4c4c4]">{challengePhrase}</div>
         </div>
 
         <GlassCard live={isRecording10s} blur={2} tint={0.45} className="h-32 rounded-2xl p-3">
-          <div className="flex items-center justify-between text-xs text-slate-300">
+          <div className="flex items-center justify-between text-xs text-[#c4c4c4]">
             <span>麦克风电平与信噪比</span>
             <span className="tabular-nums text-emerald-300">
               {isRecording10s ? `${liveSnrDb.toFixed(1)} dB` : liveSnrDb > 0 ? `${liveSnrDb.toFixed(1)} dB` : '待采样'}
@@ -1202,16 +1202,16 @@ export function SpeechPage() {
           onCheckedChange={setAuthorized}
         />
 
-        <div className="space-y-2 border-t border-white/10 pt-2 text-xs">
+        <div className="space-y-2 border-t border-white/[0.09] pt-2 text-xs">
           {voices.length === 0 ? (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
               {loadError || '暂无已建档音色'}
             </div>
           ) : (
             voices.map((v) => {
               const badge = voiceSourceBadge(v.sourceKind)
               return (
-                <div key={v.id} className="flex items-center justify-between rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2">
+                <div key={v.id} className="flex items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.03] px-3 py-2">
                   <div>
                     <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
                       <span>{v.name}</span>
@@ -1222,7 +1222,7 @@ export function SpeechPage() {
                         <span className="rounded bg-rose-500/20 px-1.5 py-0.5 text-[10px] text-rose-300">已撤权</span>
                       )}
                     </div>
-                    <div className="text-[11px] text-slate-400">
+                    <div className="text-[11px] text-[#9b9b9b]">
                       {voiceEngineText(v.engineKind)} · 信噪比 {v.snrDb}dB · 声纹水印已启用
                     </div>
                   </div>
@@ -1233,7 +1233,7 @@ export function SpeechPage() {
                           type="button"
                           disabled={previewingId === v.id}
                           onClick={() => void previewVoiceWav(v.id, v.name)}
-                          className="rounded border border-sky-400/40 px-2 py-1 text-sky-200 hover:bg-sky-500/15 disabled:opacity-50"
+                          className="rounded border border-[#81ff07]/40 px-2 py-1 text-[#c4c4c4] hover:brightness-105/15 disabled:opacity-50"
                         >
                           {previewingId === v.id ? '播放中' : '试听'}
                         </button>
@@ -1254,7 +1254,7 @@ export function SpeechPage() {
         </div>
       </section>
 
-      <section className="col-span-7 flex flex-col justify-between gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section className="col-span-7 flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
         <div className="space-y-3">
           <div className="flex h-12 items-center justify-between gap-3">
             <h2 className="text-base font-semibold text-white">敏感词转接规则</h2>
@@ -1274,9 +1274,9 @@ export function SpeechPage() {
             />
           </div>
 
-          <div className="max-h-52 overflow-y-auto rounded-xl border border-white/10">
+          <div className="max-h-52 overflow-y-auto rounded-xl border border-white/[0.09]">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                 <tr className="h-9">
                   <th className="px-3">规则编码</th>
                   <th className="px-3">拦截词条</th>
@@ -1288,14 +1288,14 @@ export function SpeechPage() {
               <tbody className="divide-y divide-white/5">
                 {visibleGuards.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-3 py-6 text-center text-slate-400">
+                    <td colSpan={5} className="px-3 py-6 text-center text-[#9b9b9b]">
                       暂无敏感词转接规则
                     </td>
                   </tr>
                 ) : (
                   visibleGuards.map((g) => (
                     <tr key={g.id} className="h-9">
-                      <td className="px-3 font-mono text-sky-300">{g.code}</td>
+                      <td className="px-3 font-mono text-[#81ff07]">{g.code}</td>
                       <td className="px-3 text-white">{g.keyword}</td>
                       <td className="px-3 text-emerald-300">{g.negationGuard ? '前四字否定豁免' : '关闭'}</td>
                       <td className="px-3 text-amber-300">{guardActionLabel(g.action)}</td>
@@ -1346,27 +1346,27 @@ export function SpeechPage() {
 
           <div className="grid grid-cols-2 gap-3 text-xs">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">新增敏感词条</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">新增敏感词条</FieldLabel>
               <input
                 aria-label="新增敏感词条"
                 value={newKeyword}
                 onChange={(e) => setNewKeyword(e.target.value)}
-                className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-rose-400"
+                className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-rose-400"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">规则测试语句</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">规则测试语句</FieldLabel>
               <div className="flex gap-2">
                 <input
                   aria-label="规则测试语句"
                   value={sandboxText}
                   onChange={(e) => setSandboxText(e.target.value)}
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
                 <button
                   type="button"
                   onClick={() => void testSandbox()}
-                  className="h-10 rounded-xl border border-white/15 bg-white/[0.06] px-3 text-white hover:bg-white/[0.12]"
+                  className="h-10 rounded-xl border border-white/[0.16] bg-white/[0.06] px-3 text-white hover:bg-white/[0.12]"
                 >
                   测试
                 </button>
@@ -1374,13 +1374,13 @@ export function SpeechPage() {
             </Field>
           </div>
 
-          <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3 py-2 text-xs text-emerald-300">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-xs text-emerald-300">
             {sandboxResult}
           </div>
         </div>
 
-        <div className="flex h-10 items-center justify-between border-t border-white/10 pt-3">
-          <span className="text-xs text-slate-400">值班应急手机溢出时自动校验按键确认，避免落入语音信箱</span>
+        <div className="flex h-10 items-center justify-between border-t border-white/[0.09] pt-3">
+          <span className="text-xs text-[#9b9b9b]">值班应急手机溢出时自动校验按键确认，避免落入语音信箱</span>
           <GlassActionButton
             size="md"
             material="tinted"

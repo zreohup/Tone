@@ -311,9 +311,9 @@ export function OrgDetailPanel({
   return (
     <section
       data-testid="ops-org-detail"
-      className="space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs"
+      className="space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.09] pb-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-white">
             组织结构化穿透视图：{tenantName}（{tenantCode || '—'}）
@@ -334,13 +334,13 @@ export function OrgDetailPanel({
             aria-label="4 小时排障授权码"
             value={supportGrant}
             onChange={(e) => setSupportGrant(e.target.value)}
-            className="h-8 w-52 rounded-lg border border-white/15 bg-white/[0.04] px-2.5 font-mono text-xs text-white outline-none focus:border-sky-400"
+            className="h-8 w-52 rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 font-mono text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           />
           <button
             type="button"
             disabled={loading}
             onClick={() => void fetchTab(tenantId, tab, supportGrant)}
-            className="h-8 rounded-lg bg-sky-600 px-3 font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+            className="h-8 rounded-lg bg-[#81ff07] px-3 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-40"
           >
             {supportGrant.trim() ? '核验授权码并刷新' : '刷新数据'}
           </button>
@@ -354,7 +354,7 @@ export function OrgDetailPanel({
             type="button"
             onClick={() => setTab(t.key)}
             className={`rounded-full px-3.5 py-1.5 font-medium ${
-              tab === t.key ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
+              tab === t.key ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4] hover:bg-white/[0.1]'
             }`}
           >
             {t.label}
@@ -367,7 +367,7 @@ export function OrgDetailPanel({
           {errMsg}
         </div>
       ) : loading ? (
-        <div className="rounded-xl border border-white/10 bg-slate-950/60 p-6 text-center text-slate-400">
+        <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-6 text-center text-[#9b9b9b]">
           正在读取组织结构化视图并记录跨租户访问审计...
         </div>
       ) : tab === 'overview' ? (
@@ -387,28 +387,28 @@ export function OrgDetailPanel({
               ['一句话设计音色', asNum(ovVoiceSummary.designed ?? ovVoiceSummary.designed_count)],
               ['真人授权克隆', asNum(ovVoiceSummary.cloned ?? ovVoiceSummary.cloned_count)],
             ].map(([label, val]) => (
-              <div key={String(label)} className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-                <div className="text-slate-400">{label}</div>
+              <div key={String(label)} className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
+                <div className="text-[#9b9b9b]">{label}</div>
                 <div className="mt-1 tabular-nums text-lg font-semibold text-white">{val}</div>
               </div>
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-3.5">
+          <div className="grid grid-cols-3 gap-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3.5">
             <div>
-              <div className="text-slate-400">语音线路托管模式</div>
-              <div className="mt-1 font-medium text-sky-200">
+              <div className="text-[#9b9b9b]">语音线路托管模式</div>
+              <div className="mt-1 font-medium text-[#c4c4c4]">
                 {formatModeLabel(String(summarySource.sip_mode ?? sipMode ?? 'tenant_self'))}
               </div>
             </div>
             <div>
-              <div className="text-slate-400">模型与语音托管模式</div>
-              <div className="mt-1 font-medium text-sky-200">
+              <div className="text-[#9b9b9b]">模型与语音托管模式</div>
+              <div className="mt-1 font-medium text-[#c4c4c4]">
                 {formatModeLabel(String(summarySource.model_mode ?? modelMode ?? 'tenant_self'))}
               </div>
             </div>
             <div>
-              <div className="text-slate-400">全局托底回退策略</div>
+              <div className="text-[#9b9b9b]">全局托底回退策略</div>
               <div className="mt-1 font-medium text-emerald-200">
                 {(summarySource.allow_global_fallback ?? allowGlobalFallback ?? true) ? '允许回退全局池' : '仅限租户专属池'}
               </div>
@@ -419,9 +419,9 @@ export function OrgDetailPanel({
         <div className="space-y-4">
           <div>
             <div className="mb-2 font-semibold text-white">近期通话记录（{calls.length} 条）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">方向</th>
                     <th className="px-3">主叫号码</th>
@@ -434,21 +434,21 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {calls.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={6} className="px-3 py-4 text-center text-[#9b9b9b]">
                         暂无通话记录
                       </td>
                     </tr>
                   ) : (
                     calls.slice(0, 20).map((c, idx) => (
                       <tr key={asStr(c.id, String(idx))} className="h-8 hover:bg-white/[0.02]">
-                        <td className="px-3 text-slate-200">
+                        <td className="px-3 text-white/85">
                           {c.direction === 'outbound' ? '主动外呼' : c.direction === 'loopback_test' ? '回环试拨' : '呼入接待'}
                         </td>
-                        <td className="px-3 font-mono text-slate-300">{asStr(c.caller)}</td>
-                        <td className="px-3 font-mono text-slate-300">{asStr(c.callee)}</td>
-                        <td className="px-3 tabular-nums text-slate-300">{asNum(c.duration_sec)} 秒</td>
+                        <td className="px-3 font-mono text-[#c4c4c4]">{asStr(c.caller)}</td>
+                        <td className="px-3 font-mono text-[#c4c4c4]">{asStr(c.callee)}</td>
+                        <td className="px-3 tabular-nums text-[#c4c4c4]">{asNum(c.duration_sec)} 秒</td>
                         <td className="px-3 text-emerald-300">{formatStatusLabel(c.status)}</td>
-                        <td className="px-3 font-mono text-slate-400">{asStr(c.started_at ?? c.created_at)}</td>
+                        <td className="px-3 font-mono text-[#9b9b9b]">{asStr(c.started_at ?? c.created_at)}</td>
                       </tr>
                     ))
                   )}
@@ -460,28 +460,28 @@ export function OrgDetailPanel({
           <div className="grid grid-cols-2 gap-4">
             <div className="space-y-2">
               <div className="font-semibold text-white">结构化提取线索（{records.length} 条）</div>
-              <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/50 p-3">
+              <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
                 {records.length === 0 ? (
-                  <div className="text-slate-400">暂无线索记录</div>
+                  <div className="text-[#9b9b9b]">暂无线索记录</div>
                 ) : (
                   records.slice(0, 15).map((r, idx) => {
                     const dataObj =
                       r.data && typeof r.data === 'object' ? (r.data as Record<string, unknown>) : {}
                     const entries = Object.entries(dataObj)
                     return (
-                      <div key={asStr(r.id, String(idx))} className="rounded-lg border border-white/10 bg-white/[0.03] p-2.5">
-                        <div className="mb-1 flex items-center justify-between text-[11px] text-slate-400">
+                      <div key={asStr(r.id, String(idx))} className="rounded-lg border border-white/[0.09] bg-white/[0.03] p-2.5">
+                        <div className="mb-1 flex items-center justify-between text-[11px] text-[#9b9b9b]">
                           <span>记录编号 {asStr(r.id).slice(0, 14)}</span>
                           <span>{asStr(r.created_at)}</span>
                         </div>
                         <div className="flex flex-wrap gap-1.5">
                           {entries.length === 0 ? (
-                            <span className="text-slate-400">无结构化字段</span>
+                            <span className="text-[#9b9b9b]">无结构化字段</span>
                           ) : (
                             entries.map(([k, v]) => (
                               <span
                                 key={k}
-                                className="rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-100"
+                                className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-2 py-0.5 text-[11px] text-black font-semibold"
                               >
                                 {k}：{asStr(v)}
                               </span>
@@ -497,17 +497,17 @@ export function OrgDetailPanel({
 
             <div className="space-y-2">
               <div className="font-semibold text-white">待跟进工单（{briefs.length} 条）</div>
-              <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/50 p-3">
+              <div className="max-h-56 space-y-2 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
                 {briefs.length === 0 ? (
-                  <div className="text-slate-400">暂无跟进工单</div>
+                  <div className="text-[#9b9b9b]">暂无跟进工单</div>
                 ) : (
                   briefs.slice(0, 15).map((b, idx) => (
-                    <div key={asStr(b.id, String(idx))} className="rounded-lg border border-white/10 bg-white/[0.03] p-2.5">
+                    <div key={asStr(b.id, String(idx))} className="rounded-lg border border-white/[0.09] bg-white/[0.03] p-2.5">
                       <div className="flex items-center justify-between">
                         <span className="font-medium text-white">{asStr(b.entry_label ?? b.phone)}</span>
                         <span className="text-[11px] text-amber-200">{b.resolved ? '已办结' : '待跟进'}</span>
                       </div>
-                      <div className="mt-1 text-[11px] text-slate-300">{asStr(b.summary)}</div>
+                      <div className="mt-1 text-[11px] text-[#c4c4c4]">{asStr(b.summary)}</div>
                     </div>
                   ))
                 )}
@@ -519,9 +519,9 @@ export function OrgDetailPanel({
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
             <div className="font-semibold text-white">机构成员清单（{users.length} 人）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">姓名</th>
                     <th className="px-3">工号</th>
@@ -532,7 +532,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {users.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={4} className="px-3 py-4 text-center text-[#9b9b9b]">
                         暂无成员记录
                       </td>
                     </tr>
@@ -540,8 +540,8 @@ export function OrgDetailPanel({
                     users.map((u, idx) => (
                       <tr key={asStr(u.id, String(idx))} className="h-8">
                         <td className="px-3 text-white">{asStr(u.display_name ?? u.name)}</td>
-                        <td className="px-3 font-mono text-slate-300">{asStr(u.login)}</td>
-                        <td className="px-3 text-sky-200">{formatRoleLabel(String(u.role ?? ''))}</td>
+                        <td className="px-3 font-mono text-[#c4c4c4]">{asStr(u.login)}</td>
+                        <td className="px-3 text-[#c4c4c4]">{formatRoleLabel(String(u.role ?? ''))}</td>
                         <td className="px-3 text-emerald-300">{formatStatusLabel(u.status)}</td>
                       </tr>
                     ))
@@ -553,9 +553,9 @@ export function OrgDetailPanel({
 
           <div className="space-y-2">
             <div className="font-semibold text-white">已登记终端（{devices.length} 台）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">设备标签</th>
                     <th className="px-3">类型</th>
@@ -566,7 +566,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {devices.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={4} className="px-3 py-4 text-center text-[#9b9b9b]">
                         暂无登记终端
                       </td>
                     </tr>
@@ -574,9 +574,9 @@ export function OrgDetailPanel({
                     devices.map((d, idx) => (
                       <tr key={asStr(d.id, String(idx))} className="h-8">
                         <td className="px-3 text-white">{asStr(d.label ?? d.fp_prefix)}</td>
-                        <td className="px-3 text-slate-300">{d.kind === 'vdi_ephemeral' ? '云桌面浮动终端' : '固定物理终端'}</td>
+                        <td className="px-3 text-[#c4c4c4]">{d.kind === 'vdi_ephemeral' ? '云桌面浮动终端' : '固定物理终端'}</td>
                         <td className="px-3 text-emerald-300">{formatStatusLabel(d.status)}</td>
-                        <td className="px-3 font-mono text-slate-400">{asStr(d.last_seen_at)}</td>
+                        <td className="px-3 font-mono text-[#9b9b9b]">{asStr(d.last_seen_at)}</td>
                       </tr>
                     ))
                   )}
@@ -589,9 +589,9 @@ export function OrgDetailPanel({
         <div className="grid grid-cols-2 gap-4">
           <div className="space-y-2">
             <div className="font-semibold text-white">语音路由配置（{routes.length} 条）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">路由名称</th>
                     <th className="px-3">方向</th>
@@ -602,7 +602,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {routes.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={4} className="px-3 py-4 text-center text-[#9b9b9b]">
                         暂无路由配置
                       </td>
                     </tr>
@@ -610,8 +610,8 @@ export function OrgDetailPanel({
                     routes.map((rt, idx) => (
                       <tr key={asStr(rt.id, String(idx))} className="h-8">
                         <td className="px-3 text-white">{asStr(rt.name)}</td>
-                        <td className="px-3 text-slate-300">{rt.direction === 'outbound' ? '主动外呼' : '呼入接待'}</td>
-                        <td className="px-3 font-mono text-sky-200">{asStr(rt.did ?? rt.did_or_prefix)}</td>
+                        <td className="px-3 text-[#c4c4c4]">{rt.direction === 'outbound' ? '主动外呼' : '呼入接待'}</td>
+                        <td className="px-3 font-mono text-[#c4c4c4]">{asStr(rt.did ?? rt.did_or_prefix)}</td>
                         <td className="px-3 text-emerald-300">{rt.enabled === false ? '已停用' : '已启用'}</td>
                       </tr>
                     ))
@@ -623,9 +623,9 @@ export function OrgDetailPanel({
 
           <div className="space-y-2">
             <div className="font-semibold text-white">知识库文档（{kbDocs.length} 篇）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">文档标题</th>
                     <th className="px-3">分块数</th>
@@ -635,7 +635,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {kbDocs.length === 0 ? (
                     <tr>
-                      <td colSpan={3} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={3} className="px-3 py-4 text-center text-[#9b9b9b]">
                         暂无知识库文档
                       </td>
                     </tr>
@@ -643,7 +643,7 @@ export function OrgDetailPanel({
                     kbDocs.map((doc, idx) => (
                       <tr key={asStr(doc.id, String(idx))} className="h-8">
                         <td className="px-3 text-white">{asStr(doc.title)}</td>
-                        <td className="px-3 tabular-nums text-slate-300">{asNum(doc.chunks ?? doc.chunk_count)}</td>
+                        <td className="px-3 tabular-nums text-[#c4c4c4]">{asNum(doc.chunks ?? doc.chunk_count)}</td>
                         <td className="px-3 text-emerald-300">{formatStatusLabel(doc.status)}</td>
                       </tr>
                     ))
@@ -672,9 +672,9 @@ export function OrgDetailPanel({
 
           <div className="space-y-2">
             <div className="font-semibold text-white">当前生效语音与模型池（{modelPool.length} 项）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">通道名称</th>
                     <th className="px-3">归属来源</th>
@@ -686,7 +686,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {modelPool.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={5} className="px-3 py-4 text-center text-[#9b9b9b]">
                         当前沿用平台全局托底模型池
                       </td>
                     </tr>
@@ -710,19 +710,19 @@ export function OrgDetailPanel({
                             <span
                               className={`rounded-full border px-2 py-0.5 text-[10px] ${
                                 sourceText === '平台托管'
-                                  ? 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+                                  ? 'border-sky-400/35 bg-[#81ff07]/10 text-[#c4c4c4]'
                                   : sourceText === '全局托底'
-                                    ? 'border-white/15 bg-white/[0.06] text-slate-300'
+                                    ? 'border-white/[0.16] bg-white/[0.06] text-[#c4c4c4]'
                                     : 'border-emerald-400/35 bg-emerald-500/15 text-emerald-200'
                               }`}
                             >
                               {sourceText}
                             </span>
                           </td>
-                          <td className="px-3 text-slate-300">
+                          <td className="px-3 text-[#c4c4c4]">
                             {(POOL_CATEGORY_LABELS[cat] ?? '语音服务') + ' · ' + (POOL_PROTOCOL_LABELS[proto] ?? '语音服务')}
                           </td>
-                          <td className="px-3 font-mono text-slate-300">
+                          <td className="px-3 font-mono text-[#c4c4c4]">
                             {asStr(m.base_url ?? m.endpoint, '已脱敏隐藏')}
                           </td>
                           <td className="px-3 text-emerald-300">
@@ -740,9 +740,9 @@ export function OrgDetailPanel({
 
           <div className="space-y-2">
             <div className="font-semibold text-white">三模态音色资产台账（{orgVoices.length} 个）</div>
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-8">
                     <th className="px-3">音色名称</th>
                     <th className="px-3">来源与引擎</th>
@@ -754,7 +754,7 @@ export function OrgDetailPanel({
                 <tbody className="divide-y divide-white/5">
                   {orgVoices.length === 0 ? (
                     <tr>
-                      <td colSpan={5} className="px-3 py-4 text-center text-slate-400">
+                      <td colSpan={5} className="px-3 py-4 text-center text-[#9b9b9b]">
                         该组织暂无已纳管音色
                       </td>
                     </tr>
@@ -773,7 +773,7 @@ export function OrgDetailPanel({
                           <td className="px-3 py-2.5">
                             <div className="font-medium text-white">{asStr(v.name)}</div>
                             {v.voice_prompt ? (
-                              <div className="mt-0.5 max-w-xs truncate text-[11px] text-slate-400">
+                              <div className="mt-0.5 max-w-xs truncate text-[11px] text-[#9b9b9b]">
                                 {asStr(v.voice_prompt)}
                               </div>
                             ) : null}
@@ -783,16 +783,16 @@ export function OrgDetailPanel({
                               <span className={`rounded-full border px-2 py-0.5 text-[10px] ${sourceBadgeClass(sk)}`}>
                                 {sourceKindLabel(sk)}
                               </span>
-                              <span className="text-slate-300">{engineKindLabel(ek)}</span>
+                              <span className="text-[#c4c4c4]">{engineKindLabel(ek)}</span>
                             </div>
                           </td>
-                          <td className="px-3 py-2.5 text-[11px] text-slate-300">
+                          <td className="px-3 py-2.5 text-[11px] text-[#c4c4c4]">
                             {routeRefs.length === 0 && speechRefs.length === 0 ? (
-                              <span className="text-slate-500">未被路由引用</span>
+                              <span className="text-[#737373]">未被路由引用</span>
                             ) : (
                               <div className="flex flex-wrap gap-1">
                                 {routeRefs.map((r) => (
-                                  <span key={`rt-${r}`} className="rounded bg-sky-500/15 px-1.5 py-0.5 text-sky-200">
+                                  <span key={`rt-${r}`} className="rounded bg-[#81ff07]/10 px-1.5 py-0.5 text-[#c4c4c4]">
                                     路由：{r}
                                   </span>
                                 ))}
@@ -825,7 +825,7 @@ export function OrgDetailPanel({
                                 className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium disabled:opacity-50 ${
                                   isPlayingPreview
                                     ? 'border-amber-400/40 bg-amber-500/20 text-amber-100'
-                                    : 'border-sky-400/40 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                                    : 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4] hover:brightness-105/25'
                                 }`}
                               >
                                 {isLoadingPreview ? '合成中...' : isPlayingPreview ? '停止试听' : '带水印试听'}
@@ -835,7 +835,7 @@ export function OrgDetailPanel({
                                 <button
                                   type="button"
                                   disabled
-                                  className="cursor-not-allowed rounded-lg border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-500"
+                                  className="cursor-not-allowed rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 py-1 text-[11px] text-[#737373]"
                                 >
                                   带水印试听
                                 </button>

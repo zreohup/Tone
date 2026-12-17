@@ -172,7 +172,7 @@ export function UsersPage() {
           <button
             type="button"
             onClick={() => navigate('/admin/devices')}
-            className="rounded-full border border-white/15 bg-white/[0.04] px-3 py-1 text-xs text-sky-300 hover:bg-white/[0.1]"
+            className="rounded-full border border-white/[0.16] bg-white/[0.04] px-3 py-1 text-xs text-[#81ff07] hover:bg-white/[0.1]"
           >
             切换硬件与桌面槽位台账
           </button>
@@ -206,7 +206,7 @@ export function UsersPage() {
           <GlassActionButton
             size="lg"
             material="tinted"
-            className="bg-sky-600 text-white"
+            className="bg-[#81ff07] font-semibold text-black"
             pendingLabel="同步中"
             successLabel="已完成"
             resetAfter={1000}
@@ -252,28 +252,28 @@ export function UsersPage() {
       )}
 
       <div className="grid grid-cols-12 gap-4">
-        <aside className="col-span-2 rounded-2xl border border-white/10 bg-[#0d1424] p-3 text-xs">
-          <div className="mb-2 font-semibold text-slate-300">组织部门树</div>
+        <aside className="col-span-2 rounded-2xl border border-white/[0.09] bg-[#171717] p-3 text-xs">
+          <div className="mb-2 font-semibold text-[#c4c4c4]">组织部门树</div>
           {depts.map((d) => (
             <button
               key={d}
               type="button"
               onClick={() => setDeptFilter(d)}
               className={`mb-1 block w-full rounded-lg px-2.5 py-2 text-left ${
-                deptFilter === d ? 'bg-sky-500/20 text-sky-200' : 'text-slate-300 hover:bg-white/[0.05]'
+                deptFilter === d ? 'bg-[#81ff07]/10 text-[#c4c4c4]' : 'text-[#c4c4c4] hover:bg-white/[0.05]'
               }`}
             >
               {d === 'all' ? '全机构成员' : d}
             </button>
           ))}
-          <div className="mt-4 border-t border-white/10 pt-3">
+          <div className="mt-4 border-t border-white/[0.09] pt-3">
             <SwitchField label="自动同步目录" checked={autoSync} onCheckedChange={setAutoSync} />
           </div>
         </aside>
 
-        <section className="col-span-6 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+        <section className="col-span-6 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+            <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
               <tr className="h-9">
                 <th className="px-3">工号</th>
                 <th className="px-3">姓名</th>
@@ -285,7 +285,7 @@ export function UsersPage() {
             <tbody className="divide-y divide-white/5">
               {filtered.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={5} className="px-3 py-8 text-center text-[#9b9b9b]">
                     {loading ? '正在加载成员列表...' : loadError || '暂无成员记录'}
                   </td>
                 </tr>
@@ -295,12 +295,12 @@ export function UsersPage() {
                     key={u.id}
                     onClick={() => setSelectedId(u.id)}
                     className={`h-9 cursor-pointer ${
-                      selected?.id === u.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                      selected?.id === u.id ? 'bg-[#81ff07]/10' : 'hover:bg-white/[0.03]'
                     }`}
                   >
-                    <td className="px-3 font-mono text-slate-200">{u.login}</td>
+                    <td className="px-3 font-mono text-white/85">{u.login}</td>
                     <td className="px-3 text-white">{u.displayName}</td>
-                    <td className="px-3 text-slate-300">{formatRoleLabel(u.role)}</td>
+                    <td className="px-3 text-[#c4c4c4]">{formatRoleLabel(u.role)}</td>
                     <td className="px-3">
                       <span className={u.status === 'active' ? 'text-emerald-300' : 'text-rose-300'}>
                         {u.status === 'active' ? '在职' : '已停用'}
@@ -325,10 +325,10 @@ export function UsersPage() {
           </table>
         </section>
 
-        <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <aside className="col-span-4 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="font-semibold text-white">成员详情与新增表单</div>
           {selected && (
-            <div className="space-y-2 rounded-xl border border-white/10 bg-slate-950/50 p-3">
+            <div className="space-y-2 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
               <div>
                 当前选中：{selected.displayName}（{selected.login} · {formatRoleLabel(selected.role)}）
               </div>
@@ -345,32 +345,32 @@ export function UsersPage() {
             </div>
           )}
 
-          <div className="space-y-2.5 border-t border-white/10 pt-3">
+          <div className="space-y-2.5 border-t border-white/[0.09] pt-3">
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">新建成员工号</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">新建成员工号</FieldLabel>
               <input
                 aria-label="新建成员工号"
                 value={newLogin}
                 onChange={(e) => setNewLogin(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">新建成员姓名</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">新建成员姓名</FieldLabel>
               <input
                 aria-label="新建成员姓名"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">分配职务角色</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">分配职务角色</FieldLabel>
               <select
                 aria-label="分配职务角色"
                 value={newRole}
                 onChange={(e) => setNewRole(e.target.value as UserRole)}
-                className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
               >
                 <option value="agent">{formatRoleLabel('agent')}</option>
                 <option value="supervisor">{formatRoleLabel('supervisor')}</option>
@@ -380,9 +380,9 @@ export function UsersPage() {
             </Field>
           </div>
 
-          <div className="space-y-2 border-t border-white/10 pt-3">
+          <div className="space-y-2 border-t border-white/[0.09] pt-3">
             <div className="font-semibold text-white">四小时排障授权码</div>
-            <p className="text-[11px] text-slate-400">
+            <p className="text-[11px] text-[#9b9b9b]">
               签发后可提供给总后台临时解锁本组织明文线索与录音排障，四小时自动失效且可随时吊销。
             </p>
             <div className="flex flex-wrap items-center gap-2">
@@ -403,7 +403,7 @@ export function UsersPage() {
                     notify('签发授权码失败', formatUserError(err, '需要机构管理员权限方可签发排障授权码'), 'error')
                   }
                 }}
-                className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 text-sky-200 hover:bg-sky-500/25"
+                className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1.5 text-[#c4c4c4] hover:brightness-105/25"
               >
                 签发排障授权码
               </button>
@@ -429,7 +429,7 @@ export function UsersPage() {
             {grantCode && (
               <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-mono text-[11px] text-emerald-200">
                 <div>授权码：{grantCode}</div>
-                {grantExpiresAt && <div className="text-slate-300">到期：{grantExpiresAt}</div>}
+                {grantExpiresAt && <div className="text-[#c4c4c4]">到期：{grantExpiresAt}</div>}
               </div>
             )}
           </div>

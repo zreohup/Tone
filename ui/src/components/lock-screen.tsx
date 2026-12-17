@@ -44,9 +44,9 @@ export function LockScreen() {
   return (
     <div
       data-testid="l-lock-overlay"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#080C14] px-6 text-slate-100"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a0a0a] px-6 text-white"
     >
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
+      <div className="w-full max-w-md glow-frame rounded-[10px] p-7">
         <div className="mb-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <ToneLockup size={36} variant="dark" />
@@ -58,8 +58,8 @@ export function LockScreen() {
             <h1 className="text-lg font-semibold text-white">
               {session?.displayName ?? '当前专席'} · 会话已锁定
             </h1>
-            <p className="text-xs leading-relaxed text-slate-400">
-              Tone 企业语音协同工作台 · 已卸载业务视图、归还并发席位并清零音频内存；未提交草稿已加密暂存，解锁后自动恢复。
+            <p className="text-xs leading-relaxed text-[#9b9b9b]">
+              草稿已暂存，解锁后继续。
             </p>
           </div>
         </div>
@@ -72,7 +72,7 @@ export function LockScreen() {
               setSsoPromptOpen(false)
             }}
             className={`rounded-full px-3 py-1 ${
-              credKind === 'password' && !ssoPromptOpen ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+              credKind === 'password' && !ssoPromptOpen ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
             }`}
           >
             账号口令
@@ -84,7 +84,7 @@ export function LockScreen() {
               setSsoPromptOpen(false)
             }}
             className={`rounded-full px-3 py-1 ${
-              credKind === 'shift_pin' && !ssoPromptOpen ? 'bg-sky-600 text-white' : 'bg-white/[0.06] text-slate-300'
+              credKind === 'shift_pin' && !ssoPromptOpen ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.06] text-[#c4c4c4]'
             }`}
           >
             当班解锁码
@@ -92,7 +92,7 @@ export function LockScreen() {
         </div>
 
         <Field className="mb-4 flex flex-col gap-2">
-          <FieldLabel className="text-xs font-medium text-slate-300">
+          <FieldLabel className="text-xs font-medium text-[#c4c4c4]">
             {credKind === 'shift_pin' ? '4 到 6 位当班解锁码' : '账号口令'}
           </FieldLabel>
           <GlassInput
@@ -107,8 +107,8 @@ export function LockScreen() {
         </Field>
 
         {ssoPromptOpen && (
-          <Field className="mb-4 flex flex-col gap-1.5 rounded-xl border border-sky-500/30 bg-sky-500/10 p-3">
-            <FieldLabel className="text-xs font-medium text-sky-200">
+          <Field className="mb-4 flex flex-col gap-1.5 rounded-xl border border-[#81ff07]/35 bg-[#81ff07]/10 p-3">
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">
               企业 SSO 快捷重验票据（OIDC Ticket）
             </FieldLabel>
             <div className="flex gap-2">
@@ -116,12 +116,12 @@ export function LockScreen() {
                 aria-label="企业 SSO 重验票据"
                 value={ssoTicket}
                 onChange={(e) => setSsoTicket(e.target.value)}
-                className="h-9 min-w-0 flex-1 rounded-lg border border-white/15 bg-slate-950/70 px-3 text-xs text-white outline-none focus:border-sky-400"
+                className="h-9 min-w-0 flex-1 rounded-lg border border-white/[0.16] bg-white/[0.04] px-3 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
               <button
                 type="button"
                 onClick={() => void submitUnlock('sso_ticket', ssoTicket)}
-                className="h-9 rounded-lg bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500"
+                className="h-9 rounded-lg bg-[#81ff07] px-3 text-xs font-medium text-black font-semibold hover:brightness-105"
               >
                 确认重验
               </button>
@@ -139,7 +139,7 @@ export function LockScreen() {
           <GlassActionButton
             size="md"
             material="tinted"
-            className="bg-sky-600 text-white"
+            className="bg-[#81ff07] font-semibold text-black"
             pendingLabel="核验中"
             successLabel="已解锁"
             onAction={() => submitUnlock(credKind, credential)}
@@ -150,7 +150,7 @@ export function LockScreen() {
           <button
             type="button"
             onClick={() => void switchShiftLogout()}
-            className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-4 text-xs font-medium text-slate-200 hover:bg-white/[0.1]"
+            className="h-10 rounded-full border border-white/[0.16] bg-white/[0.04] px-4 text-xs font-medium text-white/85 hover:bg-white/[0.1]"
           >
             接班切换账号
           </button>
@@ -162,7 +162,7 @@ export function LockScreen() {
               setSsoPromptOpen((v) => !v)
               setErrMsg('')
             }}
-            className="h-10 rounded-full border border-white/10 px-3 text-xs text-slate-300 hover:text-white"
+            className="h-10 rounded-full border border-white/[0.09] px-3 text-xs text-[#c4c4c4] hover:text-white"
           >
             企业 SSO 快捷重验
           </button>

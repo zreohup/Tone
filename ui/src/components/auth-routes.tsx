@@ -21,7 +21,7 @@ const LicensesPage = lazy(() => import('../pages/ops/licenses').then((m) => ({ d
 
 function PageFallback() {
   return (
-    <div className="flex min-h-[40vh] items-center justify-center text-xs text-slate-400">
+    <div className="flex min-h-[40vh] items-center justify-center text-xs text-[#9b9b9b]">
       页面加载中...
     </div>
   )

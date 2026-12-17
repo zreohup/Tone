@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGlassEnv } from '../../components/controls-gate'
+import { CapacityBand } from '../../components/capacity'
 import { DotMatrixCheck, type DotCheckItem, type DotCheckStatus } from '../../components/dot-check'
 import { formatUserError } from '../../err/biz-err'
 import { apiFetch } from '../../lib/bridge'
@@ -71,14 +72,14 @@ function statusPillClass(status: string): string {
     case 'resolved':
       return 'border-emerald-400/40 bg-emerald-500/15 text-emerald-300'
     case 'acked':
-      return 'border-sky-400/40 bg-sky-500/15 text-sky-300'
+      return 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#81ff07]'
     case 'warn':
       return 'border-amber-400/40 bg-amber-500/15 text-amber-300'
     case 'critical':
     case 'open':
       return 'border-rose-400/40 bg-rose-500/15 text-rose-300'
     default:
-      return 'border-white/15 bg-white/[0.06] text-slate-300'
+      return 'border-white/[0.16] bg-white/[0.06] text-[#c4c4c4]'
   }
 }
 
@@ -379,7 +380,7 @@ export function DiagPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-white">系统自检与故障运维看板</h1>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-[#9b9b9b]">
             服务端核心探针巡检 · 终端异常静默上报 · 防风暴聚合 · 最近巡检：{formatUtcTimestamp(lastCheckedAt)}
           </p>
         </div>
@@ -389,18 +390,18 @@ export function DiagPage() {
             aria-label="故障状态筛选"
             value={statusFilter}
             onChange={(e) => setStatusFilter(e.target.value as 'open' | 'acked' | 'resolved' | 'all')}
-            className="h-10 rounded-full border border-white/15 bg-white/[0.06] px-4 text-xs text-slate-100 backdrop-blur-md outline-none focus:border-sky-400"
+            className="h-10 rounded-full border border-white/[0.16] bg-white/[0.06] px-4 text-xs text-white backdrop-blur-md outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           >
-            <option value="open" className="bg-[#0d1424]">未恢复告警</option>
-            <option value="acked" className="bg-[#0d1424]">已确认告警</option>
-            <option value="resolved" className="bg-[#0d1424]">已关闭恢复</option>
-            <option value="all" className="bg-[#0d1424]">全部故障记录</option>
+            <option value="open" className="bg-[#171717]">未恢复告警</option>
+            <option value="acked" className="bg-[#171717]">已确认告警</option>
+            <option value="resolved" className="bg-[#171717]">已关闭恢复</option>
+            <option value="all" className="bg-[#171717]">全部故障记录</option>
           </select>
 
           <button
             type="button"
             onClick={jumpToCollabGroup}
-            className="h-10 rounded-full border border-sky-400/40 bg-sky-500/15 px-4 text-xs font-medium text-sky-200 backdrop-blur-md transition-colors hover:bg-sky-500/25"
+            className="h-10 rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-4 text-xs font-medium text-[#c4c4c4] backdrop-blur-md transition-colors hover:brightness-105/25"
           >
             前往协同运维群
           </button>
@@ -418,10 +419,12 @@ export function DiagPage() {
 
       <DotMatrixCheck variant="full" liteMode={fallbackActive} items={dotItems} />
 
-      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-[#0d1424] px-4 py-3 text-xs">
+      <CapacityBand liteMode={fallbackActive} />
+
+      <section className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] px-4 py-3 text-xs">
         <div className="flex flex-wrap items-center gap-2">
           <span className="font-semibold text-white">维护静默</span>
-          <span className="text-slate-400">静默期间故障照常入库，但暂停弹窗告警与运维群推送</span>
+          <span className="text-[#9b9b9b]">静默期间故障照常入库，但暂停弹窗告警与运维群推送</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {[15, 60, 240].map((mins) => (
@@ -430,7 +433,7 @@ export function DiagPage() {
               type="button"
               disabled={busySilence}
               onClick={() => void handleSilence(mins)}
-              className="rounded-full border border-white/15 bg-white/[0.05] px-3 py-1 text-slate-200 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
+              className="rounded-full border border-white/[0.16] bg-white/[0.05] px-3 py-1 text-white/85 transition-colors hover:bg-white/[0.12] disabled:opacity-50"
             >
               {mins}分钟
             </button>
@@ -464,14 +467,14 @@ export function DiagPage() {
         </div>
       )}
 
-      <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section className="rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
         <div className="mb-3 flex items-center justify-between text-xs">
           <h2 className="font-semibold text-white">核心运行探针健康度（{probes.length} 项）</h2>
-          <span className="text-slate-400">每分钟自动巡检并触发自愈闭环</span>
+          <span className="text-[#9b9b9b]">每分钟自动巡检并触发自愈闭环</span>
         </div>
 
         {probes.length === 0 ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-xs text-[#9b9b9b]">
             {loading ? '正在获取探针状态...' : '暂无探针快照，请点击右上角「立即执行全量自检」'}
           </div>
         ) : (
@@ -479,7 +482,7 @@ export function DiagPage() {
             {probes.map((probe) => (
               <div
                 key={probe.name}
-                className="flex flex-col justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3 text-xs"
+                className="flex flex-col justify-between rounded-xl border border-white/[0.09] bg-white/[0.04] p-3 text-xs"
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="font-semibold text-white">{PROBE_LABELS[probe.name] ?? probe.name}</div>
@@ -487,11 +490,11 @@ export function DiagPage() {
                     {probeStatusText(probe.status)}
                   </span>
                 </div>
-                <div className="mt-2 flex items-center justify-between text-[11px] text-slate-400">
+                <div className="mt-2 flex items-center justify-between text-[11px] text-[#9b9b9b]">
                   <span className="tabular-nums font-mono">延迟 {probe.latency_ms} 毫秒</span>
                   {probe.error_code && <span className="font-mono text-amber-300">{probe.error_code}</span>}
                 </div>
-                <div className="mt-1.5 truncate text-[11px] text-slate-300" title={sanitizeProbeDetail(probe.detail)}>
+                <div className="mt-1.5 truncate text-[11px] text-[#c4c4c4]" title={sanitizeProbeDetail(probe.detail)}>
                   {sanitizeProbeDetail(probe.detail)}
                 </div>
               </div>
@@ -500,14 +503,14 @@ export function DiagPage() {
         )}
       </section>
 
-      <section className="rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section className="rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
         <div className="mb-3 flex items-center justify-between text-xs">
           <h2 className="font-semibold text-white">故障事件与终端上报台账（{incidents.length} 条）</h2>
           {loadError && <span className="text-rose-300">{loadError}</span>}
         </div>
 
         {incidents.length === 0 ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-xs text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-6 text-center text-xs text-[#9b9b9b]">
             {loading ? '正在加载故障记录...' : '当前筛选条件下暂无故障事件'}
           </div>
         ) : (
@@ -519,7 +522,7 @@ export function DiagPage() {
               return (
                 <article
                   key={inc.id}
-                  className="rounded-xl border border-white/10 bg-slate-950/60 p-3.5 text-xs"
+                  className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3.5 text-xs"
                 >
                   <div className="flex flex-wrap items-start justify-between gap-3">
                     <div className="space-y-1">
@@ -533,7 +536,7 @@ export function DiagPage() {
                         >
                           {incidentStatusLabel(inc.status)}
                         </span>
-                        <span className="font-mono font-semibold text-sky-300">
+                        <span className="font-mono font-semibold text-[#81ff07]">
                           {inc.component} · {inc.error_code}
                         </span>
                         <span className="rounded bg-white/[0.06] px-2 py-0.5 tabular-nums font-mono text-[11px] text-amber-200">
@@ -542,7 +545,7 @@ export function DiagPage() {
                       </div>
 
                       <div className="text-sm font-medium text-white">{inc.summary}</div>
-                      {inc.detail && <div className="text-slate-300">{inc.detail}</div>}
+                      {inc.detail && <div className="text-[#c4c4c4]">{inc.detail}</div>}
                     </div>
 
                     <div className="flex shrink-0 flex-wrap items-center gap-2">
@@ -551,7 +554,7 @@ export function DiagPage() {
                           type="button"
                           disabled={busy}
                           onClick={() => void handleAck(inc.id, 'ack')}
-                          className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                          className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25 disabled:opacity-50"
                         >
                           确认静默
                         </button>
@@ -569,50 +572,50 @@ export function DiagPage() {
                       <button
                         type="button"
                         onClick={() => toggleExpand(inc.id)}
-                        className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1]"
+                        className="rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.1]"
                       >
                         {isOpen ? `收起脱敏日志 (${logs.length})` : `展开脱敏日志 (${logs.length})`}
                       </button>
                       <button
                         type="button"
                         onClick={jumpToCollabGroup}
-                        className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25"
+                        className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25"
                       >
                         前往协同运维群
                       </button>
                     </div>
                   </div>
 
-                  <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-white/10 pt-2 text-[11px] text-slate-400 sm:grid-cols-4">
+                  <div className="mt-2.5 grid grid-cols-1 gap-2 border-t border-white/[0.09] pt-2 text-[11px] text-[#9b9b9b] sm:grid-cols-4">
                     <div>
-                      最近时间：<span className="font-mono text-slate-200">{formatUtcTimestamp(inc.last_seen_at)}</span>
+                      最近时间：<span className="font-mono text-white/85">{formatUtcTimestamp(inc.last_seen_at)}</span>
                     </div>
                     <div>
-                      客户端地址：<span className="font-mono text-slate-200">{inc.client_ip || inc.node_or_host || '—'}</span>
+                      客户端地址：<span className="font-mono text-white/85">{inc.client_ip || inc.node_or_host || '—'}</span>
                     </div>
                     <div>
                       设备码与指纹：
-                      <span className="font-mono text-slate-200">
+                      <span className="font-mono text-white/85">
                         {inc.device_id || inc.node_or_host || '—'} · {inc.fp_prefix || '—'}
                       </span>
                     </div>
                     <div>
-                      首次时间：<span className="font-mono text-slate-200">{formatUtcTimestamp(inc.first_seen_at)}</span>
+                      首次时间：<span className="font-mono text-white/85">{formatUtcTimestamp(inc.first_seen_at)}</span>
                     </div>
                   </div>
 
                   {isOpen && (
-                    <div className="mt-3 space-y-1.5 rounded-lg border border-white/10 bg-[#070b14] p-3 font-mono text-[11px]">
+                    <div className="mt-3 space-y-1.5 rounded-lg border border-white/[0.09] bg-[#070b14] p-3 font-mono text-[11px]">
                       {logs.length === 0 ? (
-                        <div className="text-slate-400">暂无附加脱敏日志条目</div>
+                        <div className="text-[#9b9b9b]">暂无附加脱敏日志条目</div>
                       ) : (
                         logs.map((log, idx) => (
-                          <div key={`${inc.id}-log-${idx}`} className="leading-relaxed text-slate-300">
-                            <span className="text-slate-500">{log.time_utc}</span>{' '}
+                          <div key={`${inc.id}-log-${idx}`} className="leading-relaxed text-[#c4c4c4]">
+                            <span className="text-[#737373]">{log.time_utc}</span>{' '}
                             <span className={log.level === 'error' ? 'text-rose-300' : 'text-amber-300'}>
                               [{log.level}]
                             </span>{' '}
-                            {log.source && <span className="text-sky-300">{log.source} </span>}
+                            {log.source && <span className="text-[#81ff07]">{log.source} </span>}
                             <span>{log.message}</span>
                           </div>
                         ))
@@ -626,23 +629,23 @@ export function DiagPage() {
         )}
       </section>
 
-      <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+      <section className="space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h2 className="font-semibold text-white">本机脱敏诊断环形缓冲（{filteredRingLogs.length} 条）</h2>
-            <p className="text-[11px] text-slate-400">仅管理员可见，自动脱敏凭据与口令，便于按参考编号快速排查</p>
+            <p className="text-[11px] text-[#9b9b9b]">仅管理员可见，自动脱敏凭据与口令，便于按参考编号快速排查</p>
           </div>
           <div className="flex items-center gap-2">
             <input
               aria-label="按参考编号或关键字检索本机诊断日志"
               value={ringQuery}
               onChange={(e) => setRingQuery(e.target.value)}
-              className="h-8 w-56 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 text-white outline-none focus:border-sky-400"
+              className="h-8 w-56 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
             <button
               type="button"
               onClick={() => setRingLogs(getDiagRingSnapshot())}
-              className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-slate-200 hover:bg-white/[0.1]"
+              className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-white/85 hover:bg-white/[0.1]"
             >
               刷新缓冲
             </button>
@@ -650,19 +653,19 @@ export function DiagPage() {
         </div>
 
         {filteredRingLogs.length === 0 ? (
-          <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-center text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-center text-[#9b9b9b]">
             当前终端暂无异常诊断日志
           </div>
         ) : (
-          <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-white/10 bg-[#070b14] p-3 font-mono text-[11px]">
+          <div className="max-h-56 space-y-1.5 overflow-y-auto rounded-xl border border-white/[0.09] bg-[#070b14] p-3 font-mono text-[11px]">
             {filteredRingLogs.slice().reverse().map((entry, idx) => {
               const reqId = entry.attrs?.request_id || ''
               return (
                 <div key={`ring-${idx}`} className="flex items-start justify-between gap-2 border-b border-white/5 pb-1.5 last:border-0">
-                  <div className="min-w-0 flex-1 text-slate-300">
-                    <span className="text-slate-500">{entry.time_utc}</span>{' '}
+                  <div className="min-w-0 flex-1 text-[#c4c4c4]">
+                    <span className="text-[#737373]">{entry.time_utc}</span>{' '}
                     <span className={entry.level === 'error' ? 'text-rose-300' : 'text-amber-300'}>[{entry.level}]</span>{' '}
-                    {entry.source && <span className="text-sky-300">{entry.source} </span>}
+                    {entry.source && <span className="text-[#81ff07]">{entry.source} </span>}
                     <span>{entry.message}</span>
                     {reqId && <span className="ml-2 text-emerald-300">参考号 {reqId}</span>}
                   </div>
@@ -673,7 +676,7 @@ export function DiagPage() {
                       void navigator.clipboard?.writeText(summary)
                       notify('已复制诊断摘要', reqId ? `参考编号 ${reqId}` : '可粘贴提交技术支持', 'info')
                     }}
-                    className="shrink-0 rounded border border-white/10 px-2 py-0.5 text-[10px] text-slate-300 hover:bg-white/[0.08]"
+                    className="shrink-0 rounded border border-white/[0.09] px-2 py-0.5 text-[10px] text-[#c4c4c4] hover:bg-white/[0.08]"
                   >
                     复制
                   </button>

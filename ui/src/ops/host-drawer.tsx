@@ -113,7 +113,7 @@ function probeHealthClass(status?: string): string {
   if (s === 'failed' || s === 'error' || s === 'offline') {
     return 'border-rose-400/35 bg-rose-500/15 text-rose-200'
   }
-  return 'border-white/15 bg-white/[0.05] text-slate-300'
+  return 'border-white/[0.16] bg-white/[0.05] text-[#c4c4c4]'
 }
 
 export function HostDrawer({
@@ -376,24 +376,24 @@ export function HostDrawer({
   return (
     <div
       data-testid="ops-host-drawer"
-      className="fixed inset-0 z-40 flex justify-end bg-slate-950/70 backdrop-blur-sm"
+      className="fixed inset-0 z-40 flex justify-end bg-white/[0.04] backdrop-blur-sm"
     >
-      <div className="flex h-full w-full max-w-2xl flex-col border-l border-white/15 bg-[#0d1424]/95 text-xs shadow-2xl">
-        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
+      <div className="flex h-full w-full max-w-2xl flex-col border-l border-white/[0.16] bg-[#171717]/95 text-xs shadow-2xl">
+        <div className="flex items-center justify-between border-b border-white/[0.09] px-5 py-4">
           <div>
             <h2 className="text-base font-semibold text-white">线路与模型托管配置：{tenantName}</h2>
-            <p className="text-[11px] text-slate-400">独立设定双域托管锁，并管理只写不回显的专属加密金库凭据</p>
+            <p className="text-[11px] text-[#9b9b9b]">独立设定双域托管锁，并管理只写不回显的专属加密金库凭据</p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-white/15 px-3 py-1.5 text-slate-300 hover:bg-white/[0.08]"
+            className="rounded-lg border border-white/[0.16] px-3 py-1.5 text-[#c4c4c4] hover:bg-white/[0.08]"
           >
             关闭抽屉
           </button>
         </div>
 
-        <div className="flex gap-2 border-b border-white/10 bg-slate-950/50 px-5 py-2.5">
+        <div className="flex gap-2 border-b border-white/[0.09] bg-[#0a0a0a]/50 px-5 py-2.5">
           {(
             [
               ['locks', '双域治理锁'],
@@ -409,7 +409,7 @@ export function HostDrawer({
                 setDrawerTab(k)
               }}
               className={`rounded-full px-3.5 py-1.5 font-medium ${
-                drawerTab === k ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
+                drawerTab === k ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4] hover:bg-white/[0.1]'
               }`}
             >
               {label}
@@ -426,14 +426,14 @@ export function HostDrawer({
 
           {drawerTab === 'locks' && (
             <div className="space-y-4">
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-4">
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-200">语音线路控制权</FieldLabel>
+                  <FieldLabel className="text-white/85">语音线路控制权</FieldLabel>
                   <select
                     aria-label="语音线路控制权"
                     value={sipMode}
                     onChange={(e) => setSipMode(e.target.value as 'ops_managed' | 'tenant_self')}
-                    className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-3 text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   >
                     <option value="tenant_self">机构自主配置（租户自配优先，平台托管作为备选）</option>
                     <option value="ops_managed">平台强托管（租户子后台线路控件只读锁定）</option>
@@ -441,12 +441,12 @@ export function HostDrawer({
                 </Field>
 
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-200">模型与语音引擎控制权</FieldLabel>
+                  <FieldLabel className="text-white/85">模型与语音引擎控制权</FieldLabel>
                   <select
                     aria-label="模型与语音引擎控制权"
                     value={modelMode}
                     onChange={(e) => setModelMode(e.target.value as 'ops_managed' | 'tenant_self')}
-                    className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-3 text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   >
                     <option value="tenant_self">机构自主配置（租户自配优先，平台托管作为备选）</option>
                     <option value="ops_managed">平台强托管（租户子后台模型控件只读锁定）</option>
@@ -464,7 +464,7 @@ export function HostDrawer({
                     type="button"
                     disabled={busy}
                     onClick={() => void handleSaveLocks()}
-                    className="rounded-lg bg-sky-600 px-4 py-2 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                    className="rounded-lg bg-[#81ff07] px-4 py-2 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                   >
                     {busy ? '保存中...' : '保存治理锁配置'}
                   </button>
@@ -477,20 +477,20 @@ export function HostDrawer({
             <div className="space-y-4">
               <div className="space-y-2">
                 {trunks.length === 0 ? (
-                  <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4 text-slate-400">
+                  <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4 text-[#9b9b9b]">
                     该租户暂无平台托管语音线路
                   </div>
                 ) : (
                   trunks.map((t) => (
                     <div
                       key={t.id}
-                      className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3"
+                      className="flex items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.04] p-3"
                     >
                       <div className="space-y-0.5">
                         <div className="font-medium text-white">
                           {t.name} · {t.host ? `${t.host}:${t.port}` : t.reg_source_addr || '等待反向注册'}
                         </div>
-                        <div className="text-[11px] text-slate-400">
+                        <div className="text-[11px] text-[#9b9b9b]">
                           模式 {TRUNK_MODE_LABEL[t.mode] ?? '标准接入'} · 密钥 {t.has_secret ? t.secret_hint || '已加密存储' : '未配置'} · 拨测{' '}
                           {probeHealthText(t.probe_status, t.probe_rtt_ms)}
                         </div>
@@ -507,25 +507,25 @@ export function HostDrawer({
                 )}
               </div>
 
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-4">
                 <div className="font-semibold text-white">新增平台托管语音线路</div>
                 <div className="grid grid-cols-2 gap-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">线路名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">线路名称</FieldLabel>
                     <input
                       aria-label="线路名称"
                       value={trunkName}
                       onChange={(e) => setTrunkName(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">接入模式</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">接入模式</FieldLabel>
                     <select
                       aria-label="接入模式"
                       value={trunkMode}
                       onChange={(e) => setTrunkMode(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     >
                       <option value="static">静态中继地址</option>
                       <option value="byoc_tls">加密专线接入</option>
@@ -534,29 +534,29 @@ export function HostDrawer({
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">网关主机地址</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">网关主机地址</FieldLabel>
                     <input
                       aria-label="网关主机地址"
                       value={trunkHost}
                       onChange={(e) => setTrunkHost(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">端口与传输协议</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">端口与传输协议</FieldLabel>
                     <div className="flex gap-2">
                       <input
                         aria-label="网关端口"
                         type="number"
                         value={trunkPort}
                         onChange={(e) => setTrunkPort(e.target.value)}
-                        className="h-9 w-24 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+                        className="h-9 w-24 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                       />
                       <select
                         aria-label="传输协议"
                         value={trunkTransport}
                         onChange={(e) => setTrunkTransport(e.target.value)}
-                        className="h-9 flex-1 rounded-lg border border-white/10 bg-[#0d1424] px-2 text-white outline-none"
+                        className="h-9 flex-1 rounded-lg border border-white/[0.09] bg-[#171717] px-2 text-white outline-none"
                       >
                         <option value="udp">UDP</option>
                         <option value="tcp">TCP</option>
@@ -565,22 +565,22 @@ export function HostDrawer({
                     </div>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">鉴权账号（选填）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">鉴权账号（选填）</FieldLabel>
                     <input
                       aria-label="鉴权账号"
                       value={trunkAuthUser}
                       onChange={(e) => setTrunkAuthUser(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">鉴权密钥（只写不回显）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">鉴权密钥（只写不回显）</FieldLabel>
                     <input
                       aria-label="鉴权密钥"
                       type="password"
                       value={trunkSecret}
                       onChange={(e) => setTrunkSecret(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -602,29 +602,29 @@ export function HostDrawer({
             <div className="space-y-4">
               <div className="space-y-2">
                 {creds.length === 0 ? (
-                  <div className="rounded-xl border border-white/10 bg-slate-950/50 p-4 text-slate-400">
+                  <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-4 text-[#9b9b9b]">
                     该租户暂无平台托管模型凭据
                   </div>
                 ) : (
                   creds.map((c) => (
                     <div
                       key={c.id}
-                      className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/60 p-3"
+                      className="flex items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.04] p-3"
                     >
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5 font-medium text-white">
                           <span>{c.name}</span>
-                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-sky-200">
+                          <span className="rounded bg-white/10 px-1.5 py-0.5 text-[10px] text-[#c4c4c4]">
                             {CAT_LABEL[c.category] ?? '语音服务'}
                           </span>
-                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300">
+                          <span className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#c4c4c4]">
                             {PROTOCOL_LABEL[c.protocol] ?? '语音服务'}
                           </span>
                           <span className={`rounded-full border px-2 py-0.5 text-[10px] ${probeHealthClass(c.probe_status)}`}>
                             {probeHealthText(c.probe_status, c.probe_rtt_ms)}
                           </span>
                         </div>
-                        <div className="font-mono text-[11px] text-slate-400">
+                        <div className="font-mono text-[11px] text-[#9b9b9b]">
                           {c.base_url} · {c.model_name || '默认模型'} · 密钥{' '}
                           {c.has_secret ? c.secret_hint || '已加密存储' : '免密内网'}
                         </div>
@@ -641,16 +641,16 @@ export function HostDrawer({
                 )}
               </div>
 
-              <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/60 p-4">
+              <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-4">
                 <div className="font-semibold text-white">新增平台托管模型凭据</div>
                 <div className="grid grid-cols-2 gap-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">通道类型</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">通道类型</FieldLabel>
                     <select
                       aria-label="托管通道类型"
                       value={credCategory}
                       onChange={(e) => setCredCategory(e.target.value as 'chat' | 'realtime' | 'asr' | 'tts')}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none"
                     >
                       <option value="chat">对话模型</option>
                       <option value="realtime">实时语音</option>
@@ -659,7 +659,7 @@ export function HostDrawer({
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">接口协议</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">接口协议</FieldLabel>
                     <select
                       aria-label="托管接口协议"
                       value={credProtocol}
@@ -667,7 +667,7 @@ export function HostDrawer({
                         setCredProtocol(e.target.value)
                         setDraftProbe(null)
                       }}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none"
                     >
                       {Object.entries(PROTOCOL_LABEL).map(([val, label]) => (
                         <option key={val} value={val}>
@@ -677,21 +677,21 @@ export function HostDrawer({
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">通道名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">通道名称</FieldLabel>
                     <input
                       aria-label="托管通道名称"
                       value={credName}
                       onChange={(e) => setCredName(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">模型名称</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">模型名称</FieldLabel>
                     <input
                       aria-label="托管模型名称"
                       value={credModel}
                       onChange={(e) => setCredModel(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -706,23 +706,23 @@ export function HostDrawer({
                 )}
 
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">服务访问地址</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">服务访问地址</FieldLabel>
                   <input
                     aria-label="托管服务访问地址"
                     value={credBaseUrl}
                     onChange={(e) => setCredBaseUrl(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <div className="grid grid-cols-2 gap-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">鉴权方式</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">鉴权方式</FieldLabel>
                     <select
                       aria-label="鉴权方式"
                       value={credScheme}
                       onChange={(e) => setCredScheme(e.target.value as 'bearer' | 'none' | 'header')}
-                      className="h-9 rounded-lg border border-white/10 bg-[#0d1424] px-2.5 text-white outline-none"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#171717] px-2.5 text-white outline-none"
                     >
                       <option value="bearer">令牌鉴权</option>
                       <option value="header">自定义请求头</option>
@@ -731,13 +731,13 @@ export function HostDrawer({
                   </Field>
                   {credScheme !== 'none' && (
                     <Field className="flex flex-col gap-1">
-                      <FieldLabel className="text-slate-300">访问密钥（只写不回显）</FieldLabel>
+                      <FieldLabel className="text-[#c4c4c4]">访问密钥（只写不回显）</FieldLabel>
                       <input
                         aria-label="托管访问密钥"
                         type="password"
                         value={credSecret}
                         onChange={(e) => setCredSecret(e.target.value)}
-                        className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                        className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                       />
                     </Field>
                   )}
@@ -758,7 +758,7 @@ export function HostDrawer({
                     type="button"
                     disabled={testingDraft || busy}
                     onClick={() => void handleTestDraftCred()}
-                    className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 font-medium text-slate-200 hover:bg-white/[0.12] disabled:opacity-50"
+                    className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-3 py-1.5 font-medium text-white/85 hover:bg-white/[0.12] disabled:opacity-50"
                   >
                     {testingDraft ? '测速中...' : '测试连通性'}
                   </button>

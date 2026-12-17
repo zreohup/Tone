@@ -61,7 +61,7 @@ export function SwitchField({
             }`}
           />
         </button>
-        <span className="text-xs font-medium text-slate-200 select-none">{label}</span>
+        <span className="text-xs font-medium text-white/85 select-none">{label}</span>
       </div>
     )
   }
@@ -116,9 +116,9 @@ export function CheckboxField({
           aria-label={label}
           disabled={disabled}
           onChange={(e) => toggle(e.target.checked)}
-          className="size-4 accent-sky-500 rounded border border-white/25 bg-slate-900"
+          className="size-4 accent-sky-500 rounded border border-white/25 bg-[#171717]"
         />
-        <span className="text-xs font-medium text-slate-200">{label}</span>
+        <span className="text-xs font-medium text-white/85">{label}</span>
       </label>
     )
   }
@@ -173,9 +173,9 @@ export function SliderField({
   if (fallbackActive) {
     return (
       <div className={`flex flex-col gap-1 ${className}`}>
-        <div className="flex items-center justify-between text-xs text-slate-200">
+        <div className="flex items-center justify-between text-xs text-white/85">
           <span>{label}</span>
-          <span className="tabular-nums font-mono text-sky-300">{current}</span>
+          <span className="tabular-nums font-mono text-[#81ff07]">{current}</span>
         </div>
         <input
           type="range"

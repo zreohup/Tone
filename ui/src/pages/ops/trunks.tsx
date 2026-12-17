@@ -171,14 +171,14 @@ export function TrunksPage() {
         </div>
       </div>
 
-      <div className="grid grid-cols-3 gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+      <div className="grid grid-cols-3 gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">目标接收组织</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">目标接收组织</FieldLabel>
           <select
             aria-label="目标接收组织"
             value={targetTenantId}
             onChange={(e) => setTargetTenantId(e.target.value)}
-            className="h-9 rounded-lg border border-white/10 bg-[#080C14] px-2.5 text-white outline-none focus:border-sky-400"
+            className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           >
             {tenants.length === 0 ? (
               <option value="">暂无可选组织</option>
@@ -193,12 +193,12 @@ export function TrunksPage() {
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">承载语音干线</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">承载语音干线</FieldLabel>
           <select
             aria-label="承载语音干线"
             value={targetTrunkId}
             onChange={(e) => setTargetTrunkId(e.target.value)}
-            className="h-9 rounded-lg border border-white/10 bg-[#080C14] px-2.5 text-white outline-none focus:border-sky-400"
+            className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           >
             {trunks.length === 0 ? (
               <option value="">暂无已接入干线</option>
@@ -213,13 +213,13 @@ export function TrunksPage() {
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">待分配主叫号码</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">待分配主叫号码</FieldLabel>
           {unassignedDids.length > 0 ? (
             <select
               aria-label="待分配主叫号码"
               value={selectedDid}
               onChange={(e) => setSelectedDid(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-[#080C14] px-2.5 font-mono text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             >
               {unassignedDids.map((d) => (
                 <option key={d} value={d}>
@@ -232,7 +232,7 @@ export function TrunksPage() {
               aria-label="待分配主叫号码"
               value={selectedDid}
               onChange={(e) => setSelectedDid(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           )}
         </Field>
@@ -241,19 +241,19 @@ export function TrunksPage() {
       <div className="grid grid-cols-4 gap-3 text-xs">
         {[
           ['空号与拒接异常率', '0.0%', 'text-emerald-300'],
-          ['早媒空号音检出率', '0.0%', 'text-sky-300'],
+          ['早媒空号音检出率', '0.0%', 'text-[#81ff07]'],
           ['接通后短挂率', '0.0%', 'text-amber-300'],
           ['在线语音网关数量', `在线 ${onlineCount} 台 · 共 ${trunks.length} 台`, 'text-white'],
         ].map(([lbl, val, cls]) => (
-          <div key={lbl} className="rounded-xl border border-white/10 bg-[#0d1424] p-3">
-            <div className="text-slate-400">{lbl}</div>
+          <div key={lbl} className="rounded-xl border border-white/[0.09] bg-[#171717] p-3">
+            <div className="text-[#9b9b9b]">{lbl}</div>
             <div className={`mt-1 tabular-nums text-lg font-semibold ${cls}`}>{val}</div>
           </div>
         ))}
       </div>
 
       <div className="grid grid-cols-12 gap-4">
-        <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <section className="col-span-7 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-white">专线语音信令阶梯诊断</h2>
             <button
@@ -292,7 +292,7 @@ export function TrunksPage() {
             </button>
           </div>
 
-          <svg viewBox="0 0 540 120" className="w-full rounded-xl border border-white/10 bg-slate-950/70 p-2" role="img" aria-label="语音信令连通阶梯图">
+          <svg viewBox="0 0 540 120" className="w-full rounded-xl border border-white/[0.09] bg-white/[0.04] p-2" role="img" aria-label="语音信令连通阶梯图">
             <line x1="90" y1="15" x2="90" y2="105" stroke="#38bdf8" strokeWidth="1.5" />
             <line x1="450" y1="15" x2="450" y2="105" stroke="#10b981" strokeWidth="1.5" />
             <line x1="90" y1="42" x2="450" y2="42" stroke="#e2e8f0" strokeWidth="1.2" />
@@ -307,7 +307,7 @@ export function TrunksPage() {
 
           <div className="space-y-1">
             {ladder.length === 0 ? (
-              <div className="rounded-lg bg-white/[0.03] px-3 py-3 text-slate-400">
+              <div className="rounded-lg bg-white/[0.03] px-3 py-3 text-[#9b9b9b]">
                 {loadError || '暂无实时语音信令诊断记录'}
               </div>
             ) : (
@@ -315,9 +315,9 @@ export function TrunksPage() {
                 .filter((s) => !query || s.method.includes(query) || s.src.includes(query))
                 .map((s) => (
                   <div key={s.seq} className="flex items-center justify-between rounded-lg bg-white/[0.03] px-3 py-1.5 font-mono text-[11px]">
-                    <span className="text-slate-400">{s.ts}</span>
+                    <span className="text-[#9b9b9b]">{s.ts}</span>
                     <span className="text-white">{s.src} → {s.dst}</span>
-                    <span className="text-sky-300">{s.method}</span>
+                    <span className="text-[#81ff07]">{s.method}</span>
                     <span className="text-emerald-300">{s.code} ({s.rttMs} 毫秒)</span>
                   </div>
                 ))
@@ -325,7 +325,7 @@ export function TrunksPage() {
           </div>
         </section>
 
-        <aside className="col-span-5 space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <aside className="col-span-5 space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="font-semibold text-white">三信号空号熔断策略</div>
           <SliderField
             label="自动冷却触发阈值（百分比）"
@@ -339,7 +339,7 @@ export function TrunksPage() {
             checked={globalCircuit}
             onCheckedChange={setGlobalCircuit}
           />
-          <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3 text-slate-400">
+          <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3 text-[#9b9b9b]">
             自动熔断仅冻结主动外呼批量任务；外部呼入咨询与紧急人工接管永久豁免。
           </div>
         </aside>

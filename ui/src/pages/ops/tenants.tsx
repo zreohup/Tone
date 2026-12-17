@@ -466,7 +466,7 @@ export function TenantsPage() {
                 type="button"
                 onClick={() => setSubView(k)}
                 className={`rounded-full px-3 py-1 ${
-                  subView === k ? 'bg-sky-600 text-white' : 'bg-white/[0.05] text-slate-300'
+                  subView === k ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.05] text-[#c4c4c4]'
                 }`}
               >
                 {lbl}
@@ -507,7 +507,7 @@ export function TenantsPage() {
           <GlassActionButton
             size="lg"
             material="tinted"
-            className="bg-sky-600 text-white"
+            className="bg-[#81ff07] font-semibold text-black"
             pendingLabel="开户中"
             successLabel="已开户"
             resetAfter={1000}
@@ -520,9 +520,9 @@ export function TenantsPage() {
 
       {subView === 'ledger' && (
         <div className="grid grid-cols-12 gap-4">
-          <section className="col-span-8 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+          <section className="col-span-8 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717]">
             <table className="w-full text-left text-xs">
-              <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                 <tr className="h-9">
                   <th className="px-3">组织名称</th>
                   <th className="px-3">短码</th>
@@ -545,7 +545,7 @@ export function TenantsPage() {
               <tbody className="divide-y divide-white/5">
                 {filtered.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-3 py-8 text-center text-slate-400">
+                    <td colSpan={7} className="px-3 py-8 text-center text-[#9b9b9b]">
                       {loading ? '正在加载组织台账...' : loadError || '暂无组织记录'}
                     </td>
                   </tr>
@@ -555,15 +555,15 @@ export function TenantsPage() {
                       key={t.id}
                       onClick={() => setSelectedId(t.id)}
                       className={`h-9 cursor-pointer ${
-                        selected?.id === t.id ? 'bg-sky-500/10' : 'hover:bg-white/[0.03]'
+                        selected?.id === t.id ? 'bg-[#81ff07]/10' : 'hover:bg-white/[0.03]'
                       }`}
                     >
                       <td className="px-3 text-white">{t.name}</td>
-                      <td className="px-3 font-mono text-sky-300">{t.shortCode || '—'}</td>
-                      <td className="px-3 tabular-nums text-slate-300">
+                      <td className="px-3 font-mono text-[#81ff07]">{t.shortCode || '—'}</td>
+                      <td className="px-3 tabular-nums text-[#c4c4c4]">
                         终端 {t.maxDevices} · 席位 {t.maxSeats}
                       </td>
-                      <td className="px-3 text-[11px] text-slate-300">
+                      <td className="px-3 text-[11px] text-[#c4c4c4]">
                         <div>
                           {t.sipMode === 'ops_managed' ? '线路托管' : '线路自管'} ·{' '}
                           {t.modelMode === 'ops_managed' ? '模型托管' : '模型自管'}
@@ -581,7 +581,7 @@ export function TenantsPage() {
                         </>
                       ) : (
                         <>
-                          <td className="px-3 tabular-nums text-sky-200">
+                          <td className="px-3 tabular-nums text-[#c4c4c4]">
                             成员 {t.userCount} · 终端 {t.activeDeviceCount}
                           </td>
                           <td className="px-3 tabular-nums text-emerald-200">
@@ -601,13 +601,13 @@ export function TenantsPage() {
             </table>
           </section>
 
-          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
             <h2 className="font-semibold text-white">
               {isOnprem ? '分支配额调整与托管控制' : '配额调整、托管配置与应急封停'}
             </h2>
             {selected ? (
               <>
-                <div className="rounded-xl border border-white/10 bg-slate-950/50 px-3 py-2 text-[11px] text-slate-300">
+                <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 px-3 py-2 text-[11px] text-[#c4c4c4]">
                   <div>
                     当前选中：<span className="font-semibold text-white">{selected.name}</span>（路由 {selected.routeCount} · 知识库{' '}
                     {selected.kbDocCount} · 待跟进 {selected.openBriefCount}
@@ -626,7 +626,7 @@ export function TenantsPage() {
                         </span>
                       )}
                       {!isOnprem && selected.creditLimitMicros !== undefined && (
-                        <span className="font-mono tabular-nums text-sky-200">
+                        <span className="font-mono tabular-nums text-[#c4c4c4]">
                           信用额度 {formatRmb(selected.creditLimitMicros)}
                         </span>
                       )}
@@ -636,7 +636,7 @@ export function TenantsPage() {
                         </span>
                       )}
                       {!isOnprem && selected.monthCostMicros !== undefined && (
-                        <span className="font-mono tabular-nums text-slate-200">
+                        <span className="font-mono tabular-nums text-white/85">
                           本月消耗 {formatRmb(selected.monthCostMicros)}
                         </span>
                       )}
@@ -646,33 +646,33 @@ export function TenantsPage() {
 
                 <div className="grid grid-cols-3 gap-2">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">设备上限</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">设备上限</FieldLabel>
                     <input
                       aria-label="设备上限"
                       type="number"
                       value={quotaDevices}
                       onChange={(e) => setQuotaDevices(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">席位上限</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">席位上限</FieldLabel>
                     <input
                       aria-label="席位上限"
                       type="number"
                       value={quotaSeats}
                       onChange={(e) => setQuotaSeats(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">线路并发</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">线路并发</FieldLabel>
                     <input
                       aria-label="线路并发"
                       type="number"
                       value={quotaLines}
                       onChange={(e) => setQuotaLines(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-2.5 tabular-nums text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -681,35 +681,35 @@ export function TenantsPage() {
                   <button
                     type="button"
                     onClick={() => void saveQuota()}
-                    className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1.5 font-medium text-sky-200 hover:bg-sky-500/25"
+                    className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1.5 font-medium text-[#c4c4c4] hover:brightness-105/25"
                   >
                     保存配额
                   </button>
                   <button
                     type="button"
                     onClick={() => setHostDrawerOpen(true)}
-                    className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:bg-indigo-500/25"
+                    className="rounded-lg border border-indigo-400/40 bg-indigo-500/15 px-3 py-1.5 font-medium text-indigo-200 hover:brightness-105/25"
                   >
                     线路与模型托管
                   </button>
                   <button
                     type="button"
                     onClick={() => setSubView('drilldown')}
-                    className="rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1.5 text-slate-200 hover:bg-white/[0.12]"
+                    className="rounded-lg border border-white/[0.16] bg-white/[0.06] px-3 py-1.5 text-white/85 hover:bg-white/[0.12]"
                   >
                     穿透查看业务
                   </button>
                 </div>
 
                 {!isOnprem && (
-                  <Field className="flex flex-col gap-1 border-t border-white/10 pt-2">
-                    <FieldLabel className="text-slate-300">充值金额（元）</FieldLabel>
+                  <Field className="flex flex-col gap-1 border-t border-white/[0.09] pt-2">
+                    <FieldLabel className="text-[#c4c4c4]">充值金额（元）</FieldLabel>
                     <input
                       aria-label="充值金额"
                       type="number"
                       value={topupCny}
                       onChange={(e) => setTopupCny(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 )}
@@ -784,7 +784,7 @@ export function TenantsPage() {
                 </div>
               </>
             ) : (
-              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3 text-[#9b9b9b]">
                 选中左侧组织后可执行配额调整、托管配置或穿透巡检
               </div>
             )}
@@ -822,38 +822,38 @@ export function TenantsPage() {
             return (
               <div
                 data-testid="ops-tenant-dept-summary"
-                className="grid grid-cols-1 gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4"
+                className="grid grid-cols-1 gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs sm:grid-cols-2 lg:grid-cols-4"
               >
-                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
-                  <div className="text-slate-400">部门建制数</div>
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5">
+                  <div className="text-[#9b9b9b]">部门建制数</div>
                   <div className="mt-1 text-base font-semibold tabular-nums text-white">
                     {deptCount !== undefined ? `${deptCount} 个` : '—'}
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
-                  <div className="text-slate-400">实时队列并发利用率</div>
-                  <div className="mt-1 text-base font-semibold tabular-nums text-sky-300">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5">
+                  <div className="text-[#9b9b9b]">实时队列并发利用率</div>
+                  <div className="mt-1 text-base font-semibold tabular-nums text-[#81ff07]">
                     {utilPct !== undefined ? `${utilPct}%` : '—'}
                     {activeCalls !== undefined ? (
-                      <span className="ml-2 text-xs font-normal text-slate-400">
+                      <span className="ml-2 text-xs font-normal text-[#9b9b9b]">
                         在途 {activeCalls} 路
                       </span>
                     ) : null}
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
-                  <div className="text-slate-400">外部即时消息介入次数</div>
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5">
+                  <div className="text-[#9b9b9b]">外部即时消息介入次数</div>
                   <div className="mt-1 text-base font-semibold tabular-nums text-amber-300">
                     {imEsc !== undefined ? `${imEsc} 次` : '—'}
                   </div>
                 </div>
-                <div className="rounded-xl border border-white/10 bg-slate-950/60 px-3.5 py-2.5">
-                  <div className="text-slate-400">生效语音引擎</div>
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5">
+                  <div className="text-[#9b9b9b]">生效语音引擎</div>
                   <div className="mt-1 text-base font-semibold text-emerald-300">
                     {engineLabel || '—'}
                   </div>
                   {!isOnprem && (creditLimit !== undefined || monthlyCap !== undefined || monthCost !== undefined) && (
-                    <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-400">
+                    <div className="mt-1 font-mono text-[11px] tabular-nums text-[#9b9b9b]">
                       {monthCost !== undefined ? `本月 ${formatRmb(monthCost)}` : ''}
                       {monthlyCap !== undefined ? ` · 封顶 ${formatRmb(monthlyCap)}` : ''}
                       {creditLimit !== undefined ? ` · 额度 ${formatRmb(creditLimit)}` : ''}
@@ -865,7 +865,7 @@ export function TenantsPage() {
           })()}
           <Suspense
             fallback={
-              <div className="rounded-2xl border border-white/10 bg-[#0d1424] p-6 text-center text-xs text-slate-400">
+              <div className="rounded-2xl border border-white/[0.09] bg-[#171717] p-6 text-center text-xs text-[#9b9b9b]">
                 正在加载组织结构化穿透视图...
               </div>
             }
@@ -883,14 +883,14 @@ export function TenantsPage() {
       )}
 
       {subView === 'reviews' && (
-        <section className="grid grid-cols-12 gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
-          <div className="col-span-4 space-y-2 border-r border-white/10 pr-3">
+        <section className="grid grid-cols-12 gap-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
+          <div className="col-span-4 space-y-2 border-r border-white/[0.09] pr-3">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-white">跨租户待审队列（{reviews.length}）</span>
               <button
                 type="button"
                 onClick={() => void loadReviews()}
-                className="text-[11px] text-sky-300 hover:underline"
+                className="text-[11px] text-[#81ff07] hover:underline"
               >
                 刷新
               </button>
@@ -898,9 +898,9 @@ export function TenantsPage() {
             {reviewsErr ? (
               <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-rose-200">{reviewsErr}</div>
             ) : reviewsLoading ? (
-              <div className="p-3 text-slate-400">正在加载待审记录...</div>
+              <div className="p-3 text-[#9b9b9b]">正在加载待审记录...</div>
             ) : reviews.length === 0 ? (
-              <div className="rounded-lg border border-white/10 bg-slate-950/50 p-3 text-slate-400">
+              <div className="rounded-lg border border-white/[0.09] bg-[#0a0a0a]/50 p-3 text-[#9b9b9b]">
                 当前无待审话术或表单变更
               </div>
             ) : (
@@ -911,12 +911,12 @@ export function TenantsPage() {
                   onClick={() => setSelectedReviewId(r.id)}
                   className={`w-full rounded-xl border p-3 text-left ${
                     selectedReview?.id === r.id
-                      ? 'border-sky-400 bg-sky-500/15 text-white'
-                      : 'border-white/10 bg-slate-950/50 text-slate-300 hover:bg-white/[0.04]'
+                      ? 'border-sky-400 bg-[#81ff07]/10 text-black font-semibold'
+                      : 'border-white/[0.09] bg-[#0a0a0a]/50 text-[#c4c4c4] hover:bg-white/[0.04]'
                   }`}
                 >
                   <div className="font-medium text-white">{r.name || '话术与表单变更申请'}</div>
-                  <div className="mt-0.5 text-[11px] text-slate-400">
+                  <div className="mt-0.5 text-[11px] text-[#9b9b9b]">
                     {r.tenant_name || r.tenant_id} · {r.submitted_at || '待审'}
                   </div>
                 </button>
@@ -933,9 +933,9 @@ export function TenantsPage() {
                   </div>
 
                   {Array.isArray(selectedReview.diff) && selectedReview.diff.length > 0 ? (
-                    <div className="overflow-hidden rounded-xl border border-white/10">
+                    <div className="overflow-hidden rounded-xl border border-white/[0.09]">
                       <table className="w-full text-left">
-                        <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                        <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                           <tr className="h-8">
                             <th className="px-3">变更字段</th>
                             <th className="px-3">修改前</th>
@@ -945,7 +945,7 @@ export function TenantsPage() {
                         <tbody className="divide-y divide-white/5">
                           {selectedReview.diff.map((d) => (
                             <tr key={d.field} className="align-top">
-                              <td className="px-3 py-2 font-medium text-slate-200">{d.field}</td>
+                              <td className="px-3 py-2 font-medium text-white/85">{d.field}</td>
                               <td className="px-3 py-2 text-rose-200/80">{d.before || '—'}</td>
                               <td className="px-3 py-2 text-emerald-200">{d.after || '—'}</td>
                             </tr>
@@ -955,9 +955,9 @@ export function TenantsPage() {
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-3">
-                      <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-                        <div className="mb-1 text-slate-400">变更前内容</div>
-                        <div className="whitespace-pre-wrap text-slate-300">{selectedReview.before_text || '首次提交'}</div>
+                      <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
+                        <div className="mb-1 text-[#9b9b9b]">变更前内容</div>
+                        <div className="whitespace-pre-wrap text-[#c4c4c4]">{selectedReview.before_text || '首次提交'}</div>
                       </div>
                       <div className="rounded-xl border border-emerald-400/25 bg-emerald-500/5 p-3">
                         <div className="mb-1 text-emerald-300">变更后内容</div>
@@ -967,14 +967,14 @@ export function TenantsPage() {
                   )}
                 </div>
 
-                <div className="space-y-2 border-t border-white/10 pt-3">
+                <div className="space-y-2 border-t border-white/[0.09] pt-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">驳回整改理由（点击驳回时必填）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">驳回整改理由（点击驳回时必填）</FieldLabel>
                     <input
                       aria-label="驳回整改理由"
                       value={rejectReason}
                       onChange={(e) => setRejectReason(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <div className="flex justify-end gap-2">
@@ -996,7 +996,7 @@ export function TenantsPage() {
                 </div>
               </>
             ) : (
-              <div className="rounded-xl border border-white/10 bg-slate-950/50 p-6 text-center text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-6 text-center text-[#9b9b9b]">
                 请选择左侧待审申请查看字段差异
               </div>
             )}
@@ -1005,18 +1005,18 @@ export function TenantsPage() {
       )}
 
       {subView === 'audits' && (
-        <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs text-slate-300">
+        <section className="space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs text-[#c4c4c4]">
           <div className="flex items-center justify-between">
             <div>
               <div className="font-semibold text-white">跨租户脱敏审计记录</div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-[#9b9b9b]">
                 默认仅展示脱敏操作摘要；如需调阅指定录音或客户明细，须先校验所属机构管理员签发的 4 小时排障授权码。
               </div>
             </div>
             <button
               type="button"
               onClick={() => void loadAudits()}
-              className="rounded-lg border border-white/15 bg-white/[0.05] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+              className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-3 py-1.5 text-white/85 hover:bg-white/[0.1]"
             >
               刷新审计流
             </button>
@@ -1025,9 +1025,9 @@ export function TenantsPage() {
           {auditsErr ? (
             <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-rose-200">{auditsErr}</div>
           ) : (
-            <div className="overflow-x-auto rounded-xl border border-white/10">
+            <div className="overflow-x-auto rounded-xl border border-white/[0.09]">
               <table className="w-full text-left">
-                <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+                <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                   <tr className="h-9">
                     <th className="px-3">时间</th>
                     <th className="px-3">所属组织</th>
@@ -1040,25 +1040,25 @@ export function TenantsPage() {
                 <tbody className="divide-y divide-white/5">
                   {auditsLoading ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                      <td colSpan={6} className="px-3 py-6 text-center text-[#9b9b9b]">
                         正在加载脱敏审计记录...
                       </td>
                     </tr>
                   ) : audits.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="px-3 py-6 text-center text-slate-400">
+                      <td colSpan={6} className="px-3 py-6 text-center text-[#9b9b9b]">
                         暂无跨租户审计记录
                       </td>
                     </tr>
                   ) : (
                     audits.map((a) => (
                       <tr key={a.id} className="h-9 hover:bg-white/[0.02]">
-                        <td className="px-3 font-mono text-slate-400">{a.created_at || '—'}</td>
-                        <td className="px-3 text-slate-200">{a.tenant_name || a.tenant_id || '—'}</td>
+                        <td className="px-3 font-mono text-[#9b9b9b]">{a.created_at || '—'}</td>
+                        <td className="px-3 text-white/85">{a.tenant_name || a.tenant_id || '—'}</td>
                         <td className="px-3 text-white">{a.actor || '—'}</td>
-                        <td className="px-3 text-sky-200">{formatRoleLabel(a.role)}</td>
-                        <td className="px-3 font-mono text-slate-300">{a.action || '—'}</td>
-                        <td className="px-3 text-slate-300">{a.summary || a.target || '—'}</td>
+                        <td className="px-3 text-[#c4c4c4]">{formatRoleLabel(a.role)}</td>
+                        <td className="px-3 font-mono text-[#c4c4c4]">{a.action || '—'}</td>
+                        <td className="px-3 text-[#c4c4c4]">{a.summary || a.target || '—'}</td>
                       </tr>
                     ))
                   )}

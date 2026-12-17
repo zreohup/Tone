@@ -195,11 +195,11 @@ export function LicensesPage() {
   }
 
   return (
-    <div data-testid="page-p5-3" className="mx-auto max-w-4xl space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-6">
+    <div data-testid="page-p5-3" className="mx-auto max-w-4xl space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-base font-semibold text-white">私有化离线许可证签发台</h1>
-          <p className="text-xs text-slate-400">选择目标机构、绑定硬件指纹并签发或推送激活离线授权文件</p>
+          <p className="text-xs text-[#9b9b9b]">选择目标机构、绑定硬件指纹并签发或推送激活离线授权文件</p>
         </div>
 
         <GlassButton
@@ -226,12 +226,12 @@ export function LicensesPage() {
 
       <div className="grid grid-cols-2 gap-4 text-xs">
         <Field className="flex flex-col gap-1.5">
-          <FieldLabel className="text-slate-300">目标授权机构</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">目标授权机构</FieldLabel>
           <select
             aria-label="目标授权机构"
             value={targetTenantId}
             onChange={(e) => setTargetTenantId(e.target.value)}
-            className="h-12 rounded-xl border border-white/10 bg-[#080C14] px-3 text-white outline-none focus:border-indigo-400"
+            className="h-12 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white outline-none focus:border-indigo-400"
           >
             {tenants.length === 0 ? (
               <option value="local">默认机构空间（local）</option>
@@ -257,50 +257,50 @@ export function LicensesPage() {
         />
 
         <Field className="col-span-2 flex flex-col gap-1.5">
-          <FieldLabel className="text-slate-300">客户硬件指纹摘要</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">客户硬件指纹摘要</FieldLabel>
           <input
             aria-label="客户硬件指纹摘要"
             value={reqHash}
             onChange={(e) => setReqHash(e.target.value)}
-            className="h-11 rounded-xl border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-indigo-400"
+            className="h-11 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-indigo-400"
           />
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">授权设备池上限（台）</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">授权设备池上限（台）</FieldLabel>
           <input
             aria-label="授权设备池上限"
             type="number"
             value={maxDevices}
             onChange={(e) => setMaxDevices(Number(e.target.value))}
-            className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
+            className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
           />
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">云桌面浮动槽位数（个）</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">云桌面浮动槽位数（个）</FieldLabel>
           <input
             aria-label="云桌面浮动槽位数"
             type="number"
             value={vdiSlots}
             onChange={(e) => setVdiSlots(Number(e.target.value))}
-            className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
+            className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
           />
         </Field>
 
         <Field className="flex flex-col gap-1">
-          <FieldLabel className="text-slate-300">并发话务席位上限（席）</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">并发话务席位上限（席）</FieldLabel>
           <input
             aria-label="并发话务席位上限"
             type="number"
             value={maxSeats}
             onChange={(e) => setMaxSeats(Number(e.target.value))}
-            className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
+            className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 tabular-nums text-white outline-none focus:border-indigo-400"
           />
         </Field>
 
         <div className="flex flex-col gap-1">
-          <span className="text-slate-300">授权到期日</span>
+          <span className="text-[#c4c4c4]">授权到期日</span>
           <GlassDateReel
             mode="date"
             aria-label="授权到期日"
@@ -310,7 +310,7 @@ export function LicensesPage() {
         </div>
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/10 bg-slate-950/60 p-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
         <div className="flex flex-wrap items-center gap-4">
           <CheckboxField label="授权通用标准行业包" checked={packDefault} onCheckedChange={setPackDefault} />
           <CheckboxField label="签发后推送激活同集群分支" checked={pushActivate} onCheckedChange={setPushActivate} />
@@ -362,17 +362,17 @@ export function LicensesPage() {
               aria-label="已签发许可文件正文"
               rows={3}
               value={issuedLic}
-              className="w-full rounded-lg border border-white/10 bg-slate-950/70 p-2 font-mono text-[11px] text-emerald-100 outline-none"
+              className="w-full rounded-lg border border-white/[0.09] bg-white/[0.04] p-2 font-mono text-[11px] text-emerald-100 outline-none"
             />
           )}
         </div>
       )}
 
-      <div className="flex h-10 items-center justify-end border-t border-white/10 pt-3">
+      <div className="flex h-10 items-center justify-end border-t border-white/[0.09] pt-3">
         <GlassActionButton
           size="md"
           material="tinted"
-          className="bg-indigo-600 text-white"
+          className="bg-[#81ff07] font-semibold text-black"
           pendingLabel="签发封装中"
           successLabel="已签发"
           resetAfter={1200}

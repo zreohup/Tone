@@ -119,9 +119,9 @@ export function sourceBadgeClass(kind: string): string {
     case 'designed':
       return 'border-violet-400/35 bg-violet-500/15 text-violet-200'
     case 'cloned':
-      return 'border-sky-400/35 bg-sky-500/15 text-sky-200'
+      return 'border-sky-400/35 bg-[#81ff07]/10 text-[#c4c4c4]'
     default:
-      return 'border-white/15 bg-white/10 text-slate-200'
+      return 'border-white/[0.16] bg-white/10 text-black font-semibold/85'
   }
 }
 
@@ -451,12 +451,12 @@ export function VoicePicker({
     <div className={`space-y-2 ${className}`}>
       <Field className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between gap-2">
-          <FieldLabel className="text-slate-300">{label}</FieldLabel>
+          <FieldLabel className="text-[#c4c4c4]">{label}</FieldLabel>
           {allowQuickAdopt && (
             <button
               type="button"
               onClick={toggleDrawer}
-              className="text-[11px] font-medium text-sky-300 hover:text-sky-200"
+              className="text-[11px] font-medium text-[#81ff07] hover:text-[#c4c4c4]"
             >
               {drawerOpen ? '收起官方预置库' : '从官方预置库快速选用'}
             </button>
@@ -472,7 +472,7 @@ export function VoicePicker({
               setPreviewErr('')
               onChange(e.target.value)
             }}
-            className="h-10 flex-1 rounded-xl border border-white/10 bg-slate-950 px-3 text-xs text-white outline-none focus:border-sky-400"
+            className="h-10 flex-1 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
           >
             <option value="">{emptyLabel}</option>
             {enabledVoices.map((v) => {
@@ -492,7 +492,7 @@ export function VoicePicker({
             className={`h-10 shrink-0 rounded-xl border px-3 text-xs font-medium transition disabled:opacity-45 ${
               selectedPreviewActive
                 ? 'border-amber-400/50 bg-amber-500/20 text-amber-100'
-                : 'border-sky-400/35 bg-sky-500/15 text-sky-100 hover:bg-sky-500/25'
+                : 'border-sky-400/35 bg-[#81ff07]/10 text-black font-semibold hover:brightness-105/25'
             }`}
           >
             {selectedPreviewLoading ? '合成中...' : selectedPreviewActive ? '停止试听' : '试听'}
@@ -505,11 +505,11 @@ export function VoicePicker({
           <span className={`rounded-full border px-2 py-0.5 font-medium ${sourceBadgeClass(selectedSource)}`}>
             {sourceKindLabel(selectedSource)}
           </span>
-          <span className="rounded-full border border-white/15 bg-white/[0.06] px-2 py-0.5 text-slate-200">
+          <span className="rounded-full border border-white/[0.16] bg-white/[0.06] px-2 py-0.5 text-white/85">
             {engineKindLabel(selectedEngine)}
           </span>
           {selectedVoice.gender && (
-            <span className="rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-slate-300">
+            <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2 py-0.5 text-[#c4c4c4]">
               {genderLabel(selectedVoice.gender)}
             </span>
           )}
@@ -550,11 +550,11 @@ export function VoicePicker({
       )}
 
       {allowQuickAdopt && drawerOpen && (
-        <div className="space-y-2.5 rounded-xl border border-sky-400/30 bg-slate-950/85 p-3">
+        <div className="space-y-2.5 rounded-xl border border-[#81ff07]/40 bg-[#0a0a0a]/85 p-3">
           <div className="flex items-center justify-between gap-2">
             <div>
               <div className="text-xs font-semibold text-white">官方预置音色快速选用</div>
-              <div className="text-[11px] text-slate-400">
+              <div className="text-[11px] text-[#9b9b9b]">
                 免录音免审批，试听满意后一键加入本组织并自动绑定
               </div>
             </div>
@@ -562,7 +562,7 @@ export function VoicePicker({
               type="button"
               onClick={() => void loadCatalog()}
               disabled={loadingCatalog}
-              className="rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.1] disabled:opacity-50"
+              className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.1] disabled:opacity-50"
             >
               {loadingCatalog ? '刷新中...' : '刷新目录'}
             </button>
@@ -575,9 +575,9 @@ export function VoicePicker({
           )}
 
           {loadingCatalog && catalog.length === 0 ? (
-            <div className="py-4 text-center text-[11px] text-slate-400">正在加载官方预置音色目录...</div>
+            <div className="py-4 text-center text-[11px] text-[#9b9b9b]">正在加载官方预置音色目录...</div>
           ) : catalog.length === 0 ? (
-            <div className="rounded-lg border border-white/10 bg-white/[0.02] p-3 text-[11px] text-slate-400">
+            <div className="rounded-lg border border-white/[0.09] bg-white/[0.02] p-3 text-[11px] text-[#9b9b9b]">
               暂无可用的官方预置音色条目
             </div>
           ) : (
@@ -590,7 +590,7 @@ export function VoicePicker({
                 return (
                   <div
                     key={item.catalog_key}
-                    className="flex flex-col justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.03] p-2.5"
+                    className="flex flex-col justify-between gap-2 rounded-lg border border-white/[0.09] bg-white/[0.03] p-2.5"
                   >
                     <div className="space-y-1">
                       <div className="flex items-center justify-between gap-2">
@@ -607,7 +607,7 @@ export function VoicePicker({
                           {item.engine_ready === false ? '需先配置引擎' : '引擎就绪'}
                         </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-300">
+                      <div className="flex flex-wrap items-center gap-1 text-[10px] text-[#c4c4c4]">
                         <span className="rounded bg-white/10 px-1.5 py-0.5">
                           {engineKindLabel(item.engine_kind)}
                         </span>
@@ -615,7 +615,7 @@ export function VoicePicker({
                           {genderLabel(item.gender)}
                         </span>
                         {(item.tags ?? []).slice(0, 2).map((tag) => (
-                          <span key={tag} className="rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-200">
+                          <span key={tag} className="rounded bg-[#81ff07]/10 px-1.5 py-0.5 text-[#c4c4c4]">
                             {tag}
                           </span>
                         ))}
@@ -627,7 +627,7 @@ export function VoicePicker({
                         type="button"
                         disabled={isLoading}
                         onClick={() => void handlePreviewCatalog(item)}
-                        className="rounded-md border border-white/15 bg-white/[0.06] px-2 py-1 text-[11px] text-slate-100 hover:bg-white/[0.12] disabled:opacity-50"
+                        className="rounded-md border border-white/[0.16] bg-white/[0.06] px-2 py-1 text-[11px] text-white hover:bg-white/[0.12] disabled:opacity-50"
                       >
                         {isLoading ? '合成中...' : isPlaying ? '停止' : '试听'}
                       </button>
@@ -636,7 +636,7 @@ export function VoicePicker({
                         disabled={isAdopting}
                         onClick={() => void handleAdoptPreset(item)}
                         className={`rounded-md px-2.5 py-1 text-[11px] font-medium text-white disabled:opacity-50 ${
-                          adopted ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-sky-600 hover:bg-sky-500'
+                          adopted ? 'bg-emerald-700 hover:bg-emerald-600' : 'bg-[#81ff07] hover:brightness-105'
                         }`}
                       >
                         {isAdopting ? '选用中...' : adopted ? '已选用·绑定' : '选用并绑定'}

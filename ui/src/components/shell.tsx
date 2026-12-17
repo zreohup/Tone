@@ -3,9 +3,9 @@ import '../err/biz-err'
 import { apiFetch, isDesktopTarget } from '../lib/bridge'
 import { formatRoleLabel } from '../lib/roles'
 import { useAppStore, type AppRoute } from '../lib/store'
+import { BootScreen } from './boot'
 import { useGlassEnv } from './controls-gate'
 import { GlassBadge } from './liquid-glass/glass-badge'
-import { GlassTabs } from './liquid-glass/glass-tabs'
 import { ToneAura, type ToneAuraState } from './tone-aura'
 import { ToneMark, type ToneMarkStatus } from './tone-mark'
 
@@ -14,29 +14,38 @@ const QuickInitWizard = lazy(() =>
 )
 
 const LICENSE_LABELS: Record<string, string> = {
-  L1: '续期提醒',
-  L2: '宽限期',
-  L3: '已到期受限',
+  L1: '即将到期',
+  L2: '宽限中',
+  L3: '已到期',
 }
 
-const DESKTOP_TABS: Array<{ value: AppRoute | '/admin/depts'; label: string; roles: string[] }> = [
-  { value: '/workspace/phone', label: '话务工作台', roles: ['agent', 'supervisor', 'org_admin'] },
-  { value: '/workspace/collab', label: '多智能体协同', roles: ['agent', 'supervisor', 'org_admin', 'auditor'] },
-  { value: '/admin/users', label: '成员与终端', roles: ['org_admin', 'supervisor', 'auditor'] },
-  { value: '/admin/depts', label: '部门与岗位', roles: ['org_admin', 'supervisor'] },
-  { value: '/admin/routes', label: '线路与路由', roles: ['org_admin', 'supervisor'] },
-  { value: '/admin/speech', label: '音色与红线', roles: ['org_admin', 'supervisor'] },
-  { value: '/admin/schemas', label: '表单与排期', roles: ['org_admin', 'supervisor', 'auditor'] },
-  { value: '/admin/calls', label: '外呼与质检', roles: ['org_admin', 'supervisor', 'auditor'] },
-  { value: '/admin/diag', label: '系统自检与运维', roles: ['org_admin', 'super_admin'] },
+interface NavItem {
+  value: AppRoute | '/admin/depts'
+  label: string
+  group: '工作区' | '配置' | '运维' | '平台'
+  roles: string[]
+}
+
+const DESKTOP_TABS: NavItem[] = [
+  { value: '/workspace/phone', label: '话务', group: '工作区', roles: ['agent', 'supervisor', 'org_admin'] },
+  { value: '/workspace/collab', label: '协同', group: '工作区', roles: ['agent', 'supervisor', 'org_admin', 'auditor'] },
+  { value: '/admin/users', label: '成员', group: '配置', roles: ['org_admin', 'supervisor', 'auditor'] },
+  { value: '/admin/depts', label: '部门', group: '配置', roles: ['org_admin', 'supervisor'] },
+  { value: '/admin/routes', label: '线路', group: '配置', roles: ['org_admin', 'supervisor'] },
+  { value: '/admin/speech', label: '音色', group: '配置', roles: ['org_admin', 'supervisor'] },
+  { value: '/admin/schemas', label: '表单', group: '配置', roles: ['org_admin', 'supervisor', 'auditor'] },
+  { value: '/admin/calls', label: '外呼', group: '运维', roles: ['org_admin', 'supervisor', 'auditor'] },
+  { value: '/admin/diag', label: '自检', group: '运维', roles: ['org_admin', 'super_admin'] },
 ]
 
-const OPS_TABS: Array<{ value: AppRoute; label: string; roles: string[] }> = [
-  { value: '/ops/tenants', label: '租户与账本', roles: ['super_admin', 'auditor'] },
-  { value: '/ops/trunks', label: '号池与风控', roles: ['super_admin'] },
-  { value: '/ops/licenses', label: '离线签发台', roles: ['super_admin'] },
-  { value: '/admin/diag', label: '系统自检与运维', roles: ['super_admin'] },
+const OPS_TABS: NavItem[] = [
+  { value: '/ops/tenants', label: '租户', group: '平台', roles: ['super_admin', 'auditor'] },
+  { value: '/ops/trunks', label: '号池', group: '平台', roles: ['super_admin'] },
+  { value: '/ops/licenses', label: '授权', group: '平台', roles: ['super_admin'] },
+  { value: '/admin/diag', label: '自检', group: '运维', roles: ['super_admin'] },
 ]
+
+const GROUPS: Array<NavItem['group']> = ['工作区', '配置', '运维', '平台']
 
 export function AppShell({ children }: { children: ReactNode }) {
   const {
@@ -55,6 +64,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   } = useAppStore()
   const { fallbackActive } = useGlassEnv()
   const [onboardingNeeded, setOnboardingNeeded] = useState(false)
+  const [bootOpen, setBootOpen] = useState(false)
 
   useEffect(() => {
     if (!session || session.role !== 'org_admin') {
@@ -74,37 +84,38 @@ export function AppShell({ children }: { children: ReactNode }) {
         const ready = res.ready ?? (res.has_route !== false && hasCred !== false)
         setOnboardingNeeded(!ready)
       })
-      .catch(() => {
-        // readiness check is advisory; never block workspace navigation
-      })
+      .catch(() => {})
     return () => {
       active = false
     }
   }, [session])
 
   if (!session) {
-    return <main className="min-h-screen bg-[#080C14]">{children}</main>
+    return <main className="min-h-screen bg-[#0a0a0a]">{children}</main>
   }
 
-  const allTabs =
-    session.role === 'super_admin'
-      ? OPS_TABS
-      : [...DESKTOP_TABS, ...OPS_TABS]
-
+  const allTabs = session.role === 'super_admin' ? OPS_TABS : [...DESKTOP_TABS, ...OPS_TABS]
+  const seen = new Set<string>()
   const visibleTabs = allTabs.filter((tab) => {
-    if (tab.value === '/workspace/collab' && session.edition === 'cloud' && !session.flagshipCollab) {
-      return false
-    }
-    if (tab.value === '/workspace/phone' && !isDesktopTarget()) {
-      return false
-    }
-    return tab.roles.includes(session.role)
+    if (seen.has(tab.value)) return false
+    if (tab.value === '/workspace/collab' && session.edition === 'cloud' && !session.flagshipCollab) return false
+    if (tab.value === '/workspace/phone' && !isDesktopTarget()) return false
+    if (!tab.roles.includes(session.role)) return false
+    seen.add(tab.value)
+    return true
   })
 
-  const showLicenseBanner =
-    session.role !== 'agent' && session.licenseLevel !== 'L0'
+  const activeRoute = visibleTabs.some((t) => t.value === route)
+    ? route
+    : (visibleTabs[0]?.value ?? route)
 
-  const seatBadgeText =
+  const grouped = GROUPS.map((group) => ({
+    group,
+    items: visibleTabs.filter((t) => t.group === group),
+  })).filter((g) => g.items.length > 0)
+
+  const showLicenseBanner = session.role !== 'agent' && session.licenseLevel !== 'L0'
+  const seatLabel =
     seatState === 'active_ready'
       ? '示闲'
       : seatState === 'standby_queued'
@@ -113,30 +124,28 @@ export function AppShell({ children }: { children: ReactNode }) {
           ? '锁屏'
           : '离线'
 
-  const liveCallList = Object.values(activeCalls)
-  const hasActiveCall = liveCallList.length > 0 || callState === 'IN_CALL' || callState === 'RINGING'
-  const toneMarkStatus: ToneMarkStatus = hasActiveCall
+  const liveCalls = Object.values(activeCalls)
+  const hasCall = liveCalls.length > 0 || callState === 'IN_CALL' || callState === 'RINGING'
+  const markStatus: ToneMarkStatus = hasCall
     ? 'active'
     : seatState === 'offline' && !wsConnected
       ? 'offline'
       : 'ready'
 
   const auraState: ToneAuraState = (() => {
-    if (liveCallList.some((c) => c.needs_attention || (c.guard_hits ?? 0) > 0)) {
-      return 'attention'
-    }
-    if (liveCallList.length > 0) {
-      let latestChannel: 0 | 1 | null = null
+    if (liveCalls.some((c) => c.needs_attention || (c.guard_hits ?? 0) > 0)) return 'attention'
+    if (liveCalls.length > 0) {
+      let latestCh: 0 | 1 | null = null
       let latestSeq = -1
-      for (const call of liveCallList) {
+      for (const call of liveCalls) {
         const items = callUtterances[call.call_id] ?? call.last_utterances ?? []
         const last = items[items.length - 1]
         if (last && last.seq >= latestSeq) {
           latestSeq = last.seq
-          latestChannel = last.channel
+          latestCh = last.channel
         }
       }
-      return latestChannel === 0 ? 'speaking' : 'listening'
+      return latestCh === 0 ? 'speaking' : 'listening'
     }
     if (callState === 'IN_CALL') return 'speaking'
     if (callState === 'RINGING') return 'listening'
@@ -144,82 +153,131 @@ export function AppShell({ children }: { children: ReactNode }) {
   })()
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#080C14] text-slate-100">
+    <div className="flex min-h-screen bg-[#0a0a0a] text-white">
       <ToneAura state={auraState} scope="viewport" liteMode={fallbackActive} />
-      {showLicenseBanner && (
-        <div
-          role="status"
-          className="border-b border-amber-500/30 bg-amber-500/15 px-4 py-1.5 text-center text-xs font-medium text-amber-200"
-        >
-          授权状态（{LICENSE_LABELS[session.licenseLevel] ?? '提醒'}）：距到期或宽限截止剩余 {session.licenseDaysLeft} 天（呼入与红线人工接管永久畅通）
-        </div>
-      )}
 
-      {onboardingNeeded && (
-        <div
-          role="status"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-sky-500/25 bg-sky-500/10 px-4 py-2 text-xs text-sky-100"
-        >
-          <span>当前机构尚未完成语音线路或模型算力开通，可随时通过 4 步向导快速完成配置与试拨验收。</span>
-          <button
-            type="button"
-            onClick={() => setOnboardingOpen(true)}
-            className="rounded-full bg-sky-600 px-3 py-1 text-xs font-semibold text-white hover:bg-sky-500"
-          >
-            打开开通向导
-          </button>
-        </div>
-      )}
-
-      <header className="flex h-16 shrink-0 items-center justify-between gap-4 border-b border-white/10 bg-[#0b1120] px-4">
-        <div className="flex items-center gap-3">
-          <ToneMark size={32} status={toneMarkStatus} variant="lime-on-dark" />
-          <div className="leading-tight">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-white">
-              <span className="tracking-tight text-[#C4F82A]">Tone</span>
-              <span className="text-slate-500">·</span>
-              <span>{session.tenantName}</span>
-            </div>
-            <div className="text-[11px] text-slate-400">
+      <aside className="hidden w-48 shrink-0 flex-col border-r border-white/[0.09] bg-[#0a0a0a] md:flex">
+        <div className="flex h-14 shrink-0 items-center gap-2.5 border-b border-[#333333] px-4">
+          <ToneMark size={26} status={markStatus} variant="lime-on-dark" />
+          <div className="min-w-0 leading-tight">
+            <div className="truncate text-xs font-semibold text-white">{session.tenantName}</div>
+            <div className="truncate text-[11px] text-[#737373]">
               {session.displayName} · {formatRoleLabel(session.role)}
             </div>
           </div>
         </div>
 
-        <div className="min-w-0 flex-1 overflow-x-auto">
-          {visibleTabs.length > 0 && (
-            <GlassTabs
-              size="sm"
-              aria-label="主工作区导航"
-              value={visibleTabs.some((t) => t.value === route) ? route : visibleTabs[0].value}
-              onValueChange={(v) => navigate(v as AppRoute)}
-              options={visibleTabs.map((t) => ({ value: t.value, label: t.label }))}
-            />
-          )}
-        </div>
+        <nav aria-label="主工作区导航" className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
+          {grouped.map((sec) => (
+            <div key={sec.group} className="space-y-0.5">
+              <div className="px-2.5 pb-1 text-[11px] text-[#737373]">{sec.group}</div>
+              {sec.items.map((tab) => {
+                const active = activeRoute === tab.value
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    aria-current={active ? 'page' : undefined}
+                    onClick={() => navigate(tab.value as AppRoute)}
+                    className={`flex w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      active
+                        ? 'tab-active'
+                        : 'text-white/45 hover:bg-white/[0.04] hover:text-white/85'
+                    }`}
+                  >
+                    <span
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full transition-shadow ${
+                        active ? 'bg-[#81ff07] shadow-[0_0_8px_rgba(129,255,7,0.75)]' : 'bg-transparent'
+                      }`}
+                    />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                )
+              })}
+            </div>
+          ))}
+        </nav>
 
-        <div className="flex shrink-0 items-center gap-2.5">
-          <GlassBadge tint={0.45}>
-            {fallbackActive ? `${seatBadgeText}·轻量` : seatBadgeText}
-          </GlassBadge>
-          <button
-            type="button"
-            onClick={() => void triggerLock()}
-            className="h-9 rounded-full border border-white/15 bg-white/[0.04] px-3 text-xs text-slate-200 hover:bg-white/[0.1]"
-          >
-            离席锁屏
-          </button>
-          <button
-            type="button"
-            onClick={() => void switchShiftLogout()}
-            className="h-9 rounded-full border border-white/10 px-3 text-xs text-slate-400 hover:text-white"
-          >
-            退出
-          </button>
+        <div className="border-t border-white/[0.09] px-4 py-3 text-[11px] text-[#737373]">
+          版权所有 浙江星瀚云科技有限公司
         </div>
-      </header>
+      </aside>
 
-      <main className="flex-1 overflow-y-auto p-4">{children}</main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {showLicenseBanner && (
+          <div
+            role="status"
+            className="flex items-center justify-center border-b border-black/20 bg-[#fbbf24] px-4 py-1.5 text-xs font-medium text-black"
+          >
+            授权{LICENSE_LABELS[session.licenseLevel] ?? '提醒'}，剩余 {session.licenseDaysLeft} 天
+          </div>
+        )}
+
+        {onboardingNeeded && (
+          <div
+            role="status"
+            className="flex items-center justify-between gap-3 border-b border-black/20 bg-[#fbbf24] px-4 py-1.5 text-xs font-medium text-black"
+          >
+            <span>尚未完成线路或模型开通</span>
+            <button
+              type="button"
+              onClick={() => setOnboardingOpen(true)}
+              className="rounded-[4px] bg-[#29200d] px-3 py-1 text-xs font-medium text-[#fff7e6] transition-opacity hover:opacity-90"
+            >
+              立即开通
+            </button>
+          </div>
+        )}
+
+        <header className="topbar sticky top-0 z-20 flex h-14 shrink-0 items-center justify-between gap-3 px-5">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="md:hidden">
+              <ToneMark size={26} status={markStatus} variant="lime-on-dark" />
+            </div>
+            <span className="truncate text-sm font-semibold text-white">
+              {visibleTabs.find((t) => t.value === activeRoute)?.label ?? 'Tone'}
+            </span>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <GlassBadge tint={0.45}>
+              {fallbackActive ? `${seatLabel}·轻量` : seatLabel}
+            </GlassBadge>
+            <button
+              type="button"
+              onClick={() => setBootOpen(true)}
+              className="rounded-[4px] px-2.5 py-1.5 text-xs text-white/60 transition-colors hover:text-white"
+            >
+              系统自检
+            </button>
+            <button
+              type="button"
+              aria-label="离席锁屏"
+              onClick={() => void triggerLock()}
+              className="btn-ghost px-3 py-1.5 text-xs"
+            >
+              锁屏
+            </button>
+            <button
+              type="button"
+              onClick={() => void switchShiftLogout()}
+              className="rounded-[4px] border border-white/[0.28] px-3 py-1.5 text-xs text-white/80 transition-colors hover:bg-white/[0.08] hover:text-white"
+            >
+              退出
+            </button>
+          </div>
+        </header>
+
+        <main className="flex-1 overflow-y-auto px-5 py-4">{children}</main>
+
+        <footer className="border-t border-white/[0.09] bg-[#181818] px-4 py-2 text-center text-[11px] text-[#737373] md:hidden">
+          版权所有 浙江星瀚云科技有限公司
+        </footer>
+      </div>
+
+      {bootOpen && (
+        <BootScreen liteMode={fallbackActive} onComplete={() => setBootOpen(false)} />
+      )}
 
       {onboardingOpen && (
         <Suspense fallback={null}>

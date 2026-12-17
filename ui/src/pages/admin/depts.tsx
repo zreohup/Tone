@@ -422,34 +422,34 @@ export function DeptsPage() {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-white">部门与岗位</h1>
-          <p className="text-xs text-slate-400">
+          <p className="text-xs text-[#9b9b9b]">
             按组织真实建制配置当班专员角色、方言应答方式、环境背景底噪、并发配额与外部即时消息升级策略
           </p>
         </div>
         <button
           type="button"
           onClick={resetForm}
-          className="rounded-full border border-sky-400/40 bg-sky-500/15 px-3.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/25"
+          className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-3.5 py-1.5 text-xs font-medium text-[#c4c4c4] hover:brightness-105/25"
         >
           新建部门岗位
         </button>
       </div>
 
       <div className="grid grid-cols-12 gap-4">
-        <aside className="col-span-4 space-y-2.5 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <aside className="col-span-4 space-y-2.5 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-white">已建制部门（{depts.length}）</span>
             <button
               type="button"
               onClick={() => void loadAll()}
-              className="text-[11px] text-sky-300 hover:underline"
+              className="text-[11px] text-[#81ff07] hover:underline"
             >
               刷新
             </button>
           </div>
 
           {loading && depts.length === 0 && (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
               正在加载部门建制列表...
             </div>
           )}
@@ -461,7 +461,7 @@ export function DeptsPage() {
           )}
 
           {!loading && !loadError && depts.length === 0 && (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
               暂无部门记录，请在右侧表单新建第一个岗位部门
             </div>
           )}
@@ -474,7 +474,7 @@ export function DeptsPage() {
                 className={`rounded-xl border p-3 transition ${
                   isSelected
                     ? 'border-emerald-400/60 bg-emerald-500/15'
-                    : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                    : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
                 }`}
               >
                 <button
@@ -484,30 +484,30 @@ export function DeptsPage() {
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate font-medium text-white">{d.name}</span>
-                    <span className={d.enabled !== false ? 'text-[10px] text-emerald-300' : 'text-[10px] text-slate-400'}>
+                    <span className={d.enabled !== false ? 'text-[10px] text-emerald-300' : 'text-[10px] text-[#9b9b9b]'}>
                       {d.enabled !== false ? '已启用' : '已停用'}
                     </span>
                   </div>
-                  <div className="mt-1 text-[11px] text-slate-300">
+                  <div className="mt-1 text-[11px] text-[#c4c4c4]">
                     {d.seat_name || '值班专员'} · {d.seat_role || '接待专员'} · 编码 {d.code}
                   </div>
-                  <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-slate-400">
-                    <span className="rounded-full border border-white/10 bg-slate-950/60 px-2 py-0.5">
+                  <div className="mt-1 flex flex-wrap gap-1.5 text-[10px] text-[#9b9b9b]">
+                    <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2 py-0.5">
                       {dialectLabel(d.dialect_mode)}
                     </span>
-                    <span className="rounded-full border border-white/10 bg-slate-950/60 px-2 py-0.5">
+                    <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2 py-0.5">
                       {ambientLabel(d.ambient_kind)}
                     </span>
-                    <span className="rounded-full border border-white/10 bg-slate-950/60 px-2 py-0.5">
+                    <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2 py-0.5">
                       {imPolicyLabel(d.im_policy)}
                     </span>
                   </div>
-                  <div className="mt-1 text-[10px] text-slate-400">
+                  <div className="mt-1 text-[10px] text-[#9b9b9b]">
                     呼入上限 {d.max_inbound === 0 ? '随中继' : `${d.max_inbound} 路`} · 外呼上限 {d.max_outbound} 路 · 优先级 {d.priority}
                   </div>
                 </button>
                 {d.code !== 'default' && (
-                  <div className="mt-2 flex justify-end border-t border-white/10 pt-2">
+                  <div className="mt-2 flex justify-end border-t border-white/[0.09] pt-2">
                     <button
                       type="button"
                       disabled={deletingId === d.id}
@@ -523,7 +523,7 @@ export function DeptsPage() {
           })}
         </aside>
 
-        <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5">
+        <section className="col-span-8 flex flex-col justify-between gap-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-5">
           <div className="space-y-4">
             {editingId && (
               <div className="flex items-center justify-between rounded-xl border border-emerald-400/35 bg-emerald-500/10 px-3.5 py-2 text-xs text-emerald-100">
@@ -531,7 +531,7 @@ export function DeptsPage() {
                 <button
                   type="button"
                   onClick={resetForm}
-                  className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
+                  className="rounded-lg border border-white/[0.16] bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
                 >
                   切换为新建部门
                 </button>
@@ -540,63 +540,63 @@ export function DeptsPage() {
 
             <div className="grid grid-cols-2 gap-4 text-xs">
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">部门编码</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">部门编码</FieldLabel>
                 <input
                   aria-label="部门编码"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">部门名称</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">部门名称</FieldLabel>
                 <input
                   aria-label="部门名称"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">当班专员姓名</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">当班专员姓名</FieldLabel>
                 <input
                   aria-label="当班专员姓名"
                   value={seatName}
                   onChange={(e) => setSeatName(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">岗位角色</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">岗位角色</FieldLabel>
                 <input
                   aria-label="岗位角色"
                   value={seatRole}
                   onChange={(e) => setSeatRole(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="col-span-2 flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">岗位职责与人设边界</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">岗位职责与人设边界</FieldLabel>
                 <textarea
                   aria-label="岗位职责与人设边界"
                   rows={3}
                   value={persona}
                   onChange={(e) => setPersona(e.target.value)}
-                  className="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white outline-none focus:border-sky-400"
+                  className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="col-span-2 flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">开场问候语</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">开场问候语</FieldLabel>
                 <input
                   aria-label="开场问候语"
                   value={greeting}
                   onChange={(e) => setGreeting(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
@@ -612,12 +612,12 @@ export function DeptsPage() {
               />
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">方言应答方式</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">方言应答方式</FieldLabel>
                 <select
                   aria-label="方言应答方式"
                   value={dialectMode}
                   onChange={(e) => setDialectMode(e.target.value as DialectMode)}
-                  className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   {DIALECT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -628,22 +628,22 @@ export function DeptsPage() {
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">本地俚语热词（以逗号分隔）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">本地俚语热词（以逗号分隔）</FieldLabel>
                 <input
                   aria-label="本地俚语热词"
                   value={hotwordsText}
                   onChange={(e) => setHotwordsText(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">环境背景底噪</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">环境背景底噪</FieldLabel>
                 <select
                   aria-label="环境背景底噪"
                   value={ambientKind}
                   onChange={(e) => setAmbientKind(e.target.value as AmbientKind)}
-                  className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   {AMBIENT_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -654,7 +654,7 @@ export function DeptsPage() {
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">背景音量（dBFS，范围 -56 至 -24）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">背景音量（dBFS，范围 -56 至 -24）</FieldLabel>
                 <input
                   aria-label="背景音量"
                   type="number"
@@ -664,32 +664,32 @@ export function DeptsPage() {
                   value={ambientDb}
                   onChange={(e) => setAmbientDb(e.target.value)}
                   onBlur={() => setAmbientDb(String(clampInt(ambientDb, -40, -56, -24)))}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">专属知识库</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">专属知识库</FieldLabel>
                 <input
                   aria-label="专属知识库"
                   value={kbId}
                   onChange={(e) => setKbId(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-xs text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">绑定协同群</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">绑定协同群</FieldLabel>
                 <input
                   aria-label="绑定协同群"
                   value={groupId}
                   onChange={(e) => setGroupId(e.target.value)}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-xs text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">呼入并发上限（0 表示随中继线路）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">呼入并发上限（0 表示随中继线路）</FieldLabel>
                 <input
                   aria-label="呼入并发上限"
                   type="number"
@@ -699,12 +699,12 @@ export function DeptsPage() {
                   value={maxInbound}
                   onChange={(e) => setMaxInbound(e.target.value)}
                   onBlur={() => setMaxInbound(String(clampInt(maxInbound, 0, 0, 500)))}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">外呼并发上限</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">外呼并发上限</FieldLabel>
                 <input
                   aria-label="外呼并发上限"
                   type="number"
@@ -714,12 +714,12 @@ export function DeptsPage() {
                   value={maxOutbound}
                   onChange={(e) => setMaxOutbound(e.target.value)}
                   onBlur={() => setMaxOutbound(String(clampInt(maxOutbound, 8, 0, 500)))}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">队列优先级（1 至 100）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">队列优先级（1 至 100）</FieldLabel>
                 <input
                   aria-label="队列优先级"
                   type="number"
@@ -729,17 +729,17 @@ export function DeptsPage() {
                   value={priority}
                   onChange={(e) => setPriority(e.target.value)}
                   onBlur={() => setPriority(String(clampInt(priority, 10, 1, 100)))}
-                  className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-sky-400"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 font-mono text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <Field className="flex flex-col gap-1.5">
-                <FieldLabel className="text-slate-300">外部即时消息推送策略</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">外部即时消息推送策略</FieldLabel>
                 <select
                   aria-label="外部即时消息推送策略"
                   value={imPolicy}
                   onChange={(e) => setImPolicy(e.target.value as IMPolicy)}
-                  className="h-10 rounded-xl border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-10 rounded-xl border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   {IM_POLICY_OPTIONS.map((opt) => (
                     <option key={opt.value} value={opt.value}>
@@ -755,7 +755,7 @@ export function DeptsPage() {
             </div>
           </div>
 
-          <div className="flex items-center justify-end gap-2 border-t border-white/10 pt-3">
+          <div className="flex items-center justify-end gap-2 border-t border-white/[0.09] pt-3">
             <GlassActionButton
               size="md"
               material="tinted"
@@ -773,12 +773,12 @@ export function DeptsPage() {
 
       <section
         data-testid="section-tags-dict"
-        className="space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-5"
+        className="space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.09] pb-3">
           <div>
             <h2 className="text-sm font-semibold text-white">客户标签字典与新标转正</h2>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#9b9b9b]">
               维护全局通用与各部门专属客户标签，配置互斥新替旧规则、自动免打扰与负责人消息升级，并审定通话提炼的新标签
             </p>
           </div>
@@ -786,7 +786,7 @@ export function DeptsPage() {
             <button
               type="button"
               onClick={() => void loadTags()}
-              className="rounded-full border border-white/15 bg-white/5 px-3 py-1.5 text-xs text-slate-200 hover:bg-white/10"
+              className="rounded-full border border-white/[0.16] bg-white/5 px-3 py-1.5 text-xs text-white/85 hover:bg-white/10"
             >
               刷新标签
             </button>
@@ -811,7 +811,7 @@ export function DeptsPage() {
             className={`rounded-full border px-3.5 py-1.5 font-medium transition ${
               tagScope === ''
                 ? 'border-lime-400/60 bg-lime-400/15 text-lime-200'
-                : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                : 'border-white/[0.09] bg-white/[0.03] text-[#c4c4c4] hover:bg-white/[0.08]'
             }`}
           >
             全局通用标签
@@ -828,7 +828,7 @@ export function DeptsPage() {
               className={`rounded-full border px-3.5 py-1.5 font-medium transition ${
                 tagScope === d.id
                   ? 'border-lime-400/60 bg-lime-400/15 text-lime-200'
-                  : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.08]'
+                  : 'border-white/[0.09] bg-white/[0.03] text-[#c4c4c4] hover:bg-white/[0.08]'
               }`}
             >
               {d.name}专属标签
@@ -855,13 +855,13 @@ export function DeptsPage() {
                 按命中频次排序
               </span>
             </div>
-            <span className="text-[11px] text-slate-400">
+            <span className="text-[11px] text-[#9b9b9b]">
               核实后可一键转正为正式标签，或合并至已有正式标签并自动更新历史档案
             </span>
           </div>
 
           {candidateTags.length === 0 ? (
-            <div className="rounded-lg border border-white/10 bg-slate-950/40 px-3 py-2.5 text-slate-400">
+            <div className="rounded-lg border border-white/[0.09] bg-[#0a0a0a]/40 px-3 py-2.5 text-[#9b9b9b]">
               当前作用域暂无待确认的新提炼标签
             </div>
           ) : (
@@ -874,18 +874,18 @@ export function DeptsPage() {
                   <div
                     key={t.id}
                     data-testid={`candidate-tag-${t.id}`}
-                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-400/25 bg-slate-950/60 p-3"
+                    className="flex flex-col justify-between gap-2.5 rounded-xl border border-amber-400/25 bg-white/[0.04] p-3"
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="space-y-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="font-semibold text-white">{t.name}</span>
-                          <span className="rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-slate-300">
+                          <span className="rounded-full border border-white/[0.09] bg-white/5 px-2 py-0.5 text-[10px] text-[#c4c4c4]">
                             {deptNameById(t.dept_id)}
                           </span>
                         </div>
                         {t.criteria && (
-                          <p className="text-[11px] text-slate-400">{t.criteria}</p>
+                          <p className="text-[11px] text-[#9b9b9b]">{t.criteria}</p>
                         )}
                       </div>
                       <span className="shrink-0 rounded-full border border-lime-400/35 bg-lime-400/10 px-2 py-0.5 font-mono text-[11px] text-lime-200">
@@ -893,7 +893,7 @@ export function DeptsPage() {
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-2 border-t border-white/10 pt-2">
+                    <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.09] pt-2">
                       <button
                         type="button"
                         disabled={isBusy}
@@ -913,7 +913,7 @@ export function DeptsPage() {
                               onChange={(e) =>
                                 setMergeTargets((prev) => ({ ...prev, [t.id]: e.target.value }))
                               }
-                              className="h-7 w-full rounded-lg border border-white/15 bg-slate-950 px-2 text-[11px] text-slate-200"
+                              className="h-7 w-full rounded-lg border border-white/[0.16] bg-[#0a0a0a] px-2 text-[11px] text-white/85"
                             >
                               {mergeOptions.map((opt) => (
                                 <option key={opt.id} value={opt.id}>
@@ -926,7 +926,7 @@ export function DeptsPage() {
                             type="button"
                             disabled={isBusy || !selectedTarget}
                             onClick={() => void handleMergeTag(t)}
-                            className="rounded-lg border border-sky-400/35 bg-sky-500/15 px-2.5 py-1 text-[11px] text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
+                            className="rounded-lg border border-sky-400/35 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] text-[#c4c4c4] hover:brightness-105/25 disabled:opacity-50"
                           >
                             合并至已有标签
                           </button>
@@ -946,11 +946,11 @@ export function DeptsPage() {
               <span className="font-semibold text-white">
                 {currentScopeLabel}（{scopedPresets.length}）
               </span>
-              {tagsLoading && <span className="text-[11px] text-slate-400">加载中...</span>}
+              {tagsLoading && <span className="text-[11px] text-[#9b9b9b]">加载中...</span>}
             </div>
 
             {scopedPresets.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-[#9b9b9b]">
                 当前作用域暂无正式标签，可在右侧新增或将上方提炼标签转正入库
               </div>
             ) : (
@@ -964,7 +964,7 @@ export function DeptsPage() {
                       className={`rounded-xl border p-3 transition ${
                         isEditing
                           ? 'border-lime-400/60 bg-lime-400/10'
-                          : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                          : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
                       }`}
                     >
                       <button
@@ -974,16 +974,16 @@ export function DeptsPage() {
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-medium text-white">{t.name}</span>
-                          <span className="font-mono text-[10px] text-slate-400">
+                          <span className="font-mono text-[10px] text-[#9b9b9b]">
                             命中 {t.hit_count} 次 · {t.enabled !== false ? '已启用' : '已停用'}
                           </span>
                         </div>
                         {t.criteria && (
-                          <p className="mt-1 line-clamp-2 text-[11px] text-slate-400">{t.criteria}</p>
+                          <p className="mt-1 line-clamp-2 text-[11px] text-[#9b9b9b]">{t.criteria}</p>
                         )}
                         <div className="mt-1.5 flex flex-wrap gap-1.5 text-[10px]">
                           {t.group_code && (
-                            <span className="rounded-full border border-white/10 bg-slate-950/60 px-2 py-0.5 text-slate-300">
+                            <span className="rounded-full border border-white/[0.09] bg-white/[0.04] px-2 py-0.5 text-[#c4c4c4]">
                               {t.exclusive ? '互斥组' : '分组'} · {groupDisplayLabel(t.group_code)}
                             </span>
                           )}
@@ -999,7 +999,7 @@ export function DeptsPage() {
                           )}
                         </div>
                       </button>
-                      <div className="mt-2 flex justify-end border-t border-white/10 pt-2">
+                      <div className="mt-2 flex justify-end border-t border-white/[0.09] pt-2">
                         <button
                           type="button"
                           disabled={busyTagId === t.id}
@@ -1016,7 +1016,7 @@ export function DeptsPage() {
             )}
           </div>
 
-          <div className="col-span-7 flex flex-col justify-between gap-4 rounded-xl border border-white/10 bg-white/[0.02] p-4 text-xs">
+          <div className="col-span-7 flex flex-col justify-between gap-4 rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-xs">
             <div className="space-y-3.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold text-white">
@@ -1026,7 +1026,7 @@ export function DeptsPage() {
                   <button
                     type="button"
                     onClick={resetTagForm}
-                    className="rounded-lg border border-white/15 bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
+                    className="rounded-lg border border-white/[0.16] bg-white/10 px-2.5 py-1 text-[11px] text-white hover:bg-white/20"
                   >
                     切换为新建标签
                   </button>
@@ -1035,17 +1035,17 @@ export function DeptsPage() {
 
               <div className="grid grid-cols-2 gap-3.5">
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">标签名称</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">标签名称</FieldLabel>
                   <input
                     aria-label="标签名称"
                     value={tagName}
                     onChange={(e) => setTagName(e.target.value)}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
                   />
                 </Field>
 
                 <Field className="flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">互斥组名称</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">互斥组名称</FieldLabel>
                   <input
                     aria-label="互斥组名称"
                     value={tagGroup}
@@ -1056,18 +1056,18 @@ export function DeptsPage() {
                         setTagExclusive(true)
                       }
                     }}
-                    className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
+                    className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-lime-400"
                   />
                 </Field>
 
                 <Field className="col-span-2 flex flex-col gap-1.5">
-                  <FieldLabel className="text-slate-300">判定口径</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">判定口径</FieldLabel>
                   <textarea
                     aria-label="判定口径"
                     rows={3}
                     value={tagCriteria}
                     onChange={(e) => setTagCriteria(e.target.value)}
-                    className="rounded-xl border border-white/10 bg-white/[0.04] px-3.5 py-2.5 text-xs text-white outline-none focus:border-lime-400"
+                    className="rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 py-2.5 text-xs text-white outline-none focus:border-lime-400"
                   />
                 </Field>
               </div>
@@ -1096,7 +1096,7 @@ export function DeptsPage() {
               </div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-white/10 pt-3">
+            <div className="flex items-center justify-end gap-2 border-t border-white/[0.09] pt-3">
               <GlassActionButton
                 size="md"
                 material="tinted"

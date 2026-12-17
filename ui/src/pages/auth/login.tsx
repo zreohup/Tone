@@ -125,8 +125,8 @@ export function LoginPage() {
   }
 
   return (
-    <div data-testid="page-p1-login" className="flex min-h-screen items-center justify-center bg-[#080C14] px-4">
-      <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#0d1424] p-7 shadow-2xl">
+    <div data-testid="page-p1-login" className="flex min-h-screen flex-col items-center justify-center gap-6 bg-[#0a0a0a] px-4">
+      <div className="w-full max-w-md glow-frame rounded-[10px] p-7">
         <div className="mb-5 space-y-3">
           <div className="flex items-center justify-between gap-3">
             <ToneLockup size={36} variant="dark" />
@@ -134,7 +134,7 @@ export function LoginPage() {
           </div>
           <div>
             <h1 className="text-lg font-semibold text-white">机构成员统一登录</h1>
-            <p className="text-xs text-slate-400">
+            <p className="text-xs text-[#9b9b9b]">
               {meta?.brandName ?? 'Tone 企业语音协同工作台'} · {isDesktopTarget() ? '桌面客户端' : '网页管理端'}
             </p>
           </div>
@@ -146,47 +146,47 @@ export function LoginPage() {
             role="alert"
             className="mb-4 rounded-xl border border-amber-400/40 bg-amber-500/15 p-3 text-xs leading-relaxed text-amber-200"
           >
-            当前处于非加密访问环境，浏览器不支持本机会话安全签名。请改用{' '}
+            当前连接未加密，请改用{' '}
             <span className="font-mono text-white">https://{httpsHintHost}:8443</span> 或使用桌面客户端登录。
           </div>
         )}
 
         <div className="space-y-3.5">
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">机构空间码</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">机构空间码</FieldLabel>
             <input
               aria-label="机构空间码"
               value={tenantCode}
               onChange={(e) => setTenantCode(e.target.value)}
-              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
 
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">机构工号</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">机构工号</FieldLabel>
             <input
               aria-label="机构工号"
               autoComplete="username"
               value={login}
               onChange={(e) => setLogin(e.target.value)}
-              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
 
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">登录口令</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">登录口令</FieldLabel>
             <input
               aria-label="登录口令"
               type="password"
               autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
 
           <Field invalid={Boolean(errMsg)} className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">手机六位动态核验码（未启用可留空）</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">手机六位动态核验码（未启用可留空）</FieldLabel>
             <GlassInput
               size="md"
               inputMode="numeric"
@@ -200,14 +200,14 @@ export function LoginPage() {
           </Field>
 
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs font-medium text-slate-300">当班快捷解锁码（选填 4 到 6 位）</FieldLabel>
+            <FieldLabel className="text-xs font-medium text-[#c4c4c4]">当班快捷解锁码（选填 4 到 6 位）</FieldLabel>
             <input
               aria-label="当班快捷解锁码"
               type="password"
               maxLength={6}
               value={unlockPin}
               onChange={(e) => setUnlockPin(e.target.value)}
-              className="h-10 rounded-xl border border-white/10 bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3.5 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
 
@@ -220,7 +220,7 @@ export function LoginPage() {
             <button
               type="button"
               onClick={() => openModal({ kind: 'reset_req' })}
-              className="text-xs text-slate-400 hover:text-sky-300"
+              className="text-xs text-[#9b9b9b] hover:text-[#81ff07]"
             >
               申请协助重置
             </button>
@@ -231,7 +231,7 @@ export function LoginPage() {
               <button
                 type="button"
                 onClick={() => navigate('/connect')}
-                className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-300 hover:bg-white/[0.1]"
+                className="h-10 rounded-full border border-white/[0.16] bg-white/[0.04] px-3.5 text-xs text-[#c4c4c4] hover:bg-white/[0.1]"
               >
                 切换服务节点
               </button>
@@ -239,7 +239,7 @@ export function LoginPage() {
                 <button
                   type="button"
                   onClick={handleSsoLogin}
-                  className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1]"
+                  className="h-10 rounded-full border border-white/[0.16] bg-white/[0.04] px-3.5 text-xs text-white/85 hover:bg-white/[0.1]"
                 >
                   {ssoProvider?.name ? `${ssoProvider.name} 登录` : '企业单点登录'}
                 </button>
@@ -249,7 +249,7 @@ export function LoginPage() {
             <GlassActionButton
               size="md"
               material="tinted"
-              className="bg-sky-600 text-white"
+              className="bg-[#81ff07] font-semibold text-black"
               pendingLabel="核验中"
               successLabel="已进入"
               onAction={handleLogin}
@@ -259,6 +259,9 @@ export function LoginPage() {
           </div>
         </div>
       </div>
+      <footer className="text-center text-[11px] text-[#737373]">
+        版权所有 浙江星瀚云科技有限公司
+      </footer>
     </div>
   )
 }

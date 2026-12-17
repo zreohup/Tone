@@ -29,13 +29,13 @@ const STATUS_STYLE: Record<
   idle: {
     text: '待检测',
     dotColor: '#64748B',
-    badgeClass: 'border-white/10 bg-white/5 text-slate-400',
+    badgeClass: 'border-white/[0.09] bg-white/5 text-[#9b9b9b]',
     glowColor: 'none',
   },
   checking: {
     text: '检测中',
     dotColor: '#38BDF8',
-    badgeClass: 'border-sky-400/30 bg-sky-500/15 text-sky-200',
+    badgeClass: 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4]',
     glowColor: 'rgba(56, 189, 248, 0.55)',
   },
   ok: {
@@ -143,7 +143,7 @@ function DotMatrixGlyph({
       aria-hidden="true"
       data-dot-matrix={status}
       data-lite={isLite ? 'true' : 'false'}
-      className="flex shrink-0 items-center justify-center rounded-lg border border-white/10 bg-[#0D0E11] p-1.5"
+      className="flex shrink-0 items-center justify-center rounded-lg border border-white/[0.09] bg-[#0D0E11] p-1.5"
       style={{
         boxShadow: 'inset 0 1px 0 rgba(196, 248, 42, 0.08)',
       }}
@@ -222,7 +222,7 @@ export function DotMatrixCheck({
             key={item.id}
             data-check-id={item.id}
             data-check-status={item.status}
-            className={`flex rounded-xl border border-white/10 bg-[#141518]/95 ${
+            className={`flex rounded-xl border border-white/[0.09] bg-[#141518]/95 ${
               isFull ? 'flex-col gap-2.5 p-3.5' : 'items-center gap-2.5 p-2.5'
             }`}
             style={{
@@ -242,7 +242,7 @@ export function DotMatrixCheck({
 
             <div className="min-w-0 flex-1">
               <div className="flex items-center justify-between gap-1.5">
-                <h3 className="truncate text-xs font-semibold text-slate-100">
+                <h3 className="truncate text-xs font-semibold text-white">
                   {item.label}
                 </h3>
                 {!isFull && (
@@ -254,12 +254,12 @@ export function DotMatrixCheck({
                 )}
               </div>
 
-              <p className="mt-1 truncate text-[11px] text-slate-400" title={item.detail}>
+              <p className="mt-1 truncate text-[11px] text-[#9b9b9b]" title={item.detail}>
                 {item.detail}
               </p>
 
               {typeof item.latencyMs === 'number' && Number.isFinite(item.latencyMs) && (
-                <div className="mt-1 font-mono text-[10px] tabular-nums text-slate-500">
+                <div className="mt-1 font-mono text-[10px] tabular-nums text-[#737373]">
                   {Math.max(0, Math.round(item.latencyMs))} ms
                 </div>
               )}

@@ -19,7 +19,7 @@ export class Map {
     this.center = opts.center ?? [0, 0]
     if (this.container) {
       this.container.textContent = `坐标 ${this.center[1].toFixed(4)}, ${this.center[0].toFixed(4)}`
-      this.container.className = 'flex items-center justify-center rounded-lg border border-white/10 bg-slate-900/70 px-3 py-2 text-xs font-mono text-slate-300'
+      this.container.className = 'flex items-center justify-center rounded-lg border border-white/[0.09] bg-[#171717]/70 px-3 py-2 text-xs font-mono text-[#c4c4c4]'
     }
   }
 

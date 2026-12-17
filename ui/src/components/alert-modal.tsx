@@ -40,14 +40,14 @@ export function ModalHost() {
     const { alert } = topModal
     return (
       <GlassDialog alert open onOpenChange={onOpenChange}>
-        <GlassDialogContent className="max-w-lg text-slate-100">
+        <GlassDialogContent className="max-w-lg text-white">
           <GlassDialogTitle className="flex items-center gap-2 text-rose-300">
             <span className="inline-flex rounded-full bg-rose-600/20 px-2.5 py-0.5 text-xs font-semibold text-rose-300">
               紧急来电待接管
             </span>
             <span>来电人 {alert.caller}</span>
           </GlassDialogTitle>
-          <GlassDialogDescription className="space-y-2 text-xs text-slate-300">
+          <GlassDialogDescription className="space-y-2 text-xs text-[#c4c4c4]">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-white/10 px-2 py-0.5 font-mono text-amber-300">
                 触发规则：{alert.guardCode}
@@ -55,15 +55,15 @@ export function ModalHost() {
               <span className="rounded bg-rose-500/20 px-2 py-0.5 font-semibold text-rose-200">
                 命中词：{alert.keyword}
               </span>
-              <span className="text-slate-400">对象：{alert.entryLabel}</span>
+              <span className="text-[#9b9b9b]">对象：{alert.entryLabel}</span>
             </div>
-            <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/70 p-3">
+            <div className="max-h-44 space-y-1.5 overflow-y-auto rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
               {alert.recentUtterances.map((u) => (
                 <div key={u.seq} className="text-xs leading-relaxed">
-                  <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-sky-300'}>
+                  <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-[#81ff07]'}>
                     {u.channel === 1 ? '客户原声' : 'AI 语音'}：
                   </span>
-                  <span className="text-slate-200">{u.text}</span>
+                  <span className="text-white/85">{u.text}</span>
                 </div>
               ))}
             </div>
@@ -103,16 +103,16 @@ export function ModalHost() {
     const canApprove = session?.role === 'supervisor' || session?.role === 'org_admin'
     return (
       <GlassDialog alert open onOpenChange={onOpenChange}>
-        <GlassDialogContent className="max-w-lg text-slate-100">
+        <GlassDialogContent className="max-w-lg text-white">
           <GlassDialogTitle>协同群敏感动作复核</GlassDialogTitle>
-          <GlassDialogDescription className="space-y-2 text-xs text-slate-300">
-            <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/10 bg-slate-950/60 p-3">
-              <div>操作类型：<span className="font-mono text-sky-300">{item.toolName}</span></div>
+          <GlassDialogDescription className="space-y-2 text-xs text-[#c4c4c4]">
+            <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
+              <div>操作类型：<span className="font-mono text-[#81ff07]">{item.toolName}</span></div>
               <div>目标数量：<span className="tabular-nums font-semibold text-white">{item.targetCount}</span></div>
-              <div>外显路由：<span className="text-slate-200">{item.routeLabel}</span></div>
+              <div>外显路由：<span className="text-white/85">{item.routeLabel}</span></div>
               <div>预估费用：<span className="tabular-nums text-amber-300">{formatYuan(item.estimatedMicros)}</span></div>
             </div>
-            <p className="text-slate-300">{item.summary}</p>
+            <p className="text-[#c4c4c4]">{item.summary}</p>
             {!canApprove && (
               <p className="rounded bg-amber-500/10 px-2.5 py-1.5 text-amber-200">
                 仅业务主管或机构管理员可签名放行，当前角色为只读视图。
@@ -150,9 +150,9 @@ export function ModalHost() {
   if (topModal.kind === 'voice_unlock') {
     return (
       <GlassDialog alert open onOpenChange={onOpenChange}>
-        <GlassDialogContent className="max-w-md text-slate-100">
+        <GlassDialogContent className="max-w-md text-white">
           <GlassDialogTitle>人工辅助核身解锁受保护信息</GlassDialogTitle>
-          <GlassDialogDescription className="space-y-2 text-xs text-slate-300">
+          <GlassDialogDescription className="space-y-2 text-xs text-[#c4c4c4]">
             <p>
               当前绑定客户核身对话序号：<span className="font-mono text-amber-300">#{topModal.utteranceSeq}</span>
             </p>
@@ -162,7 +162,7 @@ export function ModalHost() {
             <Suspense fallback={null}>
               <GlassSlideToConfirm
                 size="md"
-                fillClassName="bg-sky-600 text-white"
+                fillClassName="bg-[#81ff07] font-semibold text-black"
                 pendingLabel="写入审计中"
                 successLabel="已解锁详情"
                 onConfirm={async () => {
@@ -194,16 +194,16 @@ export function ModalHost() {
   if (topModal.kind === 'confirm_slide') {
     return (
       <GlassDialog alert open onOpenChange={onOpenChange}>
-        <GlassDialogContent className="max-w-md text-slate-100">
+        <GlassDialogContent className="max-w-md text-white">
           <GlassDialogTitle>{topModal.title}</GlassDialogTitle>
-          <GlassDialogDescription className="text-xs text-slate-300">
+          <GlassDialogDescription className="text-xs text-[#c4c4c4]">
             {topModal.description}
           </GlassDialogDescription>
           <div className="mt-4">
             <Suspense fallback={null}>
               <GlassSlideToConfirm
                 size="md"
-                fillClassName={topModal.danger ? 'bg-rose-600 text-white' : 'bg-sky-600 text-white'}
+                fillClassName={topModal.danger ? 'bg-rose-600 text-white' : 'bg-[#81ff07] font-semibold text-black'}
                 pendingLabel="提交执行中"
                 successLabel="操作已完成"
                 onConfirm={async () => {
@@ -229,38 +229,38 @@ export function ModalHost() {
     const hasTicket = Boolean(topModal.enrollTicket)
     return (
       <GlassDialog open onOpenChange={onOpenChange}>
-        <GlassDialogContent className="max-w-md text-slate-100">
+        <GlassDialogContent className="max-w-md text-white">
           <GlassDialogTitle>终端设备 6 位短码配对</GlassDialogTitle>
-          <GlassDialogDescription className="space-y-3 text-xs text-slate-300">
+          <GlassDialogDescription className="space-y-3 text-xs text-[#c4c4c4]">
             <p>
               {hasTicket
                 ? '账号验证已通过，请输入管理员提供的 6 位一次性装机激活码，完成后将直接进入工作台。'
                 : '请输入管理员签发的 6 位一次性装机激活码完成当前终端绑定。'}
             </p>
             <div>
-              设备指纹前缀：<span className="font-mono text-sky-300">{topModal.fpPrefix || '—'}</span>
+              设备指纹前缀：<span className="font-mono text-[#81ff07]">{topModal.fpPrefix || '—'}</span>
             </div>
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-xs text-slate-300">6 位一次性装机激活码</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">6 位一次性装机激活码</FieldLabel>
               <input
                 aria-label="6 位一次性装机激活码"
                 inputMode="numeric"
                 maxLength={6}
                 value={code}
                 onChange={(e) => setCode(e.target.value.replace(/\D+/g, '').slice(0, 6))}
-                className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-sm tracking-[0.25em] text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-sm tracking-[0.25em] text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
-              <span className="text-[11px] text-slate-400">向机构管理员在「成员与终端」页面获取 6 位数字码</span>
+              <span className="text-[11px] text-[#9b9b9b]">向机构管理员在「成员与终端」页面获取 6 位数字码</span>
             </Field>
             <Field className="flex flex-col gap-1.5">
-              <FieldLabel className="text-xs text-slate-300">工位标签备注</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">工位标签备注</FieldLabel>
               <input
                 aria-label="工位标签备注"
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
-                className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+                className="h-10 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
-              <span className="text-[11px] text-slate-400">选填，便于管理员识别工位位置</span>
+              <span className="text-[11px] text-[#9b9b9b]">选填，便于管理员识别工位位置</span>
             </Field>
           </GlassDialogDescription>
           <GlassDialogFooter>
@@ -324,17 +324,17 @@ export function ModalHost() {
 
   return (
     <GlassDialog open onOpenChange={onOpenChange}>
-      <GlassDialogContent className="max-w-md text-slate-100">
+      <GlassDialogContent className="max-w-md text-white">
         <GlassDialogTitle>内网口令与双因素认证应急重置申请</GlassDialogTitle>
-        <GlassDialogDescription className="space-y-3 text-xs text-slate-300">
+        <GlassDialogDescription className="space-y-3 text-xs text-[#c4c4c4]">
           <p>提交后将推送至机构管理员，核实身份后可为您签发临时重置口令。</p>
           <Field className="flex flex-col gap-1.5">
-            <FieldLabel className="text-xs text-slate-300">求助员工工号</FieldLabel>
+            <FieldLabel className="text-xs text-[#c4c4c4]">求助员工工号</FieldLabel>
             <input
               aria-label="求助员工工号"
               value={loginInput}
               onChange={(e) => setLoginInput(e.target.value)}
-              className="h-10 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
         </GlassDialogDescription>
@@ -363,7 +363,7 @@ export function ModalHost() {
                 setBusy(false)
               }
             }}
-            className="h-10 rounded-full bg-sky-600 px-5 text-xs font-semibold text-white hover:bg-sky-500 disabled:opacity-50"
+            className="h-10 rounded-full bg-[#81ff07] px-5 text-xs font-semibold text-black font-semibold hover:brightness-105 disabled:opacity-50"
           >
             {busy ? '发送中...' : '发送申请'}
           </button>

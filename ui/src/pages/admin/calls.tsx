@@ -78,7 +78,7 @@ function resolveCallChainBadge(call: CallItem | null | undefined): { label: stri
     case 'local_omni_hybrid':
       return {
         label: '音色联动',
-        className: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+        className: 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4]',
       }
     case 'local_cascade':
       return {
@@ -930,14 +930,14 @@ export function CallsPage() {
       <section className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-6">
         {[
           ['近七日总通话', String(stats?.total_calls ?? stats?.total ?? calls.length), 'text-white'],
-          ['呼入与外呼', `${stats?.inbound_calls ?? stats?.inbound ?? 0} · ${stats?.outbound_calls ?? stats?.outbound ?? 0}`, 'text-sky-300'],
+          ['呼入与外呼', `${stats?.inbound_calls ?? stats?.inbound ?? 0} · ${stats?.outbound_calls ?? stats?.outbound ?? 0}`, 'text-[#81ff07]'],
           ['接通率', `${Math.round((stats?.answer_rate ?? 0) * 100)}%`, 'text-emerald-300'],
           ['智能独立解决率', `${Math.round((stats?.ai_auto_rate ?? 0) * 100)}%`, 'text-emerald-200'],
           ['转人工与拦截', `${Math.round((stats?.takeover_rate ?? 0) * 100)}% · ${Math.round((stats?.guard_rate ?? stats?.guard_intercept_rate ?? 0) * 100)}%`, 'text-amber-300'],
-          ['线索与待跟进', `${stats?.record_count ?? stats?.record_cnt ?? recordsList.length} · ${stats?.open_brief_count ?? stats?.open_brief_cnt ?? briefsList.length}`, 'text-sky-200'],
+          ['线索与待跟进', `${stats?.record_count ?? stats?.record_cnt ?? recordsList.length} · ${stats?.open_brief_count ?? stats?.open_brief_cnt ?? briefsList.length}`, 'text-[#c4c4c4]'],
         ].map(([lbl, val, cls]) => (
-          <div key={lbl} className="rounded-xl border border-white/10 bg-[#0d1424] p-3">
-            <div className="text-[11px] text-slate-400">{lbl}</div>
+          <div key={lbl} className="rounded-xl border border-white/[0.09] bg-[#171717] p-3">
+            <div className="text-[11px] text-[#9b9b9b]">{lbl}</div>
             <div className={`mt-1 tabular-nums text-base font-semibold ${cls}`}>{val}</div>
           </div>
         ))}
@@ -947,24 +947,24 @@ export function CallsPage() {
       <LiveWall onJumpCall={handleJumpToCall} />
 
       {/* Batch Builder + Active Batches */}
-      <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+      <section className="space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
         <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
           <Field className="flex flex-col gap-1 md:col-span-3">
-            <FieldLabel className="text-slate-300">外呼批次名称</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">外呼批次名称</FieldLabel>
             <input
               aria-label="外呼批次名称"
               value={batchName}
               onChange={(e) => setBatchName(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
           <Field className="flex flex-col gap-1 md:col-span-3">
-            <FieldLabel className="text-slate-300">绑定激活路由</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">绑定激活路由</FieldLabel>
             <select
               aria-label="绑定激活路由"
               value={batchRouteId}
               onChange={(e) => setBatchRouteId(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+              className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
             >
               <option value="">请选择已激活路由</option>
               {routes.map((r) => (
@@ -975,12 +975,12 @@ export function CallsPage() {
             </select>
           </Field>
           <Field className="flex flex-col gap-1 md:col-span-2">
-            <FieldLabel className="text-slate-300">目标名单来源</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">目标名单来源</FieldLabel>
             <select
               aria-label="目标名单来源"
               value={batchSource}
               onChange={(e) => setBatchSource(e.target.value as 'manual' | 'entries' | 'briefs' | 'tags')}
-              className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+              className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
             >
               <option value="manual">粘贴号码列表</option>
               <option value="entries">按档案标签筛选</option>
@@ -990,33 +990,33 @@ export function CallsPage() {
           </Field>
           {batchSource === 'manual' && (
             <Field className="flex flex-col gap-1 md:col-span-4">
-              <FieldLabel className="text-slate-300">粘贴号码列表（每行或逗号分隔）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">粘贴号码列表（每行或逗号分隔）</FieldLabel>
               <textarea
                 aria-label="粘贴号码列表"
                 rows={3}
                 value={batchNumbers}
                 onChange={(e) => setBatchNumbers(e.target.value)}
-                className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-2 font-mono text-white outline-none focus:border-sky-400"
+                className="rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
           )}
           {batchSource === 'entries' && (
             <Field className="flex flex-col gap-1 md:col-span-4">
-              <FieldLabel className="text-slate-300">客户档案标签或关键词</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">客户档案标签或关键词</FieldLabel>
               <input
                 aria-label="客户档案标签或关键词"
                 value={batchEntryTag}
                 onChange={(e) => setBatchEntryTag(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
           )}
           {batchSource === 'briefs' && (
             <Field className="flex flex-col gap-1.5 md:col-span-12">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <FieldLabel className="text-slate-300">勾选待回访简报队列</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">勾选待回访简报队列</FieldLabel>
                 {pendingBriefs.length > 0 && (
-                  <div className="flex items-center gap-2 text-[11px] text-slate-400">
+                  <div className="flex items-center gap-2 text-[11px] text-[#9b9b9b]">
                     <span>
                       已选 {batchBriefIds.length} 条（未勾选时默认纳入全部 {pendingBriefs.length} 条待回访简报）
                     </span>
@@ -1027,7 +1027,7 @@ export function CallsPage() {
                           prev.length === pendingBriefs.length ? [] : pendingBriefs.map((b) => b.id),
                         )
                       }
-                      className="rounded border border-white/15 bg-white/[0.05] px-2 py-0.5 text-slate-200 hover:bg-white/[0.1]"
+                      className="rounded border border-white/[0.16] bg-white/[0.05] px-2 py-0.5 text-white/85 hover:bg-white/[0.1]"
                     >
                       {batchBriefIds.length === pendingBriefs.length ? '清空勾选' : '全选待回访'}
                     </button>
@@ -1035,14 +1035,14 @@ export function CallsPage() {
                 )}
               </div>
               {pendingBriefs.length === 0 ? (
-                <div className="rounded-lg border border-white/10 bg-white/[0.02] px-3 py-2 text-slate-400">
+                <div className="rounded-lg border border-white/[0.09] bg-white/[0.02] px-3 py-2 text-[#9b9b9b]">
                   暂无待跟进或已预约回访的简报记录
                 </div>
               ) : (
                 <div
                   role="group"
                   aria-label="待回访简报队列"
-                  className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-white/10 bg-white/[0.02] p-2 sm:grid-cols-2"
+                  className="grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto rounded-lg border border-white/[0.09] bg-white/[0.02] p-2 sm:grid-cols-2"
                 >
                   {pendingBriefs.map((br) => {
                     const disp = resolveDisplayCustomer({
@@ -1061,8 +1061,8 @@ export function CallsPage() {
                         key={br.id}
                         className={`flex cursor-pointer items-start gap-2 rounded-lg border px-2.5 py-1.5 text-left transition ${
                           checked
-                            ? 'border-sky-400/50 bg-sky-500/15 text-white'
-                            : 'border-white/10 bg-white/[0.02] text-slate-200 hover:bg-white/[0.05]'
+                            ? 'border-[#81ff07]/40 bg-[#81ff07]/10 text-black font-semibold'
+                            : 'border-white/[0.09] bg-white/[0.02] text-white/85 hover:bg-white/[0.05]'
                         }`}
                       >
                         <input
@@ -1077,7 +1077,7 @@ export function CallsPage() {
                             {disp.primary}
                             {disp.phone && disp.phone !== disp.primary ? ` · ${disp.phone}` : ''}
                           </span>
-                          <span className="block truncate text-[11px] text-slate-400">
+                          <span className="block truncate text-[11px] text-[#9b9b9b]">
                             {briefStatusLabel(br.status)}
                             {br.title || br.latest_note ? ` · ${br.title || br.latest_note}` : ''}
                           </span>
@@ -1090,7 +1090,7 @@ export function CallsPage() {
             </Field>
           )}
           {batchSource === 'tags' && (
-            <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 md:col-span-12" data-testid="batch-tags-builder">
+            <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 md:col-span-12" data-testid="batch-tags-builder">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-medium text-white">按客户标签组合圈选可外呼客群</span>
                 <span
@@ -1108,17 +1108,17 @@ export function CallsPage() {
               </div>
 
               {tagDefs.length === 0 ? (
-                <div className="rounded-lg border border-white/10 bg-slate-950/50 px-3 py-2 text-slate-400">
+                <div className="rounded-lg border border-white/[0.09] bg-[#0a0a0a]/50 px-3 py-2 text-[#9b9b9b]">
                   暂无可用客户标签字典，请先在「部门与岗位」页维护客户标签
                 </div>
               ) : (
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                   <Field className="flex flex-col gap-1.5">
-                    <FieldLabel className="text-slate-300">包含标签（需命中已选标签）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">包含标签（需命中已选标签）</FieldLabel>
                     <div
                       role="group"
                       aria-label="包含标签"
-                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/10 bg-slate-950/50 p-2"
+                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/[0.09] bg-[#0a0a0a]/50 p-2"
                     >
                       {tagDefs
                         .filter((t) => t.enabled !== false)
@@ -1135,7 +1135,7 @@ export function CallsPage() {
                                   ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100'
                                   : t.kind === 'candidate'
                                     ? 'border-dashed border-lime-400/45 bg-[#C4F82A]/5 text-[#C4F82A] hover:bg-[#C4F82A]/15'
-                                    : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/[0.1]'
+                                    : 'border-white/[0.16] bg-white/[0.04] text-white/85 hover:bg-white/[0.1]'
                               }`}
                             >
                               <span>{t.name}</span>
@@ -1147,11 +1147,11 @@ export function CallsPage() {
                   </Field>
 
                   <Field className="flex flex-col gap-1.5">
-                    <FieldLabel className="text-slate-300">排除标签（命中则自动剔除）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">排除标签（命中则自动剔除）</FieldLabel>
                     <div
                       role="group"
                       aria-label="排除标签"
-                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/10 bg-slate-950/50 p-2"
+                      className="flex flex-wrap gap-1.5 rounded-lg border border-white/[0.09] bg-[#0a0a0a]/50 p-2"
                     >
                       {tagDefs
                         .filter((t) => t.enabled !== false)
@@ -1168,7 +1168,7 @@ export function CallsPage() {
                                   ? 'border-rose-400/60 bg-rose-500/20 text-rose-100'
                                   : t.kind === 'candidate'
                                     ? 'border-dashed border-lime-400/45 bg-[#C4F82A]/5 text-[#C4F82A] hover:bg-[#C4F82A]/15'
-                                    : 'border-white/15 bg-white/[0.04] text-slate-200 hover:bg-white/[0.1]'
+                                    : 'border-white/[0.16] bg-white/[0.04] text-white/85 hover:bg-white/[0.1]'
                               }`}
                             >
                               <span>{t.name}</span>
@@ -1183,18 +1183,18 @@ export function CallsPage() {
             </div>
           )}
           <Field className="flex flex-col gap-1 md:col-span-12">
-            <FieldLabel className="text-slate-300">回访事由与背景说明</FieldLabel>
+            <FieldLabel className="text-[#c4c4c4]">回访事由与背景说明</FieldLabel>
             <input
               aria-label="回访事由与背景说明"
               value={batchReason}
               onChange={(e) => setBatchReason(e.target.value)}
-              className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+              className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
           </Field>
         </div>
 
         {batches.length === 0 ? (
-          <div className="text-slate-400">暂无运行中的外呼批次</div>
+          <div className="text-[#9b9b9b]">暂无运行中的外呼批次</div>
         ) : (
           batches.map((b) => {
             const skippedOptOut = b.skipped_opt_out ?? 0
@@ -1204,14 +1204,14 @@ export function CallsPage() {
             const canceledCnt = b.canceled_count ?? b.canceled ?? 0
             const dialingCnt = b.dialing_count ?? b.dialing ?? 0
             return (
-              <div key={b.id} className="space-y-2 border-t border-white/10 pt-2">
+              <div key={b.id} className="space-y-2 border-t border-white/[0.09] pt-2">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="font-semibold text-white">
                       {b.name} · 状态：{b.status === 'aborted' ? '已急停' : b.status === 'completed' || b.status === 'done' ? '已完成' : '运行中'}
                     </span>
                     {dialingCnt > 0 && (
-                      <span className="rounded-full border border-sky-400/40 bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-200">
+                      <span className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-2 py-0.5 text-[11px] text-[#c4c4c4]">
                         正在呼叫 {dialingCnt} 通
                       </span>
                     )}
@@ -1271,7 +1271,7 @@ export function CallsPage() {
                   </button>
                 </div>
                 {b.callback_reason && (
-                  <div className="text-[11px] text-slate-300">回访事由：{b.callback_reason}</div>
+                  <div className="text-[11px] text-[#c4c4c4]">回访事由：{b.callback_reason}</div>
                 )}
                 <div className="grid grid-cols-2 gap-2 text-center sm:grid-cols-6">
                   {[
@@ -1282,8 +1282,8 @@ export function CallsPage() {
                     ['已取消', canceledCnt],
                     ['提取线索', b.record_count ?? b.confirmed ?? 0],
                   ].map(([lbl, cnt]) => (
-                    <div key={String(lbl)} className="rounded-xl border border-white/10 bg-slate-950/60 p-2">
-                      <div className="text-slate-400">{lbl}</div>
+                    <div key={String(lbl)} className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-2">
+                      <div className="text-[#9b9b9b]">{lbl}</div>
                       <div className="mt-0.5 tabular-nums text-sm font-semibold text-white">{cnt}</div>
                     </div>
                   ))}
@@ -1299,11 +1299,11 @@ export function CallsPage() {
           {calls.length > 0 && (
             <section
               data-testid="qa-calls-list"
-              className="rounded-2xl border border-white/10 bg-[#0d1424] p-3 text-xs"
+              className="rounded-2xl border border-white/[0.09] bg-[#171717] p-3 text-xs"
             >
               <div className="mb-2 flex items-center justify-between">
                 <span className="font-semibold text-white">质检话单列表（{calls.length}）</span>
-                <span className="text-[11px] text-slate-400">点选话单查看波形，点击标签打开客户变更记录</span>
+                <span className="text-[11px] text-[#9b9b9b]">点选话单查看波形，点击标签打开客户变更记录</span>
               </div>
               <div className="flex gap-2 overflow-x-auto pb-1">
                 {calls
@@ -1332,15 +1332,15 @@ export function CallsPage() {
                         }}
                         className={`min-w-52 shrink-0 cursor-pointer space-y-1.5 rounded-xl border p-2.5 text-left transition ${
                           isSel
-                            ? 'border-sky-400/60 bg-sky-500/15'
-                            : 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06]'
+                            ? 'border-sky-400/60 bg-[#81ff07]/10'
+                            : 'border-white/[0.09] bg-white/[0.03] hover:bg-white/[0.06]'
                         }`}
                       >
                         <div className="flex items-center justify-between gap-2">
                           <span className="truncate font-medium text-white">{cName}</span>
-                          <span className="tabular-nums text-[10px] text-slate-400">{c.durationSec}秒</span>
+                          <span className="tabular-nums text-[10px] text-[#9b9b9b]">{c.durationSec}秒</span>
                         </div>
-                        <div className="flex items-center justify-between gap-2 text-[11px] text-slate-400">
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#9b9b9b]">
                           <span className="font-mono">{cPhone}</span>
                           {cEntryId && (
                             <button
@@ -1349,7 +1349,7 @@ export function CallsPage() {
                                 e.stopPropagation()
                                 setTagDrawerTarget({ entryId: cEntryId, customerName: cName, phone: cPhone })
                               }}
-                              className="text-[10px] text-sky-300 hover:underline"
+                              className="text-[10px] text-[#81ff07] hover:underline"
                             >
                               查看标签记录
                             </button>
@@ -1372,7 +1372,7 @@ export function CallsPage() {
             </section>
           )}
         <div className="grid grid-cols-12 gap-4">
-          <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <section className="col-span-7 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-semibold text-white">
@@ -1389,7 +1389,7 @@ export function CallsPage() {
                 {selectedCallCostMicros !== undefined && (
                   <span
                     data-testid="qa-call-cost"
-                    className="rounded-full border border-white/15 bg-white/[0.04] px-2 py-0.5 tabular-nums text-[10px] text-slate-200"
+                    className="rounded-full border border-white/[0.16] bg-white/[0.04] px-2 py-0.5 tabular-nums text-[10px] text-white/85"
                   >
                     资费 {formatRmbFromMicros(selectedCallCostMicros)}
                   </span>
@@ -1420,7 +1420,7 @@ export function CallsPage() {
                 return null
               }
               return (
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.02] px-3 py-2 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-white/[0.02] px-3 py-2 text-xs">
                   <CustomerTagBadges
                     tags={selTags}
                     addedTags={selectedCall.added_tags}
@@ -1438,7 +1438,7 @@ export function CallsPage() {
                       onClick={() =>
                         setTagDrawerTarget({ entryId: selEntryId, customerName: selName, phone: selPhone })
                       }
-                      className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2.5 py-1 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                      className="rounded-lg border border-sky-400/35 bg-[#81ff07]/10 px-2.5 py-1 text-[11px] font-medium text-[#c4c4c4] hover:brightness-105/20"
                     >
                       查看标签记录
                     </button>
@@ -1452,7 +1452,7 @@ export function CallsPage() {
               width={640}
               height={120}
               aria-label="双声道波形图"
-              className="h-30 w-full rounded-xl border border-white/10"
+              className="h-30 w-full rounded-xl border border-white/[0.09]"
             />
 
             <SliderField
@@ -1526,10 +1526,10 @@ export function CallsPage() {
                 存证验真
               </button>
             </div>
-            <div className="text-[11px] text-slate-400">{sealReport}</div>
+            <div className="text-[11px] text-[#9b9b9b]">{sealReport}</div>
           </section>
 
-          <section className="col-span-5 space-y-2.5 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+          <section className="col-span-5 space-y-2.5 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-white">采集记录与原声定位</h2>
               <button
@@ -1556,14 +1556,14 @@ export function CallsPage() {
                     },
                   })
                 }}
-                className="rounded-lg border border-white/15 bg-white/[0.04] px-2.5 py-1 text-slate-200 hover:bg-white/[0.1] disabled:opacity-40"
+                className="rounded-lg border border-white/[0.16] bg-white/[0.04] px-2.5 py-1 text-white/85 hover:bg-white/[0.1] disabled:opacity-40"
               >
                 导出存证
               </button>
             </div>
 
             {!selectedCall || selectedCall.records.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-[#9b9b9b]">
                 {loadError || '暂无可选话单或采集记录'}
               </div>
             ) : (
@@ -1575,7 +1575,7 @@ export function CallsPage() {
                   className="flex w-full items-center justify-between rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-left hover:bg-amber-500/20"
                 >
                   <div>
-                    <div className="text-slate-300">{rec.label}</div>
+                    <div className="text-[#c4c4c4]">{rec.label}</div>
                     <div className="mt-0.5 text-sm font-semibold text-white">{rec.value}</div>
                   </div>
                   <span className="tabular-nums font-mono text-[11px] text-amber-300">
@@ -1590,21 +1590,21 @@ export function CallsPage() {
       )}
 
       {viewMode === 'records' && (
-        <section className="space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs">
+        <section className="space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs">
           <div className="flex items-center justify-between">
             <h2 className="font-semibold text-white">跨通话客户原声线索台账（{recordsList.length}）</h2>
             <div className="flex gap-2">
               <button
                 type="button"
                 onClick={() => void exportRecords('csv')}
-                className="rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25"
+                className="rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1 text-[#c4c4c4] hover:brightness-105/25"
               >
                 导出 CSV
               </button>
               <button
                 type="button"
                 onClick={() => void exportRecords('json')}
-                className="rounded-lg border border-white/15 bg-white/[0.06] px-3 py-1 text-slate-200 hover:bg-white/[0.12]"
+                className="rounded-lg border border-white/[0.16] bg-white/[0.06] px-3 py-1 text-white/85 hover:bg-white/[0.12]"
               >
                 导出 JSON
               </button>
@@ -1612,7 +1612,7 @@ export function CallsPage() {
           </div>
 
           <table className="w-full text-left">
-            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+            <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
               <tr className="h-9">
                 <th className="px-3">客户</th>
                 <th className="px-3">记录编号</th>
@@ -1625,7 +1625,7 @@ export function CallsPage() {
             <tbody className="divide-y divide-white/5">
               {recordsList.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-3 py-8 text-center text-[#9b9b9b]">
                     暂无跨通话提取线索
                   </td>
                 </tr>
@@ -1656,24 +1656,24 @@ export function CallsPage() {
                       <td className="px-3 py-2">
                         <div className="font-medium text-white">{customer.primary}</div>
                         {customer.phone && customer.primary !== customer.phone && (
-                          <div className="font-mono text-[11px] text-slate-400">{customer.phone}</div>
+                          <div className="font-mono text-[11px] text-[#9b9b9b]">{customer.phone}</div>
                         )}
                       </td>
-                      <td className="px-3 py-2 font-mono text-sky-300">{r.id}</td>
-                      <td className="px-3 py-2 font-mono text-slate-300">{r.call_id || '—'}</td>
+                      <td className="px-3 py-2 font-mono text-[#81ff07]">{r.id}</td>
+                      <td className="px-3 py-2 font-mono text-[#c4c4c4]">{r.call_id || '—'}</td>
                       <td className="px-3 py-2 text-amber-300">{intentLabel(r.intent)}</td>
                       <td className="px-3 py-2 text-emerald-300">{r.status === 'confirmed' ? '已核验' : r.status || '—'}</td>
                       <td className="px-3 py-2">
                         {entriesPairs.length === 0 ? (
-                          <span className="text-slate-400">—</span>
+                          <span className="text-[#9b9b9b]">—</span>
                         ) : (
                           <div className="flex flex-wrap gap-1.5">
                             {entriesPairs.map(([k, v]) => (
                               <span
                                 key={k}
-                                className="inline-flex items-center gap-1 rounded-full border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[11px] text-sky-100"
+                                className="inline-flex items-center gap-1 rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-2 py-0.5 text-[11px] text-black font-semibold"
                               >
-                                <span className="text-slate-300">{schemaFieldLabels[k] || k}</span>
+                                <span className="text-[#c4c4c4]">{schemaFieldLabels[k] || k}</span>
                                 <span className="font-medium text-white">{String(v)}</span>
                               </span>
                             ))}
@@ -1691,10 +1691,10 @@ export function CallsPage() {
 
       {viewMode === 'entries' && (
         <div className="grid grid-cols-12 gap-4 text-xs">
-          <section className="col-span-8 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <section className="col-span-8 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
             <div className="flex items-center justify-between">
               <h2 className="font-semibold text-white">客户档案库（{entries.length}）</h2>
-              <label className="cursor-pointer rounded-lg border border-sky-400/40 bg-sky-500/15 px-3 py-1 text-sky-200 hover:bg-sky-500/25">
+              <label className="cursor-pointer rounded-lg border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1 text-[#c4c4c4] hover:brightness-105/25">
                 导入 CSV 名单
                 <input
                   type="file"
@@ -1707,7 +1707,7 @@ export function CallsPage() {
             </div>
 
             <table className="w-full text-left">
-              <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+              <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
                 <tr className="h-9">
                   <th className="px-3">姓名</th>
                   <th className="px-3">联系电话</th>
@@ -1719,7 +1719,7 @@ export function CallsPage() {
               <tbody className="divide-y divide-white/5">
                 {entries.length === 0 ? (
                   <tr>
-                    <td colSpan={5} className="px-3 py-8 text-center text-slate-400">
+                    <td colSpan={5} className="px-3 py-8 text-center text-[#9b9b9b]">
                       暂无客户档案，可在右侧新增单条或点击上方导入 CSV 名单
                     </td>
                   </tr>
@@ -1729,8 +1729,8 @@ export function CallsPage() {
                     .map((e) => (
                       <tr key={e.id} className="h-9 hover:bg-white/[0.03]">
                         <td className="px-3 text-white">{e.name}</td>
-                        <td className="px-3 font-mono text-sky-300">{e.phone}</td>
-                        <td className="px-3 py-1.5 text-slate-300">
+                        <td className="px-3 font-mono text-[#81ff07]">{e.phone}</td>
+                        <td className="px-3 py-1.5 text-[#c4c4c4]">
                           {normalizeTags(e.tags).length > 0 ? (
                             <>
                               <span className="sr-only">{normalizeTags(e.tags).join('、')}</span>
@@ -1770,7 +1770,7 @@ export function CallsPage() {
                               setEntryNote(e.note ?? (typeof e.attrs?.note === 'string' ? e.attrs.note : ''))
                               setEntryOptOut(Boolean(e.opt_out))
                             }}
-                            className="text-sky-300 hover:underline"
+                            className="text-[#81ff07] hover:underline"
                           >
                             编辑
                           </button>
@@ -1797,7 +1797,7 @@ export function CallsPage() {
             </table>
           </section>
 
-          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <aside className="col-span-4 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-white">{editingEntryId ? '编辑客户档案' : '新增客户档案'}</span>
               {editingEntryId && (
@@ -1811,49 +1811,49 @@ export function CallsPage() {
                     setEntryNote('')
                     setEntryOptOut(false)
                   }}
-                  className="text-[11px] text-sky-300 hover:underline"
+                  className="text-[11px] text-[#81ff07] hover:underline"
                 >
                   取消编辑
                 </button>
               )}
             </div>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">客户姓名</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">客户姓名</FieldLabel>
               <input
                 aria-label="客户姓名"
                 value={entryName}
                 onChange={(e) => setEntryName(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">联系电话</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">联系电话</FieldLabel>
               <input
                 aria-label="联系电话"
                 value={entryPhone}
                 onChange={(e) => setEntryPhone(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">分组标签（逗号分隔）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">分组标签（逗号分隔）</FieldLabel>
               <input
                 aria-label="分组标签"
                 value={entryTags}
                 onChange={(e) => setEntryTags(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">备注信息</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">备注信息</FieldLabel>
               <input
                 aria-label="备注信息"
                 value={entryNote}
                 onChange={(e) => setEntryNote(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
-            <label className="inline-flex items-center gap-2 text-slate-300">
+            <label className="inline-flex items-center gap-2 text-[#c4c4c4]">
               <input
                 type="checkbox"
                 checked={entryOptOut}
@@ -1865,20 +1865,20 @@ export function CallsPage() {
             <button
               type="button"
               onClick={() => void saveEntry()}
-              className="w-full rounded-lg bg-sky-600 py-2 font-medium text-white hover:bg-sky-500"
+              className="w-full rounded-lg bg-[#81ff07] py-2 font-medium text-black font-semibold hover:brightness-105"
             >
               {editingEntryId ? '保存修改' : '添加至客户档案库'}
             </button>
 
-            <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="space-y-2 border-t border-white/[0.09] pt-3">
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">粘贴 CSV 批量导入（每行：姓名,号码,标签）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">粘贴 CSV 批量导入（每行：姓名,号码,标签）</FieldLabel>
                 <textarea
                   aria-label="粘贴 CSV 批量导入"
                   rows={3}
                   value={csvImportText}
                   onChange={(e) => setCsvImportText(e.target.value)}
-                  className="rounded-lg border border-white/10 bg-white/[0.04] p-2 font-mono text-white outline-none focus:border-sky-400"
+                  className="rounded-lg border border-white/[0.09] bg-white/[0.04] p-2 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
               <button
@@ -1895,10 +1895,10 @@ export function CallsPage() {
 
       {viewMode === 'briefs' && (
         <div className="grid grid-cols-12 gap-4 text-xs">
-          <section className="col-span-5 space-y-2 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <section className="col-span-5 space-y-2 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
             <h2 className="font-semibold text-white">待办与预约回访单（{briefsList.length}）</h2>
             {briefsList.length === 0 ? (
-              <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+              <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-[#9b9b9b]">
                 暂无待跟进回访单
               </div>
             ) : (
@@ -1921,15 +1921,15 @@ export function CallsPage() {
                     onClick={() => setSelectedBriefId(b.id)}
                     className={`w-full rounded-xl border p-3 text-left ${
                       selectedBrief?.id === b.id
-                        ? 'border-sky-400/50 bg-sky-500/10'
-                        : 'border-white/10 bg-white/[0.03]'
+                        ? 'border-[#81ff07]/40 bg-[#81ff07]/10'
+                        : 'border-white/[0.09] bg-white/[0.03]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2 font-medium text-white">
                       <span className="truncate">
                         {customer.primary}
                         {customer.phone && customer.primary !== customer.phone ? (
-                          <span className="ml-1.5 font-mono text-[11px] font-normal text-slate-400">
+                          <span className="ml-1.5 font-mono text-[11px] font-normal text-[#9b9b9b]">
                             {customer.phone}
                           </span>
                         ) : null}
@@ -1943,9 +1943,9 @@ export function CallsPage() {
                         <span className="text-[11px] text-amber-300">{briefStatusLabel(b.status)}</span>
                       </div>
                     </div>
-                    <div className="mt-1 truncate text-slate-300">{b.latest_note || '暂无跟进备注'}</div>
+                    <div className="mt-1 truncate text-[#c4c4c4]">{b.latest_note || '暂无跟进备注'}</div>
                     {b.remind_at && (
-                      <div className="mt-1 font-mono text-[11px] text-sky-300">预约提醒：{b.remind_at}</div>
+                      <div className="mt-1 font-mono text-[11px] text-[#81ff07]">预约提醒：{b.remind_at}</div>
                     )}
                   </button>
                 )
@@ -1953,23 +1953,23 @@ export function CallsPage() {
             )}
           </section>
 
-          <section className="col-span-7 space-y-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+          <section className="col-span-7 space-y-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
             <h2 className="font-semibold text-white">多轮跟进时间轴与到期预约</h2>
             {selectedBrief ? (
               <>
-                <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/60 p-3">
+                <div className="max-h-48 space-y-2 overflow-y-auto rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
                   {(selectedBrief.notes_log ?? []).length === 0 ? (
-                    <div className="text-slate-400">暂无历史跟进记录，提交后将按时间顺序追加</div>
+                    <div className="text-[#9b9b9b]">暂无历史跟进记录，提交后将按时间顺序追加</div>
                   ) : (
                     (selectedBrief.notes_log ?? []).map((item, idx) => (
-                      <div key={idx} className="rounded-lg border border-white/10 bg-white/[0.03] p-2">
-                        <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <div key={idx} className="rounded-lg border border-white/[0.09] bg-white/[0.03] p-2">
+                        <div className="flex items-center justify-between text-[11px] text-[#9b9b9b]">
                           <span>
                             {item.actor || '坐席'} · {intentLabel(item.outcome_tag)}
                           </span>
                           <span className="font-mono">{item.at || '—'}</span>
                         </div>
-                        <div className="mt-1 text-slate-100">{item.note}</div>
+                        <div className="mt-1 text-white">{item.note}</div>
                       </div>
                     ))
                   )}
@@ -1977,12 +1977,12 @@ export function CallsPage() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">意向与结果标签</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">意向与结果标签</FieldLabel>
                     <select
                       aria-label="意向与结果标签"
                       value={followupOutcome}
                       onChange={(e) => setFollowupOutcome(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                     >
                       <option value="high">高意向待推进</option>
                       <option value="medium">常规跟进中</option>
@@ -1991,30 +1991,30 @@ export function CallsPage() {
                     </select>
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-300">下次到点提醒时间（选填）</FieldLabel>
+                    <FieldLabel className="text-[#c4c4c4]">下次到点提醒时间（选填）</FieldLabel>
                     <input
                       aria-label="下次到点提醒时间"
                       type="datetime-local"
                       value={followupRemindAt}
                       onChange={(e) => setFollowupRemindAt(e.target.value)}
-                      className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
 
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">追加跟进备注</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">追加跟进备注</FieldLabel>
                   <textarea
                     aria-label="追加跟进备注"
                     rows={2}
                     value={followupNote}
                     onChange={(e) => setFollowupNote(e.target.value)}
-                    className="rounded-lg border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+                    className="rounded-lg border border-white/[0.09] bg-white/[0.04] p-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                   />
                 </Field>
 
                 <div className="flex items-center justify-between">
-                  <label className="inline-flex cursor-pointer items-center gap-2 text-slate-300">
+                  <label className="inline-flex cursor-pointer items-center gap-2 text-[#c4c4c4]">
                     <input
                       type="checkbox"
                       aria-label="到点自动入队智能回拨"
@@ -2027,23 +2027,23 @@ export function CallsPage() {
                   <button
                     type="button"
                     onClick={() => void submitFollowup()}
-                    className="h-9 rounded-full bg-sky-600 px-4 font-medium text-white hover:bg-sky-500"
+                    className="h-9 rounded-full bg-[#81ff07] px-4 font-medium text-black font-semibold hover:brightness-105"
                   >
                     追加跟进记录
                   </button>
                 </div>
               </>
             ) : (
-              <div className="text-slate-400">选中左侧跟进单后可查看完整多轮时间轴</div>
+              <div className="text-[#9b9b9b]">选中左侧跟进单后可查看完整多轮时间轴</div>
             )}
           </section>
         </div>
       )}
 
       {viewMode === 'audits' && (
-        <section className="overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424]">
+        <section className="overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-white/10 bg-slate-950/60 text-slate-400">
+            <thead className="border-b border-white/[0.09] bg-white/[0.04] text-[#9b9b9b]">
               <tr className="h-9">
                 <th className="px-3">序号</th>
                 <th className="px-3">操作员</th>
@@ -2056,7 +2056,7 @@ export function CallsPage() {
             <tbody className="divide-y divide-white/5">
               {audits.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="px-3 py-8 text-center text-slate-400">
+                  <td colSpan={6} className="px-3 py-8 text-center text-[#9b9b9b]">
                     暂无审计日志记录
                   </td>
                 </tr>
@@ -2065,12 +2065,12 @@ export function CallsPage() {
                   .filter((a) => !query || a.summary.includes(query) || a.actor.includes(query))
                   .map((a) => (
                     <tr key={a.id} className="h-9">
-                      <td className="px-3 tabular-nums text-slate-400">{a.seq}</td>
+                      <td className="px-3 tabular-nums text-[#9b9b9b]">{a.seq}</td>
                       <td className="px-3 text-white">{a.actor}</td>
-                      <td className="px-3 font-mono text-sky-300">{a.action}</td>
+                      <td className="px-3 font-mono text-[#81ff07]">{a.action}</td>
                       <td className="px-3 text-emerald-300">{a.authFactor}</td>
-                      <td className="px-3 text-slate-200">{a.summary}</td>
-                      <td className="px-3 font-mono text-slate-400">{a.rowHash}</td>
+                      <td className="px-3 text-white/85">{a.summary}</td>
+                      <td className="px-3 font-mono text-[#9b9b9b]">{a.rowHash}</td>
                     </tr>
                   ))
               )}

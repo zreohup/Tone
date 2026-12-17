@@ -804,13 +804,13 @@ export default function VoiceStudio({
     const statusBadge = item.engine_ready
       ? isLocal
         ? { text: '本地就绪', cls: 'bg-emerald-500/20 text-emerald-300 border-emerald-400/30' }
-        : { text: '云端就绪', cls: 'bg-sky-500/20 text-sky-300 border-sky-400/30' }
+        : { text: '云端就绪', cls: 'bg-[#81ff07]/10 text-[#81ff07] border-[#81ff07]/40' }
       : { text: '需先配置引擎', cls: 'bg-amber-500/15 text-amber-300 border-amber-400/30' }
 
     return (
       <div
         key={key}
-        className="flex flex-col justify-between gap-2.5 rounded-xl border border-white/10 bg-white/[0.03] p-3"
+        className="flex flex-col justify-between gap-2.5 rounded-xl border border-white/[0.09] bg-white/[0.03] p-3"
       >
         <div className="space-y-1.5">
           <div className="flex items-start justify-between gap-2">
@@ -818,7 +818,7 @@ export default function VoiceStudio({
               <div className="truncate text-sm font-semibold text-white">
                 {displayVoiceName(item.name, item.speaker_ref)}
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-400">
+              <div className="mt-0.5 text-[11px] text-[#9b9b9b]">
                 {engineKindLabel(item.engine_kind)} · {genderLabel(item.gender)} · {item.lang || 'zh-CN'}
               </div>
             </div>
@@ -832,7 +832,7 @@ export default function VoiceStudio({
               {item.tags.slice(0, 4).map((tag) => (
                 <span
                   key={tag}
-                  className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-slate-300"
+                  className="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#c4c4c4]"
                 >
                   {tag}
                 </span>
@@ -841,7 +841,7 @@ export default function VoiceStudio({
           )}
 
           {item.sample_text && (
-            <p className="line-clamp-2 text-[11px] leading-relaxed text-slate-400">{item.sample_text}</p>
+            <p className="line-clamp-2 text-[11px] leading-relaxed text-[#9b9b9b]">{item.sample_text}</p>
           )}
         </div>
 
@@ -849,7 +849,7 @@ export default function VoiceStudio({
           <button
             type="button"
             onClick={() => void handleCatalogPreview(item)}
-            className="flex-1 rounded-lg border border-sky-400/35 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
+            className="flex-1 rounded-lg border border-sky-400/35 bg-[#81ff07]/10 px-2.5 py-1.5 text-xs font-medium text-[#c4c4c4] hover:brightness-105/20"
           >
             {isPreviewing ? '停止试听' : '一键试听'}
           </button>
@@ -862,7 +862,7 @@ export default function VoiceStudio({
               type="button"
               disabled={isAdopting}
               onClick={() => void handleAdoptPreset(item)}
-              className="flex-1 rounded-lg bg-sky-600 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+              className="flex-1 rounded-lg bg-[#81ff07] px-2.5 py-1.5 text-xs font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
             >
               {isAdopting ? '选用中' : '选用至本组织'}
             </button>
@@ -878,17 +878,17 @@ export default function VoiceStudio({
   return (
     <section
       data-testid="voice-studio"
-      className="col-span-12 space-y-4 rounded-2xl border border-white/10 bg-[#0d1424] p-4 text-xs"
+      className="col-span-12 space-y-4 rounded-2xl border border-white/[0.09] bg-[#171717] p-4 text-xs"
     >
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.09] pb-3">
         <div>
           <h2 className="text-base font-semibold text-white">三模态音色工坊</h2>
-          <p className="mt-0.5 text-[11px] text-slate-400">
+          <p className="mt-0.5 text-[11px] text-[#9b9b9b]">
             支持免录音官方预置选用、一句话自然语言音色定制，以及 10 秒活体授权声纹克隆
           </p>
         </div>
 
-        <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-slate-950/70 p-1" role="tablist" aria-label="音色工坊模式切换">
+        <div className="flex items-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.04] p-1" role="tablist" aria-label="音色工坊模式切换">
           <button
             type="button"
             role="tab"
@@ -896,8 +896,8 @@ export default function VoiceStudio({
             onClick={() => setActiveTab('catalog')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'catalog'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[#81ff07] font-semibold text-black'
+                : 'text-[#c4c4c4] hover:bg-white/[0.06] hover:text-black font-semibold'
             }`}
           >
             官方预置音色库
@@ -909,8 +909,8 @@ export default function VoiceStudio({
             onClick={() => setActiveTab('design')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'design'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[#81ff07] font-semibold text-black'
+                : 'text-[#c4c4c4] hover:bg-white/[0.06] hover:text-black font-semibold'
             }`}
           >
             一句话音色设计
@@ -922,8 +922,8 @@ export default function VoiceStudio({
             onClick={() => setActiveTab('clone')}
             className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               activeTab === 'clone'
-                ? 'bg-sky-600 text-white'
-                : 'text-slate-300 hover:bg-white/[0.06] hover:text-white'
+                ? 'bg-[#81ff07] font-semibold text-black'
+                : 'text-[#c4c4c4] hover:bg-white/[0.06] hover:text-black font-semibold'
             }`}
           >
             真人授权声纹克隆
@@ -950,7 +950,7 @@ export default function VoiceStudio({
             <button
               type="button"
               onClick={() => setEngineConfigNotice('')}
-              className="rounded-lg border border-white/15 bg-white/[0.05] px-2 py-1 text-xs text-slate-200 hover:bg-white/[0.1]"
+              className="rounded-lg border border-white/[0.16] bg-white/[0.05] px-2 py-1 text-xs text-white/85 hover:bg-white/[0.1]"
             >
               关闭提示
             </button>
@@ -963,12 +963,12 @@ export default function VoiceStudio({
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div className="flex flex-wrap items-end gap-3">
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">性别筛选</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">性别筛选</FieldLabel>
                 <select
                   aria-label="性别筛选"
                   value={genderFilter}
                   onChange={(e) => setGenderFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   <option value="all">全部性别</option>
                   <option value="female">女声</option>
@@ -978,12 +978,12 @@ export default function VoiceStudio({
               </Field>
 
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">语种筛选</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">语种筛选</FieldLabel>
                 <select
                   aria-label="语种筛选"
                   value={langFilter}
                   onChange={(e) => setLangFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   <option value="all">全部语种</option>
                   {availableLangs.map((lang) => (
@@ -995,12 +995,12 @@ export default function VoiceStudio({
               </Field>
 
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">场景标签</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">场景标签</FieldLabel>
                 <select
                   aria-label="场景标签"
                   value={tagFilter}
                   onChange={(e) => setTagFilter(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-slate-950 px-3 text-white"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-3 text-white"
                 >
                   <option value="all">全部标签</option>
                   {availableTags.map((tag) => (
@@ -1016,7 +1016,7 @@ export default function VoiceStudio({
               type="button"
               disabled={catalogLoading}
               onClick={() => void loadCatalog()}
-              className="h-9 rounded-lg border border-white/15 bg-white/[0.05] px-3 text-slate-200 hover:bg-white/[0.1] disabled:opacity-50"
+              className="h-9 rounded-lg border border-white/[0.16] bg-white/[0.05] px-3 text-white/85 hover:bg-white/[0.1] disabled:opacity-50"
             >
               {catalogLoading ? '刷新目录中' : '刷新预置目录'}
             </button>
@@ -1029,7 +1029,7 @@ export default function VoiceStudio({
           )}
 
           {catalogLoading && catalog.length === 0 ? (
-            <div className="rounded-xl border border-white/10 bg-white/[0.02] p-6 text-center text-slate-400">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-6 text-center text-[#9b9b9b]">
               正在加载官方预置音色目录...
             </div>
           ) : (
@@ -1037,10 +1037,10 @@ export default function VoiceStudio({
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-semibold text-emerald-300">本地离线可用</h3>
-                  <span className="text-[11px] text-slate-400">共 {localCatalog.length} 款离线音色，零外网依赖</span>
+                  <span className="text-[11px] text-[#9b9b9b]">共 {localCatalog.length} 款离线音色，零外网依赖</span>
                 </div>
                 {localCatalog.length === 0 ? (
-                  <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+                  <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-[#9b9b9b]">
                     当前筛选条件下暂无本地离线预置音色
                   </div>
                 ) : (
@@ -1050,13 +1050,13 @@ export default function VoiceStudio({
                 )}
               </div>
 
-              <div className="space-y-2 border-t border-white/10 pt-3">
+              <div className="space-y-2 border-t border-white/[0.09] pt-3">
                 <div className="flex items-center justify-between">
-                  <h3 className="text-sm font-semibold text-sky-300">云端高表现力</h3>
-                  <span className="text-[11px] text-slate-400">共 {cloudCatalog.length} 款云端音色，支持自动本地降级</span>
+                  <h3 className="text-sm font-semibold text-[#81ff07]">云端高表现力</h3>
+                  <span className="text-[11px] text-[#9b9b9b]">共 {cloudCatalog.length} 款云端音色，支持自动本地降级</span>
                 </div>
                 {cloudCatalog.length === 0 ? (
-                  <div className="rounded-xl border border-white/10 bg-white/[0.02] p-4 text-slate-400">
+                  <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-4 text-[#9b9b9b]">
                     当前筛选条件下暂无云端高表现力预置音色
                   </div>
                 ) : (
@@ -1073,7 +1073,7 @@ export default function VoiceStudio({
       {activeTab === 'design' && (
         <div className="space-y-4">
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-300">选择语音设计引擎</div>
+            <div className="text-xs font-medium text-[#c4c4c4]">选择语音设计引擎</div>
             <div className="grid grid-cols-2 gap-2 md:grid-cols-5">
               {Object.entries(ENGINE_META).map(([kind, meta]) => {
                 const ready = Boolean(engineReadiness[kind])
@@ -1085,8 +1085,8 @@ export default function VoiceStudio({
                     onClick={() => setDesignEngine(kind)}
                     className={`flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-colors ${
                       selected
-                        ? 'border-sky-400 bg-sky-500/15 text-white'
-                        : 'border-white/10 bg-white/[0.03] text-slate-300 hover:bg-white/[0.06]'
+                        ? 'border-sky-400 bg-[#81ff07]/10 text-black font-semibold'
+                        : 'border-white/[0.09] bg-white/[0.03] text-[#c4c4c4] hover:bg-white/[0.06]'
                     }`}
                   >
                     <span className="font-medium">{meta.label}</span>
@@ -1095,7 +1095,7 @@ export default function VoiceStudio({
                         ready
                           ? meta.group === 'local'
                             ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-sky-500/20 text-sky-300'
+                            : 'bg-[#81ff07]/10 text-[#81ff07]'
                           : 'bg-amber-500/15 text-amber-300'
                       }`}
                     >
@@ -1130,7 +1130,7 @@ export default function VoiceStudio({
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-200">情绪细腻度（建议 0.25 至 0.30）</FieldLabel>
+                    <FieldLabel className="text-white/85">情绪细腻度（建议 0.25 至 0.30）</FieldLabel>
                     <input
                       aria-label="情绪细腻度"
                       type="number"
@@ -1139,11 +1139,11 @@ export default function VoiceStudio({
                       step="0.02"
                       value={emoAlpha}
                       onChange={(e) => setEmoAlpha(e.target.value)}
-                      className="h-9 rounded-lg border border-white/15 bg-slate-950/70 px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.16] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                   <Field className="flex flex-col gap-1">
-                    <FieldLabel className="text-slate-200">音质精细度（数值越高细节越丰富）</FieldLabel>
+                    <FieldLabel className="text-white/85">音质精细度（数值越高细节越丰富）</FieldLabel>
                     <input
                       aria-label="音质精细度"
                       type="number"
@@ -1152,7 +1152,7 @@ export default function VoiceStudio({
                       step="1"
                       value={cfmSteps}
                       onChange={(e) => setCfmSteps(e.target.value)}
-                      className="h-9 rounded-lg border border-white/15 bg-slate-950/70 px-3 font-mono text-white outline-none focus:border-sky-400"
+                      className="h-9 rounded-lg border border-white/[0.16] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </Field>
                 </div>
@@ -1160,7 +1160,7 @@ export default function VoiceStudio({
             )}
 
             {designEngine === 'local_ming' && (
-              <div className="space-y-2 rounded-xl border border-sky-400/30 bg-sky-500/10 p-3 text-sky-100">
+              <div className="space-y-2 rounded-xl border border-[#81ff07]/40 bg-[#81ff07]/10 p-3 text-black font-semibold">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="font-medium text-white">蚂蚁百灵表达模式（二者互斥）</span>
                   <div className="flex gap-1.5">
@@ -1169,8 +1169,8 @@ export default function VoiceStudio({
                       onClick={() => setMingMode('attribute')}
                       className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
                         mingMode === 'attribute'
-                          ? 'bg-sky-600 text-white'
-                          : 'border border-white/15 bg-white/[0.05] text-slate-300'
+                          ? 'bg-[#81ff07] font-semibold text-black'
+                          : 'border border-white/[0.16] bg-white/[0.05] text-[#c4c4c4]'
                       }`}
                     >
                       音色属性定制
@@ -1180,15 +1180,15 @@ export default function VoiceStudio({
                       onClick={() => setMingMode('freeform')}
                       className={`rounded-lg px-2.5 py-1 text-[11px] font-medium ${
                         mingMode === 'freeform'
-                          ? 'bg-sky-600 text-white'
-                          : 'border border-white/15 bg-white/[0.05] text-slate-300'
+                          ? 'bg-[#81ff07] font-semibold text-black'
+                          : 'border border-white/[0.16] bg-white/[0.05] text-[#c4c4c4]'
                       }`}
                     >
                       导演自由表达
                     </button>
                   </div>
                 </div>
-                <p className="text-[11px] leading-relaxed text-sky-200/90">
+                <p className="text-[11px] leading-relaxed text-[#c4c4c4]/90">
                   {mingMode === 'freeform'
                     ? '当前已启用「导演自由表达」：可在试听台词中自然融入呼吸、轻笑、停顿等副语言演绎，系统将自动屏蔽音色属性与性别标签以避免模式冲突。'
                     : '当前已启用「音色属性定制」：按音色特征描述生成专属音色，不可与「导演自由表达」副语言模式混传。'}
@@ -1198,7 +1198,7 @@ export default function VoiceStudio({
           </div>
 
           <div className="space-y-2">
-            <div className="text-xs font-medium text-slate-300">企业常用音色灵感胶囊（点击一键填入）</div>
+            <div className="text-xs font-medium text-[#c4c4c4]">企业常用音色灵感胶囊（点击一键填入）</div>
             <div className="flex flex-wrap gap-2">
               {ENTERPRISE_PROMPT_CAPSULES.map((cap) => (
                 <button
@@ -1210,7 +1210,7 @@ export default function VoiceStudio({
                     setDesignGender(cap.gender)
                     setDesignVoiceName(cap.title)
                   }}
-                  className="rounded-full border border-sky-400/30 bg-sky-500/10 px-3 py-1.5 text-xs text-sky-200 hover:bg-sky-500/20"
+                  className="rounded-full border border-[#81ff07]/40 bg-[#81ff07]/10 px-3 py-1.5 text-xs text-[#c4c4c4] hover:brightness-105/20"
                 >
                   {cap.title}
                 </button>
@@ -1220,35 +1220,35 @@ export default function VoiceStudio({
 
           <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
             <Field className="flex flex-col gap-1 md:col-span-2">
-              <FieldLabel className="text-slate-300">音色特征描述</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">音色特征描述</FieldLabel>
               <textarea
                 aria-label="音色特征描述"
                 rows={3}
                 value={voicePrompt}
                 onChange={(e) => setVoicePrompt(e.target.value)}
-                className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5 text-white outline-none focus:border-sky-400"
+                className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-2.5 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
             <div className="flex flex-col justify-between gap-2">
               <Field className="flex flex-col gap-1">
-                <FieldLabel className="text-slate-300">专属音色命名</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">专属音色命名</FieldLabel>
                 <input
                   aria-label="专属音色命名"
                   value={designVoiceName}
                   onChange={(e) => setDesignVoiceName(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
               </Field>
 
               <div className="grid grid-cols-2 gap-2">
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">音色性别</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">音色性别</FieldLabel>
                   <select
                     aria-label="音色性别"
                     value={designGender}
                     onChange={(e) => setDesignGender(e.target.value as 'female' | 'male' | 'neutral')}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white"
                   >
                     <option value="female">女声</option>
                     <option value="male">男声</option>
@@ -1257,12 +1257,12 @@ export default function VoiceStudio({
                 </Field>
 
                 <Field className="flex flex-col gap-1">
-                  <FieldLabel className="text-slate-300">目标语种</FieldLabel>
+                  <FieldLabel className="text-[#c4c4c4]">目标语种</FieldLabel>
                   <select
                     aria-label="目标语种"
                     value={designLang}
                     onChange={(e) => setDesignLang(e.target.value)}
-                    className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                    className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white"
                   >
                     <option value="zh-CN">中文普通话</option>
                     <option value="en-US">英文</option>
@@ -1272,19 +1272,19 @@ export default function VoiceStudio({
             </div>
 
             <Field className="flex flex-col gap-1 md:col-span-3">
-              <FieldLabel className="text-slate-300">试听台词文本</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">试听台词文本</FieldLabel>
               <div className="flex flex-wrap gap-2">
                 <input
                   aria-label="试听台词文本"
                   value={previewText}
                   onChange={(e) => setPreviewText(e.target.value)}
-                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                  className="h-10 min-w-0 flex-1 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                 />
                 <button
                   type="button"
                   disabled={designing}
                   onClick={() => void handleGenerateDesign()}
-                  className="h-10 rounded-xl bg-sky-600 px-4 font-medium text-white hover:bg-sky-500 disabled:opacity-50"
+                  className="h-10 rounded-xl bg-[#81ff07] px-4 font-medium text-black font-semibold hover:brightness-105 disabled:opacity-50"
                 >
                   {designing ? '正在生成候选音色...' : '生成 3 组候选音色'}
                 </button>
@@ -1293,10 +1293,10 @@ export default function VoiceStudio({
           </div>
 
           {candidates.length > 0 && (
-            <div className="space-y-2 border-t border-white/10 pt-3">
+            <div className="space-y-2 border-t border-white/[0.09] pt-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">候选音色试听对比</h3>
-                <span className="text-[11px] text-slate-400">试听片段均已嵌入合规盲水印，定稿后自动持久化</span>
+                <span className="text-[11px] text-[#9b9b9b]">试听片段均已嵌入合规盲水印，定稿后自动持久化</span>
               </div>
               <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
                 {candidates.map((cand, idx) => {
@@ -1307,7 +1307,7 @@ export default function VoiceStudio({
                   return (
                     <div
                       key={cand.index}
-                      className="flex flex-col justify-between gap-3 rounded-xl border border-white/10 bg-white/[0.03] p-3"
+                      className="flex flex-col justify-between gap-3 rounded-xl border border-white/[0.09] bg-white/[0.03] p-3"
                     >
                       <div className="space-y-1.5">
                         <div className="flex items-center justify-between">
@@ -1316,7 +1316,7 @@ export default function VoiceStudio({
                             盲水印已保护
                           </span>
                         </div>
-                        <div className="flex items-center gap-3 text-[11px] text-slate-400 tabular-nums">
+                        <div className="flex items-center gap-3 text-[11px] text-[#9b9b9b] tabular-nums">
                           <span>时长 {durSec} 秒</span>
                           <span>信噪比 {snrText}</span>
                         </div>
@@ -1326,7 +1326,7 @@ export default function VoiceStudio({
                         <button
                           type="button"
                           onClick={() => void handlePlayCandidate(cand)}
-                          className="w-full rounded-lg border border-sky-400/35 bg-sky-500/10 py-1.5 text-xs font-medium text-sky-200 hover:bg-sky-500/20"
+                          className="w-full rounded-lg border border-sky-400/35 bg-[#81ff07]/10 py-1.5 text-xs font-medium text-[#c4c4c4] hover:brightness-105/20"
                         >
                           {isPlaying ? '停止播放' : '试听该候选音色'}
                         </button>
@@ -1351,17 +1351,17 @@ export default function VoiceStudio({
       {activeTab === 'clone' && (
         <div className="grid grid-cols-1 gap-4 md:grid-cols-12">
           <div className="space-y-3 md:col-span-7">
-            <div className="rounded-xl border border-sky-400/30 bg-sky-500/10 p-3">
-              <div className="text-slate-400">10 秒一次性随机活体口令（两分钟内有效）：</div>
-              <div className="mt-1 text-sm font-semibold text-sky-200">{cloneChallenge}</div>
+            <div className="rounded-xl border border-[#81ff07]/40 bg-[#81ff07]/10 p-3">
+              <div className="text-[#9b9b9b]">10 秒一次性随机活体口令（两分钟内有效）：</div>
+              <div className="mt-1 text-sm font-semibold text-[#c4c4c4]">{cloneChallenge}</div>
             </div>
 
-            <div className="rounded-xl border border-white/10 bg-slate-950/60 p-3">
-              <div className="flex items-center justify-between text-xs text-slate-300">
+            <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
+              <div className="flex items-center justify-between text-xs text-[#c4c4c4]">
                 <span>实时麦克风电平与信噪比门禁（要求不低于 15.0 dB）</span>
                 <span
                   className={`tabular-nums font-medium ${
-                    cloneSnrDb >= 15 ? 'text-emerald-300' : cloneSnrDb > 0 ? 'text-amber-300' : 'text-slate-400'
+                    cloneSnrDb >= 15 ? 'text-emerald-300' : cloneSnrDb > 0 ? 'text-amber-300' : 'text-[#9b9b9b]'
                   }`}
                 >
                   {cloneSnrDb > 0 ? `${cloneSnrDb.toFixed(1)} dB` : '待采样'}
@@ -1382,39 +1382,39 @@ export default function VoiceStudio({
               <button
                 type="button"
                 onClick={() => void toggleCloneSample()}
-                className="rounded-xl bg-sky-600 px-4 py-2 font-medium text-white hover:bg-sky-500"
+                className="rounded-xl bg-[#81ff07] px-4 py-2 font-medium text-black font-semibold hover:brightness-105"
               >
                 {cloneRecording ? '结束采样并提交建档' : '开始 10 秒活体采样'}
               </button>
               <button
                 type="button"
                 onClick={replayClonePcm}
-                className="rounded-xl border border-white/15 bg-white/[0.05] px-4 py-2 text-slate-200 hover:bg-white/[0.1]"
+                className="rounded-xl border border-white/[0.16] bg-white/[0.05] px-4 py-2 text-white/85 hover:bg-white/[0.1]"
               >
                 原声复听
               </button>
             </div>
           </div>
 
-          <div className="space-y-3 rounded-xl border border-white/10 bg-white/[0.02] p-3 md:col-span-5">
+          <div className="space-y-3 rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 md:col-span-5">
             <h3 className="text-sm font-semibold text-white">真人声音授权与建档信息</h3>
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">克隆音色名称</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">克隆音色名称</FieldLabel>
               <input
                 aria-label="克隆音色名称"
                 value={cloneName}
                 onChange={(e) => setCloneName(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-slate-300">书面授权文件哈希（可选，留空自动生成校验摘要）</FieldLabel>
+              <FieldLabel className="text-[#c4c4c4]">书面授权文件哈希（可选，留空自动生成校验摘要）</FieldLabel>
               <input
                 aria-label="书面授权文件哈希"
                 value={cloneAuthHash}
                 onChange={(e) => setCloneAuthHash(e.target.value)}
-                className="h-9 rounded-lg border border-white/10 bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-sky-400"
+                className="h-9 rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 font-mono text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
@@ -1424,7 +1424,7 @@ export default function VoiceStudio({
               onCheckedChange={setCloneAuthorized}
             />
 
-            <div className="rounded-lg border border-white/10 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
+            <div className="rounded-lg border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-[11px] text-[#9b9b9b]">
               当前组织已建档真人克隆音色：{clonedVoicesCount} 个。如无需克隆真人声线，可切换至「官方预置音色库」或「一句话音色设计」免录音立即启用。
             </div>
           </div>

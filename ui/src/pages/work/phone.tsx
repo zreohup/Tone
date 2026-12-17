@@ -2,6 +2,7 @@ import { Field, FieldLabel } from '@ui-sdk/react/field'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { SliderField, SwitchField, useGlassEnv } from '../../components/controls-gate'
 import { CustomerTagBadges, CustomerTagsDrawer, LiveWall } from '../../components/live-wall'
+import { PipelineStrip } from '../../components/pipeline'
 import { ToneAura, type ToneAuraState } from '../../components/tone-aura'
 import { GlassActionButton } from '../../components/liquid-glass/glass-action-button'
 import { GlassButtonGroup, GlassButtonGroupItem } from '../../components/liquid-glass/glass-button-group'
@@ -133,7 +134,7 @@ const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string
   standby: {
     label: '待机休眠',
     dotClass: 'bg-slate-400',
-    pillClass: 'border-white/15 bg-white/[0.04] text-slate-300',
+    pillClass: 'border-white/[0.16] bg-white/[0.04] text-[#c4c4c4]',
   },
   live: {
     label: '实时对话中',
@@ -143,7 +144,7 @@ const VOICE_STATE_META: Record<VoiceCallState, { label: string; dotClass: string
   task_running: {
     label: '后台处理中',
     dotClass: 'bg-sky-400',
-    pillClass: 'border-sky-400/40 bg-sky-500/15 text-sky-200',
+    pillClass: 'border-[#81ff07]/40 bg-[#81ff07]/10 text-[#c4c4c4]',
   },
   takeover: {
     label: '已转人工接管',
@@ -661,15 +662,16 @@ export function PhonePage() {
   return (
     <div data-testid="page-p2" className="space-y-4">
       <LiveWall onTakeover={handleWallTakeover} />
+      <PipelineStrip />
       <div className="grid grid-cols-12 gap-4">
-      <section className="col-span-3 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
+      <section className="col-span-3 flex flex-col gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
         {dueReminders.length > 0 && (
           <div data-testid="due-reminders-panel" className="space-y-1.5 rounded-xl border border-amber-400/40 bg-amber-500/15 p-2.5 text-xs">
             <div className="font-semibold text-amber-200">到点待回访提醒（{dueReminders.length}）</div>
             {dueReminders.slice(0, 3).map((r) => (
-              <div key={r.brief_id} className="space-y-1 rounded-lg bg-slate-950/60 p-2">
+              <div key={r.brief_id} className="space-y-1 rounded-lg bg-white/[0.04] p-2">
                 <div className="font-medium text-white">{r.title || r.phone || r.brief_id}</div>
-                {r.latest_note && <div className="text-[11px] text-slate-300">{r.latest_note}</div>}
+                {r.latest_note && <div className="text-[11px] text-[#c4c4c4]">{r.latest_note}</div>}
                 <div className="flex gap-1.5 pt-1">
                   {r.phone && (
                     <button
@@ -684,7 +686,7 @@ export function PhonePage() {
                           notify('回拨失败', formatUserError(err, '软电话尚未就绪，请先切换为示闲状态'), 'error')
                         }
                       }}
-                      className="rounded bg-sky-600 px-2 py-0.5 text-[11px] text-white"
+                      className="rounded bg-[#81ff07] px-2 py-0.5 text-[11px] text-black font-semibold"
                     >
                       一键直拨
                     </button>
@@ -706,14 +708,14 @@ export function PhonePage() {
                         notify('延后失败', formatUserError(err, '预约延后请求未通过，请稍后重试'), 'error')
                       }
                     }}
-                    className="rounded border border-white/15 px-2 py-0.5 text-[11px] text-slate-200"
+                    className="rounded border border-white/[0.16] px-2 py-0.5 text-[11px] text-white/85"
                   >
                     延后一刻钟
                   </button>
                   <button
                     type="button"
                     onClick={() => dismissReminder(r.brief_id)}
-                    className="rounded border border-white/10 px-2 py-0.5 text-[11px] text-slate-400"
+                    className="rounded border border-white/[0.09] px-2 py-0.5 text-[11px] text-[#9b9b9b]"
                   >
                     忽略
                   </button>
@@ -725,7 +727,7 @@ export function PhonePage() {
 
         <div className="flex items-center justify-between">
           <h1 className="text-sm font-semibold text-white">通话控制</h1>
-          <span className="text-[11px] text-slate-400">
+          <span className="text-[11px] text-[#9b9b9b]">
             {seatState === 'standby_queued' ? '满席候补中' : '动态凭证保活'}
           </span>
         </div>
@@ -776,13 +778,13 @@ export function PhonePage() {
         />
 
         <Field className="flex flex-col gap-1.5">
-          <FieldLabel className="text-xs text-slate-300">排队检索或直拨号码</FieldLabel>
+          <FieldLabel className="text-xs text-[#c4c4c4]">排队检索或直拨号码</FieldLabel>
           <div className="flex gap-2">
             <input
               aria-label="排队检索或直拨号码"
               value={dialQuery}
               onChange={(e) => setDialQuery(e.target.value)}
-              className="h-10 min-w-0 flex-1 rounded-xl border border-white/10 bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-sky-400"
+              className="h-10 min-w-0 flex-1 rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 text-sm text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
             />
             <button
               type="button"
@@ -797,7 +799,7 @@ export function PhonePage() {
                   notify('发起外呼失败', formatUserError(err, '软电话未就绪，请先切换为示闲状态'), 'error')
                 }
               }}
-              className="h-10 rounded-xl bg-sky-600 px-3 text-xs font-medium text-white hover:bg-sky-500 disabled:opacity-40"
+              className="h-10 rounded-xl bg-[#81ff07] px-3 text-xs font-medium text-black font-semibold hover:brightness-105 disabled:opacity-40"
             >
               呼出
             </button>
@@ -839,7 +841,7 @@ export function PhonePage() {
           </GlassButtonGroupItem>
         </GlassButtonGroup>
 
-        <div className="space-y-3 rounded-xl border border-white/10 bg-slate-950/50 p-3">
+        <div className="space-y-3 rounded-xl border border-white/[0.09] bg-[#0a0a0a]/50 p-3">
           <SliderField
             label="耳麦增益"
             value={gain}
@@ -851,7 +853,7 @@ export function PhonePage() {
             }}
           />
           <SwitchField label="轻量视图" checked={liteMode} onCheckedChange={setLiteMode} />
-          <div className="text-[11px] text-slate-400">耳麦通道：{headsets[0]}</div>
+          <div className="text-[11px] text-[#9b9b9b]">耳麦通道：{headsets[0]}</div>
         </div>
 
         <button
@@ -880,7 +882,7 @@ export function PhonePage() {
 
       <section
         data-testid="phone-active-panel"
-        className="relative col-span-5 flex flex-col gap-3 overflow-hidden rounded-2xl border border-white/10 bg-[#0d1424] p-4"
+        className="relative col-span-5 flex flex-col gap-3 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171717] p-4"
       >
         <ToneAura
           scope="panel"
@@ -897,7 +899,7 @@ export function PhonePage() {
               <span className={`size-1.5 rounded-full ${VOICE_STATE_META[voiceCallState].dotClass}`} />
               {VOICE_STATE_META[voiceCallState].label}
             </span>
-            <span className="text-xs text-slate-400">
+            <span className="text-xs text-[#9b9b9b]">
               {isCallActive ? '通话中（已暂停空闲锁屏）' : '空闲待机'}
             </span>
           </div>
@@ -909,10 +911,10 @@ export function PhonePage() {
           displayPhoneCandidateTags.length > 0) && (
           <div
             data-testid="phone-customer-tags-bar"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-xs"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.09] bg-white/[0.03] px-3 py-2 text-xs"
           >
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-[11px] text-slate-400">客户标签</span>
+              <span className="text-[11px] text-[#9b9b9b]">客户标签</span>
               {displayPhoneTags.length > 0 ||
               displayPhoneAddedTags.length > 0 ||
               displayPhoneCandidateTags.length > 0 ? (
@@ -932,7 +934,7 @@ export function PhonePage() {
                   }
                 />
               ) : (
-                <span className="text-[11px] text-slate-500">暂无标签</span>
+                <span className="text-[11px] text-[#737373]">暂无标签</span>
               )}
             </div>
             {activeEntryId && (
@@ -945,7 +947,7 @@ export function PhonePage() {
                     phone: activeCustomerPhone,
                   })
                 }
-                className="rounded-lg border border-sky-400/35 bg-sky-500/10 px-2 py-0.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/20"
+                className="rounded-lg border border-sky-400/35 bg-[#81ff07]/10 px-2 py-0.5 text-[11px] font-medium text-[#c4c4c4] hover:brightness-105/20"
               >
                 查看标签记录
               </button>
@@ -964,16 +966,16 @@ export function PhonePage() {
                 {transferModeLabel(transferCard.mode)}
               </span>
             </div>
-            <div className="space-y-1 text-slate-100">
+            <div className="space-y-1 text-white">
               <div>
                 来电客户：
                 <span className="font-medium text-white">
                   {transferCard.customer_name || transferCard.caller || '当前在途来电'}
                 </span>
-                {transferCard.target ? <span className="ml-2 text-slate-300">目标席位：{transferCard.target}</span> : null}
+                {transferCard.target ? <span className="ml-2 text-[#c4c4c4]">目标席位：{transferCard.target}</span> : null}
               </div>
               <div>转接原因：{transferCard.reason}</div>
-              {transferCard.summary && <div className="text-slate-200">通话摘要：{transferCard.summary}</div>}
+              {transferCard.summary && <div className="text-white/85">通话摘要：{transferCard.summary}</div>}
             </div>
             <div className="flex items-center gap-2 pt-1">
               <button
@@ -987,7 +989,7 @@ export function PhonePage() {
               <button
                 type="button"
                 onClick={() => setTransferCard(null)}
-                className="rounded-lg border border-white/15 bg-white/[0.04] px-3 py-1.5 text-slate-200 hover:bg-white/[0.1]"
+                className="rounded-lg border border-white/[0.16] bg-white/[0.04] px-3 py-1.5 text-white/85 hover:bg-white/[0.1]"
               >
                 收起
               </button>
@@ -998,21 +1000,21 @@ export function PhonePage() {
         {steerNotice && (
           <div
             data-testid="call-steer-banner"
-            className="flex items-start justify-between gap-3 rounded-xl border border-sky-400/45 bg-sky-500/15 p-3 text-xs"
+            className="flex items-start justify-between gap-3 rounded-xl border border-sky-400/45 bg-[#81ff07]/10 p-3 text-xs"
           >
             <div className="space-y-1">
               <div className="flex items-center gap-2">
-                <span className="font-semibold text-sky-200">实时话术指引</span>
-                <span className="rounded-full border border-sky-300/35 bg-sky-500/20 px-2 py-0.5 text-[10px] text-sky-100">
+                <span className="font-semibold text-[#c4c4c4]">实时话术指引</span>
+                <span className="rounded-full border border-sky-300/35 bg-[#81ff07]/10 px-2 py-0.5 text-[10px] text-black font-semibold">
                   {steerNotice.speak_now ? '立即播报' : '下轮生效'}
                 </span>
               </div>
-              <div className="text-slate-100">{steerNotice.directive}</div>
+              <div className="text-white">{steerNotice.directive}</div>
             </div>
             <button
               type="button"
               onClick={() => setSteerNotice(null)}
-              className="shrink-0 rounded-lg border border-white/15 bg-white/[0.05] px-2.5 py-1 text-[11px] text-slate-200 hover:bg-white/[0.12]"
+              className="shrink-0 rounded-lg border border-white/[0.16] bg-white/[0.05] px-2.5 py-1 text-[11px] text-white/85 hover:bg-white/[0.12]"
             >
               知道了
             </button>
@@ -1020,8 +1022,8 @@ export function PhonePage() {
         )}
 
         <GlassCard live={isCallActive} blur={2} tint={0.45} className="h-32 rounded-2xl p-3">
-          <div className="flex items-center justify-between text-[11px] text-slate-300">
-            <span className="text-sky-300">己方语音轨</span>
+          <div className="flex items-center justify-between text-[11px] text-[#c4c4c4]">
+            <span className="text-[#81ff07]">己方语音轨</span>
             <span className="text-amber-300">客户原声轨</span>
           </div>
           <svg viewBox="0 0 400 96" className="h-24 w-full" role="img" aria-label="双轨实时声波">
@@ -1030,9 +1032,9 @@ export function PhonePage() {
           </svg>
         </GlassCard>
 
-        <div className="flex-1 space-y-2 overflow-y-auto rounded-xl border border-white/10 bg-slate-950/60 p-3">
+        <div className="flex-1 space-y-2 overflow-y-auto rounded-xl border border-white/[0.09] bg-white/[0.04] p-3">
           {utterances.length === 0 ? (
-            <div className="flex h-full items-center justify-center text-xs text-slate-400">
+            <div className="flex h-full items-center justify-center text-xs text-[#9b9b9b]">
               等待实时通话接入后自动呈现双轨字幕
             </div>
           ) : (
@@ -1044,26 +1046,26 @@ export function PhonePage() {
                 className={`w-full rounded-xl border p-2.5 text-left text-xs transition-colors ${
                   u.channel === 1
                     ? 'border-amber-500/30 bg-amber-500/10 hover:bg-amber-500/20'
-                    : 'border-white/10 bg-white/[0.03]'
+                    : 'border-white/[0.09] bg-white/[0.03]'
                 }`}
               >
                 <div className="mb-1 flex items-center justify-between text-[11px]">
-                  <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-sky-300'}>
+                  <span className={u.channel === 1 ? 'font-semibold text-amber-300' : 'text-[#81ff07]'}>
                     #{u.seq} {u.speaker}（{u.channel === 1 ? '客户原声' : '己方语音'}）
                   </span>
-                  <span className="tabular-nums text-slate-400">
+                  <span className="tabular-nums text-[#9b9b9b]">
                     {u.startMs}ms - {u.endMs}ms
                   </span>
                 </div>
-                <div className="text-slate-100">{u.text}</div>
+                <div className="text-white">{u.text}</div>
               </button>
             ))
           )}
         </div>
       </section>
 
-      <section className="col-span-4 flex flex-col gap-3 rounded-2xl border border-white/10 bg-[#0d1424] p-4">
-        <div className="flex items-center justify-between rounded-xl border border-white/10 bg-slate-950/70 px-3 py-2 text-xs">
+      <section className="col-span-4 flex flex-col gap-3 rounded-2xl border border-white/[0.09] bg-[#171717] p-4">
+        <div className="flex items-center justify-between rounded-xl border border-white/[0.09] bg-white/[0.04] px-3 py-2 text-xs">
           <span>
             声纹门锁：
             <strong className={gateState === 'locked' ? 'ml-1 text-amber-300' : 'ml-1 text-emerald-300'}>
@@ -1107,7 +1109,7 @@ export function PhonePage() {
             type="button"
             onClick={() => setRightTab('records')}
             className={`flex-1 rounded-lg py-1.5 text-xs font-medium ${
-              rightTab === 'records' ? 'bg-sky-600 text-white' : 'bg-white/[0.04] text-slate-300'
+              rightTab === 'records' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.04] text-[#c4c4c4]'
             }`}
           >
             结构化伴随补证
@@ -1116,7 +1118,7 @@ export function PhonePage() {
             type="button"
             onClick={() => setRightTab('briefs')}
             className={`flex-1 rounded-lg py-1.5 text-xs font-medium ${
-              rightTab === 'briefs' ? 'bg-sky-600 text-white' : 'bg-white/[0.04] text-slate-300'
+              rightTab === 'briefs' ? 'bg-[#81ff07] font-semibold text-black' : 'bg-white/[0.04] text-[#c4c4c4]'
             }`}
           >
             风险简报待办（{briefs.filter((b) => !b.resolved).length}）
@@ -1127,12 +1129,12 @@ export function PhonePage() {
           <div className="flex flex-1 flex-col justify-between gap-3">
             <div className="space-y-2.5">
               <Field className="flex flex-col gap-1 text-xs">
-                <FieldLabel className="text-slate-300">当前采集表单（随通话路由自动绑定）</FieldLabel>
+                <FieldLabel className="text-[#c4c4c4]">当前采集表单（随通话路由自动绑定）</FieldLabel>
                 <select
                   aria-label="选择当前采集表单"
                   value={selectedSchemaId}
                   onChange={(e) => setSelectedSchemaId(e.target.value)}
-                  className="h-9 rounded-lg border border-white/10 bg-slate-950 px-2.5 text-white"
+                  className="h-9 rounded-lg border border-white/[0.09] bg-[#0a0a0a] px-2.5 text-white"
                 >
                   {schemas.length === 0 ? (
                     <option value="">暂无已发布采集表单</option>
@@ -1147,7 +1149,7 @@ export function PhonePage() {
               </Field>
 
               {records.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-xs text-[#9b9b9b]">
                   暂无待填采集字段，可先在「排班与采集表单」中发布采集表单
                 </div>
               ) : (
@@ -1157,12 +1159,12 @@ export function PhonePage() {
                     onClick={() => setActiveFieldKey(rec.key)}
                     className={`rounded-xl border p-3 text-xs ${
                       activeFieldKey === rec.key
-                        ? 'border-sky-400/60 bg-sky-500/10'
-                        : 'border-white/10 bg-white/[0.03]'
+                        ? 'border-sky-400/60 bg-[#81ff07]/10'
+                        : 'border-white/[0.09] bg-white/[0.03]'
                     }`}
                   >
                     <div className="mb-1.5 flex items-center justify-between">
-                      <span className="font-medium text-slate-200">{rec.label}</span>
+                      <span className="font-medium text-white/85">{rec.label}</span>
                       <span className={rec.channel === 1 ? 'text-emerald-300' : 'text-amber-300'}>
                         {rec.channel === 1 ? `已锚定客户原声 #${rec.utteranceSeq}` : '点击左侧客户语句绑定证据'}
                       </span>
@@ -1177,7 +1179,7 @@ export function PhonePage() {
                           ),
                         )
                       }
-                      className="h-9 w-full rounded-lg border border-white/10 bg-slate-950/80 px-2.5 text-xs text-white outline-none focus:border-sky-400"
+                      className="h-9 w-full rounded-lg border border-white/[0.09] bg-[#0a0a0a]/90 px-2.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
                     />
                   </div>
                 ))
@@ -1202,7 +1204,7 @@ export function PhonePage() {
           <div className="flex flex-1 flex-col justify-between gap-3">
             <div className="space-y-2 overflow-y-auto">
               {briefs.length === 0 ? (
-                <div className="rounded-xl border border-white/10 bg-white/[0.02] p-3 text-xs text-slate-400">
+                <div className="rounded-xl border border-white/[0.09] bg-white/[0.02] p-3 text-xs text-[#9b9b9b]">
                   {loadError || '当前暂无待回拨的风险简报'}
                 </div>
               ) : (
@@ -1228,8 +1230,8 @@ export function PhonePage() {
                       }}
                       className={`flex w-full cursor-pointer gap-2.5 rounded-xl border p-2.5 text-left text-xs ${
                         selectedBriefId === b.id
-                          ? 'border-sky-400/60 bg-sky-500/10'
-                          : 'border-white/10 bg-white/[0.03]'
+                          ? 'border-sky-400/60 bg-[#81ff07]/10'
+                          : 'border-white/[0.09] bg-white/[0.03]'
                       }`}
                     >
                       <span
@@ -1250,10 +1252,10 @@ export function PhonePage() {
                                 到点自动回拨
                               </span>
                             )}
-                            <span className="text-[11px] text-slate-400">{b.claimedUntil ?? briefRiskLabel(b.risk)}</span>
+                            <span className="text-[11px] text-[#9b9b9b]">{b.claimedUntil ?? briefRiskLabel(b.risk)}</span>
                           </div>
                         </div>
-                        <p className="line-clamp-2 text-[11px] text-slate-300">{b.summary}</p>
+                        <p className="line-clamp-2 text-[11px] text-[#c4c4c4]">{b.summary}</p>
                         {briefEntryId && (
                           <div className="flex justify-end pt-0.5">
                             <button
@@ -1266,7 +1268,7 @@ export function PhonePage() {
                                   phone: b.phone,
                                 })
                               }}
-                              className="text-[10px] text-sky-300 hover:underline"
+                              className="text-[10px] text-[#81ff07] hover:underline"
                             >
                               查看标签记录
                             </button>
@@ -1280,14 +1282,14 @@ export function PhonePage() {
             </div>
 
             <Field className="flex flex-col gap-1">
-              <FieldLabel className="text-xs text-slate-300">回拨跟进备注（锁屏自动加密暂存）</FieldLabel>
+              <FieldLabel className="text-xs text-[#c4c4c4]">回拨跟进备注（锁屏自动加密暂存）</FieldLabel>
               <textarea
                 aria-label="回拨跟进备注"
                 rows={2}
                 maxLength={2048}
                 value={draftText}
                 onChange={(e) => setDraftText(e.target.value)}
-                className="rounded-xl border border-white/10 bg-white/[0.04] p-2.5 text-xs text-white outline-none focus:border-sky-400"
+                className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-2.5 text-xs text-white outline-none focus:border-[#81ff07] focus:shadow-[0_0_0_1px_rgba(129,255,7,0.28)]"
               />
             </Field>
 
@@ -1308,14 +1310,14 @@ export function PhonePage() {
                     notify('归档办结失败', formatUserError(err, '简报归档操作未通过，请稍后重试'), 'error')
                   }
                 }}
-                className="h-10 rounded-full border border-white/15 bg-white/[0.04] px-3.5 text-xs text-slate-200 hover:bg-white/[0.1] disabled:opacity-40"
+                className="h-10 rounded-full border border-white/[0.16] bg-white/[0.04] px-3.5 text-xs text-white/85 hover:bg-white/[0.1] disabled:opacity-40"
               >
                 归档办结
               </button>
               <GlassActionButton
                 size="md"
                 material="tinted"
-                className="bg-sky-600 text-white"
+                className="bg-[#81ff07] font-semibold text-black"
                 pendingLabel="领单呼出中"
                 successLabel="已呼出"
                 resetAfter={1200}

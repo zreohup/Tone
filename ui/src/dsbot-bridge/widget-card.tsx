@@ -4,8 +4,8 @@ export const WIDGET_CSS = ''
 
 export function BlueprintCard({ title, children }: { title?: string; children?: ReactNode }) {
   return (
-    <div className="rounded-xl border border-white/10 bg-white/[0.04] p-3 text-xs text-slate-200">
-      {title && <div className="mb-1.5 font-semibold text-slate-100">{title}</div>}
+    <div className="rounded-xl border border-white/[0.09] bg-white/[0.04] p-3 text-xs text-white/85">
+      {title && <div className="mb-1.5 font-semibold text-white">{title}</div>}
       {children}
     </div>
   )
@@ -13,7 +13,7 @@ export function BlueprintCard({ title, children }: { title?: string; children?: 
 
 export function ViewMenuList({ items = [] }: { items?: Array<{ label: string }> }) {
   return (
-    <ul className="space-y-1 text-xs text-slate-300">
+    <ul className="space-y-1 text-xs text-[#c4c4c4]">
       {items.map((it, idx) => (
         <li key={idx} className="rounded bg-white/[0.04] px-2 py-1">
           {it.label}
@@ -26,7 +26,7 @@ export function ViewMenuList({ items = [] }: { items?: Array<{ label: string }> 
 export function WidgetView({ title, summary }: { title?: string; summary?: string }) {
   return (
     <BlueprintCard title={title ?? '协同沙盒卡片'}>
-      <p className="text-slate-400">{summary ?? '静态沙盒视图已就绪'}</p>
+      <p className="text-[#9b9b9b]">{summary ?? '静态沙盒视图已就绪'}</p>
     </BlueprintCard>
   )
 }
