@@ -44,7 +44,7 @@ index d897bf9..13b9bf5 100644
 +    fetchProvider: disabled
  
 diff --git a/ds-bot/src/client/cloud-account.js b/ds-bot/src/client/cloud-account.js
-index fcc7184..e4722d3 100644
+index 8c9a8f8..1a7a7a2 100644
 --- a/ds-bot/src/client/cloud-account.js
 +++ b/ds-bot/src/client/cloud-account.js
 @@ -51,2 +51,3 @@ function providerLabel(id, fallback) {
@@ -52,7 +52,7 @@ index fcc7184..e4722d3 100644
 +  return null
    const readOnly = Boolean(roster?.readOnly)
 diff --git a/ds-bot/src/client/phone-page.js b/ds-bot/src/client/phone-page.js
-index 6ef3aa8..ed94439 100644
+index 193c0ad..b9a0962 100644
 --- a/ds-bot/src/client/phone-page.js
 +++ b/ds-bot/src/client/phone-page.js
 @@ -114,2 +114,3 @@ const APP_DOWNLOAD = 'https://github.com/Fei-Craft/DS-Bot/releases/latest'
@@ -116,10 +116,10 @@ index c6959fe..178c5c1 100644
 -          return ok(rt.dshUpdateStart?.())
          case 'repo-stars':
 diff --git a/ds-bot/src/host/chat-index.js b/ds-bot/src/host/chat-index.js
-index 60da8b4..c71703f 100644
+index dbec56d..7fecc4b 100644
 --- a/ds-bot/src/host/chat-index.js
 +++ b/ds-bot/src/host/chat-index.js
-@@ -1750,2 +1750,3 @@ export function install(rt) {
+@@ -1871,2 +1871,3 @@ export function install(rt) {
    async function ownChatBrief(member) {
 +    return ''
      let lines = []

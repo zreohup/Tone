@@ -405,8 +405,8 @@ if [ -d "./ds-bot/.git" ]; then
   fi
   ds_head="$(git -C ./ds-bot rev-parse --short=7 HEAD 2>/dev/null || true)"
   ds_tree="$(git -C ./ds-bot rev-parse 'HEAD^{tree}' 2>/dev/null || true)"
-  if [ "$ds_head" != "f45bf59" ]; then
-    report_fail "Gate-5(DsBotCommitMismatch)" "expected f45bf59, got $ds_head"
+  if [ "$ds_head" != "9f5c1ee" ]; then
+    report_fail "Gate-5(DsBotCommitMismatch)" "expected 9f5c1ee, got $ds_head"
   fi
   if [ -f "./deploy/dsbot.lock" ]; then
     lock_commit="$(sed -n 's/^DSBOT_COMMIT=//p' ./deploy/dsbot.lock | head -n 1 | tr -d '[:space:]')"

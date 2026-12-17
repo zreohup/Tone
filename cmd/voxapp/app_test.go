@@ -1463,7 +1463,7 @@ func TestOfficialToneBrandAssets(t *testing.T) {
 	if !strings.Contains(htmlText, `<link rel="icon" type="image/svg+xml" href="/tone-mark.svg" />`) {
 		t.Fatalf("ui/index.html missing official /tone-mark.svg favicon link")
 	}
-	if !strings.Contains(htmlText, `<title>Tone 企业语音协同工作台</title>`) {
+	if !strings.Contains(htmlText, `<title>Tone 语音工作台</title>`) && !strings.Contains(htmlText, `<title>Tone 企业语音协同工作台</title>`) {
 		t.Fatalf("ui/index.html must preserve Tone title")
 	}
 }

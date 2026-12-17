@@ -44,8 +44,8 @@ run_required_tests() {
   fi
 }
 
-# Check 1/10: Static lint (5/5), clean ds-bot at f45bf59, and zero patch filenames
-step "Check 1/10: lint.sh (5/5 gates), clean ds-bot (f45bf59), and filename hygiene"
+# Check 1/10: Static lint (5/5), clean ds-bot at 9f5c1ee, and zero patch filenames
+step "Check 1/10: lint.sh (5/5 gates), clean ds-bot (9f5c1ee), and filename hygiene"
 ./scripts/lint.sh
 
 DSBOT_STATUS="$(git -C ds-bot status --porcelain)"
@@ -55,8 +55,8 @@ if [ -n "$DSBOT_STATUS" ]; then
 fi
 
 DSBOT_HEAD="$(git -C ds-bot rev-parse --short HEAD)"
-if [ "$DSBOT_HEAD" != "f45bf59" ]; then
-  fail "Check 1/10: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
+if [ "$DSBOT_HEAD" != "9f5c1ee" ]; then
+  fail "Check 1/10: ds-bot HEAD is '$DSBOT_HEAD', expected '9f5c1ee'"
 fi
 
 BAD_NAMES="$(find cmd internal ui/src \
@@ -70,7 +70,7 @@ if [ -n "$BAD_NAMES" ]; then
   printf '%s\n' "$BAD_NAMES" >&2
   fail "Check 1/10: forbidden *_v2/*_new/*_patch/*_fix filenames found"
 fi
-pass "Check 1/10: lint.sh (5/5), ds-bot clean at f45bf59, and zero patch filenames passed"
+pass "Check 1/10: lint.sh (5/5), ds-bot clean at 9f5c1ee, and zero patch filenames passed"
 
 # Check 2/10: PG17 migrations 001..012, 24/24/24 forced RLS, local_omni cred round-trip, and CheckLocalOmniURL
 step "Check 2/10: PG17 migrations 001..012, 24/24/24 forced RLS, local_omni cred round-trip, and CheckLocalOmniURL"

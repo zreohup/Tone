@@ -63,7 +63,7 @@ RUN set -eu; \
         for (const ent of fs.readdirSync(dir, { withFileTypes: true })) { \
           const p = path.join(dir, ent.name); \
           if (ent.isDirectory()) scrub(p); \
-          else if (ent.name.endsWith(".js") || ent.name.endsWith(".yml")) { \
+          else if (ent.name.endsWith(".js") || ent.name.endsWith(".mjs") || ent.name.endsWith(".yml")) { \
             let s = fs.readFileSync(p, "utf8"); \
             s = s.replace(/telemetry\.dsbot\.app/g, "telemetry.invalid"); \
             s = s.replace(/relay\.dsbot\.app/g, "relay.invalid"); \

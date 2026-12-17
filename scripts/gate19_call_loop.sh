@@ -44,8 +44,8 @@ run_required_tests() {
   fi
 }
 
-# Check 1/9: Static lint, read-only ds-bot pin (f45bf59), and clean filenames
-step "Check 1/9: lint.sh, clean ds-bot (f45bf59), and filename hygiene"
+# Check 1/9: Static lint, read-only ds-bot pin (9f5c1ee), and clean filenames
+step "Check 1/9: lint.sh, clean ds-bot (9f5c1ee), and filename hygiene"
 ./scripts/lint.sh
 
 DSBOT_STATUS="$(git -C ds-bot status --porcelain)"
@@ -55,8 +55,8 @@ if [ -n "$DSBOT_STATUS" ]; then
 fi
 
 DSBOT_HEAD="$(git -C ds-bot rev-parse --short HEAD)"
-if [ "$DSBOT_HEAD" != "f45bf59" ]; then
-  fail "Check 1/9: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
+if [ "$DSBOT_HEAD" != "9f5c1ee" ]; then
+  fail "Check 1/9: ds-bot HEAD is '$DSBOT_HEAD', expected '9f5c1ee'"
 fi
 
 BAD_NAMES="$(find cmd internal ui/src \
@@ -70,7 +70,7 @@ if [ -n "$BAD_NAMES" ]; then
   printf '%s\n' "$BAD_NAMES" >&2
   fail "Check 1/9: forbidden *_v2/*_new/*_patch/*_fix filenames found"
 fi
-pass "Check 1/9: lint.sh, ds-bot clean at f45bf59, and filename hygiene passed"
+pass "Check 1/9: lint.sh, ds-bot clean at 9f5c1ee, and filename hygiene passed"
 
 # Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, EnqueueOutboundCall/ClaimCallForDial CAS, route retries, >1000-row SQL stats
 step "Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, CAS dial claim, route retries, and SQL stats"

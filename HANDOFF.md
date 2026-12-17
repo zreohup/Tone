@@ -1,7 +1,7 @@
 # HANDOFF.md — Vox / Tone 工程交付状态与 22 道发布门禁闭环基线
 
 > **绑定根目录**：`/Users/onames/Projects/vox`（独立 Go 1.25 仓库，`module vox`，Wave 0 ～ Wave 16 全量闭环）
-> **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`，`prod` 分支 `HEAD f45bf59`，`git -C ds-bot status --porcelain` 恒为空）
+> **内嵌上游只读源码**：`./ds-bot`（`Fei-Craft/DS-Bot v0.4.13`，`main` 分支 `HEAD 9f5c1ee`，`git -C ds-bot status --porcelain` 恒为空）
 > **权威规格契约**：根目录 `SPEC.md`、`GEMINI.md` 与 `specs/00-index.md` ～ `specs/14-auto-tags.md`
 
 ---

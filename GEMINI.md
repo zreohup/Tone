@@ -30,7 +30,7 @@
 
 ## 3. `./ds-bot` 本地网关与 MCP 双向集成契约
 
-嵌入上游 `./ds-bot`（`Fei-Craft/DS-Bot v0.4.12`, `prod` `f45bf59`, `@deepseek-ai/dsh@0.2.2-rc.5`）源码目录保持洁净只读；白标构建产物严禁残留 `telemetry.dsbot.app`、`relay.dsbot.app`、`web-search-auto` 及前端可见的 `DeepSeek`、`DS Bot`、`DSH`。
+嵌入上游 `./ds-bot`（`Fei-Craft/DS-Bot v0.4.13`, `main` `9f5c1ee`, `@deepseek-ai/dsh@0.2.2-rc.5`）源码目录保持洁净只读；白标构建产物严禁残留 `telemetry.dsbot.app`、`relay.dsbot.app`、`web-search-auto` 及前端可见的 `DeepSeek`、`DS Bot`、`DSH`。
 
 ### 3.1 本地网关（`127.0.0.1:17830`）调用规范
 - 配置文件位于 `$DSH_HOME/bot/api-config.json`（须确保开启服务）、`api-endpoint.json`、`api-tokens.json`。

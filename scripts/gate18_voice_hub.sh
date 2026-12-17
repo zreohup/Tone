@@ -21,7 +21,7 @@ fail() {
 }
 
 # Check 1: Static lint, read-only ds-bot pin, clean filenames, and zero nginx in deploy/
-step "Check 1/8: lint.sh, clean ds-bot (f45bf59), filename hygiene, and zero nginx in deploy/"
+step "Check 1/8: lint.sh, clean ds-bot (9f5c1ee), filename hygiene, and zero nginx in deploy/"
 ./scripts/lint.sh
 
 DSBOT_STATUS="$(git -C ds-bot status --porcelain)"
@@ -31,16 +31,16 @@ if [ -n "$DSBOT_STATUS" ]; then
 fi
 
 DSBOT_HEAD="$(git -C ds-bot rev-parse --short HEAD)"
-if [ "$DSBOT_HEAD" != "f45bf59" ]; then
-  fail "Check 1/8: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
+if [ "$DSBOT_HEAD" != "9f5c1ee" ]; then
+  fail "Check 1/8: ds-bot HEAD is '$DSBOT_HEAD', expected '9f5c1ee'"
 fi
 
 BAD_NAMES="$(find cmd internal ui/src \
   \( -path '*/node_modules' -o -name 'node_modules' -o -path 'ui/dist' \) -prune \
   -o -type f \( \
     -name '*_v2.go' -o -name '*_new.go' -o -name '*_patch.go' -o -name '*_fix.go' \
-    -o -name '*_v2.ts' -o -name '*_new.ts' -o -name '*_patch.ts' -o -name '*_fix.ts' \
-    -o -name '*_v2.tsx' -o -name '*_new.tsx' -o -name '*_patch.tsx' -o -name '*_fix.tsx' \
+    -name '*_v2.ts' -o -name '*_new.ts' -o -name '*_patch.ts' -o -name '*_fix.ts' \
+    -name '*_v2.tsx' -o -name '*_new.tsx' -o -name '*_patch.tsx' -o -name '*_fix.tsx' \
   \) -print)"
 if [ -n "$BAD_NAMES" ]; then
   printf '%s\n' "$BAD_NAMES" >&2
@@ -55,7 +55,7 @@ if [ -n "$NGINX_HITS" ]; then
   fail "Check 1/8: forbidden nginx reference found in deploy/"
 fi
 
-pass "Check 1/8: lint.sh, ds-bot clean at f45bf59, filename hygiene, and deploy/ zero-nginx passed"
+pass "Check 1/8: lint.sh, ds-bot clean at 9f5c1ee, filename hygiene, and deploy/ zero-nginx passed"
 
 # Check 2: PG17 migrations 001..009 + 23/23/23 RLS + 10 voices.engine_kind & 14 provider_creds.protocol
 step "Check 2/8: PG17 migrations 001..009, 23/23/23 RLS, 10 voice engines, and 14 provider protocols"

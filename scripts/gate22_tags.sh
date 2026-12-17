@@ -44,8 +44,8 @@ run_required_tests() {
   fi
 }
 
-# Check 1/10: Static lint (5/5), clean ds-bot at f45bf59, and official Tone acid-lime 11-polygon SVG
-step "Check 1/10: lint.sh (5/5), clean ds-bot (f45bf59), and official Tone 11-polygon SVG"
+# Check 1/10: Static lint (5/5), clean ds-bot at 9f5c1ee, and official Tone acid-lime 11-polygon SVG
+step "Check 1/10: lint.sh (5/5), clean ds-bot (9f5c1ee), and official Tone 11-polygon SVG"
 ./scripts/lint.sh
 
 DSBOT_STATUS="$(git -C ds-bot status --porcelain)"
@@ -55,8 +55,8 @@ if [ -n "$DSBOT_STATUS" ]; then
 fi
 
 DSBOT_HEAD="$(git -C ds-bot rev-parse --short HEAD)"
-if [ "$DSBOT_HEAD" != "f45bf59" ]; then
-  fail "Check 1/10: ds-bot HEAD is '$DSBOT_HEAD', expected 'f45bf59'"
+if [ "$DSBOT_HEAD" != "9f5c1ee" ]; then
+  fail "Check 1/10: ds-bot HEAD is '$DSBOT_HEAD', expected '9f5c1ee'"
 fi
 
 if [ ! -f ui/public/tone-mark.svg ]; then
@@ -97,7 +97,7 @@ if (tsxPolys !== 11) {
 }
 console.log(`  verified official Tone mark: #141518 + #C4F82A, svg=${svgPolys} polygons, tsx=${tsxPolys} polygons`);
 EOF
-pass "Check 1/10: lint.sh (5/5), ds-bot clean at f45bf59, and official Tone 11-polygon SVG passed"
+pass "Check 1/10: lint.sh (5/5), ds-bot clean at 9f5c1ee, and official Tone 11-polygon SVG passed"
 
 # Check 2/10: PG17 migrations 001..013, 26/26/26 forced RLS, and cross-tenant tag isolation
 step "Check 2/10: PG17 migrations 001..013, 26/26/26 forced RLS, and cross-tenant tag isolation"
