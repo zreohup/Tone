@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 const (

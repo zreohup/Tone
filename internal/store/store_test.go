@@ -17,14 +17,14 @@ import (
 )
 
 const (
-	testAppRole = "vox_rls_app"
-	testAppPass = "vox_rls_secret_2026"
+	testAppRole = "tone_rls_app"
+	testAppPass = "tone_rls_secret_2026"
 )
 
 func setupRLSStore(t *testing.T) (*Store, *pgxpool.Pool) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping PostgreSQL 17 RLS integration tests")
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping PostgreSQL 17 RLS integration tests")
 	}
 
 	ctx := context.Background()
@@ -514,12 +514,12 @@ func TestScheduleRankLockAndOutbox(t *testing.T) {
 	}
 }
 
-// Test 4: 19-table RLS, vox_parts revocation, Open AfterConnect/AfterRelease, audits immutability,
+// Test 4: 19-table RLS, tone_parts revocation, Open AfterConnect/AfterRelease, audits immutability,
 // ClampClock 2036 poison, VDI live-fence, and 200-concurrent balance pre-freeze with zero overdraft.
 func TestWave0PartitionRLSAndBillingKernel(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping PG17 kernel tests")
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping PG17 kernel tests")
 	}
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, dsn)
@@ -551,11 +551,11 @@ func TestWave0PartitionRLSAndBillingKernel(t *testing.T) {
 	}
 	defer openedStore.Close()
 
-	// Verify vox_parts schema is inaccessible to app role.
+	// Verify tone_parts schema is inaccessible to app role.
 	var partErr error
-	partErr = appPool.QueryRow(ctx, "SELECT COUNT(*) FROM vox_parts.calls_default").Scan(new(int))
+	partErr = appPool.QueryRow(ctx, "SELECT COUNT(*) FROM tone_parts.calls_default").Scan(new(int))
 	if partErr == nil {
-		t.Fatalf("expected REVOKE ALL ON SCHEMA vox_parts to block direct partition access")
+		t.Fatalf("expected REVOKE ALL ON SCHEMA tone_parts to block direct partition access")
 	}
 
 	// Verify local tenant physically rejects super_admin role via chk_no_local_super_admin.
@@ -580,9 +580,9 @@ func TestWave0PartitionRLSAndBillingKernel(t *testing.T) {
 	// Insert UUIDv7 call into monthly partition and verify wm_tag32 computed.
 	var uuid7CallID string
 	if err := st.WithTx(ctx, "org_alpha", func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, "SELECT public.vox_id7()").Scan(&uuid7CallID)
+		return tx.QueryRow(ctx, "SELECT public.tone_id7()").Scan(&uuid7CallID)
 	}); err != nil {
-		t.Fatalf("vox_id7: %v", err)
+		t.Fatalf("tone_id7: %v", err)
 	}
 	callRow, err := st.CreateCall(ctx, "org_alpha", Call{
 		ID: uuid7CallID, Direction: "outbound", Caller: "4008000001", Callee: "13800004444", Status: "active",
@@ -710,7 +710,7 @@ func TestRedactText(t *testing.T) {
 		`auth=Bearer eyJhbGciOiJIUzI1NiJ9.aaa.bbb sk-12345678 sk-proj-abc.def_123 sk-123 ` +
 		`dsb_live_a1b2c3d4_secret999 vrt_refresh_abc123 vst_abc.def-123/456~7+8= vct_part1.part2.part3 ` +
 		`token=inline_secret_val token="raw_secret" password='raw_pwd' api_key: "raw_key_secret" authorization="Bearer raw_bearer_val" ` +
-		`https://vox.local/cb?token=abcSecret&user=alice ` +
+		`https://tone.local/cb?token=abcSecret&user=alice ` +
 		`ts=2026-12-16T05:26:49Z port=127.0.0.1:5432 ` +
 		`phone=13812345678 intl=+86 13987654321 us=+1-415-555-0199 us2=+1 415 555 0199`
 
@@ -1046,7 +1046,7 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 	_, appPool := setupRLSStore(t)
 	ctx := context.Background()
 
-	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")))
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
 	}
@@ -1057,13 +1057,13 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 		t.Fatalf("second Migrate failed: %v", err)
 	}
 
-	// Non-privileged app role must NOT be able to read vox_parts.schema_migrations.
+	// Non-privileged app role must NOT be able to read tone_parts.schema_migrations.
 	var dummy int
-	if err := appPool.QueryRow(ctx, `SELECT count(*) FROM vox_parts.schema_migrations`).Scan(&dummy); err == nil {
-		t.Fatalf("expected vox_rls_app to be denied access to vox_parts.schema_migrations")
+	if err := appPool.QueryRow(ctx, `SELECT count(*) FROM tone_parts.schema_migrations`).Scan(&dummy); err == nil {
+		t.Fatalf("expected tone_rls_app to be denied access to tone_parts.schema_migrations")
 	}
 
-	// Verify vox_parts.schema_migrations exists, has all 4 migrations, and is owned by vox_migrator (never in public).
+	// Verify tone_parts.schema_migrations exists, has all 4 migrations, and is owned by tone_migrator (never in public).
 	var publicExists bool
 	if err := adminPool.QueryRow(ctx, `
 		SELECT EXISTS (
@@ -1080,16 +1080,16 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 	var owner string
 	if err := adminPool.QueryRow(ctx, `
 		SELECT tableowner FROM pg_tables
-		WHERE schemaname = 'vox_parts' AND tablename = 'schema_migrations'
+		WHERE schemaname = 'tone_parts' AND tablename = 'schema_migrations'
 	`).Scan(&owner); err != nil {
-		t.Fatalf("check vox_parts.schema_migrations owner: %v", err)
+		t.Fatalf("check tone_parts.schema_migrations owner: %v", err)
 	}
-	if owner != "vox_migrator" {
-		t.Fatalf("expected vox_parts.schema_migrations owner=vox_migrator, got %q", owner)
+	if owner != "tone_migrator" {
+		t.Fatalf("expected tone_parts.schema_migrations owner=tone_migrator, got %q", owner)
 	}
 
 	var recorded []string
-	rows, err := adminPool.Query(ctx, `SELECT version FROM vox_parts.schema_migrations ORDER BY version`)
+	rows, err := adminPool.Query(ctx, `SELECT version FROM tone_parts.schema_migrations ORDER BY version`)
 	if err != nil {
 		t.Fatalf("query schema_migrations: %v", err)
 	}
@@ -1113,15 +1113,15 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 
 	// Tamper with a recorded checksum and verify Migrate rejects it, then restore original checksum.
 	var origHash string
-	if err := adminPool.QueryRow(ctx, `SELECT sha256 FROM vox_parts.schema_migrations WHERE version = '004_diag_ack.sql'`).Scan(&origHash); err != nil {
+	if err := adminPool.QueryRow(ctx, `SELECT sha256 FROM tone_parts.schema_migrations WHERE version = '004_diag_ack.sql'`).Scan(&origHash); err != nil {
 		t.Fatalf("read original sha256: %v", err)
 	}
 	defer func() {
-		if _, rErr := adminPool.Exec(context.Background(), `UPDATE vox_parts.schema_migrations SET sha256 = $1 WHERE version = '004_diag_ack.sql'`, origHash); rErr != nil {
+		if _, rErr := adminPool.Exec(context.Background(), `UPDATE tone_parts.schema_migrations SET sha256 = $1 WHERE version = '004_diag_ack.sql'`, origHash); rErr != nil {
 			t.Errorf("restore sha256: %v", rErr)
 		}
 	}()
-	if _, err := adminPool.Exec(ctx, `UPDATE vox_parts.schema_migrations SET sha256 = 'deadbeef' WHERE version = '004_diag_ack.sql'`); err != nil {
+	if _, err := adminPool.Exec(ctx, `UPDATE tone_parts.schema_migrations SET sha256 = 'deadbeef' WHERE version = '004_diag_ack.sql'`); err != nil {
 		t.Fatalf("tamper sha256: %v", err)
 	}
 	if err := Migrate(ctx, adminPool); err == nil || !strings.Contains(err.Error(), "sha256 mismatch") {
@@ -1130,9 +1130,9 @@ func TestMigrateIdempotencyAndChecksum(t *testing.T) {
 }
 
 func TestMigrateColdStartFreshDB(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping fresh-DB cold-start migration test")
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping fresh-DB cold-start migration test")
 	}
 	ctx := context.Background()
 
@@ -1142,7 +1142,7 @@ func TestMigrateColdStartFreshDB(t *testing.T) {
 	}
 	defer adminPool.Close()
 
-	freshDB := fmt.Sprintf("vox_cold_%d", time.Now().UnixNano())
+	freshDB := fmt.Sprintf("tone_cold_%d", time.Now().UnixNano())
 	if _, err := adminPool.Exec(ctx, "CREATE DATABASE "+pgx.Identifier{freshDB}.Sanitize()); err != nil {
 		t.Fatalf("create fresh database %s: %v", freshDB, err)
 	}
@@ -1171,20 +1171,20 @@ func TestMigrateColdStartFreshDB(t *testing.T) {
 
 	var schemaOwner, tableOwner string
 	if err := freshPool.QueryRow(ctx, `
-		SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'vox_parts'
+		SELECT pg_get_userbyid(nspowner) FROM pg_namespace WHERE nspname = 'tone_parts'
 	`).Scan(&schemaOwner); err != nil {
-		t.Fatalf("query vox_parts schema owner: %v", err)
+		t.Fatalf("query tone_parts schema owner: %v", err)
 	}
-	if schemaOwner != "vox_migrator" {
-		t.Fatalf("expected vox_parts schema owner=vox_migrator, got %q", schemaOwner)
+	if schemaOwner != "tone_migrator" {
+		t.Fatalf("expected tone_parts schema owner=tone_migrator, got %q", schemaOwner)
 	}
 	if err := freshPool.QueryRow(ctx, `
-		SELECT tableowner FROM pg_tables WHERE schemaname = 'vox_parts' AND tablename = 'schema_migrations'
+		SELECT tableowner FROM pg_tables WHERE schemaname = 'tone_parts' AND tablename = 'schema_migrations'
 	`).Scan(&tableOwner); err != nil {
 		t.Fatalf("query schema_migrations owner: %v", err)
 	}
-	if tableOwner != "vox_migrator" {
-		t.Fatalf("expected schema_migrations owner=vox_migrator, got %q", tableOwner)
+	if tableOwner != "tone_migrator" {
+		t.Fatalf("expected schema_migrations owner=tone_migrator, got %q", tableOwner)
 	}
 
 	var rlsTables int
@@ -1204,7 +1204,7 @@ func TestDiagAckAndPrune(t *testing.T) {
 	st, _ := setupRLSStore(t)
 	ctx := context.Background()
 
-	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")))
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
 	}
@@ -1600,7 +1600,7 @@ func TestWave8BizLoopEndToEndStore(t *testing.T) {
 		t.Fatalf("expected linked record synced to qualified, got %+v err=%v", recs, err)
 	}
 
-	// Verify vox_sys.sys_due_brief_tenants finds org_alpha and MarkBriefReminded fires once.
+	// Verify tone_sys.sys_due_brief_tenants finds org_alpha and MarkBriefReminded fires once.
 	dueTenants, err := st.DueBriefTenants(ctx, time.Now().UTC())
 	if err != nil || len(dueTenants) == 0 || dueTenants[0] != "org_alpha" {
 		t.Fatalf("DueBriefTenants = %v err=%v", dueTenants, err)

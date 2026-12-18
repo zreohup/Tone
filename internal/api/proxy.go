@@ -22,10 +22,10 @@ import (
 	"sync"
 	"time"
 
-	"vox/internal/kb"
-	"vox/internal/seal"
-	"vox/internal/speech"
-	"vox/internal/store"
+	"tone/internal/kb"
+	"tone/internal/seal"
+	"tone/internal/speech"
+	"tone/internal/store"
 )
 
 func (p *Portal) buildProxyHandler() http.Handler {
@@ -47,15 +47,15 @@ type sandboxRegistrar interface {
 func (p *Portal) verifyRunnerToken(w http.ResponseWriter, r *http.Request) bool {
 	secret := strings.TrimSpace(p.runnerSecret)
 	if secret == "" {
-		secret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+		secret = strings.TrimSpace(os.Getenv("TONE_RUNNER_SECRET"))
 	}
 	if secret == "" {
 		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "runner secret not configured")
 		return false
 	}
-	got := strings.TrimSpace(r.Header.Get("X-Vox-Runner-Token"))
+	got := strings.TrimSpace(r.Header.Get("X-Tone-Runner-Token"))
 	if got == "" || subtle.ConstantTimeCompare([]byte(got), []byte(secret)) != 1 {
-		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid X-Vox-Runner-Token")
+		writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid X-Tone-Runner-Token")
 		return false
 	}
 	return true
@@ -287,13 +287,13 @@ func (p *Portal) handleProxyWeKnora(w http.ResponseWriter, r *http.Request, sb S
 }
 
 func (p *Portal) authenticateVoiceDispatch(r *http.Request, bodyTenantID string) (string, bool) {
-	// Path 1: X-Vox-Runner-Token matching VOX_RUNNER_SECRET
+	// Path 1: X-Tone-Runner-Token matching TONE_RUNNER_SECRET
 	runnerSecret := strings.TrimSpace(p.runnerSecret)
 	if runnerSecret == "" {
-		runnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+		runnerSecret = strings.TrimSpace(os.Getenv("TONE_RUNNER_SECRET"))
 	}
 	if runnerSecret != "" {
-		if got := strings.TrimSpace(r.Header.Get("X-Vox-Runner-Token")); got != "" &&
+		if got := strings.TrimSpace(r.Header.Get("X-Tone-Runner-Token")); got != "" &&
 			subtle.ConstantTimeCompare([]byte(got), []byte(runnerSecret)) == 1 {
 			tid := nonEmptyOr(r.Header.Get("X-Tenant-ID"), bodyTenantID)
 			return tid, tid != ""
@@ -547,7 +547,7 @@ func (p *Portal) handleVoiceDispatch(w http.ResponseWriter, r *http.Request) {
 	endpointURL := ""
 	if hasUpstream {
 		if p.kv != nil {
-			_ = p.kv.Set(r.Context(), "vox:vrelay:"+ct.JTI, nonEmptyOr(relayTarget, driverKind), DefaultVoiceTicketTTL)
+			_ = p.kv.Set(r.Context(), "tone:vrelay:"+ct.JTI, nonEmptyOr(relayTarget, driverKind), DefaultVoiceTicketTTL)
 		}
 		relayBase := strings.TrimRight(strings.TrimSpace(p.cfg.VoiceRelayBaseURL), "/")
 		if relayBase == "" {
@@ -653,7 +653,7 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 	provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 	credID := ""
 	if p.kv != nil && ct.JTI != "" {
-		if mapped, ok, kErr := p.kv.Get(r.Context(), "vox:vrelay:"+ct.JTI); kErr == nil && ok && mapped != "" {
+		if mapped, ok, kErr := p.kv.Get(r.Context(), "tone:vrelay:"+ct.JTI); kErr == nil && ok && mapped != "" {
 			if strings.HasPrefix(mapped, "cred:") {
 				rest := strings.TrimPrefix(mapped, "cred:")
 				parts := strings.SplitN(rest, "|", 2)
@@ -665,7 +665,7 @@ func (p *Portal) handleVoiceWSRelay(w http.ResponseWriter, r *http.Request) {
 				provider = mapped
 			}
 		}
-		_ = p.kv.Del(r.Context(), "vox:vrelay:"+ct.JTI)
+		_ = p.kv.Del(r.Context(), "tone:vrelay:"+ct.JTI)
 	}
 
 	safeDialer := p.netPolicy.SafeDialer(5 * time.Second)

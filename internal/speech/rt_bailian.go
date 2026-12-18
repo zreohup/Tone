@@ -10,7 +10,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 // BailianDriver implements OpenAI-Realtime compatible JSON WebSocket protocol (24kHz out -> 8kHz).

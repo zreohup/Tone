@@ -83,7 +83,7 @@ type Registrar struct {
 // NewRegistrar initializes a reverse_reg SIP Registrar.
 func NewRegistrar(cfg RegistrarConfig) *Registrar {
 	if strings.TrimSpace(cfg.Realm) == "" {
-		cfg.Realm = "vox"
+		cfg.Realm = "tone"
 	}
 	if cfg.KeepaliveInterval <= 0 {
 		cfg.KeepaliveInterval = DefaultKeepaliveInterval
@@ -599,7 +599,7 @@ func writeCommonReplyHeaders(sb *strings.Builder, headers map[string]string, pee
 		sb.WriteString(cseq)
 		sb.WriteString("\r\n")
 	}
-	sb.WriteString("Server: Vox/1.0\r\n")
+	sb.WriteString("Server: Tone/1.0\r\n")
 }
 
 func sanitizeShortCode(raw string) string {

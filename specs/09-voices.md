@@ -1,7 +1,7 @@
 # 09-voices：云端三商与开源四引擎三模态音色工坊、总后台音色穿透与通话闭环
 
 > **所属总纲**：根目录 `SPEC.md` · `GEMINI.md` · `specs/00-index.md` ～ `specs/08-closeout.md`
-> **基线锚点**：`main @ 9bb859d`（Wave 10 提交基线，7 个存量迁移 `001`～`007`，23 张强制 RLS 业务表，15 个 `vox_sys` 受控窄函数，只读上游 `./ds-bot` 锁定 `f45bf59`）
+> **基线锚点**：`main @ 9bb859d`（Wave 10 提交基线，7 个存量迁移 `001`～`007`，23 张强制 RLS 业务表，15 个 `tone_sys` 受控窄函数，只读上游 `./ds-bot` 锁定 `f45bf59`）
 > **核心使命**：在不破坏现有 10 秒活体授权声纹克隆防线的前提下，打通**开源本地四引擎**（蚂蚁百灵 `local_ming`、通义千问 `local_qwen3`、模思开源 `local_moss`、通义语音 `local_cosy`）与**商业云端三引擎**（`moss_cloud`、`doubao_cloud`、`bailian_cloud`）共 **7 大引擎**的三模态音色获取（`preset` 官方预置 / `designed` 一句话设计 / `cloned` 真人授权克隆）、51-bit BCH 盲水印试听、固化入库、平台总后台第 10 维「音色与模型资产台账」穿透治理，以及通话期 `< 100ms` 跨引擎降级自愈全链路闭环（可选 -> 可得 -> 可用 -> 可治理）。
 
 ## 1. 设计目标与生产痛点根治
@@ -82,8 +82,8 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 
 ## 4. 开源本地四引擎协议契约 (`internal/speech/`)
 
-针对内网离线部署（`EDITION=onprem` / `VOX_NET_MODE=onprem`）与分离式内网 GPU 算力机拓扑，统一采用 **「Design-then-Freeze（设计即拉回固化 24kHz 音频锚点）」** 无状态架构：
-- 设计定稿入库时，`voxd` 将选中的纯净参考干声（5~8 秒，统一归一化为 **24kHz 单声道 16-bit LE PCM WAV**，不含试听盲水印）拉回 `voxd` 所在主机的持久化卷 `${VOX_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav` 原子落盘，计算 SHA-256 写入 `seal_hash`，并记录 `ref_transcript`。
+针对内网离线部署（`EDITION=onprem` / `TONE_NET_MODE=onprem`）与分离式内网 GPU 算力机拓扑，统一采用 **「Design-then-Freeze（设计即拉回固化 24kHz 音频锚点）」** 无状态架构：
+- 设计定稿入库时，`toned` 将选中的纯净参考干声（5~8 秒，统一归一化为 **24kHz 单声道 16-bit LE PCM WAV**，不含试听盲水印）拉回 `toned` 所在主机的持久化卷 `${TONE_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav` 原子落盘，计算 SHA-256 写入 `seal_hash`，并记录 `ref_transcript`。
 - 远端 GPU 推理节点保持 100% 无状态（无需挂载共享 NFS 卷）；通话期既可由原生成引擎流式合成，也可跨开源引擎由 `Ming-3.0-tts`、`Qwen3-TTS-Base`、`MOSS-TTS-Realtime` 或 `Fun-CosyVoice3` `zero_shot` 直接消费该 24kHz 参考音频锚点。
 
 ### 4.1 `local_ming`（蚂蚁百灵 `inclusionAI/Ming-3.0-tts` 家族，`internal/speech/tts_ming.go`）
@@ -115,7 +115,7 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 ## 5. 商业云端三引擎协议契约 (`internal/speech/voice_cloud.go`)
 
 所有云端调用强制遵守：
-- `EDITION=onprem` 或 `VOX_NET_MODE=onprem` 时硬件级阻断一切公网音色目录查询与公网音色设计请求；
+- `EDITION=onprem` 或 `TONE_NET_MODE=onprem` 时硬件级阻断一切公网音色目录查询与公网音色设计请求；
 - 凭据统一经 `TenantSpeechRouter` 四级治理锁决策并通过 `seal.Vault.BorrowSecret` 在闭包内瞬时解封，用毕清零；
 - 出网客户端统一经 `netPolicy.SafeHTTPClient` 防 SSRF。
 
@@ -130,8 +130,8 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 1. `GET /api/v1/voices/catalog?engine=&lang=&gender=`：聚合当前环境下 7 大引擎的预置音色目录（含 `engine_ready` 与 `adopted_voice_id`）。
 2. `POST /api/v1/voices/catalog/preview`：调用目标引擎合成试听音频（`local_ming` 自动重采样至 24kHz），经 `seal.EmbedLeftQIM` **强制嵌入 51-bit BCH 租户盲水印**后返回 `audio/wav`（单租户限流 15 次/分钟，文本上限 120 字）。
 3. `POST /api/v1/voices/adopt-preset`：幂等将选中的预置音色写入 `public.voices`（`source_kind = 'preset'`，无需 `auth_doc_hash`）。
-4. `POST /api/v1/voices/design`：校验 `voice_prompt`（`8..400` 字符，拦截公众人物姓名仿冒与路径穿越）与 `preview_text`（`6..180` 字符），生成 `1..3` 组候选；原始纯净 24kHz 归一化干声仅存入 15 分钟瞬态池（`vox:vdesign:{tenant_id}:{design_token}`，TTL 900s），返回给前端的 `preview_wav_b64` **必须先经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印**。
-5. `POST /api/v1/voices/design/commit`：从瞬态池取出选中候选的原始纯净 24kHz 干声与 `speaker_ref`，原子落盘 `${VOX_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav`、计算 `seal_hash`、预热 `VoiceRefCache`、写入 `public.voices`（`source_kind = 'designed'`）、销毁 `design_token` 并记录审计事件 `voice.designed.committed`。
+4. `POST /api/v1/voices/design`：校验 `voice_prompt`（`8..400` 字符，拦截公众人物姓名仿冒与路径穿越）与 `preview_text`（`6..180` 字符），生成 `1..3` 组候选；原始纯净 24kHz 归一化干声仅存入 15 分钟瞬态池（`tone:vdesign:{tenant_id}:{design_token}`，TTL 900s），返回给前端的 `preview_wav_b64` **必须先经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印**。
+5. `POST /api/v1/voices/design/commit`：从瞬态池取出选中候选的原始纯净 24kHz 干声与 `speaker_ref`，原子落盘 `${TONE_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav`、计算 `seal_hash`、预热 `VoiceRefCache`、写入 `public.voices`（`source_kind = 'designed'`）、销毁 `design_token` 并记录审计事件 `voice.designed.committed`。
 6. `POST /api/v1/voices/{id}/preview`：统一走与真实电话一致的 `ResolveCallVoice` 解析链路合成试听音频，嵌入 51-bit BCH 盲水印返回 `audio/wav`。
 
 ### 6.2 平台总后台第 10 维「音色与模型资产台账」穿透契约 (`internal/api/biz.go` + `admin.go`)
@@ -139,15 +139,15 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 1. **`GET /api/v1/ops/tenants/{tenant_id}/voices`**：
    - **强制跨租户审计**：每次请求均追加 `Action: "ops.drilldown.voices"` 审计日志（记录操作人、角色、设备、IP 与 `grant_active`）。
    - **`voices_summary`（同步注入 `case "overview"` 响应）**：统计 `effective_model_count`、`total_voice_count`、`enabled_voice_count`、`preset_count`、`designed_count`、`cloned_count`、`local_anchor_count`、`bound_route_count`。
-   - **`model_pool`（组织生效语音与音色模型池）**：聚合该组织在 `speech_creds` 下的模型条目（覆盖全部 7 大引擎类型）并按 `TenantSpeechRouter` 四级治理锁计算 `effective` 生效态与 `capabilities`（如 `local_ming` 标注 `["preset","designed","cloned","director_mode"]`）。**安全红线**：`SecretEnc` 与 `DEKWrap` 物理不进响应结构体；未持 4 小时 `X-Vox-Support-Grant` 排障授权码（`masked == true`）且 `managed_by == "tenant"` 时，将私有内网主机段掩码为 `http://***.***.x.x:8005`。
+   - **`model_pool`（组织生效语音与音色模型池）**：聚合该组织在 `speech_creds` 下的模型条目（覆盖全部 7 大引擎类型）并按 `TenantSpeechRouter` 四级治理锁计算 `effective` 生效态与 `capabilities`（如 `local_ming` 标注 `["preset","designed","cloned","director_mode"]`）。**安全红线**：`SecretEnc` 与 `DEKWrap` 物理不进响应结构体；未持 4 小时 `X-Tone-Support-Grant` 排障授权码（`masked == true`）且 `managed_by == "tenant"` 时，将私有内网主机段掩码为 `http://***.***.x.x:8005`。
    - **`voices`（三模态音色资产逐条台账）**：返回每条音色的 `id`、`name`、`source_kind`、`engine_kind`、`target_model`、`speaker_ref`、`gender`、`lang`、`tags`、`enabled`、`snr_db`、`has_local_anchor`（由 `ref_wav_path != ""` 推导，**严禁在任何 API 响应中暴露宿主机物理路径 `ref_wav_path`**）、`fallback_id`、`is_default_speech`、`bound_routes`。当 `masked == true` 时，`designed` 音色的 `voice_prompt` 与 `preview_text` 仅保留前 6 个字符加 `***` 掩码，`cloned` 音色的 `phrase` 置空且 `auth_doc_hash` / `seal_hash` 仅保留前 8 位十六进制摘要；持合法 4 小时排障授权码时解锁完整提示词与合规哈希。
 2. **`POST /api/v1/ops/tenants/{tenant_id}/voices/{voice_id}/preview`（排障授权门控试听）**：
-   - 仅当请求头携带有效 `X-Vox-Support-Grant`（`checkTenantSupportGrant == true`）时放行；无授权码一律返回 `403 Forbidden`。
+   - 仅当请求头携带有效 `X-Tone-Support-Grant`（`checkTenantSupportGrant == true`）时放行；无授权码一律返回 `403 Forbidden`。
    - 放行时调用 `ResolveCallVoice` 合成并经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 审计盲水印返回 `audio/wav`，同时写入 `Action: "ops.drilldown.voice_preview"` 审计日志。
 
 ## 7. 通话期全链路音色解析与 `< 100ms` 跨引擎降级自愈 (`internal/speech/voice_resolve.go`)
 
-在 `cmd/voxd/media_ws.go`（SIP 呼入/呼出与浏览器 Web 回环试拨）与 `:18080/v1/voice/dispatch`（`internal/api/proxy.go`）统一接入 `ResolveCallVoice`：
+在 `cmd/toned/media_ws.go`（SIP 呼入/呼出与浏览器 Web 回环试拨）与 `:18080/v1/voice/dispatch`（`internal/api/proxy.go`）统一接入 `ResolveCallVoice`：
 1. **解析优先级链**：呼入/外呼路由 `routes.voice_id` > 外呼任务指定 `voice_id` > 租户默认 `speech_cfg.voice_id` > 租户首个启用音色 > 本地内置预置锚点（`lingguang` / `Serena` / `default`）。
 2. **同引擎精确投递**：激活驱动与 `voice.EngineKind` 一致时，云端驱动与本地 `preset` 注入 `voice.SpeakerRef`（及 `TargetModel`）；本地四引擎（`local_ming`、`local_qwen3`、`local_moss`、`local_cosy`）的 `designed` 与 `cloned` 从 `VoiceRefCache` 零磁盘阻塞读取 24kHz `PromptWAV` + `RefTranscript` 流式合成。
 3. **跨引擎失配与 `< 100ms` 降级音色自愈**：当云端会话中途故障切换至本地 `CascadeDriver`（或管理员切换了本地引擎，例如在 `Ming-3.0-tts` 与 `CosyVoice3` 之间切换）时：
@@ -180,11 +180,11 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 | **Agent-03** 开源蚂蚁百灵 Ming-3.0、OpenMOSS 与缓存专家 | `internal/speech/{tts_ming.go,tts_ming_test.go,tts_moss_oss.go,voice_cache.go,voice_cache_test.go}` | 蚂蚁百灵 `Ming-3.0-tts`（`0.5B` 与 `Ling V3 MoE tiny`、`44.1kHz -> 24kHz` 自动重采样、导演模式 `ErrMingTaskConflict` 互斥校验）、`OpenMOSS` 客户端及零磁盘 `VoiceRefCache` |
 | **Agent-04** 三大商业云音色设计专家 | `internal/speech/voice_cloud.go`, `internal/speech/voice_cloud_test.go` | 百炼 `voice-enrollment`、豆包 `voice_design`、MOSS 云端 `MOSS-Voice-Design 2.0` 与预置枚举（严守 `BorrowSecret` 与 `onprem` 断网锁） |
 | **Agent-05** 通话期解析与跨引擎自愈专家 | `internal/speech/voice_resolve.go`, `internal/speech/rt_cascade.go`, `internal/speech/pipeline.go`, `internal/speech/voice_resolve_test.go` | `ResolveCallVoice` 7 引擎优先级解析、`CascadeDriver` 动态调度 `local_ming/local_qwen3/local_moss/local_cosy`、`< 100ms` 跨引擎声纹锚点自愈 |
-| **Agent-06** 守护进程媒体流与四端口嗅探专家 | `cmd/voxd/media_ws.go`, `internal/llm/sniff.go`, `internal/llm/sniff_test.go` | 呼入/呼出/Web 回环试拨接入 `ResolveCallVoice`；`sniff.go` 并发探测 `:8002`（CosyVoice3）、`:8003`（Qwen3-TTS）、`:8004`（OpenMOSS）、`:8005`（Ming-3.0-tts） |
+| **Agent-06** 守护进程媒体流与四端口嗅探专家 | `cmd/toned/media_ws.go`, `internal/llm/sniff.go`, `internal/llm/sniff_test.go` | 呼入/呼出/Web 回环试拨接入 `ResolveCallVoice`；`sniff.go` 并发探测 `:8002`（CosyVoice3）、`:8003`（Qwen3-TTS）、`:8004`（OpenMOSS）、`:8005`（Ming-3.0-tts） |
 | **Agent-07** 音色工坊 API 与总后台穿透专家 | `internal/api/{voices_api.go,admin.go,biz.go,onboard.go,proxy.go,voices_api_test.go,biz_test.go}` | `/api/v1/voices/*` 7 引擎工坊端点、15 分钟瞬态池、51-bit BCH 盲水印试听、`:18080` 动态透传，以及 `biz.go` 总后台第 10 维 `ops.drilldown.voices` 脱敏穿透与持码排障试听 |
 | **Agent-08** 前端子后台三模态音色工坊专家 | `ui/src/pages/admin/voice_studio.tsx`, `ui/src/pages/admin/speech.tsx` | 懒加载 7 引擎三模态音色工坊（含蚂蚁百灵 `Ming-3.0-tts` 选项与互斥交互、预置库、一句话设计三候选对比、真人克隆）及默认坐席音色绑定 |
 | **Agent-09** 前端路由、向导与总后台穿透专家 | `ui/src/components/voice_picker.tsx`, `ui/src/pages/admin/routes.tsx`, `ui/src/guide/quick-init.tsx`, `ui/src/ops/org-detail.tsx` | 7 引擎通用音色选择器、路由绑定、4 步向导免录音选/设音色直通回环试拨，以及 `org-detail.tsx` 第 5 页签「音色与模型」台账视图 |
-| **Agent-10** 离线容器编排与门禁脚本专家 | `deploy/onprem/compose.yaml`, `deploy/onprem/.env.example`, `scripts/gate17_voices.sh` | 含 `ming-tts (:8005)` 的可选 GPU 容器编排、`VOX_AUDIO_DIR/voices` 持久化卷与 Gate 17 全量 7 项自动化验收脚本 |
+| **Agent-10** 离线容器编排与门禁脚本专家 | `deploy/onprem/compose.yaml`, `deploy/onprem/.env.example`, `scripts/gate17_voices.sh` | 含 `ming-tts (:8005)` 的可选 GPU 容器编排、`TONE_AUDIO_DIR/voices` 持久化卷与 Gate 17 全量 7 项自动化验收脚本 |
 | **Agent-11** 红队安全与声纹合规混沌刺客 | 只读全仓穿刺审计 + 缺陷单派发（不直接改业务源码） | 专项猎杀：`onprem` 公网泄露、`Ming-3.0-tts` `44.1kHz` 未重采样失真或导演模式混传漏洞、未定稿干声无水印裸奔、总后台无码越权读提示词或试听、`ref_wav_path` 物理路径泄露 |
 | **Agent-12** De-AI 审美、构建体积与 17 道门禁终审官 | 只读全仓盲审 + 构建与门禁实测签字 | 执行 `./scripts/lint.sh`、`go test -race ./...`、`VITE_TARGET=web` 首屏 JS 预算核算、三维去 AI 味终审与 `./scripts/gate17_voices.sh` 签字放行 |
 
@@ -200,5 +200,5 @@ CREATE INDEX IF NOT EXISTS idx_voices_tenant_source_engine
 3. 本地 `httptest.Server` 契约仿真端全覆盖 **7 大引擎**（`local_ming`、`local_qwen3`、`local_moss`、`local_cosy`、`moss_cloud`、`doubao_cloud`、`bailian_cloud`）的预置目录、一句话多候选设计、固化落盘与 `VoiceRefCache` 零磁盘热命中；其中 `local_ming` 专项断言：① `44.1 kHz` 输入 WAV/PCM 自动无损重采样为 `24.0 kHz` 标准时长帧（采样点数比例精确 `240:441`）；② `freeform` 导演模式与 `voice_design` / 内置音色混传时确定性触发 `ErrMingTaskConflict` 保护。
 4. 试听与候选预览音频 100% 经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印且 `seal.ExtractLeftQIM` 可无损验出；`EDITION=onprem` 下 100% 物理阻断一切云端音色请求；`sniff.go` 准确嗅探 `:8002/:8003/:8004/:8005` 四个开源语音端口。
 5. 云端定制音色通话中途降级至本地 `CascadeDriver` 时，`ResolveCallVoice` 100% 自动切换至本地固化 24kHz 声纹锚点（含由 `local_ming` 或 `local_cosy` 零样本接管）或同性别同标签本地音色，零 HTTP 400、零静音断流。
-6. **总后台第 10 维「音色与模型台账」穿透门禁实测**：无 `X-Vox-Support-Grant` 访问 `GET /api/v1/ops/tenants/{tid}/voices` 返回 `masked: true`、`model_pool` 零密钥字段、`voice_prompt` 掩码、`ref_wav_path` 零暴露，无码调用 `POST .../voices/{vid}/preview` 返回 `403`；携带合法 4 小时 `SG-xxxx` 授权码访问时解锁完整提示词与 `200 audio/wav` 带水印排障试听，且 `audits` 表准确新增 `ops.drilldown.voices` 与 `ops.drilldown.voice_preview`。
+6. **总后台第 10 维「音色与模型台账」穿透门禁实测**：无 `X-Tone-Support-Grant` 访问 `GET /api/v1/ops/tenants/{tid}/voices` 返回 `masked: true`、`model_pool` 零密钥字段、`voice_prompt` 掩码、`ref_wav_path` 零暴露，无码调用 `POST .../voices/{vid}/preview` 返回 `403`；携带合法 4 小时 `SG-xxxx` 授权码访问时解锁完整提示词与 `200 audio/wav` 带水印排障试听，且 `audits` 表准确新增 `ops.drilldown.voices` 与 `ops.drilldown.voice_preview`。
 7. `npm --prefix ui run typecheck`、`CI=1 npm --prefix ui test` 与 `VITE_TARGET=web npm --prefix ui run build` 全绿，零 `*.map` 泄漏，入口 JS `<= 80 KB` 且未登录首屏总 JS `<= 245,000 B`。

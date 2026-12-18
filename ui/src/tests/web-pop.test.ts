@@ -33,7 +33,7 @@ describe('web-pop WebCrypto ECDSA P-256 session & IEEE P1363 <-> ASN.1 DER', () 
     expect(Array.from(back)).toEqual(Array.from(raw))
   })
 
-  it('generates in-memory P-256 keypair, signs login challenge & X-Vox-PoP, and verifies via WebCrypto', async () => {
+  it('generates in-memory P-256 keypair, signs login challenge & X-Tone-PoP, and verifies via WebCrypto', async () => {
     const key = await ensureWebSessionKey()
     expect(key.pubDerB64.length).toBeGreaterThan(40)
     expect(key.fpSha256Hex).toMatch(/^[0-9a-f]{64}$/)
@@ -91,7 +91,7 @@ describe('web-pop WebCrypto ECDSA P-256 session & IEEE P1363 <-> ASN.1 DER', () 
       close() {}
     }
 
-    g.window = { location: { protocol: 'https:', host: 'vox.local:8443' } }
+    g.window = { location: { protocol: 'https:', host: 'tone.local:8443' } }
     g.WebSocket = FakeControlWS
 
     try {
@@ -101,13 +101,13 @@ describe('web-pop WebCrypto ECDSA P-256 session & IEEE P1363 <-> ASN.1 DER', () 
       const disconnect = connectControlWs(() => {})
       await new Promise((r) => setTimeout(r, 20))
 
-      expect(capturedUrl).toContain('wss://vox.local:8443/api/v1/ws?')
+      expect(capturedUrl).toContain('wss://tone.local:8443/api/v1/ws?')
       const parsedUrl = new URL(capturedUrl)
       expect(parsedUrl.searchParams.get('token')).toBe('jwt_web_tok_42')
       const popParam = parsedUrl.searchParams.get('pop') || ''
       expect(popParam).toMatch(/^v1;ts=\d+;nonce=[A-Za-z0-9_-]+;cid=BOOTSTRAP;sig=[A-Za-z0-9_-]+$/)
 
-      // Simulate server ws.hello -> updates in-memory conn_id for subsequent REST X-Vox-PoP headers
+      // Simulate server ws.hello -> updates in-memory conn_id for subsequent REST X-Tone-PoP headers
       created[0]?.onmessage?.({ data: JSON.stringify({ type: 'ws.hello', conn_id: 'ws_live_777' }) })
       await new Promise((r) => setTimeout(r, 20))
 

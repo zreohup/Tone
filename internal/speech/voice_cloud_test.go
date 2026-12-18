@@ -135,12 +135,12 @@ func TestCloudVoiceBlockedOnPremZeroHTTP(t *testing.T) {
 		netMode string
 	}{
 		{name: "edition_onprem", edition: "onprem", netMode: ""},
-		{name: "env_vox_net_mode_onprem", edition: "cloud", netMode: "onprem"},
+		{name: "env_tone_net_mode_onprem", edition: "cloud", netMode: "onprem"},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("VOX_NET_MODE", tc.netMode)
+			t.Setenv("TONE_NET_MODE", tc.netMode)
 			client := NewCloudVoiceClient(tc.edition, srv.Client())
 			ctx := context.Background()
 
@@ -170,7 +170,7 @@ func TestCloudVoiceBlockedOnPremZeroHTTP(t *testing.T) {
 }
 
 func TestCloudVoiceBailianFullFlow(t *testing.T) {
-	t.Setenv("VOX_NET_MODE", "")
+	t.Setenv("TONE_NET_MODE", "")
 	sampleWAV := makeTestCloudWAV(24000, 200)
 	sampleB64 := base64.StdEncoding.EncodeToString(sampleWAV)
 
@@ -201,7 +201,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"output": map[string]any{
 						"voice_list": []map[string]any{
-							{"voice_id": "cosyvoice-vox-custom1", "target_model": "cosyvoice-v3.5-plus"},
+							{"voice_id": "cosyvoice-tone-custom1", "target_model": "cosyvoice-v3.5-plus"},
 						},
 					},
 				})
@@ -213,7 +213,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"output": map[string]any{
-						"voice_id":     "cosyvoice-vox-designed42",
+						"voice_id":     "cosyvoice-tone-designed42",
 						"target_model": "cosyvoice-v3.5-plus",
 						"preview_audio": map[string]any{
 							"data":        sampleB64,
@@ -253,7 +253,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 	if len(items) != 10 {
 		t.Fatalf("expected 10 bailian voices (9 builtin + 1 custom), got %d", len(items))
 	}
-	if !items[0].EngineReady || items[9].SpeakerRef != "cosyvoice-vox-custom1" {
+	if !items[0].EngineReady || items[9].SpeakerRef != "cosyvoice-tone-custom1" {
 		t.Fatalf("unexpected merged bailian catalog: first=%+v last=%+v", items[0], items[9])
 	}
 
@@ -261,7 +261,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 	cands, err := client.DesignCloudVoice(context.Background(), "bailian_cloud", cred, CloudDesignRequest{
 		VoicePrompt: "知性沉稳女声",
 		PreviewText: "您好，请问有什么可以帮您？",
-		Prefix:      "Vox_01!",
+		Prefix:      "Tone_01!",
 		Lang:        "zh-CN",
 	})
 	if err != nil {
@@ -270,7 +270,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 	if len(cands) != 1 {
 		t.Fatalf("expected 1 bailian candidate, got %d", len(cands))
 	}
-	if cands[0].SpeakerRef != "cosyvoice-vox-designed42" || cands[0].TargetModel != "cosyvoice-v3.5-plus" {
+	if cands[0].SpeakerRef != "cosyvoice-tone-designed42" || cands[0].TargetModel != "cosyvoice-v3.5-plus" {
 		t.Errorf("unexpected bailian candidate metadata: %+v", cands[0])
 	}
 	if cands[0].DurationMS < 190 || len(cands[0].WAV24k) < 44 || string(cands[0].WAV24k[:4]) != "RIFF" {
@@ -288,7 +288,7 @@ func TestCloudVoiceBailianFullFlow(t *testing.T) {
 }
 
 func TestCloudVoiceDoubaoFullFlow(t *testing.T) {
-	t.Setenv("VOX_NET_MODE", "")
+	t.Setenv("TONE_NET_MODE", "")
 	sampleWAV := makeTestCloudWAV(24000, 180)
 	sampleB64 := base64.StdEncoding.EncodeToString(sampleWAV)
 
@@ -364,7 +364,7 @@ func TestCloudVoiceDoubaoFullFlow(t *testing.T) {
 }
 
 func TestCloudVoiceMOSSFullFlow(t *testing.T) {
-	t.Setenv("VOX_NET_MODE", "")
+	t.Setenv("TONE_NET_MODE", "")
 	sampleWAV := makeTestCloudWAV(24000, 150)
 	sampleB64 := base64.StdEncoding.EncodeToString(sampleWAV)
 
@@ -475,7 +475,7 @@ func TestCloudVoiceMOSSFullFlow(t *testing.T) {
 }
 
 func TestCloudVoiceMiniMaxFullFlow(t *testing.T) {
-	t.Setenv("VOX_NET_MODE", "")
+	t.Setenv("TONE_NET_MODE", "")
 	sampleWAV32k := makeTestCloudWAV(32000, 200)
 	sampleHex := hex.EncodeToString(sampleWAV32k)
 	sampleB64 := base64.StdEncoding.EncodeToString(sampleWAV32k)

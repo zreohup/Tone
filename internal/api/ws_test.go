@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 func TestWebSocketReadyAlertFanoutAndEviction(t *testing.T) {
@@ -30,7 +30,7 @@ func TestWebSocketReadyAlertFanoutAndEviction(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_ws_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_ws_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local",
@@ -60,7 +60,7 @@ func TestWebSocketReadyAlertFanoutAndEviction(t *testing.T) {
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
 		"Authorization: Bearer " + toks.AccessToken + "\r\n" +
-		"X-Vox-PoP: " + popHdr + "\r\n\r\n"
+		"X-Tone-PoP: " + popHdr + "\r\n\r\n"
 	if _, wErr := conn.Write([]byte(hs)); wErr != nil {
 		t.Fatalf("write ws handshake: %v", wErr)
 	}
@@ -100,7 +100,7 @@ func TestWebSocketReadyAlertFanoutAndEviction(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/rtc/presence", strings.NewReader(`{"state":"active_ready"}`))
 	req.RemoteAddr = "127.0.0.1:50001"
 	req.Header.Set("Authorization", "Bearer "+toks.AccessToken)
-	req.Header.Set("X-Vox-PoP", signPoPRequest(t, priv, http.MethodPost, "/api/v1/rtc/presence", ready.ConnID, []byte(`{"state":"active_ready"}`), time.Now()))
+	req.Header.Set("X-Tone-PoP", signPoPRequest(t, priv, http.MethodPost, "/api/v1/rtc/presence", ready.ConnID, []byte(`{"state":"active_ready"}`), time.Now()))
 	rr := httptest.NewRecorder()
 	p.Handler().ServeHTTP(rr, req)
 	if rr.Code != http.StatusOK {
@@ -159,7 +159,7 @@ func dialTestWS(t *testing.T, srv *httptest.Server, tok string, priv any) (net.C
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
 		"Authorization: Bearer " + tok + "\r\n" +
-		"X-Vox-PoP: " + popHdr + "\r\n\r\n"
+		"X-Tone-PoP: " + popHdr + "\r\n\r\n"
 	if _, wErr := conn.Write([]byte(hs)); wErr != nil {
 		_ = conn.Close()
 		t.Fatalf("write ws handshake: %v", wErr)
@@ -200,17 +200,17 @@ func TestRedisPubSubFanoutAndAtomicLuaSeatsAndStreams(t *testing.T) {
 	t.Cleanup(func() {
 		ctx := context.Background()
 		_ = rc1.Del(ctx,
-			"vox:seats:"+tid,
-			"vox:seat_wait:"+tid,
-			"vox:afrozen:"+tid+":u_stream",
-			"vox:asniff:"+tid+":u_stream",
-			"vox:adur60:"+tid+":u_stream",
-			"vox:adur1h:"+tid+":u_stream",
-			"vox:acalls1h:"+tid+":u_stream",
-			"vox:acalls24h:"+tid+":u_stream",
-			"vox:sring:ws_lua_conn",
-			"vox:smeta:ws_lua_conn",
-			"vox:sevicted:ws_lua_conn",
+			"tone:seats:"+tid,
+			"tone:seat_wait:"+tid,
+			"tone:afrozen:"+tid+":u_stream",
+			"tone:asniff:"+tid+":u_stream",
+			"tone:adur60:"+tid+":u_stream",
+			"tone:adur1h:"+tid+":u_stream",
+			"tone:acalls1h:"+tid+":u_stream",
+			"tone:acalls24h:"+tid+":u_stream",
+			"tone:sring:ws_lua_conn",
+			"tone:smeta:ws_lua_conn",
+			"tone:sevicted:ws_lua_conn",
 		)
 	})
 
@@ -233,7 +233,7 @@ func TestRedisPubSubFanoutAndAtomicLuaSeatsAndStreams(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = rc2.Set(context.Background(), "vox:devpub:"+tid+":dev_b", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = rc2.Set(context.Background(), "tone:devpub:"+tid+":dev_b", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 
 	toks, err := p2.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: tid,
@@ -264,7 +264,7 @@ func TestRedisPubSubFanoutAndAtomicLuaSeatsAndStreams(t *testing.T) {
 		t.Fatalf("cross-pod guard.alert failed: err=%v raw=%s", err, string(alertRaw))
 	}
 
-	// 2. Atomic Redis Lua SeatStore: maxSeats=1, usr_a holds seat, usr_b queues in vox:seat_wait,
+	// 2. Atomic Redis Lua SeatStore: maxSeats=1, usr_a holds seat, usr_b queues in tone:seat_wait,
 	// releasing usr_a on p1 auto-promotes usr_b and pushes seat.promoted across Redis Pub/Sub to p2!
 	resA, err := p1.seats.AcquireOrRenewSeat(context.Background(), tid, "usr_a", "dev_a1", "cid_a1", 1)
 	if err != nil || resA.SeatState != "active_ready" {

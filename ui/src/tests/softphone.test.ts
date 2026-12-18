@@ -103,14 +103,14 @@ class FakeRTCPeerConnection {
   async createAnswer() {
     return {
       type: 'answer',
-      sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=VoxAnswer\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
+      sdp: 'v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=ToneAnswer\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
     }
   }
 
   async createOffer() {
     return {
       type: 'offer',
-      sdp: 'v=0\r\no=- 1 3 IN IP4 127.0.0.1\r\ns=VoxOffer\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
+      sdp: 'v=0\r\no=- 1 3 IN IP4 127.0.0.1\r\ns=ToneOffer\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
     }
   }
 
@@ -147,13 +147,13 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
 
   it('reverses Record-Route into Route set and rewrites SDP hold direction', () => {
     const routes = extractRouteSet([
-      '<sip:proxy1.vox.internal;lr>, <sip:proxy2.vox.internal;lr>',
-      '<sip:edge.vox.internal:5061;transport=tls;lr>',
+      '<sip:proxy1.tone.internal;lr>, <sip:proxy2.tone.internal;lr>',
+      '<sip:edge.tone.internal:5061;transport=tls;lr>',
     ])
     expect(routes).toEqual([
-      '<sip:edge.vox.internal:5061;transport=tls;lr>',
-      '<sip:proxy2.vox.internal;lr>',
-      '<sip:proxy1.vox.internal;lr>',
+      '<sip:edge.tone.internal:5061;transport=tls;lr>',
+      '<sip:proxy2.tone.internal;lr>',
+      '<sip:proxy1.tone.internal;lr>',
     ])
 
     const baseSdp = 'v=0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n'
@@ -170,12 +170,12 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
       text: async () =>
         url.includes('/rtc/credentials')
           ? JSON.stringify({
-              sip_uri: 'sip:agent01@sip.vox.internal',
-              sip_ws_url: 'wss://sip.vox.internal:8443/ws',
+              sip_uri: 'sip:agent01@sip.tone.internal',
+              sip_ws_url: 'wss://sip.tone.internal:8443/ws',
               ephemeral_user: '1799999999:u1_d1',
               ephemeral_pass: 'secret123',
               ttl_sec: 90,
-              turn_servers: ['turn:turn.vox.internal:3478'],
+              turn_servers: ['turn:turn.tone.internal:3478'],
             })
           : '{}',
     })
@@ -197,12 +197,12 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     const offerSdp =
       'v=0\r\no=fs 1 1 IN IP4 10.0.0.2\r\ns=FS\r\nt=0 0\r\nm=audio 16384 RTP/SAVPF 111\r\na=sendrecv\r\n'
     const inboundInvite = [
-      'INVITE sip:1799999999:u1_d1@sip.vox.internal SIP/2.0',
-      'Via: SIP/2.0/WSS kamailio.vox.internal;branch=z9hG4bK-in-1',
-      'Record-Route: <sip:kamailio.vox.internal;lr>',
-      'Record-Route: <sip:fs.vox.internal;lr>',
-      'From: <sip:+8613800138831@fs.vox.internal>;tag=fs-tag-1',
-      'To: <sip:1799999999:u1_d1@sip.vox.internal>',
+      'INVITE sip:1799999999:u1_d1@sip.tone.internal SIP/2.0',
+      'Via: SIP/2.0/WSS kamailio.tone.internal;branch=z9hG4bK-in-1',
+      'Record-Route: <sip:kamailio.tone.internal;lr>',
+      'Record-Route: <sip:fs.tone.internal;lr>',
+      'From: <sip:+8613800138831@fs.tone.internal>;tag=fs-tag-1',
+      'To: <sip:1799999999:u1_d1@sip.tone.internal>',
       'Call-ID: call-inbound-101',
       'CSeq: 1 INVITE',
       'Contact: <sip:fs@10.0.0.2:5060>',
@@ -217,8 +217,8 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     // 1. Immediate 180 Ringing sent with echoed Record-Route
     const ringing = ws.sent.find((m) => m.startsWith('SIP/2.0 180 Ringing'))
     expect(ringing).toBeTruthy()
-    expect(ringing).toContain('Record-Route: <sip:kamailio.vox.internal;lr>')
-    expect(ringing).toContain('Record-Route: <sip:fs.vox.internal;lr>')
+    expect(ringing).toContain('Record-Route: <sip:kamailio.tone.internal;lr>')
+    expect(ringing).toContain('Record-Route: <sip:fs.tone.internal;lr>')
     expect(incomingOffers[0]?.callId).toBe('call-inbound-101')
     expect(incomingOffers[0]?.autoAnswered).toBe(false)
 
@@ -227,16 +227,16 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     const ok200 = ws.sent.find((m) => m.startsWith('SIP/2.0 200 OK') && m.includes('v=0'))
     expect(ok200).toBeTruthy()
     expect(ok200).toContain('Content-Type: application/sdp')
-    expect(ok200).toContain('s=VoxAnswer')
+    expect(ok200).toContain('s=ToneAnswer')
     expect(callStates).toContain('IN_CALL')
 
     // 3. Receive ACK
     ws.emitServerMessage(
       [
-        'ACK sip:1799999999:u1_d1@sip.vox.internal SIP/2.0',
-        'Via: SIP/2.0/WSS kamailio.vox.internal;branch=z9hG4bK-ack-1',
-        'From: <sip:+8613800138831@fs.vox.internal>;tag=fs-tag-1',
-        'To: <sip:1799999999:u1_d1@sip.vox.internal>;tag=local',
+        'ACK sip:1799999999:u1_d1@sip.tone.internal SIP/2.0',
+        'Via: SIP/2.0/WSS kamailio.tone.internal;branch=z9hG4bK-ack-1',
+        'From: <sip:+8613800138831@fs.tone.internal>;tag=fs-tag-1',
+        'To: <sip:1799999999:u1_d1@sip.tone.internal>;tag=local',
         'Call-ID: call-inbound-101',
         'CSeq: 1 ACK',
         'Content-Length: 0',
@@ -250,8 +250,8 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     await new Promise((r) => setTimeout(r, 20))
     const holdReInvite = ws.sent.find((m) => m.startsWith('INVITE sip:fs@10.0.0.2:5060') && m.includes('a=sendonly'))
     expect(holdReInvite).toBeTruthy()
-    const idxFs = holdReInvite!.indexOf('Route: <sip:fs.vox.internal;lr>')
-    const idxKam = holdReInvite!.indexOf('Route: <sip:kamailio.vox.internal;lr>')
+    const idxFs = holdReInvite!.indexOf('Route: <sip:fs.tone.internal;lr>')
+    const idxKam = holdReInvite!.indexOf('Route: <sip:kamailio.tone.internal;lr>')
     expect(idxFs).toBeGreaterThan(0)
     expect(idxKam).toBeGreaterThan(idxFs)
 
@@ -272,8 +272,8 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
       status: 200,
       text: async () =>
         JSON.stringify({
-          sip_uri: 'sip:agent01@sip.vox.internal',
-          sip_ws_url: 'wss://sip.vox.internal:8443/ws',
+          sip_uri: 'sip:agent01@sip.tone.internal',
+          sip_ws_url: 'wss://sip.tone.internal:8443/ws',
           ephemeral_user: '1799999999:u1_d1',
           ephemeral_pass: 'secret123',
           ttl_sec: 90,
@@ -290,12 +290,12 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     const offerSdp = 'v=0\r\nm=audio 16384 RTP/SAVPF 111\r\na=sendrecv\r\n'
     ws.emitServerMessage(
       [
-        'INVITE sip:1799999999:u1_d1@sip.vox.internal SIP/2.0',
-        'Via: SIP/2.0/WSS kamailio.vox.internal;branch=z9hG4bK-rl-1',
-        'From: <sip:+8613800138831@fs.vox.internal>;tag=rl-1',
-        'To: <sip:1799999999:u1_d1@sip.vox.internal>',
+        'INVITE sip:1799999999:u1_d1@sip.tone.internal SIP/2.0',
+        'Via: SIP/2.0/WSS kamailio.tone.internal;branch=z9hG4bK-rl-1',
+        'From: <sip:+8613800138831@fs.tone.internal>;tag=rl-1',
+        'To: <sip:1799999999:u1_d1@sip.tone.internal>',
         'Call-ID: sip-leg-redline-999',
-        'X-Vox-Call-ID: redline-call-999',
+        'X-Tone-Call-ID: redline-call-999',
         'CSeq: 1 INVITE',
         'Contact: <sip:fs@10.0.0.2:5060>',
         'Content-Type: application/sdp',
@@ -309,7 +309,7 @@ describe('softphone inbound INVITE, re-INVITE hold, and fast ICE', () => {
     const elapsed = performance.now() - t0
     expect(elapsed).toBeLessThan(100)
     expect(ws.sent.some((m) => m.startsWith('SIP/2.0 180 Ringing'))).toBe(true)
-    expect(ws.sent.some((m) => m.startsWith('SIP/2.0 200 OK') && m.includes('s=VoxAnswer'))).toBe(true)
+    expect(ws.sent.some((m) => m.startsWith('SIP/2.0 200 OK') && m.includes('s=ToneAnswer'))).toBe(true)
 
     await ctrl.unregister()
   })

@@ -163,7 +163,7 @@ function parseSipUriDomain(sipUri: string): string {
   const clean = sipUri.replace(/^sips?:/i, '')
   const at = clean.indexOf('@')
   const hostPart = at >= 0 ? clean.slice(at + 1) : clean
-  return hostPart.split(/[;:]/)[0] || 'vox.local'
+  return hostPart.split(/[;:]/)[0] || 'tone.local'
 }
 
 export function parseSipMessage(raw: string): ParsedSipMessage | null {
@@ -366,7 +366,7 @@ export function createSoftphoneController(
   let currentCreds: SoftphoneCreds | null = null
   let sipWs: WebSocket | null = null
   let cseq = 1
-  const regCallId = `${randomHex(10)}@vox.client`
+  const regCallId = `${randomHex(10)}@tone.client`
   let localTag = randomHex(6)
 
   let activeCallId = ''
@@ -473,7 +473,7 @@ export function createSoftphoneController(
   }
 
   const contactHeader = (): string => {
-    const domain = currentCreds ? parseSipUriDomain(currentCreds.sip_uri) : 'vox.local'
+    const domain = currentCreds ? parseSipUriDomain(currentCreds.sip_uri) : 'tone.local'
     const user = currentCreds?.ephemeral_user || 'agent'
     return `Contact: <sip:${user}@${domain};transport=ws>`
   }
@@ -683,7 +683,7 @@ export function createSoftphoneController(
     const toWithTag = toHdr.includes(';tag=') ? toHdr : `${toHdr};tag=${localTag}`
     const contactUri = extractUri(parsed.headers['contact'] || '', extractUri(fromHdr, ''))
     const caller = extractCaller(fromHdr)
-    const xVoxCallId = parsed.headers['x-vox-call-id'] || ''
+    const xToneCallId = parsed.headers['x-tone-call-id'] || ''
 
     // Reverse Record-Route into Route header set for subsequent in-dialog requests
     dialogRouteSet = extractRouteSet(recordRouteList)
@@ -717,7 +717,7 @@ export function createSoftphoneController(
     }
     pendingInbound = dlg
 
-    const shouldAutoAnswer = consumeClaimedRedlineCall(callId, xVoxCallId, fromHdr)
+    const shouldAutoAnswer = consumeClaimedRedlineCall(callId, xToneCallId, fromHdr)
     const offerView: IncomingCallOffer = {
       callId,
       caller,
@@ -859,7 +859,7 @@ export function createSoftphoneController(
       `CSeq: ${cseqVal}`,
       contactHeader(),
       ...routeHeaders,
-      'User-Agent: Vox-Softphone/1.0',
+      'User-Agent: Tone-Softphone/1.0',
       ...extraHeaders,
       `Content-Length: ${bodyBytes}`,
       '',
@@ -921,7 +921,7 @@ export function createSoftphoneController(
       await pc.setLocalDescription({ type: 'offer', sdp })
     } else {
       sdp = rewriteSdpDirection(
-        'v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=Vox\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
+        'v=0\r\no=- 0 2 IN IP4 127.0.0.1\r\ns=Tone\r\nt=0 0\r\nm=audio 9 RTP/SAVPF 111\r\na=sendrecv\r\n',
         held ? 'sendonly' : 'sendrecv',
       )
     }
@@ -1073,7 +1073,7 @@ export function createSoftphoneController(
         if (currentCreds) {
           const domain = parseSipUriDomain(currentCreds.sip_uri)
           const targetUri = target.startsWith('sip:') ? target : `sip:${target}@${domain}`
-          activeCallId = `${randomHex(10)}@vox.client`
+          activeCallId = `${randomHex(10)}@tone.client`
           activeCallRemoteUri = targetUri
           activeRemoteTag = ''
           dialogRouteSet = []

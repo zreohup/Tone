@@ -377,7 +377,7 @@ func NewCallEscalateHandler(dsbot *DSBotClient, resolver GroupResolver) TopicHan
 		}
 
 		_, err := dsbot.IngestEvent(ctx, EventRequest{
-			Source:    "vox.call",
+			Source:    "tone.call",
 			Type:      "call.escalation",
 			EventID:   callID,
 			ThreadKey: threadKey,

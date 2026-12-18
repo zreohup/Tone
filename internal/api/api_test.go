@@ -28,8 +28,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/mcp"
-	"vox/internal/store"
+	"tone/internal/mcp"
+	"tone/internal/store"
 )
 
 func genDeviceKeypair(t *testing.T) (*ecdsa.PrivateKey, []byte, string, string) {
@@ -89,7 +89,7 @@ func doJSONReq(t *testing.T, handler http.Handler, method, target, jwtTok string
 		req.Header.Set("Authorization", "Bearer "+jwtTok)
 	}
 	if priv != nil {
-		req.Header.Set("X-Vox-PoP", signPoPRequest(t, priv, method, req.URL.RequestURI(), connID, raw, time.Now()))
+		req.Header.Set("X-Tone-PoP", signPoPRequest(t, priv, method, req.URL.RequestURI(), connID, raw, time.Now()))
 	}
 	for k, v := range extraHeaders {
 		req.Header.Set(k, v)
@@ -111,7 +111,7 @@ func TestCanonicalErrorCodesAndSandboxRejection(t *testing.T) {
 	if len(CanonicalErrorCodes) != 25 {
 		t.Fatalf("CanonicalErrorCodes len = %d, want 25", len(CanonicalErrorCodes))
 	}
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition:      EditionOnPrem,
 		SandboxCIDRs: []string{"10.240.1.0/29"},
@@ -146,7 +146,7 @@ func TestCanonicalErrorCodesAndSandboxRejection(t *testing.T) {
 func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 	now := time.Now().UTC()
 	kv := NewMemKV(func() time.Time { return now })
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition: EditionOnPrem,
 		KV:      kv,
@@ -159,7 +159,7 @@ func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local",
@@ -171,8 +171,8 @@ func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 		t.Fatalf("IssueTokens: %v", err)
 	}
 
-	// Register active WSS conn_id via unified vox:wss_grace:<tid>:<uid>:<did> key.
-	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_aud:dev_1", "ws_live_1|192.168.10.20", 5*time.Second)
+	// Register active WSS conn_id via unified tone:wss_grace:<tid>:<uid>:<did> key.
+	_ = kv.Set(context.Background(), "tone:wss_grace:local:usr_aud:dev_1", "ws_live_1|192.168.10.20", 5*time.Second)
 
 	// Unfocused request MUST fail with 429 audio_rate_frozen.
 	rrUnfocused := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/calls/call-A/stream?chunk=0&dur=30", toks.AccessToken, priv, "ws_live_1", nil, nil)
@@ -181,7 +181,7 @@ func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 	}
 
 	// Open call A and call B, then call C -> call A is evicted (MaxStreams = 2), so chunk=1 on call A returns 403 stream_key_evicted!
-	focusedHdr := map[string]string{"X-Vox-Focused": "1"}
+	focusedHdr := map[string]string{"X-Tone-Focused": "1"}
 	rrA0 := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/calls/call-A/stream?chunk=0&dur=30", toks.AccessToken, priv, "ws_live_1", nil, focusedHdr)
 	if rrA0.Code != http.StatusOK {
 		t.Fatalf("call-A chunk=0 status=%d body=%s", rrA0.Code, rrA0.Body.String())
@@ -198,7 +198,7 @@ func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 	if chunkResp.CallID != "call-A" || chunkResp.ChunkBytes != 64*1024 || chunkResp.NonceB64 == "" || chunkResp.CiphertextB64 == "" || chunkResp.StreamKeyB64 == "" {
 		t.Fatalf("unexpected chunk response: %+v", chunkResp)
 	}
-	if rrA0.Header().Get("X-Vox-Stream-Key") != chunkResp.StreamKeyB64 || rrA0.Header().Get("X-Vox-Chunk-Nonce") != chunkResp.NonceB64 {
+	if rrA0.Header().Get("X-Tone-Stream-Key") != chunkResp.StreamKeyB64 || rrA0.Header().Get("X-Tone-Chunk-Nonce") != chunkResp.NonceB64 {
 		t.Fatalf("missing stream headers matching JSON contract")
 	}
 	decKey, _ := base64.StdEncoding.DecodeString(chunkResp.StreamKeyB64)
@@ -242,9 +242,9 @@ func TestStreamGuard4DimensionsAndEncryption(t *testing.T) {
 }
 
 func openTestPGStore(t *testing.T) (*store.Store, *pgxpool.Pool) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping PostgreSQL 17 integration test")
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping PostgreSQL 17 integration test")
 	}
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, dsn)
@@ -256,8 +256,8 @@ func openTestPGStore(t *testing.T) (*store.Store, *pgxpool.Pool) {
 	if err := store.Migrate(ctx, adminPool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	const roleName = "vox_api_test_app"
-	const rolePass = "vox_api_test_secret_2026"
+	const roleName = "tone_api_test_app"
+	const rolePass = "tone_api_test_secret_2026"
 	if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
 		t.Fatalf("ensure app role: %v", err)
 	}
@@ -351,7 +351,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}))
 	defer kamRPC.Close()
 
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	p, err := NewPortal(Config{
 		Edition:            EditionOnPrem,
 		Store:              st,
@@ -438,7 +438,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrOpsLogin.Body.Bytes(), &opsTok)
 
-	// Ops write without X-Vox-StepUp or wrong TOTP must be blocked (403); real TOTP succeeds and writes audit.
+	// Ops write without X-Tone-StepUp or wrong TOTP must be blocked (403); real TOTP succeeds and writes audit.
 	rrLicNoStep := doJSONReq(t, p.OpsHandler(), http.MethodPost, "/api/v1/license/import", opsTok.AccessToken, nil, "", map[string]any{
 		"lic_base64": licBlob,
 	}, nil)
@@ -447,13 +447,13 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}
 	rrLicBadStep := doJSONReq(t, p.OpsHandler(), http.MethodPost, "/api/v1/license/import", opsTok.AccessToken, nil, "", map[string]any{
 		"lic_base64": licBlob,
-	}, map[string]string{"X-Vox-StepUp": "totp;000000"})
+	}, map[string]string{"X-Tone-StepUp": "totp;000000"})
 	if rrLicBadStep.Code != http.StatusForbidden {
 		t.Fatalf("ops write with wrong TOTP stepup status=%d, want 403", rrLicBadStep.Code)
 	}
 	rrLicStep := doJSONReq(t, p.OpsHandler(), http.MethodPost, "/api/v1/license/import", opsTok.AccessToken, nil, "", map[string]any{
 		"lic_base64": licBlob,
-	}, map[string]string{"X-Vox-StepUp": "totp;" + currentTOTPForTest(t, totpSecret, time.Now().UTC())})
+	}, map[string]string{"X-Tone-StepUp": "totp;" + currentTOTPForTest(t, totpSecret, time.Now().UTC())})
 	if rrLicStep.Code != http.StatusOK {
 		t.Fatalf("ops write with stepup status=%d body=%s", rrLicStep.Code, rrLicStep.Body.String())
 	}
@@ -463,7 +463,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}
 	rrClockGrant := doJSONReq(t, p.OpsHandler(), http.MethodPost, "/api/v1/ops/licenses/clock-grant", opsTok.AccessToken, nil, "", map[string]any{
 		"tenant_id": "local",
-	}, map[string]string{"X-Vox-StepUp": "totp;" + currentTOTPForTest(t, totpSecret, time.Now().UTC())})
+	}, map[string]string{"X-Tone-StepUp": "totp;" + currentTOTPForTest(t, totpSecret, time.Now().UTC())})
 	if rrClockGrant.Code != http.StatusOK {
 		t.Fatalf("ops clock-grant status=%d body=%s", rrClockGrant.Code, rrClockGrant.Body.String())
 	}
@@ -529,9 +529,9 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrAdminLogin.Body.Bytes(), &adminLoginResp)
 
-	// Simulate active WSS grace conn_id for PoP requests using unified vox:wss_grace:<tid>:<uid>:<did>.
+	// Simulate active WSS grace conn_id for PoP requests using unified tone:wss_grace:<tid>:<uid>:<did>.
 	claimsAdmin, _ := p.auth.VerifyJWT(context.Background(), adminLoginResp.AccessToken)
-	_ = kv.Set(context.Background(), "vox:wss_grace:local:"+claimsAdmin.UID+":"+claimsAdmin.DID, "ws_admin_1|192.168.10.20", 30*time.Second)
+	_ = kv.Set(context.Background(), "tone:wss_grace:local:"+claimsAdmin.UID+":"+claimsAdmin.DID, "ws_admin_1|192.168.10.20", 30*time.Second)
 
 	// 3. Create an agent user (must_change_pwd=true) and verify web block + pwd_reset_only lockout!
 	rrCreateAgent := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/users", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", map[string]any{
@@ -554,7 +554,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 		"password":           "InitPass#2026",
 		"device_pub_der_b64": adminPubB64,
 		"fp_sha256_hex":      adminFP,
-	}, map[string]string{"X-Vox-Client": "web"})
+	}, map[string]string{"X-Tone-Client": "web"})
 	if rrAgentWeb.Code != http.StatusForbidden {
 		t.Fatalf("agent web login status=%d, want 403", rrAgentWeb.Code)
 	}
@@ -584,7 +584,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 		"device_pub_der_b64": agentPubB64,
 		"fp_sha256_hex":      agentFP,
 		"challenge_sig_b64":  base64.RawURLEncoding.EncodeToString(sigAgentCh),
-	}, map[string]string{"X-Vox-Client": "desktop"})
+	}, map[string]string{"X-Tone-Client": "desktop"})
 	if rrAgentDesk.Code != http.StatusOK {
 		t.Fatalf("agent desktop login status=%d body=%s", rrAgentDesk.Code, rrAgentDesk.Body.String())
 	}
@@ -612,7 +612,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	if rrBadUnlock.Code != http.StatusUnauthorized {
 		t.Fatalf("unissued sso_ticket unlock status=%d, want 401", rrBadUnlock.Code)
 	}
-	_ = kv.Set(context.Background(), "vox:sso_ticket:local:"+claimsAdmin.UID, "sso_once_ok", 2*time.Minute)
+	_ = kv.Set(context.Background(), "tone:sso_ticket:local:"+claimsAdmin.UID, "sso_once_ok", 2*time.Minute)
 	rrGoodUnlock := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/auth/unlock", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", map[string]any{
 		"credential_kind": "sso_ticket",
 		"secret":          "sso_once_ok",
@@ -630,7 +630,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 
 	// Verify device revocation looks up ActiveUserID, releases seat, AND triggers Kamailio ul.rm + dlg.end_dlg <=50ms!
 	_, _ = p.seats.AcquireOrRenewSeat(context.Background(), "local", createdAgent.ID, agentDev.ID, "ws_agent_live", 10)
-	beforeMembers, _ := kv.ZRangeWithScores(context.Background(), "vox:seats:local")
+	beforeMembers, _ := kv.ZRangeWithScores(context.Background(), "tone:seats:local")
 	hasAgentSeatBefore := false
 	for _, m := range beforeMembers {
 		if strings.HasPrefix(m.Member, createdAgent.ID+":"+agentDev.ID+":") {
@@ -644,7 +644,7 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	if rrRevoke.Code != http.StatusOK {
 		t.Fatalf("device revoke status=%d body=%s", rrRevoke.Code, rrRevoke.Body.String())
 	}
-	afterMembers, _ := kv.ZRangeWithScores(context.Background(), "vox:seats:local")
+	afterMembers, _ := kv.ZRangeWithScores(context.Background(), "tone:seats:local")
 	for _, m := range afterMembers {
 		if strings.HasPrefix(m.Member, createdAgent.ID+":"+agentDev.ID+":") {
 			t.Fatalf("expected agent seat released on device revoke, still present in %v", afterMembers)
@@ -752,8 +752,8 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	}
 
 	// 6. Verify call claim conflict -> 409 conflict, export-evidence RBAC, and newly registered UI routes!
-	_ = kv.Del(context.Background(), "vox:claim:"+callID)
-	t.Cleanup(func() { _ = kv.Del(context.Background(), "vox:claim:"+callID) })
+	_ = kv.Del(context.Background(), "tone:claim:"+callID)
+	t.Cleanup(func() { _ = kv.Del(context.Background(), "tone:claim:"+callID) })
 	rrClaim1 := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/calls/"+callID+"/claim", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", map[string]any{}, nil)
 	if rrClaim1.Code != http.StatusOK {
 		t.Fatalf("first call claim status=%d body=%s", rrClaim1.Code, rrClaim1.Body.String())
@@ -856,18 +856,18 @@ func TestEndToEndPG17AndRedisFlows(t *testing.T) {
 	if _, noKeyErr := cp.licenses.Parse("local", licBlob); noKeyErr == nil {
 		t.Fatalf("expected fail-closed error when LicensePubKey is unset")
 	}
-	// Verify vox:dver "<ver>:<status>" cache enforcement in middleware.
-	_ = kv.Set(context.Background(), "vox:dver:local:"+claimsAdmin.DID, "999:active", 30*time.Second)
+	// Verify tone:dver "<ver>:<status>" cache enforcement in middleware.
+	_ = kv.Set(context.Background(), "tone:dver:local:"+claimsAdmin.DID, "999:active", 30*time.Second)
 	rrDVerMismatch := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/users", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", nil, nil)
 	if rrDVerMismatch.Code != http.StatusUnauthorized {
-		t.Fatalf("expected 401 on vox:dver mismatch, got %d body=%s", rrDVerMismatch.Code, rrDVerMismatch.Body.String())
+		t.Fatalf("expected 401 on tone:dver mismatch, got %d body=%s", rrDVerMismatch.Code, rrDVerMismatch.Body.String())
 	}
-	_ = kv.Set(context.Background(), "vox:dver:local:"+claimsAdmin.DID, fmt.Sprintf("%d:revoked", claimsAdmin.DVer), 30*time.Second)
+	_ = kv.Set(context.Background(), "tone:dver:local:"+claimsAdmin.DID, fmt.Sprintf("%d:revoked", claimsAdmin.DVer), 30*time.Second)
 	rrDVerRevoked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/users", adminLoginResp.AccessToken, adminPriv, "ws_admin_1", nil, nil)
 	if rrDVerRevoked.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 device_revoked on vox:dver revoked status, got %d body=%s", rrDVerRevoked.Code, rrDVerRevoked.Body.String())
+		t.Fatalf("expected 403 device_revoked on tone:dver revoked status, got %d body=%s", rrDVerRevoked.Code, rrDVerRevoked.Body.String())
 	}
-	_ = kv.Del(context.Background(), "vox:dver:local:"+claimsAdmin.DID)
+	_ = kv.Del(context.Background(), "tone:dver:local:"+claimsAdmin.DID)
 	saToks, sErr := cp.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local",
 		UserID:   claimsAdmin.UID,

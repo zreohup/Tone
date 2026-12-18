@@ -1,4 +1,4 @@
--- 010_call_loop.sql: Outbound attempt tracking, route retry policy, queued call recovery index & vox_sys narrow finder.
+-- 010_call_loop.sql: Outbound attempt tracking, route retry policy, queued call recovery index & tone_sys narrow finder.
 -- Zero new public tables; keeps 23 forced-RLS tables intact.
 
 ALTER TABLE public.calls
@@ -11,7 +11,7 @@ ALTER TABLE public.routes
 CREATE INDEX IF NOT EXISTS idx_calls_tenant_status
     ON public.calls (tenant_id, status, created_at ASC);
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_queued_call_tenants()
+CREATE OR REPLACE FUNCTION tone_sys.sys_queued_call_tenants()
 RETURNS TABLE (tenant_id TEXT)
 LANGUAGE sql
 SECURITY DEFINER
@@ -26,6 +26,6 @@ AS $$
     ORDER BY c.tenant_id ASC;
 $$;
 
-ALTER FUNCTION vox_sys.sys_queued_call_tenants() OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_queued_call_tenants() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
+ALTER FUNCTION tone_sys.sys_queued_call_tenants() OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_queued_call_tenants() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_queued_call_tenants() TO tone_app;

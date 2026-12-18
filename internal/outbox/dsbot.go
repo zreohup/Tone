@@ -442,7 +442,7 @@ func (c *DSBotClient) IngestTranscriptEvent(ctx context.Context, groupID, callID
 		return nil, err
 	}
 	return c.IngestEvent(ctx, EventRequest{
-		Source:  "vox.asr",
+		Source:  "tone.asr",
 		Type:    "call.transcript",
 		EventID: strings.TrimSpace(callID),
 		Title:   "Untrusted Call Transcript",
@@ -700,7 +700,7 @@ func (c *DSBotClient) IngestEvent(ctx context.Context, req EventRequest, idempot
 		return nil, errors.New("outbox: event requires title, summary, body, or payload")
 	}
 	if strings.TrimSpace(req.Source) == "" {
-		req.Source = "vox"
+		req.Source = "tone"
 	}
 	var out EventReceipt
 	if err := c.postJSON(ctx, "/v1/events", req, idempotencyKey, &out); err != nil {

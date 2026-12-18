@@ -54,7 +54,7 @@ func deriveBitKeys(kQIM []byte, tenantTag16 uint16) [BCHCodewordBits]qimBitKey {
 	for i := 0; i < BCHCodewordBits; i++ {
 		msg[2] = byte(i)
 		mac := hmac.New(sha256.New, kQIM)
-		mac.Write([]byte("vox-qim-v2|"))
+		mac.Write([]byte("tone-qim-v2|"))
 		mac.Write(msg[:])
 		sum := mac.Sum(nil)
 

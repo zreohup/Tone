@@ -13,7 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 const (

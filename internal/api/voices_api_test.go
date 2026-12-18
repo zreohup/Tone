@@ -22,9 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/seal"
-	"vox/internal/speech"
-	"vox/internal/store"
+	"tone/internal/seal"
+	"tone/internal/speech"
+	"tone/internal/store"
 )
 
 func mintVoiceStudioSession(t *testing.T, p *Portal, st *store.Store, kv *MemKV, tenantID, login string) (string, *ecdsa.PrivateKey, string) {
@@ -74,7 +74,7 @@ func mintVoiceStudioSession(t *testing.T, p *Portal, st *store.Store, kv *MemKV,
 	}
 	cid := "ws_vs_" + tenantID
 	if cl, cErr := p.auth.VerifyJWT(ctx, loginResp.AccessToken); cErr == nil {
-		_ = kv.Set(ctx, "vox:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, cid+"|", 60*time.Second)
+		_ = kv.Set(ctx, "tone:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, cid+"|", 60*time.Second)
 	}
 	return loginResp.AccessToken, priv, cid
 }
@@ -116,7 +116,7 @@ func buildTestVoiceWAV(sampleRate int, freq float64) []byte {
 
 func TestVoiceStudioFullFlowAndWatermark(t *testing.T) {
 	st := openBizTestStore(t)
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -155,7 +155,7 @@ func TestVoiceStudioFullFlowAndWatermark(t *testing.T) {
 		}
 	}))
 	defer qwen3Srv.Close()
-	t.Setenv("VOX_QWEN3_TTS_URL", qwen3Srv.URL)
+	t.Setenv("TONE_QWEN3_TTS_URL", qwen3Srv.URL)
 
 	adminPool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
@@ -450,7 +450,7 @@ func TestVoiceStudioFullFlowAndWatermark(t *testing.T) {
 	rrDisp := httptest.NewRecorder()
 	reqDisp := httptest.NewRequest(http.MethodPost, "/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"`+tenantA+`","call_id":"call-vs-1","route_id":"`+quickCustResp.Route.ID+`","strict_cascade":true}`))
 	reqDisp.Header.Set("Content-Type", "application/json")
-	reqDisp.Header.Set("X-Vox-Runner-Token", "runner-vs-secret")
+	reqDisp.Header.Set("X-Tone-Runner-Token", "runner-vs-secret")
 	p.ProxyHandler().ServeHTTP(rrDisp, reqDisp)
 	if rrDisp.Code != http.StatusOK {
 		t.Fatalf("voice dispatch status=%d body=%s", rrDisp.Code, rrDisp.Body.String())
@@ -526,7 +526,7 @@ func TestVoiceStudioFullFlowAndWatermark(t *testing.T) {
 
 func TestVoicesOnPremCloudBlockZeroHTTP(t *testing.T) {
 	st := openBizTestStore(t)
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
@@ -557,19 +557,19 @@ func TestVoicesOnPremCloudBlockZeroHTTP(t *testing.T) {
 	}
 	kv := NewMemKV(time.Now)
 
-	// Test both Edition=onprem and VOX_NET_MODE=onprem with Edition=cloud
+	// Test both Edition=onprem and TONE_NET_MODE=onprem with Edition=cloud
 	cases := []struct {
 		name    string
 		edition string
 		netMode string
 	}{
 		{name: "edition_onprem", edition: EditionOnPrem, netMode: ""},
-		{name: "env_vox_net_mode_onprem", edition: EditionCloud, netMode: "onprem"},
+		{name: "env_tone_net_mode_onprem", edition: EditionCloud, netMode: "onprem"},
 	}
 
 	for idx, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Setenv("VOX_NET_MODE", tc.netMode)
+			t.Setenv("TONE_NET_MODE", tc.netMode)
 			p, pErr := NewPortal(Config{
 				Edition: tc.edition,
 				Vault:   vault,
@@ -701,7 +701,7 @@ func TestVoicesOnPremCloudBlockZeroHTTP(t *testing.T) {
 }
 
 func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)
@@ -761,9 +761,9 @@ func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T)
 	}))
 	defer cloudSrv.Close()
 
-	t.Setenv("VOX_VOXCPM_TTS_URL", voxcpmSrv.URL)
-	t.Setenv("VOX_MING_TTS_URL", mingSrv.URL)
-	t.Setenv("VOX_OPENAI_TTS_URL", oaiSrv.URL)
+	t.Setenv("TONE_VOXCPM_TTS_URL", voxcpmSrv.URL)
+	t.Setenv("TONE_MING_TTS_URL", mingSrv.URL)
+	t.Setenv("TONE_OPENAI_TTS_URL", oaiSrv.URL)
 
 	p, err := NewPortal(Config{
 		Edition:      EditionOnPrem,
@@ -1028,20 +1028,20 @@ func TestVoiceHubProtocolsProbeCleanNoiseMingConflictAndRevokeRefs(t *testing.T)
 }
 
 func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	for _, envKey := range []string{
-		"VOX_QWEN3_TTS_URL",
-		"VOX_VOXCPM_TTS_URL",
-		"VOX_MING_TTS_URL",
-		"VOX_MOSS_LOCAL_TTS_URL",
-		"VOX_COSY_TTS_URL",
-		"VOX_OPENAI_TTS_URL",
+		"TONE_QWEN3_TTS_URL",
+		"TONE_VOXCPM_TTS_URL",
+		"TONE_MING_TTS_URL",
+		"TONE_MOSS_LOCAL_TTS_URL",
+		"TONE_COSY_TTS_URL",
+		"TONE_OPENAI_TTS_URL",
 	} {
 		t.Setenv(envKey, "")
 	}
 
 	st := openBizTestStore(t)
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
@@ -1131,7 +1131,7 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 	}
 	_ = json.Unmarshal(rrOpsLogin.Body.Bytes(), &opsAuth)
 	saCID := "ws_strict_ops"
-	_ = kv.Set(ctx, "vox:wss_grace:ops:"+opsAuth.User.ID+":"+opsAuth.Device.ID, saCID+"|", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:ops:"+opsAuth.User.ID+":"+opsAuth.Device.ID, saCID+"|", time.Minute)
 
 	rrGrant := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/support-grants", tok, priv, cid, map[string]any{
 		"ttl_hours": 4,
@@ -1145,7 +1145,7 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 	_ = json.Unmarshal(rrGrant.Body.Bytes(), &grantResp)
 
 	// Seed one local_voxcpm voice so /{id}/preview and /ops/tenants/{tid}/voices/{id}/preview can be tested.
-	voxVoice, err := st.UpsertVoice(ctx, tid, store.Voice{
+	toneVoice, err := st.UpsertVoice(ctx, tid, store.Voice{
 		ID:         "vc_strict_voxcpm",
 		Name:       "严格校验音色",
 		SourceKind: "preset",
@@ -1156,7 +1156,7 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 		Enabled:    true,
 	})
 	if err != nil {
-		t.Fatalf("seed voxVoice: %v", err)
+		t.Fatalf("seed toneVoice: %v", err)
 	}
 
 	assertVoiceCount := func(want int, label string) {
@@ -1197,7 +1197,7 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 		},
 		{
 			name:   "voice_preview_unconfigured",
-			path:   "/api/v1/voices/" + voxVoice.ID + "/preview",
+			path:   "/api/v1/voices/" + toneVoice.ID + "/preview",
 			token:  tok,
 			key:    priv,
 			connID: cid,
@@ -1205,12 +1205,12 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 		},
 		{
 			name:    "ops_preview_unconfigured",
-			path:    "/api/v1/ops/tenants/" + tid + "/voices/" + voxVoice.ID + "/preview",
+			path:    "/api/v1/ops/tenants/" + tid + "/voices/" + toneVoice.ID + "/preview",
 			token:   opsAuth.AccessToken,
 			key:     saPriv,
 			connID:  saCID,
 			body:    map[string]any{"text": "总后台未配置引擎试听"},
-			headers: map[string]string{"X-Vox-Support-Grant": grantResp.Code},
+			headers: map[string]string{"X-Tone-Support-Grant": grantResp.Code},
 		},
 	}
 	for _, tc := range unconfChecks {
@@ -1332,21 +1332,21 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 	}
 
 	// Preview local_voxcpm via tenant preview & ops preview.
-	rrVoxPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+voxVoice.ID+"/preview", tok, priv, cid, map[string]any{
+	rrTonePrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+toneVoice.ID+"/preview", tok, priv, cid, map[string]any{
 		"text": "VoxCPM 多引擎隔离试听。",
 	}, nil)
-	if rrVoxPrev.Code != http.StatusOK || !strings.Contains(rrVoxPrev.Header().Get("Content-Type"), "audio/wav") {
-		t.Fatalf("voxcpm preview status=%d ct=%q body=%s", rrVoxPrev.Code, rrVoxPrev.Header().Get("Content-Type"), rrVoxPrev.Body.String())
+	if rrTonePrev.Code != http.StatusOK || !strings.Contains(rrTonePrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("voxcpm preview status=%d ct=%q body=%s", rrTonePrev.Code, rrTonePrev.Header().Get("Content-Type"), rrTonePrev.Body.String())
 	}
-	assertBCH51Watermark(t, p, rrVoxPrev.Body.Bytes(), tid, voxVoice.ID)
+	assertBCH51Watermark(t, p, rrTonePrev.Body.Bytes(), tid, toneVoice.ID)
 
-	rrVoxOpsPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+tid+"/voices/"+voxVoice.ID+"/preview", opsAuth.AccessToken, saPriv, saCID, map[string]any{
+	rrToneOpsPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+tid+"/voices/"+toneVoice.ID+"/preview", opsAuth.AccessToken, saPriv, saCID, map[string]any{
 		"text": "总后台 VoxCPM 隔离试听。",
-	}, map[string]string{"X-Vox-Support-Grant": grantResp.Code})
-	if rrVoxOpsPrev.Code != http.StatusOK || !strings.Contains(rrVoxOpsPrev.Header().Get("Content-Type"), "audio/wav") {
-		t.Fatalf("ops voxcpm preview status=%d body=%s", rrVoxOpsPrev.Code, rrVoxOpsPrev.Body.String())
+	}, map[string]string{"X-Tone-Support-Grant": grantResp.Code})
+	if rrToneOpsPrev.Code != http.StatusOK || !strings.Contains(rrToneOpsPrev.Header().Get("Content-Type"), "audio/wav") {
+		t.Fatalf("ops voxcpm preview status=%d body=%s", rrToneOpsPrev.Code, rrToneOpsPrev.Body.String())
 	}
-	assertBCH51Watermark(t, p, rrVoxOpsPrev.Body.Bytes(), tid, "ops:"+voxVoice.ID)
+	assertBCH51Watermark(t, p, rrToneOpsPrev.Body.Bytes(), tid, "ops:"+toneVoice.ID)
 
 	// Preview minimax_cloud via tenant preview & ops preview.
 	rrMMPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/voices/"+minimaxVoice.ID+"/preview", tok, priv, cid, map[string]any{
@@ -1359,7 +1359,7 @@ func TestVoiceStrictErrorsNoFallbackAndZeroCrossTalk(t *testing.T) {
 
 	rrMMOpsPrev := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+tid+"/voices/"+minimaxVoice.ID+"/preview", opsAuth.AccessToken, saPriv, saCID, map[string]any{
 		"text": "总后台 MiniMax 隔离试听。",
-	}, map[string]string{"X-Vox-Support-Grant": grantResp.Code})
+	}, map[string]string{"X-Tone-Support-Grant": grantResp.Code})
 	if rrMMOpsPrev.Code != http.StatusOK || !strings.Contains(rrMMOpsPrev.Header().Get("Content-Type"), "audio/wav") {
 		t.Fatalf("ops minimax preview status=%d body=%s", rrMMOpsPrev.Code, rrMMOpsPrev.Body.String())
 	}

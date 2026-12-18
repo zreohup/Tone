@@ -1,5 +1,5 @@
 code: default
-name: "Vox 通用语音协同基础包"
+name: "Tone 通用语音协同基础包"
 version: "3.0.0"
 
 speech_cfg:

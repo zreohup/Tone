@@ -15,10 +15,10 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/mcp"
-	"vox/internal/outbox"
-	"vox/internal/store"
-	"vox/internal/tenant"
+	"tone/internal/mcp"
+	"tone/internal/outbox"
+	"tone/internal/store"
+	"tone/internal/tenant"
 )
 
 func (p *Portal) handleCallsSubroute(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -56,14 +56,14 @@ func (p *Portal) checkCallPrivacyAccess(r *http.Request, ac *authCtx, callID str
 	if ac.Claims.Role != "super_admin" {
 		return true
 	}
-	code := strings.TrimSpace(r.Header.Get("X-Vox-Support-Grant"))
+	code := strings.TrimSpace(r.Header.Get("X-Tone-Support-Grant"))
 	if code == "" {
 		code = strings.TrimSpace(r.URL.Query().Get("support_grant"))
 	}
 	if code == "" || p.kv == nil {
 		return false
 	}
-	if _, ok, err := p.kv.Get(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+code); err == nil && ok {
+	if _, ok, err := p.kv.Get(r.Context(), "tone:support_grant:"+ac.Claims.TID+":"+callID+":"+code); err == nil && ok {
 		return true
 	}
 	return p.checkTenantSupportGrant(r.Context(), ac.Claims.TID, code)
@@ -197,9 +197,9 @@ func (p *Portal) handleCallStream(w http.ResponseWriter, r *http.Request, ac *au
 		chunkIdx = v
 	}
 
-	foc := strings.TrimSpace(r.Header.Get("X-Vox-Focused"))
+	foc := strings.TrimSpace(r.Header.Get("X-Tone-Focused"))
 	if foc == "" {
-		foc = strings.TrimSpace(r.Header.Get("X-Vox-Window-Focused"))
+		foc = strings.TrimSpace(r.Header.Get("X-Tone-Window-Focused"))
 	}
 	wailsFocused := foc == "1" || strings.EqualFold(foc, "true")
 	var call store.Call
@@ -261,8 +261,8 @@ func (p *Portal) handleCallStream(w http.ResponseWriter, r *http.Request, ac *au
 
 	keyB64 := base64.StdEncoding.EncodeToString(streamKey)
 	nonceB64 := base64.StdEncoding.EncodeToString(nonce)
-	w.Header().Set("X-Vox-Stream-Key", keyB64)
-	w.Header().Set("X-Vox-Chunk-Nonce", nonceB64)
+	w.Header().Set("X-Tone-Stream-Key", keyB64)
+	w.Header().Set("X-Tone-Chunk-Nonce", nonceB64)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"call_id":        callID,
 		"chunk_idx":      chunkIdx,
@@ -382,7 +382,7 @@ func (p *Portal) handleCallGrantSupport(w http.ResponseWriter, r *http.Request, 
 	_, _ = rand.Read(b[:])
 	grant := "sg_" + hex.EncodeToString(b[:])
 	if p.kv != nil {
-		_ = p.kv.Set(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+callID+":"+grant, ac.Claims.UID, 4*time.Hour)
+		_ = p.kv.Set(r.Context(), "tone:support_grant:"+ac.Claims.TID+":"+callID+":"+grant, ac.Claims.UID, 4*time.Hour)
 	}
 	if p.store != nil {
 		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
@@ -442,7 +442,7 @@ func (p *Portal) handleCallExportEvidence(w http.ResponseWriter, r *http.Request
 		call.ProtectedMeta = nil
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"format":     "vox.seal.v2",
+		"format":     "tone.seal.v2",
 		"call":       call,
 		"utterances": utts,
 		"records":    recs,
@@ -552,7 +552,7 @@ func (p *Portal) handleCallLoopbackTicket(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	if err := p.kv.Set(r.Context(), "vox:lbt:"+ticket, string(payload), loopbackTicketTTLSec*time.Second); err != nil {
+	if err := p.kv.Set(r.Context(), "tone:lbt:"+ticket, string(payload), loopbackTicketTTLSec*time.Second); err != nil {
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
@@ -570,13 +570,13 @@ func (p *Portal) handleCallLoopbackWS(w http.ResponseWriter, r *http.Request) {
 			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid loopback ticket")
 			return
 		}
-		claimed, cErr := p.kv.SetNX(r.Context(), "vox:lbt_used:"+lbt, "1", 2*loopbackTicketTTLSec*time.Second)
+		claimed, cErr := p.kv.SetNX(r.Context(), "tone:lbt_used:"+lbt, "1", 2*loopbackTicketTTLSec*time.Second)
 		if cErr != nil || !claimed {
 			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "loopback ticket already used or expired")
 			return
 		}
-		rawVal, ok, gErr := p.kv.Get(r.Context(), "vox:lbt:"+lbt)
-		_ = p.kv.Del(r.Context(), "vox:lbt:"+lbt)
+		rawVal, ok, gErr := p.kv.Get(r.Context(), "tone:lbt:"+lbt)
+		_ = p.kv.Del(r.Context(), "tone:lbt:"+lbt)
 		if gErr != nil || !ok || strings.TrimSpace(rawVal) == "" {
 			writeError(w, r, http.StatusUnauthorized, ErrCodeInvalidCredentials, "invalid or expired loopback ticket")
 			return
@@ -711,7 +711,7 @@ func (p *Portal) handleCallDial(w http.ResponseWriter, r *http.Request, ac *auth
 	if priority <= 0 {
 		priority = 30
 	}
-	caller := "vox"
+	caller := "tone"
 
 	if p.store != nil {
 		ent, _, eErr := p.store.EnsureEntryByPhone(r.Context(), tid, callee, "外呼客户")

@@ -2,7 +2,7 @@
 
 CREATE TABLE IF NOT EXISTS public.diag_incidents (
     tenant_id     TEXT NOT NULL DEFAULT 'local',
-    id            TEXT NOT NULL DEFAULT public.vox_id7(),
+    id            TEXT NOT NULL DEFAULT public.tone_id7(),
     fingerprint   TEXT NOT NULL,
     source        TEXT NOT NULL DEFAULT 'server',
     severity      TEXT NOT NULL DEFAULT 'warn' CHECK (severity IN ('info', 'warn', 'critical')),
@@ -42,5 +42,5 @@ CREATE POLICY diag_incidents_rls ON public.diag_incidents
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-ALTER TABLE public.diag_incidents OWNER TO vox_migrator;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.diag_incidents TO vox_app;
+ALTER TABLE public.diag_incidents OWNER TO tone_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.diag_incidents TO tone_app;

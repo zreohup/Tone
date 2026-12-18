@@ -10,8 +10,8 @@ package seal
 #include <stdlib.h>
 #include <string.h>
 
-#define VOX_ORT_API_VERSION 14
-#define VOX_ORT_MAX_TENSORS 8
+#define TONE_ORT_API_VERSION 14
+#define TONE_ORT_MAX_TENSORS 8
 
 typedef struct OrtApiBase OrtApiBase;
 typedef struct OrtApi OrtApi;
@@ -142,7 +142,7 @@ typedef struct {
 	const OrtApi* api;
 	OrtEnv* env;
 	OrtMemoryInfo* mem;
-} vox_ort_ctx;
+} tone_ort_ctx;
 
 typedef struct {
 	const char* name;
@@ -151,15 +151,15 @@ typedef struct {
 	const int64_t* shape;
 	size_t shape_len;
 	int elem_type;
-} vox_ort_tensor_in;
+} tone_ort_tensor_in;
 
 typedef struct {
 	const char* name;
 	void* data;
 	size_t byte_len;
-} vox_ort_tensor_out;
+} tone_ort_tensor_out;
 
-static int vox_ort_init(const char* lib_path, vox_ort_ctx* ctx, char* err_buf, size_t err_len) {
+static int tone_ort_init(const char* lib_path, tone_ort_ctx* ctx, char* err_buf, size_t err_len) {
 	memset(ctx, 0, sizeof(*ctx));
 	void* h = dlopen(lib_path, RTLD_LAZY);
 	if (!h) {
@@ -180,15 +180,15 @@ static int vox_ort_init(const char* lib_path, vox_ort_ctx* ctx, char* err_buf, s
 		snprintf(err_buf, err_len, "OrtGetApiBase returned NULL");
 		return -3;
 	}
-	const OrtApi* api = base->GetApi(VOX_ORT_API_VERSION);
+	const OrtApi* api = base->GetApi(TONE_ORT_API_VERSION);
 	if (!api) {
 		dlclose(h);
-		snprintf(err_buf, err_len, "GetApi(%d) returned NULL", VOX_ORT_API_VERSION);
+		snprintf(err_buf, err_len, "GetApi(%d) returned NULL", TONE_ORT_API_VERSION);
 		return -4;
 	}
 
 	OrtEnv* env = NULL;
-	OrtStatus* st = api->CreateEnv(3, "vox-seal", &env); // ORT_LOGGING_LEVEL_ERROR=3
+	OrtStatus* st = api->CreateEnv(3, "tone-seal", &env); // ORT_LOGGING_LEVEL_ERROR=3
 	if (st) {
 		snprintf(err_buf, err_len, "CreateEnv: %s", api->GetErrorMessage(st));
 		api->ReleaseStatus(st);
@@ -216,7 +216,7 @@ static int vox_ort_init(const char* lib_path, vox_ort_ctx* ctx, char* err_buf, s
 	return 0;
 }
 
-static int vox_ort_create_session_mem(vox_ort_ctx* ctx, const void* data, size_t len, int intra_threads, OrtSession** out_sess, char* err_buf, size_t err_len) {
+static int tone_ort_create_session_mem(tone_ort_ctx* ctx, const void* data, size_t len, int intra_threads, OrtSession** out_sess, char* err_buf, size_t err_len) {
 	const OrtApi* api = ctx->api;
 	OrtSessionOptions* opts = NULL;
 	OrtStatus* st = api->CreateSessionOptions(&opts);
@@ -241,25 +241,25 @@ static int vox_ort_create_session_mem(vox_ort_ctx* ctx, const void* data, size_t
 	return 0;
 }
 
-static int vox_ort_run_multi(
-	vox_ort_ctx* ctx,
+static int tone_ort_run_multi(
+	tone_ort_ctx* ctx,
 	OrtSession* sess,
-	const vox_ort_tensor_in* ins,
+	const tone_ort_tensor_in* ins,
 	size_t n_in,
-	const vox_ort_tensor_out* outs,
+	const tone_ort_tensor_out* outs,
 	size_t n_out,
 	char* err_buf,
 	size_t err_len
 ) {
-	if (n_in == 0 || n_in > VOX_ORT_MAX_TENSORS || n_out == 0 || n_out > VOX_ORT_MAX_TENSORS) {
+	if (n_in == 0 || n_in > TONE_ORT_MAX_TENSORS || n_out == 0 || n_out > TONE_ORT_MAX_TENSORS) {
 		snprintf(err_buf, err_len, "tensor count out of range (in=%zu out=%zu)", n_in, n_out);
 		return -1;
 	}
 	const OrtApi* api = ctx->api;
-	const char* in_names[VOX_ORT_MAX_TENSORS];
-	OrtValue* in_vals[VOX_ORT_MAX_TENSORS];
-	const char* out_names[VOX_ORT_MAX_TENSORS];
-	OrtValue* out_vals[VOX_ORT_MAX_TENSORS];
+	const char* in_names[TONE_ORT_MAX_TENSORS];
+	OrtValue* in_vals[TONE_ORT_MAX_TENSORS];
+	const char* out_names[TONE_ORT_MAX_TENSORS];
+	OrtValue* out_vals[TONE_ORT_MAX_TENSORS];
 	memset(in_vals, 0, sizeof(in_vals));
 	memset(out_vals, 0, sizeof(out_vals));
 
@@ -328,13 +328,13 @@ static int vox_ort_run_multi(
 	return 0;
 }
 
-static void vox_ort_release_session(vox_ort_ctx* ctx, OrtSession* sess) {
+static void tone_ort_release_session(tone_ort_ctx* ctx, OrtSession* sess) {
 	if (ctx && ctx->api && sess) {
 		ctx->api->ReleaseSession(sess);
 	}
 }
 
-static void vox_ort_close(vox_ort_ctx* ctx) {
+static void tone_ort_close(tone_ort_ctx* ctx) {
 	if (!ctx || !ctx->api) return;
 	if (ctx->mem) ctx->api->ReleaseMemoryInfo(ctx->mem);
 	if (ctx->env) ctx->api->ReleaseEnv(ctx->env);
@@ -373,7 +373,7 @@ type ortTensorOut struct {
 
 type ortSession struct {
 	mu      sync.Mutex
-	ctx     C.vox_ort_ctx
+	ctx     C.tone_ort_ctx
 	session *C.OrtSession
 	closed  bool
 }
@@ -386,13 +386,13 @@ func newORTMemorySession(libPath string, modelBytes []byte, intraThreads int) (*
 	defer C.free(unsafe.Pointer(cLib))
 
 	var errBuf [256]C.char
-	var ctx C.vox_ort_ctx
-	if rc := C.vox_ort_init(cLib, &ctx, &errBuf[0], C.size_t(len(errBuf))); rc != 0 {
+	var ctx C.tone_ort_ctx
+	if rc := C.tone_ort_init(cLib, &ctx, &errBuf[0], C.size_t(len(errBuf))); rc != 0 {
 		return nil, fmt.Errorf("seal: ort init (%d): %s", rc, C.GoString(&errBuf[0]))
 	}
 
 	var sess *C.OrtSession
-	rc := C.vox_ort_create_session_mem(
+	rc := C.tone_ort_create_session_mem(
 		&ctx,
 		unsafe.Pointer(&modelBytes[0]),
 		C.size_t(len(modelBytes)),
@@ -402,7 +402,7 @@ func newORTMemorySession(libPath string, modelBytes []byte, intraThreads int) (*
 		C.size_t(len(errBuf)),
 	)
 	if rc != 0 {
-		C.vox_ort_close(&ctx)
+		C.tone_ort_close(&ctx)
 		return nil, fmt.Errorf("seal: ort CreateSessionFromArray (%d): %s", rc, C.GoString(&errBuf[0]))
 	}
 
@@ -418,14 +418,14 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 	if s.closed || s.session == nil {
 		return errors.New("seal: ort session closed")
 	}
-	if len(inputs) == 0 || len(inputs) > C.VOX_ORT_MAX_TENSORS || len(outputs) == 0 || len(outputs) > C.VOX_ORT_MAX_TENSORS {
+	if len(inputs) == 0 || len(inputs) > C.TONE_ORT_MAX_TENSORS || len(outputs) == 0 || len(outputs) > C.TONE_ORT_MAX_TENSORS {
 		return errors.New("seal: invalid tensor count")
 	}
 
-	var cIns [C.VOX_ORT_MAX_TENSORS]C.vox_ort_tensor_in
-	var cOuts [C.VOX_ORT_MAX_TENSORS]C.vox_ort_tensor_out
+	var cIns [C.TONE_ORT_MAX_TENSORS]C.tone_ort_tensor_in
+	var cOuts [C.TONE_ORT_MAX_TENSORS]C.tone_ort_tensor_out
 	var cAllocs []unsafe.Pointer
-	var outBufs [C.VOX_ORT_MAX_TENSORS]unsafe.Pointer
+	var outBufs [C.TONE_ORT_MAX_TENSORS]unsafe.Pointer
 	defer func() {
 		for _, ptr := range cAllocs {
 			C.free(ptr)
@@ -449,7 +449,7 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 		for k, d := range in.Shape {
 			shSlice[k] = C.int64_t(d)
 		}
-		cIns[i] = C.vox_ort_tensor_in{
+		cIns[i] = C.tone_ort_tensor_in{
 			name:      cname,
 			data:      cData,
 			byte_len:  C.size_t(in.ByteLen),
@@ -470,7 +470,7 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 		cAllocs = append(cAllocs, cData)
 		outBufs[i] = cData
 
-		cOuts[i] = C.vox_ort_tensor_out{
+		cOuts[i] = C.tone_ort_tensor_out{
 			name:     cname,
 			data:     cData,
 			byte_len: C.size_t(out.ByteLen),
@@ -478,7 +478,7 @@ func (s *ortSession) runTensors(inputs []ortTensorIn, outputs []ortTensorOut) er
 	}
 
 	var errBuf [256]C.char
-	rc := C.vox_ort_run_multi(
+	rc := C.tone_ort_run_multi(
 		&s.ctx,
 		s.session,
 		&cIns[0],
@@ -532,7 +532,7 @@ func (s *ortSession) close() {
 		return
 	}
 	s.closed = true
-	C.vox_ort_release_session(&s.ctx, s.session)
+	C.tone_ort_release_session(&s.ctx, s.session)
 	s.session = nil
-	C.vox_ort_close(&s.ctx)
+	C.tone_ort_close(&s.ctx)
 }

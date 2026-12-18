@@ -14,9 +14,9 @@ func TestPropVaultRestartAndSubkeyDeterminism(t *testing.T) {
 	rng := rand.New(rand.NewSource(2026121601))
 	for i := 0; i < 60; i++ {
 		keyPath := filepath.Join(t.TempDir(), "secrets", "seal_secret")
-		t.Setenv("VOX_SEAL_KEY", "")
-		t.Setenv("VOX_SEAL_KEY_PREV", "")
-		t.Setenv("VOX_SEAL_KEY_FILE", "")
+		t.Setenv("TONE_SEAL_KEY", "")
+		t.Setenv("TONE_SEAL_KEY_PREV", "")
+		t.Setenv("TONE_SEAL_KEY_FILE", "")
 
 		v1, err := EnsureOrLoadVault(keyPath)
 		if err != nil {

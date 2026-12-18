@@ -1,5 +1,5 @@
 -- 005_biz_loop.sql: Wave 8 lossless column extensions, self-contained KB RLS tables,
--- and vox_sys cross-tenant ops/reminder narrow functions (20 -> 22 RLS tables).
+-- and tone_sys cross-tenant ops/reminder narrow functions (20 -> 22 RLS tables).
 
 -- 1. Lossless column extensions on existing business tables
 ALTER TABLE public.speech_cfg
@@ -54,7 +54,7 @@ CREATE INDEX IF NOT EXISTS idx_briefs_tenant_sched
 -- 2. Self-contained knowledge base RLS tables (21: kb_docs, 22: kb_chunks)
 CREATE TABLE IF NOT EXISTS public.kb_docs (
     tenant_id  TEXT NOT NULL DEFAULT 'local',
-    id         TEXT NOT NULL DEFAULT ('kbd_' || public.vox_id7()),
+    id         TEXT NOT NULL DEFAULT ('kbd_' || public.tone_id7()),
     title      TEXT NOT NULL,
     kind       TEXT NOT NULL DEFAULT 'markdown' CHECK (kind IN ('markdown', 'txt', 'csv', 'faq')),
     raw_text   TEXT NOT NULL DEFAULT '',
@@ -76,13 +76,13 @@ CREATE POLICY kb_docs_rls ON public.kb_docs
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-ALTER TABLE public.kb_docs OWNER TO vox_migrator;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_docs TO vox_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_docs TO vox_sys;
+ALTER TABLE public.kb_docs OWNER TO tone_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_docs TO tone_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_docs TO tone_sys;
 
 CREATE TABLE IF NOT EXISTS public.kb_chunks (
     tenant_id  TEXT NOT NULL DEFAULT 'local',
-    id         TEXT NOT NULL DEFAULT ('kbc_' || public.vox_id7()),
+    id         TEXT NOT NULL DEFAULT ('kbc_' || public.tone_id7()),
     doc_id     TEXT NOT NULL,
     seq        INT NOT NULL,
     heading    TEXT NOT NULL DEFAULT '',
@@ -126,12 +126,12 @@ CREATE POLICY kb_chunks_rls ON public.kb_chunks
     USING (tenant_id = current_setting('app.tenant_id', true))
     WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-ALTER TABLE public.kb_chunks OWNER TO vox_migrator;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_chunks TO vox_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_chunks TO vox_sys;
+ALTER TABLE public.kb_chunks OWNER TO tone_migrator;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_chunks TO tone_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.kb_chunks TO tone_sys;
 
--- 3. vox_sys narrow SECURITY DEFINER functions for ops overview and due-brief patrol
-CREATE OR REPLACE FUNCTION vox_sys.sys_ops_list_tenants()
+-- 3. tone_sys narrow SECURITY DEFINER functions for ops overview and due-brief patrol
+CREATE OR REPLACE FUNCTION tone_sys.sys_ops_list_tenants()
 RETURNS TABLE (
     tenant_id           TEXT,
     code                TEXT,
@@ -247,10 +247,10 @@ AS $$
     ) br ON br.tenant_id = t.tenant_id
     ORDER BY t.created_at ASC, t.tenant_id ASC;
 $$;
-ALTER FUNCTION vox_sys.sys_ops_list_tenants() OWNER TO vox_sys;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_ops_list_tenants() TO vox_app;
+ALTER FUNCTION tone_sys.sys_ops_list_tenants() OWNER TO tone_sys;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_ops_list_tenants() TO tone_app;
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_due_brief_tenants(p_now TIMESTAMPTZ DEFAULT NOW())
+CREATE OR REPLACE FUNCTION tone_sys.sys_due_brief_tenants(p_now TIMESTAMPTZ DEFAULT NOW())
 RETURNS TABLE (tenant_id TEXT)
 LANGUAGE sql
 SECURITY DEFINER
@@ -266,5 +266,5 @@ AS $$
       AND b.remind_fired_at IS NULL
     ORDER BY b.tenant_id ASC;
 $$;
-ALTER FUNCTION vox_sys.sys_due_brief_tenants(TIMESTAMPTZ) OWNER TO vox_sys;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_due_brief_tenants(TIMESTAMPTZ) TO vox_app;
+ALTER FUNCTION tone_sys.sys_due_brief_tenants(TIMESTAMPTZ) OWNER TO tone_sys;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_due_brief_tenants(TIMESTAMPTZ) TO tone_app;

@@ -14,7 +14,7 @@ func TestAutoTagsMigration26TablesForcedRLS(t *testing.T) {
 	_, _ = setupRLSStore(t)
 	ctx := context.Background()
 
-	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")))
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestAutoTagsMigration26TablesForcedRLS(t *testing.T) {
 	}
 
 	var migCnt, pubTables, rlsEnabled, rlsForced int
-	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM tone_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
 	if migCnt != 13 {
@@ -68,9 +68,9 @@ func TestAutoTagsMigration26TablesForcedRLS(t *testing.T) {
 	for _, tbl := range []string{"public.tag_defs", "public.tag_events"} {
 		var canDML bool
 		if err := adminPool.QueryRow(ctx, `
-			SELECT has_table_privilege('vox_app', $1, 'SELECT, INSERT, UPDATE, DELETE')
+			SELECT has_table_privilege('tone_app', $1, 'SELECT, INSERT, UPDATE, DELETE')
 		`, tbl).Scan(&canDML); err != nil || !canDML {
-			t.Fatalf("expected vox_app DML privileges on %s, got %v err=%v", tbl, canDML, err)
+			t.Fatalf("expected tone_app DML privileges on %s, got %v err=%v", tbl, canDML, err)
 		}
 	}
 

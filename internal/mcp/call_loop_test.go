@@ -468,7 +468,7 @@ func TestCallToolsUntrustedTurnSecurityLocks(t *testing.T) {
 			hub.listCalls, hub.updateCalls, hub.getCalls, hub.steerCalls, hub.transferCalls)
 	}
 
-	// 2. HTTP transport hard locks via X-Vox-Turn-Source: untrusted_voice.
+	// 2. HTTP transport hard locks via X-Tone-Turn-Source: untrusted_voice.
 	srv := httptest.NewServer(gw.Handler())
 	defer srv.Close()
 

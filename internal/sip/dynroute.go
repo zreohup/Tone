@@ -40,7 +40,7 @@ type TrunkSnapshot struct {
 	Enabled       bool      `json:"enabled"`
 }
 
-// TrunkTable maintains live per-tenant trunk snapshots refreshed by PG LISTEN vox_trunk_changed
+// TrunkTable maintains live per-tenant trunk snapshots refreshed by PG LISTEN tone_trunk_changed
 // without writing static plaintext XML files or restarting FreeSWITCH.
 type TrunkTable struct {
 	loader func(ctx context.Context, tenantID string) ([]TrunkSnapshot, error)
@@ -89,7 +89,7 @@ func (t *TrunkTable) ReplaceTenant(tenantID string, snaps []TrunkSnapshot) {
 	t.mu.Unlock()
 }
 
-// HandleNotify processes a PostgreSQL NOTIFY vox_trunk_changed payload and hot-reloads
+// HandleNotify processes a PostgreSQL NOTIFY tone_trunk_changed payload and hot-reloads
 // the affected tenant's trunk snapshots in memory.
 func (t *TrunkTable) HandleNotify(ctx context.Context, payload string) error {
 	if t == nil || t.loader == nil {
@@ -185,9 +185,9 @@ func (t *TrunkTable) BuildOutboundLeg(snap TrunkSnapshot, callee, callerID strin
 	target = "sofia/external/" + cleanCallee + "@" + dest
 
 	vars = map[string]string{
-		"vox_tenant_id":      snap.TenantID,
-		"vox_trunk_id":       snap.TrunkID,
-		"sip_h_X-Vox-Tenant": snap.TenantID,
+		"tone_tenant_id":      snap.TenantID,
+		"tone_trunk_id":       snap.TrunkID,
+		"sip_h_X-Tone-Tenant": snap.TenantID,
 	}
 	if transport == "tcp" || transport == "tls" {
 		vars["sip_transport"] = transport

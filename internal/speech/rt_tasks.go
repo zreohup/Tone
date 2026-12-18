@@ -9,8 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vox/internal/llm"
-	"vox/internal/outbox"
+	"tone/internal/llm"
+	"tone/internal/outbox"
 )
 
 const (

@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/tenant"
+	"tone/internal/tenant"
 )
 
 type capturedTurnRequest struct {

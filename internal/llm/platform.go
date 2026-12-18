@@ -10,7 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vox/internal/tenant"
+	"tone/internal/tenant"
 )
 
 const platformProviderName = "platform"

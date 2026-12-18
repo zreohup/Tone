@@ -20,9 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/seal"
-	"vox/internal/store"
-	"vox/internal/tenant"
+	"tone/internal/seal"
+	"tone/internal/store"
+	"tone/internal/tenant"
 )
 
 func TestWave9MetaProvidersAndPublicCA(t *testing.T) {
@@ -188,10 +188,10 @@ func TestWave9ActivationCodeBruteForceLockout(t *testing.T) {
 	ctx := httptest.NewRequest(http.MethodPost, "/", nil).Context()
 	tid := "t_brute"
 	realCode := "842917"
-	if err := p.kv.Set(ctx, "vox:actcode_active:"+tid, realCode+":u_admin", 600_000_000_000); err != nil {
+	if err := p.kv.Set(ctx, "tone:actcode_active:"+tid, realCode+":u_admin", 600_000_000_000); err != nil {
 		t.Fatalf("set active code: %v", err)
 	}
-	if err := p.kv.Set(ctx, "vox:actcode:"+tid+":"+realCode, "u_admin", 600_000_000_000); err != nil {
+	if err := p.kv.Set(ctx, "tone:actcode:"+tid+":"+realCode, "u_admin", 600_000_000_000); err != nil {
 		t.Fatalf("set legacy code: %v", err)
 	}
 
@@ -214,10 +214,10 @@ func TestWave9ActivationCodeBruteForceLockout(t *testing.T) {
 	if _, locked, ok := p.verifyTenantActivationCode(ctx, tid, realCode); ok || !locked {
 		t.Fatalf("real code after 5 wrong guesses: ok=%v locked=%v, want ok=false locked=true", ok, locked)
 	}
-	if _, exists, _ := p.kv.Get(ctx, "vox:actcode_active:"+tid); exists {
+	if _, exists, _ := p.kv.Get(ctx, "tone:actcode_active:"+tid); exists {
 		t.Fatalf("active activation code was not burned on lockout")
 	}
-	if _, exists, _ := p.kv.Get(ctx, "vox:actcode:"+tid+":"+realCode); exists {
+	if _, exists, _ := p.kv.Get(ctx, "tone:actcode:"+tid+":"+realCode); exists {
 		t.Fatalf("legacy activation code key was not burned on lockout")
 	}
 }
@@ -312,7 +312,7 @@ func TestWave10SPAStaticFallbackAndMapBlock(t *testing.T) {
 	if err := os.MkdirAll(assetsDir, 0o755); err != nil {
 		t.Fatalf("mkdir assets: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html><body>vox-spa</body></html>"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(webDir, "index.html"), []byte("<html><body>tone-spa</body></html>"), 0o644); err != nil {
 		t.Fatalf("write index: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(assetsDir, "app.js"), []byte("console.log('ok')"), 0o644); err != nil {
@@ -347,7 +347,7 @@ func TestWave10SPAStaticFallbackAndMapBlock(t *testing.T) {
 	// 3. SPA route falls back to index.html
 	rrSPA := httptest.NewRecorder()
 	p.Handler().ServeHTTP(rrSPA, httptest.NewRequest(http.MethodGet, "/console/calls", nil))
-	if rrSPA.Code != http.StatusOK || !strings.Contains(rrSPA.Body.String(), "vox-spa") {
+	if rrSPA.Code != http.StatusOK || !strings.Contains(rrSPA.Body.String(), "tone-spa") {
 		t.Fatalf("SPA fallback status=%d body=%s", rrSPA.Code, rrSPA.Body.String())
 	}
 
@@ -387,8 +387,8 @@ func TestWave10LoopbackTicketSingleUseAndDialValidation(t *testing.T) {
 	}
 	pubDER, _ := x509.MarshalPKIXPublicKey(&priv.PublicKey)
 	ctx := httptest.NewRequest(http.MethodPost, "/", nil).Context()
-	_ = p.kv.Set(ctx, "vox:devpub:local:dev_lbt", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
-	_ = p.kv.Set(ctx, "vox:wss_grace:local:u_admin_lbt:dev_lbt", "ws_lbt_1|192.168.10.20", 30*time.Second)
+	_ = p.kv.Set(ctx, "tone:devpub:local:dev_lbt", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = p.kv.Set(ctx, "tone:wss_grace:local:u_admin_lbt:dev_lbt", "ws_lbt_1|192.168.10.20", 30*time.Second)
 	pubSum := sha256.Sum256(pubDER)
 	pair, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
 		UserID: "u_admin_lbt", TenantID: "local", Role: "org_admin", AuthVer: 1, Status: "active",
@@ -472,7 +472,7 @@ func TestWave10LoopbackTicketSingleUseAndDialValidation(t *testing.T) {
 }
 
 func TestWave15LocalOmniVaultPolicyAndProbePG(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)
@@ -542,7 +542,7 @@ func TestWave15LocalOmniVaultPolicyAndProbePG(t *testing.T) {
 	}
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
 	connID := "ws_omni_" + suffix
-	_ = kv.Set(ctx, "vox:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
 	toks, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
 		TenantID: tid,
 		UserID:   adminID,

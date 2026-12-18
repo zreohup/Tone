@@ -307,15 +307,15 @@ export function PhonePage() {
       const handleSteerDom = (e: Event) => onSteered((e as CustomEvent).detail)
       const handleTransferDom = (e: Event) => onTransfer((e as CustomEvent).detail)
       const handleTaggedDom = (e: Event) => onCallTagged((e as CustomEvent).detail)
-      for (const evtName of ['call.steered', 'vox:call.steered']) {
+      for (const evtName of ['call.steered', 'tone:call.steered']) {
         window.addEventListener(evtName, handleSteerDom)
         cleanups.push(() => window.removeEventListener(evtName, handleSteerDom))
       }
-      for (const evtName of ['call.transfer', 'vox:call.transfer']) {
+      for (const evtName of ['call.transfer', 'tone:call.transfer']) {
         window.addEventListener(evtName, handleTransferDom)
         cleanups.push(() => window.removeEventListener(evtName, handleTransferDom))
       }
-      for (const evtName of ['call.tagged', 'vox:call.tagged']) {
+      for (const evtName of ['call.tagged', 'tone:call.tagged']) {
         window.addEventListener(evtName, handleTaggedDom)
         cleanups.push(() => window.removeEventListener(evtName, handleTaggedDom))
       }

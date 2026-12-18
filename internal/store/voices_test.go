@@ -15,7 +15,7 @@ func TestVoiceStudioMigrationAndIntegrityConstraint(t *testing.T) {
 	st, _ := setupRLSStore(t)
 	ctx := context.Background()
 
-	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")))
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
 	}
@@ -23,7 +23,7 @@ func TestVoiceStudioMigrationAndIntegrityConstraint(t *testing.T) {
 
 	// Verify 13 migrations and index existence.
 	var migCnt int
-	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM tone_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
 	if migCnt != 13 {

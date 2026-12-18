@@ -18,17 +18,17 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/outbox"
-	"vox/internal/store"
+	"tone/internal/outbox"
+	"tone/internal/store"
 )
 
 func setupDiagTestAuth(t *testing.T, p *Portal, kv KVStore, tid, uid, did, role, connID string) (string, *ecdsaKeyPair) {
 	priv, pubDER, _, fpHex := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:"+tid+":"+did, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:"+tid+":"+did, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 	if connID != "" && connID != "BOOTSTRAP" {
-		_ = kv.Set(context.Background(), "vox:wss_grace:"+tid+":"+uid+":"+did, connID+"|192.168.10.20", time.Minute)
+		_ = kv.Set(context.Background(), "tone:wss_grace:"+tid+":"+uid+":"+did, connID+"|192.168.10.20", time.Minute)
 	}
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: tid,
@@ -92,7 +92,7 @@ func TestDiagReportAuthSeparationRateLimitAndRedaction(t *testing.T) {
 	}))
 	defer dsbotSrv.Close()
 
-	tokEntry, err := outbox.BuildTokenEntry("vox-diag-test", []string{"read", "team:manage", "message", "event:ingest"})
+	tokEntry, err := outbox.BuildTokenEntry("tone-diag-test", []string{"read", "team:manage", "message", "event:ingest"})
 	if err != nil {
 		t.Fatalf("BuildTokenEntry: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestDiagReportAuthSeparationRateLimitAndRedaction(t *testing.T) {
 	priv, pubDER, _, fpHex := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:t_auth:dev_app_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:t_auth:dev_app_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "t_auth",
 		UserID:   "usr_agent_1",
@@ -152,7 +152,7 @@ func TestDiagReportAuthSeparationRateLimitAndRedaction(t *testing.T) {
 
 	// 2. Authenticated report using BOOTSTRAP PoP succeeds and scrubs all secrets/phones!
 	secretBody := map[string]any{
-		"source":     "voxapp",
+		"source":     "toneapp",
 		"severity":   "critical",
 		"component":  "softphone",
 		"error_code": "sip_register_failed",
@@ -289,7 +289,7 @@ func TestDiagDedupPendingFlushSelfHealAndWSRoleFilter(t *testing.T) {
 	}))
 	defer dsbotSrv.Close()
 
-	tokEntry, _ := outbox.BuildTokenEntry("vox-dedup-test", []string{"read", "team:manage", "message", "event:ingest"})
+	tokEntry, _ := outbox.BuildTokenEntry("tone-dedup-test", []string{"read", "team:manage", "message", "event:ingest"})
 	botCli, _ := outbox.NewDSBotClient(outbox.DSBotConfig{
 		BaseURL: dsbotSrv.URL,
 		Token:   tokEntry.RawToken,
@@ -311,14 +311,14 @@ func TestDiagDedupPendingFlushSelfHealAndWSRoleFilter(t *testing.T) {
 	// Connect 1 agent WSS client and 1 org_admin WSS client in tenant "local".
 	privAgent, pubAgent, _, _ := genDeviceKeypair(t)
 	jktAgent := base64.RawURLEncoding.EncodeToString(func() []byte { s := sha256.Sum256(pubAgent); return s[:] }())
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_ag", base64.StdEncoding.EncodeToString(pubAgent), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_ag", base64.StdEncoding.EncodeToString(pubAgent), time.Hour)
 	tokAgent, _ := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local", UserID: "u_ag", Role: "agent", AuthVer: 1,
 	}, store.Device{ID: "dev_ag", SessVer: 1, PubKey: pubAgent}, jktAgent, "full")
 
 	privAdmin, pubAdmin, _, _ := genDeviceKeypair(t)
 	jktAdmin := base64.RawURLEncoding.EncodeToString(func() []byte { s := sha256.Sum256(pubAdmin); return s[:] }())
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_adm", base64.StdEncoding.EncodeToString(pubAdmin), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_adm", base64.StdEncoding.EncodeToString(pubAdmin), time.Hour)
 	tokAdmin, _ := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local", UserID: "u_adm", Role: "org_admin", AuthVer: 1,
 	}, store.Device{ID: "dev_adm", SessVer: 1, PubKey: pubAdmin}, jktAdmin, "full")
@@ -482,7 +482,7 @@ func TestDiagIncidentsAndRunRBACAndCloudScoping(t *testing.T) {
 		Summary:   "next month partition missing",
 	})
 	_, _ = pCloud.ReportIncident(context.Background(), "t_cust", store.DiagIncident{
-		Source:    "voxapp",
+		Source:    "toneapp",
 		Severity:  "warn",
 		Component: "softphone",
 		ErrorCode: "mic_denied",
@@ -595,7 +595,7 @@ func TestCloudSandboxEnsureGroupAndVoiceStats(t *testing.T) {
 	for _, ch := range sbPortStr {
 		sbPort = sbPort*10 + int(ch-'0')
 	}
-	sockDir, err := os.MkdirTemp("", "voxdiag-*")
+	sockDir, err := os.MkdirTemp("", "tonediag-*")
 	if err != nil {
 		t.Fatalf("mkdir sock dir: %v", err)
 	}
@@ -665,7 +665,7 @@ func TestCloudSandboxEnsureGroupAndVoiceStats(t *testing.T) {
 	}
 
 	// Agent MUST get 403 room_access_denied for rm_cloud_diag AND grp_sys_diag, while org_admin gets 200!
-	_ = kv.Set(context.Background(), "vox:urooms:t_sb:u_ag_sb", "rm_cloud_diag,grp_sys_diag", time.Hour)
+	_ = kv.Set(context.Background(), "tone:urooms:t_sb:u_ag_sb", "rm_cloud_diag,grp_sys_diag", time.Hour)
 	tokAg, kpAg := setupDiagTestAuth(t, p, kv, "t_sb", "u_ag_sb", "d_ag_sb", "agent", "ws_sb_ag")
 	tokOA, kpOA := setupDiagTestAuth(t, p, kv, "t_sb", "u_oa_sb", "d_oa_sb", "org_admin", "ws_sb_oa")
 
@@ -691,7 +691,7 @@ func TestCloudSandboxEnsureGroupAndVoiceStats(t *testing.T) {
 	}
 
 	// Verify POST /api/bot state unwraps {"ok":true,"value":{...}} and strips rm_cloud_diag & grp_sys_diag for agent while retaining for org_admin!
-	_ = kv.Set(context.Background(), "vox:urooms:t_sb:u_ag_sb", "room_allowed,rm_cloud_diag,grp_sys_diag", time.Hour)
+	_ = kv.Set(context.Background(), "tone:urooms:t_sb:u_ag_sb", "room_allowed,rm_cloud_diag,grp_sys_diag", time.Hour)
 	rrAgState := doJSONReq(t, p.Handler(), http.MethodPost, "/api/bot", tokAg, kpAg.priv, "ws_sb_ag", map[string]any{
 		"endpoint": "state",
 		"payload":  map[string]any{},
@@ -725,7 +725,7 @@ func TestCloudSandboxEnsureGroupAndVoiceStats(t *testing.T) {
 
 	// Verify VoicePool.Stats() records runtime dispatch success and WS relay failures!
 	reqOk := httptest.NewRequest(http.MethodPost, "/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"t_sb","call_id":"call_st_1","strict_cascade":true}`))
-	reqOk.Header.Set("X-Vox-Runner-Token", "runner-sec-diag")
+	reqOk.Header.Set("X-Tone-Runner-Token", "runner-sec-diag")
 	rrOk := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrOk, reqOk)
 	if rrOk.Code != http.StatusOK {
@@ -781,7 +781,7 @@ func TestDiagPreAuthHardeningUntrustedTagSilenceAndAck(t *testing.T) {
 	}))
 	defer dsbotSrv.Close()
 
-	tokEntry, err := outbox.BuildTokenEntry("vox-diag-w71", []string{"read", "team:manage", "message", "event:ingest"})
+	tokEntry, err := outbox.BuildTokenEntry("tone-diag-w71", []string{"read", "team:manage", "message", "event:ingest"})
 	if err != nil {
 		t.Fatalf("BuildTokenEntry: %v", err)
 	}
@@ -1000,7 +1000,7 @@ func TestDiagPreAuthHardeningUntrustedTagSilenceAndAck(t *testing.T) {
 }
 
 func TestWave15ZeroASRReadinessDiagAndOpsTenantsPG(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)
@@ -1051,7 +1051,7 @@ func TestWave15ZeroASRReadinessDiagAndOpsTenantsPG(t *testing.T) {
 	}
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
 	connID := "ws_domni_" + suffix
-	_ = kv.Set(ctx, "vox:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:"+tid+":"+adminID+":"+dev.ID, connID+"|192.168.10.20", time.Minute)
 	adminToks, err := p.auth.IssueTokens(ctx, store.AuthCandidate{
 		TenantID: tid,
 		UserID:   adminID,

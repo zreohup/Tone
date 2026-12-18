@@ -23,12 +23,12 @@ func TestFreeSwitchXMLInboundMediaStreamConfig(t *testing.T) {
 
 	content := string(raw)
 	required := []string{
-		`data="vox_tenant_id=local"`,
+		`data="tone_tenant_id=local"`,
 		`direction=inbound`,
 		`caller=${caller_id_number}`,
 		`callee=${destination_number}`,
 		`call_id=${uuid}`,
-		`tenant_id=${vox_tenant_id}`,
+		`tenant_id=${tone_tenant_id}`,
 		`application="uuid_audio_stream"`,
 	}
 	for _, needle := range required {
@@ -37,10 +37,10 @@ func TestFreeSwitchXMLInboundMediaStreamConfig(t *testing.T) {
 		}
 	}
 
-	tenantFallbackIdx := strings.Index(content, `data="vox_tenant_id=local"`)
+	tenantFallbackIdx := strings.Index(content, `data="tone_tenant_id=local"`)
 	streamActionIdx := strings.Index(content, `application="uuid_audio_stream"`)
 	if tenantFallbackIdx < 0 || streamActionIdx < 0 || tenantFallbackIdx > streamActionIdx {
-		t.Fatalf("vox_tenant_id=local fallback must appear before uuid_audio_stream")
+		t.Fatalf("tone_tenant_id=local fallback must appear before uuid_audio_stream")
 	}
 }
 
@@ -53,7 +53,7 @@ func TestBuildMediaStreamURL(t *testing.T) {
 		if err != nil {
 			t.Fatalf("url.Parse(%q): %v", got, err)
 		}
-		if u.Scheme != "ws" || u.Host != "voxd:8090" || u.Path != "/internal/media/ws" {
+		if u.Scheme != "ws" || u.Host != "toned:8090" || u.Path != "/internal/media/ws" {
 			t.Fatalf("unexpected base URL: %q", got)
 		}
 		q := u.Query()
@@ -119,7 +119,7 @@ func TestBuildOutboundAnswerExec(t *testing.T) {
 		Caller:   "01088886666",
 		Callee:   "13800138000",
 	})
-	if !strings.HasPrefix(implicit, "uuid_audio_stream ${uuid} start ws://voxd:8090/internal/media/ws?") {
+	if !strings.HasPrefix(implicit, "uuid_audio_stream ${uuid} start ws://toned:8090/internal/media/ws?") {
 		t.Fatalf("unexpected implicit exec: %q", implicit)
 	}
 	if !strings.HasSuffix(implicit, " mono 8k") {
@@ -139,7 +139,7 @@ func TestBuildOutboundAnswerExec(t *testing.T) {
 		EntryID:  "ent_1",
 		BatchID:  "bat_1",
 	})
-	if !strings.HasPrefix(explicit, "uuid_audio_stream call_999 start ws://voxd:8090/internal/media/ws?") {
+	if !strings.HasPrefix(explicit, "uuid_audio_stream call_999 start ws://toned:8090/internal/media/ws?") {
 		t.Fatalf("unexpected explicit exec: %q", explicit)
 	}
 	for _, needle := range []string{
@@ -187,14 +187,14 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 	}
 	wantVars := map[string]string{
 		"origination_uuid": "0193c5c0-4444-7000-8000-000000000444",
-		"vox_call_id":      "0193c5c0-4444-7000-8000-000000000444",
-		"vox_tenant_id":    "org_beta",
-		"vox_direction":    "outbound",
-		"vox_route_id":     "rt_9",
-		"vox_trunk_id":     "trk_9",
-		"vox_entry_id":     "ent_9",
-		"vox_batch_id":     "bat_9",
-		"vox_dept_id":      "dpt_9",
+		"tone_call_id":      "0193c5c0-4444-7000-8000-000000000444",
+		"tone_tenant_id":    "org_beta",
+		"tone_direction":    "outbound",
+		"tone_route_id":     "rt_9",
+		"tone_trunk_id":     "trk_9",
+		"tone_entry_id":     "ent_9",
+		"tone_batch_id":     "bat_9",
+		"tone_dept_id":      "dpt_9",
 	}
 	for k, w := range wantVars {
 		if merged[k] != w {
@@ -223,13 +223,13 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 	if !strings.Contains(redacted, "route_id=rt_9") {
 		t.Fatalf("redaction truncated subsequent query params: %q", redacted)
 	}
-	if !strings.Contains(redacted, "vox_dept_id=dpt_9") || !strings.Contains(redacted, "dept_id=dpt_9") {
+	if !strings.Contains(redacted, "tone_dept_id=dpt_9") || !strings.Contains(redacted, "dept_id=dpt_9") {
 		t.Fatalf("redaction dropped dept_id metadata: %q", redacted)
 	}
 
 	redactedVars := RedactDialVars(merged)
-	if redactedVars["vox_dept_id"] != "dpt_9" {
-		t.Fatalf("RedactDialVars altered vox_dept_id = %q, want dpt_9", redactedVars["vox_dept_id"])
+	if redactedVars["tone_dept_id"] != "dpt_9" {
+		t.Fatalf("RedactDialVars altered tone_dept_id = %q, want dpt_9", redactedVars["tone_dept_id"])
 	}
 	if strings.Contains(redactedVars["api_on_answer"], "MediaSecretToken42") {
 		t.Fatalf("media_token leaked in RedactDialVars(api_on_answer): %q", redactedVars["api_on_answer"])
@@ -249,8 +249,8 @@ func TestBuildOutboundDialVarsAndRedaction(t *testing.T) {
 		TenantID: "org_beta",
 		DeptID:   "   ",
 	})
-	if _, ok := noDept["vox_dept_id"]; ok {
-		t.Fatalf("expected vox_dept_id omitted for blank DeptID, got %q", noDept["vox_dept_id"])
+	if _, ok := noDept["tone_dept_id"]; ok {
+		t.Fatalf("expected tone_dept_id omitted for blank DeptID, got %q", noDept["tone_dept_id"])
 	}
 	if strings.Contains(noDept["api_on_answer"], "dept_id=") {
 		t.Fatalf("expected dept_id omitted from api_on_answer for blank DeptID: %q", noDept["api_on_answer"])

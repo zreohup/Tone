@@ -33,22 +33,22 @@ import (
 	"golang.org/x/crypto/argon2"
 	"golang.org/x/sync/singleflight"
 
-	"vox/internal/auth"
-	"vox/internal/kb"
-	"vox/internal/llm"
-	"vox/internal/mcp"
-	"vox/internal/outbox"
-	"vox/internal/seal"
-	"vox/internal/speech"
-	"vox/internal/store"
-	"vox/internal/tenant"
+	"tone/internal/auth"
+	"tone/internal/kb"
+	"tone/internal/llm"
+	"tone/internal/mcp"
+	"tone/internal/outbox"
+	"tone/internal/seal"
+	"tone/internal/speech"
+	"tone/internal/store"
+	"tone/internal/tenant"
 )
 
 const (
 	EditionOnPrem = "onprem"
 	EditionCloud  = "cloud"
 
-	DefaultBootstrapTokenPath = "/var/lib/vox/bootstrap.token"
+	DefaultBootstrapTokenPath = "/var/lib/tone/bootstrap.token"
 	DefaultMaxStreamSlots     = 2
 	StreamChunkBytes          = 64 * 1024 // 64KB = 2.0s 8kHz stereo PCM
 )
@@ -97,7 +97,7 @@ type RTCCreds struct {
 	TURNServers   []string `json:"turn_servers"`
 }
 
-// SealVerifyResult describes the outcome of vox.seal.v2 offline verification.
+// SealVerifyResult describes the outcome of tone.seal.v2 offline verification.
 type SealVerifyResult struct {
 	Valid       bool   `json:"valid"`
 	TenantTag16 uint16 `json:"tenant_tag16"`
@@ -115,7 +115,7 @@ type SandboxBinding struct {
 	KBSpaceID  int64
 }
 
-// PoPError carries canonical HTTP status + code when X-Vox-PoP validation fails.
+// PoPError carries canonical HTTP status + code when X-Tone-PoP validation fails.
 type PoPError struct {
 	Status  int
 	Code    string
@@ -135,7 +135,7 @@ func (e *StreamError) Error() string { return e.Code + ": " + e.Message }
 
 // --- Clean DI interfaces for Wave 1 / Wave 2 integration ---
 
-// AuthGate handles JWT issuance/verification, Argon2id, TOTP, Step-up MFA, and X-Vox-PoP.
+// AuthGate handles JWT issuance/verification, Argon2id, TOTP, Step-up MFA, and X-Tone-PoP.
 type AuthGate interface {
 	VerifyJWT(ctx context.Context, token string) (*Claims, error)
 	IssueTokens(ctx context.Context, cand store.AuthCandidate, dev store.Device, jkt, scope string) (TokenPair, error)
@@ -187,12 +187,12 @@ type MediaBridge interface {
 	IssueRTCCreds(ctx context.Context, tenantID, userID, deviceID string, ttl time.Duration) (RTCCreds, error)
 }
 
-// SealVerifier verifies vox.seal.v2 offline judicial evidence packages.
+// SealVerifier verifies tone.seal.v2 offline judicial evidence packages.
 type SealVerifier interface {
 	VerifyRecording(ctx context.Context, tenantID string, wavBytes []byte, manifest json.RawMessage) (SealVerifyResult, error)
 }
 
-// SandboxGate resolves sandbox tokens, decrypts ephemeral .voxpack prompts, and forwards LLM/KB calls.
+// SandboxGate resolves sandbox tokens, decrypts ephemeral .tonepack prompts, and forwards LLM/KB calls.
 type SandboxGate interface {
 	LookupByToken(ctx context.Context, token string) (SandboxBinding, bool)
 	DecryptPackPrompt(ctx context.Context, tenantID, packCode string) ([]byte, error)
@@ -206,7 +206,7 @@ type OIDCProvider struct {
 	AuthURL string `json:"auth_url"`
 }
 
-// Config configures the multi-port Vox HTTP/WebSocket Portal.
+// Config configures the multi-port Tone HTTP/WebSocket Portal.
 type Config struct {
 	Edition            string
 	WebDistDir         string
@@ -376,7 +376,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 		kv = NewMemKV(nowFn)
 	}
 	if strings.TrimSpace(cfg.WebDistDir) == "" {
-		cfg.WebDistDir = strings.TrimSpace(os.Getenv("VOX_WEB_DIR"))
+		cfg.WebDistDir = strings.TrimSpace(os.Getenv("TONE_WEB_DIR"))
 	}
 	if strings.TrimSpace(cfg.BootstrapTokenPath) == "" {
 		cfg.BootstrapTokenPath = DefaultBootstrapTokenPath
@@ -466,7 +466,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 		}
 	}
 	if len(cfg.SIPSecret) == 0 {
-		if envSIP := strings.TrimSpace(os.Getenv("VOX_SIP_SECRET")); envSIP != "" {
+		if envSIP := strings.TrimSpace(os.Getenv("TONE_SIP_SECRET")); envSIP != "" {
 			prim, secs := ParseSIPSecrets(envSIP)
 			cfg.SIPSecret = prim
 			secondarySIPSecrets = append(secondarySIPSecrets, secs...)
@@ -495,7 +495,7 @@ func NewPortal(cfg Config) (*Portal, error) {
 	for _, sk := range cfg.SecondaryLicensePubKeys {
 		appendUniqueKey(sk)
 	}
-	if envLic := strings.TrimSpace(os.Getenv("VOX_LICENSE_PUBKEY_HEX")); envLic != "" {
+	if envLic := strings.TrimSpace(os.Getenv("TONE_LICENSE_PUBKEY_HEX")); envLic != "" {
 		prim, secs := ParseLicensePubKeys(envLic)
 		appendUniqueKey(prim)
 		for _, sk := range secs {
@@ -509,10 +509,10 @@ func NewPortal(cfg Config) (*Portal, error) {
 	}
 	runnerSecret := strings.TrimSpace(cfg.RunnerSecret)
 	if runnerSecret == "" {
-		runnerSecret = strings.TrimSpace(os.Getenv("VOX_RUNNER_SECRET"))
+		runnerSecret = strings.TrimSpace(os.Getenv("TONE_RUNNER_SECRET"))
 	}
 
-	opsTID := nonEmptyOr(cfg.OpsTenantID, os.Getenv("VOX_OPS_TENANT_ID"))
+	opsTID := nonEmptyOr(cfg.OpsTenantID, os.Getenv("TONE_OPS_TENANT_ID"))
 	if opsTID == "" || opsTID == "local" {
 		opsTID = "ops"
 	}
@@ -627,10 +627,10 @@ func NewPortal(cfg Config) (*Portal, error) {
 		p.media = &sipMediaBridge{
 			sipSecret:           cfg.SIPSecret,
 			secondarySIPSecrets: secondarySIPSecrets,
-			sipDomain:           nonEmptyOr(cfg.SIPDomain, "vox.internal"),
-			sipWSURL:            nonEmptyOr(cfg.SIPWSURL, "wss://vox.internal:7443"),
+			sipDomain:           nonEmptyOr(cfg.SIPDomain, "tone.internal"),
+			sipWSURL:            nonEmptyOr(cfg.SIPWSURL, "wss://tone.internal:7443"),
 			turnServers:         cfg.TURNServers,
-			kamailioRPCURL:      nonEmptyOr(cfg.KamailioRPCURL, os.Getenv("VOX_KAMAILIO_RPC")),
+			kamailioRPCURL:      nonEmptyOr(cfg.KamailioRPCURL, os.Getenv("TONE_KAMAILIO_RPC")),
 			rpcClient:           &http.Client{Timeout: 50 * time.Millisecond},
 			nowFn:               nowFn,
 		}
@@ -697,7 +697,7 @@ type TokenAuth struct {
 	nowFn            func() time.Time
 }
 
-// NewTokenAuth creates a production Ed25519 + Argon2id + P-256 X-Vox-PoP AuthGate.
+// NewTokenAuth creates a production Ed25519 + Argon2id + P-256 X-Tone-PoP AuthGate.
 func NewTokenAuth(priv ed25519.PrivateKey, totpKey []byte, kv KVStore, nowFn func() time.Time) *TokenAuth {
 	if nowFn == nil {
 		nowFn = time.Now
@@ -721,7 +721,7 @@ func (a *TokenAuth) IssueTokens(_ context.Context, cand store.AuthCandidate, dev
 		scope = "full"
 	}
 	claims := Claims{
-		Iss:   "voxd",
+		Iss:   "toned",
 		UID:   cand.UserID,
 		TID:   cand.TenantID,
 		Role:  cand.Role,
@@ -923,7 +923,7 @@ func (a *TokenAuth) VerifyStepUp(ctx context.Context, tenantID, userID, headerVa
 		var secretEnc []byte
 		if a.store != nil {
 			if a.kv != nil {
-				if login, ok, err := a.kv.Get(ctx, "vox:ulogin:"+tenantID+":"+userID); err == nil && ok && login != "" {
+				if login, ok, err := a.kv.Get(ctx, "tone:ulogin:"+tenantID+":"+userID); err == nil && ok && login != "" {
 					if cand, lErr := a.store.AuthLookup(ctx, tenantID, login); lErr == nil && cand.UserID == userID && cand.Status == "active" {
 						secretEnc = cand.TOTPEnc
 					}
@@ -940,7 +940,7 @@ func (a *TokenAuth) VerifyStepUp(ctx context.Context, tenantID, userID, headerVa
 				}
 			}
 		} else if a.kv != nil {
-			if encB64, ok, err := a.kv.Get(ctx, "vox:totp:"+tenantID+":"+userID); err == nil && ok && encB64 != "" {
+			if encB64, ok, err := a.kv.Get(ctx, "tone:totp:"+tenantID+":"+userID); err == nil && ok && encB64 != "" {
 				secretEnc, _ = base64.StdEncoding.DecodeString(encB64)
 			}
 		}
@@ -1026,18 +1026,18 @@ func CanonicalPoPString(method, pathWithQuery string, tsMS int64, nonce, connID 
 }
 
 func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claims, dev store.Device, body []byte, activeConnID string, allowBootstrap bool) error {
-	hdr := strings.TrimSpace(r.Header.Get("X-Vox-PoP"))
+	hdr := strings.TrimSpace(r.Header.Get("X-Tone-PoP"))
 	fromQueryPoP := false
 	if hdr == "" && r.URL != nil && r.URL.Path == "/api/v1/ws" {
 		hdr = strings.TrimSpace(r.URL.Query().Get("pop"))
 		fromQueryPoP = hdr != ""
 	}
 	if hdr == "" {
-		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "missing X-Vox-PoP header"}
+		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "missing X-Tone-PoP header"}
 	}
 	tsMS, nonce, cid, sig, err := ParsePoPHeader(hdr)
 	if err != nil {
-		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "malformed X-Vox-PoP header"}
+		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "malformed X-Tone-PoP header"}
 	}
 	nowMS := a.nowFn().UTC().UnixMilli()
 	diff := nowMS - tsMS
@@ -1045,12 +1045,12 @@ func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claim
 		diff = -diff
 	}
 	if diff > 60000 {
-		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPClockSkew, Message: "X-Vox-PoP timestamp outside 60s window"}
+		return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPClockSkew, Message: "X-Tone-PoP timestamp outside 60s window"}
 	}
 	if a.kv != nil {
-		ok, nErr := a.kv.SetNX(ctx, "vox:nonce:"+claims.DID+":"+nonce, "1", 90*time.Second)
+		ok, nErr := a.kv.SetNX(ctx, "tone:nonce:"+claims.DID+":"+nonce, "1", 90*time.Second)
 		if nErr != nil || !ok {
-			return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPReplayDetected, Message: "X-Vox-PoP nonce replayed"}
+			return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPReplayDetected, Message: "X-Tone-PoP nonce replayed"}
 		}
 	}
 
@@ -1061,20 +1061,20 @@ func (a *TokenAuth) CheckPoP(ctx context.Context, r *http.Request, claims *Claim
 		}
 	} else {
 		if a.kv != nil {
-			if revoked, ok, rErr := a.kv.Get(ctx, "vox:wss_revoked:"+cid); rErr == nil && ok && revoked != "" {
+			if revoked, ok, rErr := a.kv.Get(ctx, "tone:wss_revoked:"+cid); rErr == nil && ok && revoked != "" {
 				return &PoPError{Status: http.StatusUnauthorized, Code: ErrCodePoPSignatureInvalid, Message: "conn_id revoked"}
 			}
 		}
 		matched := activeConnID != "" && cid == activeConnID
 		if !matched && a.kv != nil {
-			wssKey := fmt.Sprintf("vox:wss:%s:%s:%s", claims.TID, claims.UID, claims.DID)
+			wssKey := fmt.Sprintf("tone:wss:%s:%s:%s", claims.TID, claims.UID, claims.DID)
 			if liveCID, ok, wErr := a.kv.Get(ctx, wssKey); wErr == nil && ok && liveCID == cid {
 				matched = true
 			}
 		}
 		if !matched && a.kv != nil {
 			ip := clientIPFromRequest(r)
-			graceKey := fmt.Sprintf("vox:wss_grace:%s:%s:%s", claims.TID, claims.UID, claims.DID)
+			graceKey := fmt.Sprintf("tone:wss_grace:%s:%s:%s", claims.TID, claims.UID, claims.DID)
 			if graceVal, ok, gErr := a.kv.Get(ctx, graceKey); gErr == nil && ok && graceVal != "" {
 				parts := strings.SplitN(graceVal, "|", 2)
 				if parts[0] == cid && (len(parts) < 2 || parts[1] == "" || parts[1] == ip) {
@@ -1242,8 +1242,8 @@ func (g *SeatStore) AcquireOrRenewSeat(ctx context.Context, tenantID, userID, de
 	}
 	nowMS := g.nowFn().UTC().UnixMilli()
 	expMS := nowMS + 45000
-	seatKey := "vox:seats:" + tenantID
-	waitKey := "vox:seat_wait:" + tenantID
+	seatKey := "tone:seats:" + tenantID
+	waitKey := "tone:seat_wait:" + tenantID
 
 	if g.useRedisLua() {
 		raw, err := g.kv.Eval(ctx, luaAcquireOrRenewSeat, []string{seatKey, waitKey},
@@ -1327,8 +1327,8 @@ func (g *SeatStore) AcquireOrRenewSeat(ctx context.Context, tenantID, userID, de
 }
 
 func (g *SeatStore) ReleaseSeat(ctx context.Context, tenantID, userID, deviceID string) error {
-	seatKey := "vox:seats:" + tenantID
-	waitKey := "vox:seat_wait:" + tenantID
+	seatKey := "tone:seats:" + tenantID
+	waitKey := "tone:seat_wait:" + tenantID
 	prefix := userID + ":"
 	if deviceID != "" {
 		prefix = userID + ":" + deviceID + ":"
@@ -1400,19 +1400,19 @@ func (g *SeatStore) ReleaseSeat(ctx context.Context, tenantID, userID, deviceID 
 }
 
 func (g *SeatStore) IsSlotLive(ctx context.Context, tenantID, slotKey string) (bool, error) {
-	_, ok, err := g.kv.Get(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey)
+	_, ok, err := g.kv.Get(ctx, "tone:vdi_hb:"+tenantID+":"+slotKey)
 	return ok, err
 }
 
 func (g *SeatStore) MarkSlotHeartbeat(ctx context.Context, tenantID, slotKey string) error {
-	return g.kv.Set(ctx, "vox:vdi_hb:"+tenantID+":"+slotKey, "1", 90*time.Second)
+	return g.kv.Set(ctx, "tone:vdi_hb:"+tenantID+":"+slotKey, "1", 90*time.Second)
 }
 
 func (g *SeatStore) ClaimCall(ctx context.Context, callID, userID string, ttl time.Duration) (bool, error) {
 	if ttl <= 0 {
 		ttl = 30 * time.Second
 	}
-	return g.kv.SetNX(ctx, "vox:claim:"+callID, userID, ttl)
+	return g.kv.SetNX(ctx, "tone:claim:"+callID, userID, ttl)
 }
 
 func (g *SeatStore) SetUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string, ttl time.Duration) error {
@@ -1425,11 +1425,11 @@ func (g *SeatStore) SetUnlockPIN(ctx context.Context, tenantID, deviceID, userID
 	}
 	sum := argon2.IDKey([]byte(pin), salt, 1, 32*1024, 2, 32)
 	encoded := base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(sum)
-	return g.kv.Set(ctx, fmt.Sprintf("vox:unlock:%s:%s:%s", tenantID, deviceID, userID), encoded, ttl)
+	return g.kv.Set(ctx, fmt.Sprintf("tone:unlock:%s:%s:%s", tenantID, deviceID, userID), encoded, ttl)
 }
 
 func (g *SeatStore) VerifyUnlockPIN(ctx context.Context, tenantID, deviceID, userID, pin string) (bool, error) {
-	raw, ok, err := g.kv.Get(ctx, fmt.Sprintf("vox:unlock:%s:%s:%s", tenantID, deviceID, userID))
+	raw, ok, err := g.kv.Get(ctx, fmt.Sprintf("tone:unlock:%s:%s:%s", tenantID, deviceID, userID))
 	if err != nil || !ok {
 		return false, err
 	}
@@ -1592,7 +1592,7 @@ func (s *StreamLimiter) useRedisLua() bool {
 }
 
 func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, connID, callID string, durationSec, chunkIdx int, wailsFocused bool) ([]byte, error) {
-	if frozen, ok, err := s.kv.Get(ctx, "vox:afrozen:"+tenantID+":"+userID); err == nil && ok && frozen == "1" {
+	if frozen, ok, err := s.kv.Get(ctx, "tone:afrozen:"+tenantID+":"+userID); err == nil && ok && frozen == "1" {
 		return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "audio stream session frozen"}
 	}
 	if !wailsFocused {
@@ -1600,22 +1600,22 @@ func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, co
 	}
 
 	// Dim 2: Decrypted audio duration buckets (<=300s/60s and <=3600s/1h, 2s per 64KB chunk).
-	dur60, err := s.kv.IncrByWithWindow(ctx, "vox:adur60:"+tenantID+":"+userID, 2, 60*time.Second)
+	dur60, err := s.kv.IncrByWithWindow(ctx, "tone:adur60:"+tenantID+":"+userID, 2, 60*time.Second)
 	if err == nil && dur60 > 300 {
 		return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "60s audio playback duration limit exceeded"}
 	}
-	dur1h, err := s.kv.IncrByWithWindow(ctx, "vox:adur1h:"+tenantID+":"+userID, 2, time.Hour)
+	dur1h, err := s.kv.IncrByWithWindow(ctx, "tone:adur1h:"+tenantID+":"+userID, 2, time.Hour)
 	if err == nil && dur1h > 3600 {
 		return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "1h audio playback duration limit exceeded"}
 	}
 
 	// Dim 4: Substantial independent calls quota (exempt short hangup calls <=6s).
 	if durationSec > 6 {
-		c1h, cErr := s.kv.SAddWithWindow(ctx, "vox:acalls1h:"+tenantID+":"+userID, callID, time.Hour)
+		c1h, cErr := s.kv.SAddWithWindow(ctx, "tone:acalls1h:"+tenantID+":"+userID, callID, time.Hour)
 		if cErr == nil && c1h > 120 {
 			return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "1h call stream quota exceeded"}
 		}
-		c24h, cErr2 := s.kv.SAddWithWindow(ctx, "vox:acalls24h:"+tenantID+":"+userID, callID, 24*time.Hour)
+		c24h, cErr2 := s.kv.SAddWithWindow(ctx, "tone:acalls24h:"+tenantID+":"+userID, callID, 24*time.Hour)
 		if cErr2 == nil && c24h > 300 {
 			return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "24h call stream quota exceeded"}
 		}
@@ -1627,11 +1627,11 @@ func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, co
 			return nil, rErr
 		}
 		keys := []string{
-			"vox:afrozen:" + tenantID + ":" + userID,
-			"vox:asniff:" + tenantID + ":" + userID,
-			"vox:sring:" + connID,
-			"vox:smeta:" + connID,
-			"vox:sevicted:" + connID,
+			"tone:afrozen:" + tenantID + ":" + userID,
+			"tone:asniff:" + tenantID + ":" + userID,
+			"tone:sring:" + connID,
+			"tone:smeta:" + connID,
+			"tone:sevicted:" + connID,
 		}
 		raw, evalErr := s.kv.Eval(ctx, luaAuthorizeStreamChunk, keys,
 			callID,
@@ -1697,9 +1697,9 @@ func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, co
 		s.evicted[connID+"|"+evicted.callID] = true
 		fetchedSec := len(evicted.chunks) * 2
 		if evicted.durSec >= 20 && fetchedSec < 10 && float64(fetchedSec)/float64(evicted.durSec) < 0.30 {
-			sniffs, sErr := s.kv.IncrWithWindow(ctx, "vox:asniff:"+tenantID+":"+userID, 15*time.Minute)
+			sniffs, sErr := s.kv.IncrWithWindow(ctx, "tone:asniff:"+tenantID+":"+userID, 15*time.Minute)
 			if sErr == nil && sniffs >= 15 {
-				_ = s.kv.Set(ctx, "vox:afrozen:"+tenantID+":"+userID, "1", 30*time.Minute)
+				_ = s.kv.Set(ctx, "tone:afrozen:"+tenantID+":"+userID, "1", 30*time.Minute)
 				s.rings[connID] = ring
 				return nil, &StreamError{Status: http.StatusTooManyRequests, Code: ErrCodeAudioRateFrozen, Message: "truncation sniff threshold exceeded; step-up required"}
 			}
@@ -1729,9 +1729,9 @@ func (s *StreamLimiter) AuthorizeChunk(ctx context.Context, tenantID, userID, co
 func (s *StreamLimiter) EvictCall(ctx context.Context, connID, callID string) {
 	if s.useRedisLua() {
 		_, _ = s.kv.Eval(ctx, luaEvictStreamCall, []string{
-			"vox:sring:" + connID,
-			"vox:smeta:" + connID,
-			"vox:sevicted:" + connID,
+			"tone:sring:" + connID,
+			"tone:smeta:" + connID,
+			"tone:sevicted:" + connID,
 		}, callID)
 		return
 	}
@@ -1751,16 +1751,16 @@ func (s *StreamLimiter) EvictCall(ctx context.Context, connID, callID string) {
 }
 
 func (s *StreamLimiter) RecordStepUpResult(ctx context.Context, tenantID, userID, _ string, passed bool) error {
-	failKey := "vox:astepfail:" + tenantID + ":" + userID
+	failKey := "tone:astepfail:" + tenantID + ":" + userID
 	if passed {
-		return s.kv.Del(ctx, failKey, "vox:afrozen:"+tenantID+":"+userID)
+		return s.kv.Del(ctx, failKey, "tone:afrozen:"+tenantID+":"+userID)
 	}
 	cnt, err := s.kv.IncrWithWindow(ctx, failKey, 15*time.Minute)
 	if err != nil {
 		return err
 	}
 	if cnt >= 3 {
-		return s.kv.Set(ctx, "vox:afrozen:"+tenantID+":"+userID, "1", 30*time.Minute)
+		return s.kv.Set(ctx, "tone:afrozen:"+tenantID+":"+userID, "1", 30*time.Minute)
 	}
 	return nil
 }
@@ -1776,7 +1776,7 @@ type licenseVerifier struct {
 }
 
 func computeHostFingerprint(edition string) string {
-	fpSrc := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT"))
+	fpSrc := strings.TrimSpace(os.Getenv("TONE_HW_FINGERPRINT"))
 	if fpSrc == "" {
 		host, _ := os.Hostname()
 		mid, _ := os.ReadFile("/etc/machine-id")
@@ -1990,7 +1990,7 @@ func (l *licenseVerifier) Parse(tenantID, licBase64 string) (store.License, erro
 	if fp := strings.TrimSpace(env.FingerprintSHA256); fp != "" && strings.TrimSpace(l.hostFingerprint) != "" {
 		fpMatched := strings.EqualFold(fp, l.hostFingerprint)
 		if !fpMatched {
-			if rawEnv := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT")); rawEnv != "" {
+			if rawEnv := strings.TrimSpace(os.Getenv("TONE_HW_FINGERPRINT")); rawEnv != "" {
 				fpMatched = strings.EqualFold(fp, rawEnv)
 			} else {
 				fpMatched = strings.EqualFold(fp, auth.HostHardwareFingerprint(env.Profile))
@@ -2155,7 +2155,7 @@ func (m *sipMediaBridge) KickSIPUser(ctx context.Context, _, userID, deviceID st
 	}
 	callCtx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
 	defer cancel()
-	aor := userID + "@" + nonEmptyOr(m.sipDomain, "vox.internal")
+	aor := userID + "@" + nonEmptyOr(m.sipDomain, "tone.internal")
 	if err := m.callKamailioRPC(callCtx, "ul.rm", []any{"location", aor}, 1); err != nil {
 		return err
 	}
@@ -2279,7 +2279,7 @@ func (s *SandboxAuth) Register(b SandboxBinding) {
 	s.mu.Unlock()
 	if kv != nil && strings.HasPrefix(b.Token, "vst_") {
 		if raw, err := json.Marshal(b); err == nil {
-			_ = kv.Set(context.Background(), "vox:vst:"+b.Token, string(raw), 24*time.Hour)
+			_ = kv.Set(context.Background(), "tone:vst:"+b.Token, string(raw), 24*time.Hour)
 		}
 	}
 }
@@ -2290,12 +2290,12 @@ func (s *SandboxAuth) Revoke(ctx context.Context, token, tenantID string) {
 	s.mu.Lock()
 	if token != "" {
 		delete(s.bindings, token)
-		toDel = append(toDel, "vox:vst:"+token)
+		toDel = append(toDel, "tone:vst:"+token)
 	} else if tenantID != "" {
 		for tok, b := range s.bindings {
 			if b.TenantID == tenantID {
 				delete(s.bindings, tok)
-				toDel = append(toDel, "vox:vst:"+tok)
+				toDel = append(toDel, "tone:vst:"+tok)
 			}
 		}
 	}
@@ -2325,7 +2325,7 @@ func (s *SandboxAuth) LookupByToken(ctx context.Context, token string) (SandboxB
 	kv := s.kv
 	s.mu.RUnlock()
 	if kv != nil && strings.HasPrefix(token, "vst_") {
-		if raw, ok, err := kv.Get(ctx, "vox:vst:"+token); err == nil && ok && raw != "" {
+		if raw, ok, err := kv.Get(ctx, "tone:vst:"+token); err == nil && ok && raw != "" {
 			var b SandboxBinding
 			if uErr := json.Unmarshal([]byte(raw), &b); uErr == nil && subtle.ConstantTimeCompare([]byte(token), []byte(b.Token)) == 1 {
 				return b, true
@@ -2424,8 +2424,8 @@ func (s *SandboxAuth) ForwardChat(ctx context.Context, tenantID string, prompt [
 	}
 	cleanedText := llm.ScrubText(res.Text)
 	writeJSON(w, http.StatusOK, map[string]any{
-		"id":    "chatcmpl_vox",
-		"model": "vox-model",
+		"id":    "chatcmpl_tone",
+		"model": "tone-model",
 		"choices": []map[string]any{
 			{
 				"index": 0,

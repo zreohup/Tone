@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/outbox"
-	"vox/internal/store"
+	"tone/internal/outbox"
+	"tone/internal/store"
 )
 
 func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
@@ -79,7 +79,7 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 	for _, ch := range sbPortStr {
 		sbPort = sbPort*10 + int(ch-'0')
 	}
-	sockDir, err := os.MkdirTemp("", "voxsb-*")
+	sockDir, err := os.MkdirTemp("", "tonesb-*")
 	if err != nil {
 		t.Fatalf("mkdir short sock dir: %v", err)
 	}
@@ -111,12 +111,12 @@ func TestBotGatewayRBACDuplicateKeyStampAndStatePruning(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_bot", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
-	_ = kv.Set(context.Background(), "vox:urooms:local:usr_agent", "room-allowed", time.Hour)
-	_ = kv.Set(context.Background(), "vox:uname:local:usr_agent", "Alice|alice01", time.Hour)
-	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_agent:dev_bot", "ws_bot_1|192.168.10.20", time.Minute)
-	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_auditor:dev_bot", "ws_bot_2|192.168.10.20", time.Minute)
-	_ = kv.Set(context.Background(), "vox:wss_grace:local:usr_admin:dev_bot", "ws_bot_3|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_bot", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:urooms:local:usr_agent", "room-allowed", time.Hour)
+	_ = kv.Set(context.Background(), "tone:uname:local:usr_agent", "Alice|alice01", time.Hour)
+	_ = kv.Set(context.Background(), "tone:wss_grace:local:usr_agent:dev_bot", "ws_bot_1|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "tone:wss_grace:local:usr_auditor:dev_bot", "ws_bot_2|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "tone:wss_grace:local:usr_admin:dev_bot", "ws_bot_3|192.168.10.20", time.Minute)
 
 	issueFor := func(p *Portal, uid, role string) string {
 		toks, tErr := p.auth.IssueTokens(context.Background(), store.AuthCandidate{

@@ -13,8 +13,8 @@ import (
 	"sync"
 	"testing"
 
-	"vox/internal/llm"
-	"vox/internal/seal"
+	"tone/internal/llm"
+	"tone/internal/seal"
 )
 
 type fakeSpeechResolver struct {
@@ -94,7 +94,7 @@ func TestTenantSpeechRouter_WaterfallAndEpochInvalidation(t *testing.T) {
 		t.Fatalf("expected tenant ASR url, got %q", asr1.BaseURL)
 	}
 
-	// Switch to ops_managed and invalidate via vox_cred_epoch hook.
+	// Switch to ops_managed and invalidate via tone_cred_epoch hook.
 	res.mu.Lock()
 	for i := range res.entries["t1|asr"] {
 		res.entries["t1|asr"][i].ModelMode = ModeOpsManaged

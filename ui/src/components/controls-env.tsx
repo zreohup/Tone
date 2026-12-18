@@ -8,7 +8,7 @@ import {
   type ReactNode,
 } from 'react'
 
-const LITE_KEY = 'vox:lite_mode'
+const LITE_KEY = 'tone:lite_mode'
 const SW_RENDERER_RE = /swiftshader|basic render driver|llvmpipe|software rasterizer/i
 
 export interface WebGLProbeResult {

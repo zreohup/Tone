@@ -27,11 +27,11 @@ import (
 )
 
 const (
-	LicWrapInfo       = "vox.lic.wrap.v3"
-	LicPackKeyInfo    = "vox.key.pack.v3"
-	LicQIMKeyInfo     = "vox.key.qim.v3"
-	LicONNXKeyInfo    = "vox.key.onnx.v3"
-	DBDEKWrapInfo     = "vox.db.dek.v3"
+	LicWrapInfo       = "tone.lic.wrap.v3"
+	LicPackKeyInfo    = "tone.key.pack.v3"
+	LicQIMKeyInfo     = "tone.key.qim.v3"
+	LicONNXKeyInfo    = "tone.key.onnx.v3"
+	DBDEKWrapInfo     = "tone.db.dek.v3"
 	LicGraceDays      = 30
 	MigrationGraceDur = 72 * time.Hour
 	ClockSkewMargin   = 10 * time.Minute
@@ -282,7 +282,7 @@ func CollectHostAnchors(profile string) HostAnchors {
 	var out HostAnchors
 	host, _ := os.Hostname()
 	if host == "" {
-		host = "vox-host"
+		host = "tone-host"
 	}
 
 	switch runtime.GOOS {
@@ -301,8 +301,8 @@ func CollectHostAnchors(profile string) HostAnchors {
 		out.CPUID = readLinuxCPUID()
 		out.RootFSUUID = firstNonEmpty(readStatfsID("/"), readFirstDiskUUID("/dev/disk/by-uuid"))
 		out.DataFSUUID = firstNonEmpty(
-			strings.TrimSpace(os.Getenv("VOX_DATA_UUID")),
-			readStatfsID("/var/lib/vox"),
+			strings.TrimSpace(os.Getenv("TONE_DATA_UUID")),
+			readStatfsID("/var/lib/tone"),
 			out.RootFSUUID,
 		)
 		if macs, err := CollectPhysicalNICMACs("/sys/class/net"); err == nil && len(macs) > 0 {
@@ -314,20 +314,20 @@ func CollectHostAnchors(profile string) HostAnchors {
 		out.BoardID = firstNonEmpty(platSerial, out.SystemUUID)
 		out.CPUID = firstNonEmpty(readSysctl("machdep.cpu.brand_string"), readSysctl("hw.model"))
 		out.RootFSUUID = readStatfsID("/")
-		out.DataFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_DATA_UUID")), readStatfsID("/var/lib/vox"), out.RootFSUUID)
+		out.DataFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("TONE_DATA_UUID")), readStatfsID("/var/lib/tone"), out.RootFSUUID)
 		out.PhysicalMAC = firstPhysicalNetMAC()
 	default:
-		out.SystemUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_SYSTEM_UUID")), host)
+		out.SystemUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("TONE_SYSTEM_UUID")), host)
 		out.BoardID = out.SystemUUID
 		out.CPUID = runtime.GOOS + "/" + runtime.GOARCH
-		out.RootFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("VOX_DATA_UUID")), host)
+		out.RootFSUUID = firstNonEmpty(strings.TrimSpace(os.Getenv("TONE_DATA_UUID")), host)
 		out.DataFSUUID = out.RootFSUUID
 		out.PhysicalMAC = firstPhysicalNetMAC()
 	}
 
 	out.PGSystemID = firstNonEmpty(
-		strings.TrimSpace(os.Getenv("VOX_PG_SYSID")),
-		firstNonEmptyFile("/var/lib/vox/pg_sysid"),
+		strings.TrimSpace(os.Getenv("TONE_PG_SYSID")),
+		firstNonEmptyFile("/var/lib/tone/pg_sysid"),
 		out.DataFSUUID,
 		host,
 	)
@@ -809,7 +809,7 @@ func WrapDEK(tenantAnchor, dek []byte) ([]byte, error) {
 	if len(tenantAnchor) < 16 || len(dek) != 32 {
 		return nil, fmt.Errorf("invalid tenant anchor or dek size")
 	}
-	r := hkdf.New(sha256.New, tenantAnchor, []byte("vox.db.salt.v3"), []byte(DBDEKWrapInfo))
+	r := hkdf.New(sha256.New, tenantAnchor, []byte("tone.db.salt.v3"), []byte(DBDEKWrapInfo))
 	var k [32]byte
 	if _, err := io.ReadFull(r, k[:]); err != nil {
 		return nil, err
@@ -835,7 +835,7 @@ func UnwrapDEK(tenantAnchor, wrapped []byte) ([]byte, error) {
 	if len(tenantAnchor) < 16 || len(wrapped) <= chacha20poly1305.NonceSizeX {
 		return nil, fmt.Errorf("invalid wrapped dek")
 	}
-	r := hkdf.New(sha256.New, tenantAnchor, []byte("vox.db.salt.v3"), []byte(DBDEKWrapInfo))
+	r := hkdf.New(sha256.New, tenantAnchor, []byte("tone.db.salt.v3"), []byte(DBDEKWrapInfo))
 	var k [32]byte
 	if _, err := io.ReadFull(r, k[:]); err != nil {
 		return nil, err

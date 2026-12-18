@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	ONNXMagic           = "VOXONNX1"
+	ONNXMagic           = "TONEONNX1"
 	ONNXKeySize         = chacha20poly1305.KeySize   // 32 bytes
 	ONNXNonceSize       = chacha20poly1305.NonceSizeX // 24 bytes
 	ONNXWorkerCount     = 4

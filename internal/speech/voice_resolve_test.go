@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type memVoiceLookup struct {
@@ -809,9 +809,9 @@ func TestVoiceResolverTenEnginesAndMiniMaxFailover(t *testing.T) {
 		Gender:      "male",
 	})
 	res3 := NewVoiceResolver(emptyMale, NewVoiceRefCache(8, 1<<20))
-	fbVox := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineLocalVoxCPM})
-	if fbVox.EngineKind != EngineLocalVoxCPM || fbVox.SpeakerRef != "voxcpm_steady_male" || fbVox.TargetModel == "speech-2.8-hd" {
-		t.Fatalf("voxcpm builtin male fallback mismatch: %+v", fbVox)
+	fbTone := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineLocalVoxCPM})
+	if fbTone.EngineKind != EngineLocalVoxCPM || fbTone.SpeakerRef != "voxcpm_steady_male" || fbTone.TargetModel == "speech-2.8-hd" {
+		t.Fatalf("voxcpm builtin male fallback mismatch: %+v", fbTone)
 	}
 	fbMing := res3.ResolveCallVoice(ctx, VoiceResolveInput{TenantID: "t3", RouteVoiceID: "vc_mm_m", TargetEngine: EngineLocalMing})
 	if fbMing.EngineKind != EngineLocalMing || fbMing.SpeakerRef != "lingguang" || fbMing.TargetModel == "speech-2.8-hd" {
@@ -830,9 +830,9 @@ func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
 
 	var (
 		mu              sync.Mutex
-		voxSteps        float64
-		voxText         string
-		voxHasRef       bool
+		toneSteps        float64
+		toneText         string
+		toneHasRef       bool
 		mingModel       string
 		mingHasRef      bool
 		oaiEmoAlpha     float64
@@ -841,25 +841,25 @@ func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
 		oaiHasRef       bool
 	)
 
-	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	toneSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
 		mu.Lock()
 		if v, ok := payload["inference_timesteps"].(float64); ok {
-			voxSteps = v
+			toneSteps = v
 		}
 		if v, ok := payload["input"].(string); ok {
-			voxText = v
+			toneText = v
 		}
 		if v, ok := payload["ref_audio_b64"].(string); ok && v != "" {
-			voxHasRef = true
+			toneHasRef = true
 		}
 		mu.Unlock()
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write(rawPCM)
 	}))
-	defer voxSrv.Close()
+	defer toneSrv.Close()
 
 	mingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -902,8 +902,8 @@ func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
 	defer oaiSrv.Close()
 
 	// 1. VoxCPM2 10-step call mode + parenthetical style + zero-shot ref.
-	dVox := NewCascadeDriver().
-		WithVoxCPM(NewVoxCPMClient(voxSrv.URL, "", voxSrv.Client())).
+	dTone := NewCascadeDriver().
+		WithVoxCPM(NewVoxCPMClient(toneSrv.URL, "", toneSrv.Client())).
 		WithResolvedVoice(&ResolvedCallVoice{
 			EngineKind:    EngineLocalVoxCPM,
 			Mode:          "voxcpm_clone",
@@ -911,7 +911,7 @@ func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
 			PromptWAV:     refWAV,
 			RefTranscript: "参考文本",
 		})
-	sv, err := dVox.Dial(ctx, LiveConfig{CallID: "c_vox"})
+	sv, err := dTone.Dial(ctx, LiveConfig{CallID: "c_tone"})
 	if err != nil {
 		t.Fatalf("Dial voxcpm: %v", err)
 	}
@@ -979,8 +979,8 @@ func TestCascadeDriverNewEnginesVoxCPMMingOpenAI(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if voxSteps != VoxCPMStepsCall || !strings.HasPrefix(voxText, "(温暖自然)") || !voxHasRef {
-		t.Fatalf("voxcpm dispatch mismatch: steps=%v text=%q hasRef=%v", voxSteps, voxText, voxHasRef)
+	if toneSteps != VoxCPMStepsCall || !strings.HasPrefix(toneText, "(温暖自然)") || !toneHasRef {
+		t.Fatalf("voxcpm dispatch mismatch: steps=%v text=%q hasRef=%v", toneSteps, toneText, toneHasRef)
 	}
 	if mingModel != "inclusionAI/Ming-3.0-tts-MoE-tiny" || !mingHasRef {
 		t.Fatalf("ming dispatch mismatch: model=%q hasRef=%v", mingModel, mingHasRef)
@@ -995,7 +995,7 @@ func TestTenantSpeechRouterNewTTSProtocols(t *testing.T) {
 	res := &fakeSpeechResolver{
 		entries: map[string][]SpeechCred{
 			"t1|tts": {
-				{ID: "c_vox", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolLocalVoxCPM, BaseURL: "http://127.0.0.1:8006", AuthScheme: AuthSchemeNone, ManagedBy: ManagedByTenant, Priority: 1, IsDefault: true, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
+				{ID: "c_tone", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolLocalVoxCPM, BaseURL: "http://127.0.0.1:8006", AuthScheme: AuthSchemeNone, ManagedBy: ManagedByTenant, Priority: 1, IsDefault: true, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
 				{ID: "c_ming", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolLocalMing, BaseURL: "http://127.0.0.1:8005", ModelName: "inclusionAI/Ming-3.0-tts-MoE-tiny", AuthScheme: AuthSchemeNone, ManagedBy: ManagedByTenant, Priority: 2, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
 				{ID: "c_oai", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolOpenAITTS, BaseURL: "http://127.0.0.1:17493", ModelName: "indextts-2.5", AuthScheme: AuthSchemeBearer, SecretEnc: []byte("enc"), ManagedBy: ManagedByTenant, Priority: 3, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
 				{ID: "c_mm", TenantID: "t1", Category: CategoryTTS, Protocol: ProtocolMiniMaxTTS, BaseURL: "https://api.minimax.chat", ModelName: "speech-2.8-hd", AuthScheme: AuthSchemeBearer, SecretEnc: []byte("enc_mm"), ManagedBy: ManagedByTenant, Priority: 4, ModelMode: ModeTenantSelf, AllowGlobalFallback: true},
@@ -1051,17 +1051,17 @@ func TestTenantSpeechRouterNewTTSProtocols(t *testing.T) {
 		t.Fatalf("onprem missing local TTS clients: %+v", onpremClients)
 	}
 
-	// VOX_NET_MODE=onprem on a cloud edition router also blocks minimax_tts and cloud realtime.
-	t.Setenv("VOX_NET_MODE", "onprem")
+	// TONE_NET_MODE=onprem on a cloud edition router also blocks minimax_tts and cloud realtime.
+	t.Setenv("TONE_NET_MODE", "onprem")
 	netModeClients, err := cloudRouter.ResolveTTSClients(ctx, "t1", "")
 	if err != nil {
-		t.Fatalf("ResolveTTSClients cloud+VOX_NET_MODE=onprem: %v", err)
+		t.Fatalf("ResolveTTSClients cloud+TONE_NET_MODE=onprem: %v", err)
 	}
 	if netModeClients.MiniMax != nil {
-		t.Fatalf("VOX_NET_MODE=onprem must block minimax_tts even on cloud edition")
+		t.Fatalf("TONE_NET_MODE=onprem must block minimax_tts even on cloud edition")
 	}
 	if !cloudRouter.isOnPrem() {
-		t.Fatalf("expected cloudRouter.isOnPrem() == true when VOX_NET_MODE=onprem")
+		t.Fatalf("expected cloudRouter.isOnPrem() == true when TONE_NET_MODE=onprem")
 	}
 }
 
@@ -1196,8 +1196,8 @@ func TestVoiceResolverMiniMaxCloudCascadeFidelity(t *testing.T) {
 		t.Fatalf("OnPrem=true preset leaked cloud fields or wrong gender: %+v", gotOnPremPreset)
 	}
 
-	// 5. VOX_NET_MODE=onprem forces local fallback even when OnPrem=false && CloudTTSReady=true.
-	t.Setenv("VOX_NET_MODE", "onprem")
+	// 5. TONE_NET_MODE=onprem forces local fallback even when OnPrem=false && CloudTTSReady=true.
+	t.Setenv("TONE_NET_MODE", "onprem")
 	gotEnvOnPrem := resolver.ResolveCallVoice(ctx, VoiceResolveInput{
 		TenantID:      "t1",
 		RouteVoiceID:  "vc_mm_no_anchor",
@@ -1206,6 +1206,6 @@ func TestVoiceResolverMiniMaxCloudCascadeFidelity(t *testing.T) {
 		OnPrem:        false,
 	})
 	if !gotEnvOnPrem.CrossEngineFallback || gotEnvOnPrem.FallbackReason != "builtin_local_preset" || gotEnvOnPrem.SpeakerRef != "Uncle_Fu" || gotEnvOnPrem.TargetModel == mmTargetModel {
-		t.Fatalf("VOX_NET_MODE=onprem fallback mismatch or leak: %+v", gotEnvOnPrem)
+		t.Fatalf("TONE_NET_MODE=onprem fallback mismatch or leak: %+v", gotEnvOnPrem)
 	}
 }

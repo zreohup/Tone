@@ -18,9 +18,9 @@ func TestLiveRealtimeProviderSandboxes(t *testing.T) {
 		authEnv string
 		model   string
 	}{
-		{"moss_live", NewMOSSDriver(), "VOX_SANDBOX_MOSS_URL", "VOX_SANDBOX_MOSS_AUTH", "moss-live"},
-		{"doubao_rt", NewDoubaoDriver(), "VOX_SANDBOX_DOUBAO_URL", "VOX_SANDBOX_DOUBAO_AUTH", "doubao-rt"},
-		{"bailian_rt", NewBailianDriver(), "VOX_SANDBOX_BAILIAN_URL", "VOX_SANDBOX_BAILIAN_AUTH", "bailian-rt"},
+		{"moss_live", NewMOSSDriver(), "TONE_SANDBOX_MOSS_URL", "TONE_SANDBOX_MOSS_AUTH", "moss-live"},
+		{"doubao_rt", NewDoubaoDriver(), "TONE_SANDBOX_DOUBAO_URL", "TONE_SANDBOX_DOUBAO_AUTH", "doubao-rt"},
+		{"bailian_rt", NewBailianDriver(), "TONE_SANDBOX_BAILIAN_URL", "TONE_SANDBOX_BAILIAN_AUTH", "bailian-rt"},
 	}
 
 	for _, tc := range cases {

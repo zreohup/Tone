@@ -89,7 +89,7 @@ declare global {
       main?: {
         Bridge?: WailsBridge
       }
-      voxapp?: {
+      toneapp?: {
         Bridge?: WailsBridge
       }
     }
@@ -122,11 +122,11 @@ export class ApiError extends Error {
 
 export function getWailsBridge(): WailsBridge | null {
   if (typeof window === 'undefined') return null
-  return window.go?.main?.Bridge ?? window.go?.voxapp?.Bridge ?? null
+  return window.go?.main?.Bridge ?? window.go?.toneapp?.Bridge ?? null
 }
 
 export function isDesktopTarget(): boolean {
-  return typeof __VOX_TARGET__ !== 'undefined' && __VOX_TARGET__ === 'desktop'
+  return typeof __TONE_TARGET__ !== 'undefined' && __TONE_TARGET__ === 'desktop'
 }
 
 export function formatYuan(micros: number): string {

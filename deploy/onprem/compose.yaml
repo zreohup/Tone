@@ -3,16 +3,16 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: vox
+      POSTGRES_DB: tone
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD_FILE: /run/secrets/pg_pass
     volumes:
       - pg_data:/var/lib/postgresql/data
-      - ${VOX_STATE_DIR:-/var/lib/vox}/secrets/pg_pass:/run/secrets/pg_pass:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/secrets/pg_pass:/run/secrets/pg_pass:ro
     networks:
       - airgap_core
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres -d vox"]
+      test: ["CMD-SHELL", "pg_isready -U postgres -d tone"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -38,40 +38,40 @@ services:
       - /tmp:rw,noexec,nosuid,size=64m
     environment:
       DSH_HOME: /data
-      VOX_BRAND_NAME: ${VOX_BRAND_NAME:-Tone}
+      TONE_BRAND_NAME: ${TONE_BRAND_NAME:-Tone}
     volumes:
       - dsh_home:/data
-      - vox_workspace:/workspace:ro
+      - tone_workspace:/workspace:ro
     networks:
       - airgap_core
 
-  vox-runner:
+  tone-runner:
     build:
       context: ../..
-      dockerfile: deploy/voxd.Dockerfile
+      dockerfile: deploy/toned.Dockerfile
       args:
         EDITION: onprem
-    image: vox/voxd:latest
+    image: tone/toned:latest
     restart: unless-stopped
     environment:
       EDITION: onprem
-      VOX_ROLE: runner
-      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
-      VOX_SANDBOX_PROXY_URL: http://voxd:18080
+      TONE_ROLE: runner
+      TONE_RUNNER_SOCK: /run/tone-runner/runner.sock
+      TONE_RUNNER_SECRET: ${TONE_RUNNER_SECRET:-}
+      TONE_SANDBOX_PROXY_URL: http://toned:18080
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - runner_sock:/run/vox-runner
+      - runner_sock:/run/tone-runner
     networks:
       - airgap_core
 
-  voxd:
+  toned:
     build:
       context: ../..
-      dockerfile: deploy/voxd.Dockerfile
+      dockerfile: deploy/toned.Dockerfile
       args:
         EDITION: onprem
-    image: vox/voxd:latest
+    image: tone/toned:latest
     restart: unless-stopped
     depends_on:
       postgres:
@@ -80,41 +80,41 @@ services:
         condition: service_started
     environment:
       EDITION: onprem
-      VOX_ROLE: daemon
-      DATABASE_URL: postgres://vox_app:${VOX_PG_APP_PASSWORD:-vox_app}@postgres:5432/vox?sslmode=disable
+      TONE_ROLE: daemon
+      DATABASE_URL: postgres://tone_app:${TONE_PG_APP_PASSWORD:-tone_app}@postgres:5432/tone?sslmode=disable
       REDIS_ADDR: redis:6379
       DSH_HOME: /data
       DSBOT_URL: http://dsbot:3080
-      VOX_PORTAL_ADDR: 0.0.0.0:8080
-      VOX_OPS_ADDR: 0.0.0.0:8081
+      TONE_PORTAL_ADDR: 0.0.0.0:8080
+      TONE_OPS_ADDR: 0.0.0.0:8081
       MCP_ADDR: 0.0.0.0:8090
-      VOX_PROXY_ADDR: 0.0.0.0:18080
-      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
-      VOX_ESL_ADDR: ${VOX_ESL_ADDR:-host.docker.internal:8021}
-      VOX_SIP_SECRET: ${VOX_SIP_SECRET:-}
-      VOX_SIP_REG_ADDR: ${VOX_SIP_REG_ADDR:-0.0.0.0:5062}
-      VOX_SEAL_KEY: ${VOX_SEAL_KEY:-}
-      VOX_CA_CERT_PATH: /var/lib/vox/tls/ca.crt
-      VOX_TLS_CERT_SHA256: ${VOX_TLS_CERT_SHA256:-}
-      VOX_LICENSE_PATH: ${VOX_LICENSE_PATH:-/var/lib/vox/license.lic}
-      VOX_LICENSE_PUBKEY_HEX: ${VOX_LICENSE_PUBKEY_HEX:-}
-      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
-      VOX_MEDIA_TOKEN: ${VOX_MEDIA_TOKEN:-}
-      VOX_QWEN3_TTS_URL: ${VOX_QWEN3_TTS_URL:-}
-      VOX_MOSS_LOCAL_TTS_URL: ${VOX_MOSS_LOCAL_TTS_URL:-}
-      VOX_COSY_TTS_URL: ${VOX_COSY_TTS_URL:-}
-      VOX_MING_TTS_URL: ${VOX_MING_TTS_URL:-}
-      VOX_VOXCPM_TTS_URL: ${VOX_VOXCPM_TTS_URL:-}
-      VOX_OPENAI_TTS_URL: ${VOX_OPENAI_TTS_URL:-}
-      VOX_AUDIO_DIR: /var/lib/vox/recordings
+      TONE_PROXY_ADDR: 0.0.0.0:18080
+      TONE_RUNNER_SOCK: /run/tone-runner/runner.sock
+      TONE_BOOTSTRAP_TOKEN_PATH: /var/lib/tone/bootstrap.token
+      TONE_ESL_ADDR: ${TONE_ESL_ADDR:-host.docker.internal:8021}
+      TONE_SIP_SECRET: ${TONE_SIP_SECRET:-}
+      TONE_SIP_REG_ADDR: ${TONE_SIP_REG_ADDR:-0.0.0.0:5062}
+      TONE_SEAL_KEY: ${TONE_SEAL_KEY:-}
+      TONE_CA_CERT_PATH: /var/lib/tone/tls/ca.crt
+      TONE_TLS_CERT_SHA256: ${TONE_TLS_CERT_SHA256:-}
+      TONE_LICENSE_PATH: ${TONE_LICENSE_PATH:-/var/lib/tone/license.lic}
+      TONE_LICENSE_PUBKEY_HEX: ${TONE_LICENSE_PUBKEY_HEX:-}
+      TONE_RUNNER_SECRET: ${TONE_RUNNER_SECRET:-}
+      TONE_MEDIA_TOKEN: ${TONE_MEDIA_TOKEN:-}
+      TONE_QWEN3_TTS_URL: ${TONE_QWEN3_TTS_URL:-}
+      TONE_MOSS_LOCAL_TTS_URL: ${TONE_MOSS_LOCAL_TTS_URL:-}
+      TONE_COSY_TTS_URL: ${TONE_COSY_TTS_URL:-}
+      TONE_MING_TTS_URL: ${TONE_MING_TTS_URL:-}
+      TONE_VOXCPM_TTS_URL: ${TONE_VOXCPM_TTS_URL:-}
+      TONE_OPENAI_TTS_URL: ${TONE_OPENAI_TTS_URL:-}
+      TONE_AUDIO_DIR: /var/lib/tone/recordings
     ports:
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:8090:8090"
     volumes:
       - dsh_home:/data:ro
-      - ${VOX_STATE_DIR:-/var/lib/vox}:/var/lib/vox
-      - runner_sock:/run/vox-runner
+      - ${TONE_STATE_DIR:-/var/lib/tone}:/var/lib/tone
+      - runner_sock:/run/tone-runner
     networks:
       - airgap_core
       - lan_edge
@@ -124,32 +124,32 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      VOX_MEDIA_TOKEN: ${VOX_MEDIA_TOKEN:-}
+      TONE_MEDIA_TOKEN: ${TONE_MEDIA_TOKEN:-}
     volumes:
       - ./freeswitch.xml:/etc/freeswitch/freeswitch.xml:ro
-      - ${VOX_STATE_DIR:-/var/lib/vox}/recordings:/var/lib/vox/recordings
+      - ${TONE_STATE_DIR:-/var/lib/tone}/recordings:/var/lib/tone/recordings
 
   caddy:
     build:
       context: ../..
-      dockerfile: deploy/voxd.Dockerfile
+      dockerfile: deploy/toned.Dockerfile
       target: web
     restart: unless-stopped
     depends_on:
-      - voxd
+      - toned
     ports:
       - "8443:8443"
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
       - caddy_config:/config
-      - ${VOX_STATE_DIR:-/var/lib/vox}/tls:/etc/caddy/tls:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/tls:/etc/caddy/tls:ro
     networks:
       - lan_edge
       - airgap_core
 
   qwen3-tts:
-    image: ${VOX_QWEN3_TTS_IMAGE:-vox/qwen3-tts:latest}
+    image: ${TONE_QWEN3_TTS_IMAGE:-tone/qwen3-tts:latest}
     build:
       context: ../..
       dockerfile: deploy/qwen3.Dockerfile
@@ -163,7 +163,7 @@ services:
     expose:
       - "8003"
     volumes:
-      - ${VOX_STATE_DIR:-/var/lib/vox}/models/qwen3-tts:/models:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/models/qwen3-tts:/models:ro
     networks:
       - airgap_core
     deploy:
@@ -175,7 +175,7 @@ services:
               capabilities: [gpu]
 
   moss-voice:
-    image: ${VOX_MOSS_VOICE_IMAGE:-vox/moss-voice:latest}
+    image: ${TONE_MOSS_VOICE_IMAGE:-tone/moss-voice:latest}
     build:
       context: ../..
       dockerfile: deploy/moss.Dockerfile
@@ -189,7 +189,7 @@ services:
     expose:
       - "8004"
     volumes:
-      - ${VOX_STATE_DIR:-/var/lib/vox}/models/moss-voice:/models:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/models/moss-voice:/models:ro
     networks:
       - airgap_core
     deploy:
@@ -201,7 +201,7 @@ services:
               capabilities: [gpu]
 
   ming-tts:
-    image: ${VOX_MING_TTS_IMAGE:-vox/ming-tts:latest}
+    image: ${TONE_MING_TTS_IMAGE:-tone/ming-tts:latest}
     profiles:
       - gpu-voice-design
     restart: unless-stopped
@@ -211,7 +211,7 @@ services:
     expose:
       - "8005"
     volumes:
-      - ${VOX_STATE_DIR:-/var/lib/vox}/models/ming-tts:/models:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/models/ming-tts:/models:ro
     networks:
       - airgap_core
     deploy:
@@ -223,7 +223,7 @@ services:
               capabilities: [gpu]
 
   voxcpm2:
-    image: ${VOX_VOXCPM_IMAGE:-vox/voxcpm2:latest}
+    image: ${TONE_VOXCPM_IMAGE:-tone/voxcpm2:latest}
     profiles:
       - gpu-voice-design
     restart: unless-stopped
@@ -233,7 +233,7 @@ services:
     expose:
       - "8006"
     volumes:
-      - ${VOX_STATE_DIR:-/var/lib/vox}/models/voxcpm2:/models:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/models/voxcpm2:/models:ro
     networks:
       - airgap_core
     deploy:
@@ -245,17 +245,17 @@ services:
               capabilities: [gpu]
 
   local-omni:
-    image: ${VOX_LOCAL_OMNI_IMAGE:-vox/local-omni:latest}
+    image: ${TONE_LOCAL_OMNI_IMAGE:-tone/local-omni:latest}
     profiles:
       - omni
     restart: unless-stopped
     environment:
-      MODEL_ID: ${VOX_LOCAL_OMNI_MODEL:-Qwen/Qwen3-Omni-30B-A3B-Instruct}
+      MODEL_ID: ${TONE_LOCAL_OMNI_MODEL:-Qwen/Qwen3-Omni-30B-A3B-Instruct}
       PORT: "8007"
     expose:
       - "8007"
     volumes:
-      - ${VOX_STATE_DIR:-/var/lib/vox}/models/local-omni:/models:ro
+      - ${TONE_STATE_DIR:-/var/lib/tone}/models/local-omni:/models:ro
     networks:
       - airgap_core
     deploy:
@@ -269,7 +269,7 @@ services:
 volumes:
   pg_data:
   dsh_home:
-  vox_workspace:
+  tone_workspace:
   runner_sock:
   caddy_data:
   caddy_config:

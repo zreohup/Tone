@@ -35,15 +35,15 @@ step "Check 3/6: 6 voice engines, VoiceRefCache, and ResolveCallVoice failover"
 go test -race -count=1 ./internal/speech/...
 pass "Check 3/6: speech tests passed"
 
-# Check 4: VOX_NET_MODE=onprem cloud block + 51-bit BCH watermark preview + transient design pool + RLS isolation
+# Check 4: TONE_NET_MODE=onprem cloud block + 51-bit BCH watermark preview + transient design pool + RLS isolation
 step "Check 4/6: API voice studio, onprem block, 51-bit BCH watermark, and tenant isolation"
 go test -race -count=1 -run 'TestVoiceStudio|TestVoices' ./internal/api/...
 pass "Check 4/6: voice studio API tests passed"
 
-# Check 5: internal/llm sniffer :8002/:8003/:8004 + cmd/voxd media loopback
-step "Check 5/6: LLM local sniffer (:8002/:8003/:8004) and voxd media loopback"
-go test -race -count=1 ./internal/llm/... ./cmd/voxd/...
-pass "Check 5/6: llm & voxd tests passed"
+# Check 5: internal/llm sniffer :8002/:8003/:8004 + cmd/toned media loopback
+step "Check 5/6: LLM local sniffer (:8002/:8003/:8004) and toned media loopback"
+go test -race -count=1 ./internal/llm/... ./cmd/toned/...
+pass "Check 5/6: llm & toned tests passed"
 
 # Check 6: Frontend typecheck, unit tests, production web build & JS/sourcemap budgets
 step "Check 6/6: UI typecheck, vitest, web build, and JS/sourcemap budgets"

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type botWireReq struct {

@@ -12,8 +12,8 @@ import (
 )
 
 const (
-	CredEpochNotifyChannel    = "vox_cred_epoch"
-	TrunkChangedNotifyChannel = "vox_trunk_changed"
+	CredEpochNotifyChannel    = "tone_cred_epoch"
+	TrunkChangedNotifyChannel = "tone_trunk_changed"
 )
 
 // EnsureDEKWrap atomically claims tenants.dek_wrap if unset, returning the winning wrapped DEK.
@@ -83,7 +83,7 @@ func (s *Store) GetTenantDEKWrap(ctx context.Context, tenantID string) ([]byte, 
 }
 
 // ListTenantsWithDEKWrap returns all tenants (including 'local' and 'ops') that have a non-empty dek_wrap.
-// It discovers business tenants via vox_sys.sys_ops_list_tenants and reads each tenant's dek_wrap under RLS.
+// It discovers business tenants via tone_sys.sys_ops_list_tenants and reads each tenant's dek_wrap under RLS.
 func (s *Store) ListTenantsWithDEKWrap(ctx context.Context) ([]TenantDEKRow, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -523,7 +523,7 @@ func (s *Store) UpdateProviderCredProbe(ctx context.Context, tenantID, id string
 }
 
 // ResolveProviderCreds resolves tenant governance headers and ordered candidate encrypted
-// envelopes via vox_sys.sys_resolve_cred_chain (LEFT JOIN from public.tenants so governance
+// envelopes via tone_sys.sys_resolve_cred_chain (LEFT JOIN from public.tenants so governance
 // flags remain accurate even when zero provider_creds rows match).
 func (s *Store) ResolveProviderCreds(ctx context.Context, tenantID, category, credID string) (ProviderCredChain, error) {
 	if s == nil || s.pool == nil {
@@ -539,7 +539,7 @@ func (s *Store) ResolveProviderCreds(ctx context.Context, tenantID, category, cr
 		       cred_id, category, protocol, name, base_url, model_name,
 		       auth_scheme, auth_header, extra_cfg::text, secret_enc, secret_hint,
 		       managed_by, priority, is_default, updated_at
-		FROM vox_sys.sys_resolve_cred_chain($1, $2, $3)
+		FROM tone_sys.sys_resolve_cred_chain($1, $2, $3)
 	`, tid, cat, nullIfEmpty(credID))
 	if err != nil {
 		return ProviderCredChain{}, fmt.Errorf("resolve provider cred chain: %w", err)
@@ -657,7 +657,7 @@ func (s *Store) ResolveProviderCreds(ctx context.Context, tenantID, category, cr
 }
 
 // ResolveSIPRegistration resolves a reverse_reg SIP trunk credential and tenant DEK wrap
-// across tenants via vox_sys.sys_resolve_sip_reg.
+// across tenants via tone_sys.sys_resolve_sip_reg.
 func (s *Store) ResolveSIPRegistration(ctx context.Context, authUser string) (SIPRegCred, error) {
 	if s == nil || s.pool == nil {
 		return SIPRegCred{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -669,7 +669,7 @@ func (s *Store) ResolveSIPRegistration(ctx context.Context, authUser string) (SI
 	var out SIPRegCred
 	qErr := s.pool.QueryRow(ctx, `
 		SELECT tenant_id, trunk_id, managed_by, auth_user, secret_enc, dek_wrap, enabled
-		FROM vox_sys.sys_resolve_sip_reg($1)
+		FROM tone_sys.sys_resolve_sip_reg($1)
 	`, au).Scan(
 		&out.TenantID, &out.TrunkID, &out.ManagedBy, &out.AuthUser,
 		&out.SecretEnc, &out.DEKWrap, &out.Enabled,
@@ -683,7 +683,7 @@ func (s *Store) ResolveSIPRegistration(ctx context.Context, authUser string) (SI
 	return out, nil
 }
 
-// TouchSIPRegistration atomically refreshes reverse-registration NAT address and expiry via vox_sys.
+// TouchSIPRegistration atomically refreshes reverse-registration NAT address and expiry via tone_sys.
 func (s *Store) TouchSIPRegistration(ctx context.Context, in SIPRegTouchInput) (bool, error) {
 	if s == nil || s.pool == nil {
 		return false, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -699,7 +699,7 @@ func (s *Store) TouchSIPRegistration(ctx context.Context, in SIPRegTouchInput) (
 	}
 	var ok bool
 	if err := s.pool.QueryRow(ctx, `
-		SELECT vox_sys.sys_touch_sip_registration($1, $2, $3, $4, $5, $6)
+		SELECT tone_sys.sys_touch_sip_registration($1, $2, $3, $4, $5, $6)
 	`, tid, trunkID, strings.TrimSpace(in.SourceAddr), strings.TrimSpace(in.ContactURI), strings.TrimSpace(in.UserAgent), expSec,
 	).Scan(&ok); err != nil {
 		return false, fmt.Errorf("touch sip registration: %w", err)
@@ -707,7 +707,7 @@ func (s *Store) TouchSIPRegistration(ctx context.Context, in SIPRegTouchInput) (
 	return ok, nil
 }
 
-// ResolveSIPTrunk resolves a SIP trunk auth record across tenants via vox_sys.sys_resolve_sip_trunk.
+// ResolveSIPTrunk resolves a SIP trunk auth record across tenants via tone_sys.sys_resolve_sip_trunk.
 func (s *Store) ResolveSIPTrunk(ctx context.Context, authUser string) (tenantID, trunkID string, secretEnc []byte, enabled bool, err error) {
 	if s == nil || s.pool == nil {
 		return "", "", nil, false, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -718,7 +718,7 @@ func (s *Store) ResolveSIPTrunk(ctx context.Context, authUser string) (tenantID,
 	}
 	qErr := s.pool.QueryRow(ctx, `
 		SELECT tenant_id, trunk_id, secret_enc, enabled
-		FROM vox_sys.sys_resolve_sip_trunk($1)
+		FROM tone_sys.sys_resolve_sip_trunk($1)
 	`, au).Scan(&tenantID, &trunkID, &secretEnc, &enabled)
 	if errors.Is(qErr, pgx.ErrNoRows) {
 		return "", "", nil, false, ErrNotFound

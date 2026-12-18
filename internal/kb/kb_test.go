@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 func TestClientSearchSuccess(t *testing.T) {

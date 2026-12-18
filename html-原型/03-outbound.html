@@ -1,0 +1,2055 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>外呼任务 · 8 态调度与双轨重呼</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    :root {
+      --bt-ink: #141414;
+      --bt-ink-2: rgba(20, 20, 20, 0.6);
+      --bt-ink-3: rgba(20, 20, 20, 0.36);
+      --bt-main: #fcfcfc;
+      --bt-sidebar: #eef3f4;
+      --bt-card: #ffffff;
+      --bt-bubble: #f4f6f8;
+      --bt-line: rgba(20, 20, 20, 0.08);
+      --bt-line-2: rgba(20, 20, 20, 0.15);
+      --bt-hover: rgba(119, 119, 119, 0.09);
+      --bt-active: rgba(119, 119, 119, 0.17);
+      --bt-accent: #4d6bfe;
+      --bt-accent-ink: #ffffff;
+      --bt-user: #e9f0ff;
+      --bt-user-ink: #141414;
+      --bt-tag-bg: rgba(20, 20, 20, 0.06);
+      --bt-tag-ink: rgba(20, 20, 20, 0.58);
+      --bt-green: #00c972;
+      --bt-star: #ff9800;
+      --bt-danger: #e02135;
+      --bt-warn: #8a5a00;
+      --bt-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+    body[data-ds-dark-theme] {
+      --bt-ink: #f2f2f2;
+      --bt-ink-2: rgba(242, 242, 242, 0.6);
+      --bt-ink-3: rgba(242, 242, 242, 0.36);
+      --bt-main: #141414;
+      --bt-sidebar: #1a1b1e;
+      --bt-card: #1d1f23;
+      --bt-bubble: #23262c;
+      --bt-line: rgba(242, 242, 242, 0.09);
+      --bt-line-2: rgba(242, 242, 242, 0.16);
+      --bt-hover: rgba(160, 160, 160, 0.12);
+      --bt-active: rgba(160, 160, 160, 0.2);
+      --bt-accent: #5b7bff;
+      --bt-accent-ink: #ffffff;
+      --bt-user: #232938;
+      --bt-user-ink: #f2f2f2;
+      --bt-tag-bg: rgba(242, 242, 242, 0.09);
+      --bt-tag-ink: rgba(242, 242, 242, 0.65);
+      --bt-warn: #f0b84a;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bt-main);
+      color: var(--bt-ink);
+      font-family: var(--bt-font);
+      font-size: 13px;
+      line-height: 18px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .ob-wrap {
+      max-width: 1360px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .ob-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .ob-title {
+      margin: 0;
+      font-size: 20px;
+      line-height: 26px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .ob-sub {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+    }
+    .ob-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* KPI Strip */
+    .ob-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .ob-kpi {
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ob-kpi-label {
+      font-size: 12px;
+      color: var(--bt-ink-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .ob-kpi-val {
+      font-size: 22px;
+      line-height: 30px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .ob-kpi-foot {
+      font-size: 11px;
+      color: var(--bt-ink-2);
+    }
+
+    /* Section Card */
+    .ob-section {
+      position: relative;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .ob-sec-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .ob-sec-title {
+      font-size: 15px;
+      line-height: 20px;
+      font-weight: 600;
+      margin: 0;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .ob-sec-desc {
+      font-size: 12px;
+      color: var(--bt-ink-2);
+      font-weight: 400;
+    }
+
+    /* 8-state tabs */
+    .ob-state-tabs {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+      padding: 3px;
+      background: var(--bt-sidebar);
+      border-radius: 10px;
+      margin-bottom: 12px;
+    }
+    .ob-state-tab {
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.15s ease, color 0.15s ease;
+    }
+    .ob-state-tab:hover {
+      background: var(--bt-hover);
+      color: var(--bt-ink);
+    }
+    .ob-state-tab.on {
+      background: var(--bt-card);
+      color: var(--bt-accent);
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .ob-tab-cnt {
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: var(--bt-tag-bg);
+      color: var(--bt-ink-2);
+    }
+    .ob-state-tab.on .ob-tab-cnt {
+      background: color-mix(in srgb, var(--bt-accent) 14%, transparent);
+      color: var(--bt-accent);
+    }
+
+    /* Filter toolbar */
+    .ob-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+      flex-wrap: wrap;
+    }
+    .ob-toolbar-left {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .ob-field-inline {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+    }
+
+    /* Inputs & Buttons fallback aligned to DS Bot */
+    .ob-input, .ob-select, .ob-textarea {
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--bt-ink);
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line-2);
+      border-radius: 8px;
+      padding: 6px 10px;
+      outline: none;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .ob-input:focus, .ob-select:focus, .ob-textarea:focus {
+      border-color: var(--bt-accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent) 16%, transparent);
+    }
+    .ob-input { height: 32px; }
+    .ob-select { height: 32px; cursor: pointer; }
+    .ob-textarea { width: 100%; min-height: 68px; resize: vertical; }
+
+    .ob-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--bt-line-2);
+      background: var(--bt-card);
+      color: var(--bt-ink);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.15s ease, border-color 0.15s ease, opacity 0.15s ease;
+    }
+    .ob-btn:hover { background: var(--bt-hover); }
+    .ob-btn.pri {
+      background: var(--bt-accent);
+      border-color: var(--bt-accent);
+      color: var(--bt-accent-ink);
+    }
+    .ob-btn.pri:hover { opacity: 0.92; }
+    .ob-btn.danger {
+      color: var(--bt-danger);
+      border-color: color-mix(in srgb, var(--bt-danger) 35%, transparent);
+      background: color-mix(in srgb, var(--bt-danger) 8%, transparent);
+    }
+    .ob-btn.danger:hover {
+      background: color-mix(in srgb, var(--bt-danger) 14%, transparent);
+    }
+    .ob-btn.sm { height: 26px; padding: 0 9px; font-size: 11px; }
+    .ob-btn.on {
+      background: color-mix(in srgb, var(--bt-accent) 12%, transparent);
+      border-color: var(--bt-accent);
+      color: var(--bt-accent);
+    }
+
+    /* Tables */
+    .ob-table-wrap {
+      width: 100%;
+      overflow-x: auto;
+    }
+    .ob-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12.5px;
+    }
+    .ob-table th {
+      text-align: left;
+      padding: 9px 10px;
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--bt-ink-2);
+      border-bottom: 1px solid var(--bt-line);
+      white-space: nowrap;
+    }
+    .ob-table td {
+      padding: 10px 10px;
+      border-bottom: 1px solid var(--bt-line);
+      vertical-align: middle;
+    }
+    .ob-table tbody tr {
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .ob-table tbody tr:hover {
+      background: var(--bt-hover);
+    }
+    .ob-table tbody tr.selected {
+      background: color-mix(in srgb, var(--bt-accent) 7%, transparent);
+    }
+    .ob-table tbody tr.selected td:first-child {
+      box-shadow: inset 3px 0 0 var(--bt-accent);
+    }
+
+    /* Badges & Tags */
+    .ob-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bt-tag-bg);
+      color: var(--bt-tag-ink);
+      white-space: nowrap;
+    }
+    .ob-tag.ok {
+      background: color-mix(in srgb, var(--bt-green) 14%, transparent);
+      color: #009252;
+    }
+    body[data-ds-dark-theme] .ob-tag.ok { color: #36e295; }
+    .ob-tag.accent {
+      background: color-mix(in srgb, var(--bt-accent) 13%, transparent);
+      color: var(--bt-accent);
+    }
+    .ob-tag.warn {
+      background: color-mix(in srgb, var(--bt-star) 15%, transparent);
+      color: var(--bt-warn);
+    }
+    .ob-tag.danger {
+      background: color-mix(in srgb, var(--bt-danger) 13%, transparent);
+      color: var(--bt-danger);
+    }
+    .ob-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+    .ob-dot.pulse {
+      animation: obPulse 1.6s infinite;
+    }
+    @keyframes obPulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.4; transform: scale(0.85); }
+    }
+
+    /* Progress bar */
+    .ob-prog-wrap {
+      min-width: 124px;
+    }
+    .ob-prog-meta {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      font-variant-numeric: tabular-nums;
+      color: var(--bt-ink-2);
+      margin-bottom: 4px;
+    }
+    .ob-prog-track {
+      height: 5px;
+      background: var(--bt-tag-bg);
+      border-radius: 999px;
+      overflow: hidden;
+    }
+    .ob-prog-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--bt-accent);
+      transition: width 0.25s ease;
+    }
+    .ob-prog-fill.ok { background: var(--bt-green); }
+    .ob-prog-fill.warn { background: var(--bt-star); }
+    .ob-prog-fill.danger { background: var(--bt-danger); }
+
+    /* Switch */
+    .ob-switch {
+      position: relative;
+      width: 34px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      background: var(--bt-line-2);
+      cursor: pointer;
+      padding: 0;
+      transition: background 0.18s ease;
+      flex-shrink: 0;
+    }
+    .ob-switch::after {
+      content: "";
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0,0,0,0.18);
+      transition: transform 0.18s ease;
+    }
+    .ob-switch.on {
+      background: var(--bt-accent);
+    }
+    .ob-switch.on::after {
+      transform: translateX(14px);
+    }
+
+    /* Retry history pills */
+    .ob-hist-chain {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      flex-wrap: wrap;
+    }
+    .ob-hist-chip {
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 5px;
+      background: var(--bt-sidebar);
+      color: var(--bt-ink-2);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+    .ob-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+    }
+
+    /* Slide-over Drawers */
+    .ob-drawer-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.32);
+      z-index: 60;
+      display: none;
+      justify-content: flex-end;
+    }
+    .ob-drawer-mask.open { display: flex; }
+    .ob-drawer {
+      width: min(680px, 100vw);
+      height: 100vh;
+      background: var(--bt-main);
+      border-left: 1px solid var(--bt-line-2);
+      box-shadow: -12px 0 40px rgba(0, 0, 0, 0.16);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .ob-drawer.call-drawer {
+      width: min(540px, 100vw);
+    }
+    .ob-drawer-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--bt-line);
+      background: var(--bt-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .ob-drawer-title {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .ob-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .ob-drawer-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--bt-line);
+      background: var(--bt-card);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+
+    /* Drawer form groups */
+    .ob-form-sec {
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .ob-form-sec-title {
+      font-size: 13px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ob-form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 12px;
+    }
+    .ob-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .ob-field.full { grid-column: 1 / -1; }
+    .ob-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bt-ink-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .ob-weekday-pills {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ob-day-pill {
+      width: 36px;
+      height: 28px;
+      border-radius: 8px;
+      border: 1px solid var(--bt-line-2);
+      background: var(--bt-card);
+      color: var(--bt-ink-2);
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ob-day-pill.on {
+      background: color-mix(in srgb, var(--bt-accent) 13%, transparent);
+      border-color: var(--bt-accent);
+      color: var(--bt-accent);
+      font-weight: 600;
+    }
+    .ob-set-list {
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      overflow: hidden;
+    }
+    .ob-set-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--bt-line);
+    }
+    .ob-set-row:last-child { border-bottom: none; }
+    .ob-set-name { font-size: 13px; font-weight: 500; }
+    .ob-set-hint { font-size: 11.5px; color: var(--bt-ink-2); margin-top: 2px; }
+
+    /* Segmented control */
+    .ob-seg {
+      display: inline-flex;
+      background: var(--bt-sidebar);
+      padding: 3px;
+      border-radius: 10px;
+      gap: 3px;
+    }
+    .ob-seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 10px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    .ob-seg-btn.on {
+      background: var(--bt-card);
+      color: var(--bt-accent);
+      box-shadow: 0 1px 2px rgba(0,0,0,0.06);
+    }
+
+    /* Precheck summary */
+    .ob-precheck-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .ob-precheck-stat {
+      background: var(--bt-sidebar);
+      border-radius: 8px;
+      padding: 8px 10px;
+      text-align: center;
+    }
+    .ob-precheck-num {
+      font-size: 17px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .ob-precheck-lbl {
+      font-size: 11px;
+      color: var(--bt-ink-2);
+      margin-top: 2px;
+    }
+
+    /* Transcript bubbles */
+    .ob-chat-box {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 12px;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+    }
+    .ob-msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 86%;
+      gap: 3px;
+    }
+    .ob-msg.bot { align-self: flex-start; }
+    .ob-msg.user { align-self: flex-end; align-items: flex-end; }
+    .ob-msg.sys { align-self: center; align-items: center; max-width: 100%; }
+    .ob-msg-meta {
+      font-size: 11px;
+      color: var(--bt-ink-3);
+      display: flex;
+      gap: 6px;
+    }
+    .ob-bubble {
+      padding: 9px 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 20px;
+    }
+    .ob-msg.bot .ob-bubble {
+      background: var(--bt-bubble);
+      color: var(--bt-ink);
+    }
+    .ob-msg.user .ob-bubble {
+      background: var(--bt-user);
+      color: var(--bt-user-ink);
+    }
+    .ob-msg.sys .ob-bubble {
+      background: color-mix(in srgb, var(--bt-star) 12%, transparent);
+      color: var(--bt-warn);
+      font-size: 11.5px;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    /* Call control bar */
+    .ob-ctrl-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .ob-whisper-box {
+      display: none;
+      gap: 8px;
+      align-items: center;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: color-mix(in srgb, var(--bt-accent) 8%, transparent);
+      border: 1px solid color-mix(in srgb, var(--bt-accent) 25%, transparent);
+    }
+    .ob-whisper-box.open { display: flex; }
+
+    /* Collapsible PRD spec box */
+    .ob-prd-details {
+      position: relative;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .ob-prd-details summary {
+      padding: 12px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bt-sidebar);
+    }
+    .ob-prd-details summary::-webkit-details-marker { display: none; }
+    .ob-prd-grid {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .ob-prd-card {
+      background: var(--bt-main);
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .ob-prd-card h4 {
+      margin: 0 0 6px;
+      font-size: 12.5px;
+      font-weight: 600;
+    }
+    .ob-prd-card ul {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    @media (max-width: 960px) {
+      .ob-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .ob-prd-grid { grid-template-columns: 1fr; }
+      .ob-precheck-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="ob-wrap">
+    <!-- Top Header -->
+    <header class="ob-head anno-target" data-anno-id="outbound-header" data-anno-title="外呼任务页头与核心指标">
+      <div>
+        <h1 class="ob-title">外呼任务</h1>
+        <p class="ob-sub">8 态任务调度 · 弹性 AI 坐席（空闲超配与忙碌降配） · 双轨重呼引擎 · Excel 变量列号单预检</p>
+      </div>
+      <div class="ob-actions">
+        <button type="button" class="ob-btn" id="btn-export-report">导出任务报表</button>
+        <button type="button" class="ob-btn pri" id="btn-open-create">+ 新建外呼任务</button>
+      </div>
+    </header>
+
+    <!-- KPI Strip -->
+    <section class="ob-kpi-grid anno-target" data-anno-id="outbound-kpis" data-anno-title="外呼并发与弹性AI坐席实时看板">
+      <div class="ob-kpi">
+        <div class="ob-kpi-label">
+          <span>弹性 AI 坐席占用</span>
+          <span class="ob-tag ok"><span class="ob-dot pulse"></span>空闲超配 +4</span>
+        </div>
+        <div class="ob-kpi-val" id="kpi-seats">28 <span style="font-size:13px;font-weight:400;color:var(--bt-ink-2)">/ 24 基准席</span></div>
+        <div class="ob-kpi-foot">开启 aiSeatsFlag 任务当前借用空闲并发池</div>
+      </div>
+      <div class="ob-kpi">
+        <div class="ob-kpi-label">
+          <span>今日已拨与接通率</span>
+          <span class="ob-tag accent">精准式外呼</span>
+        </div>
+        <div class="ob-kpi-val" id="kpi-connect">2,856 <span style="font-size:13px;font-weight:500;color:#009252">61.1%</span></div>
+        <div class="ob-kpi-foot">接通 1,746 通 · 开口率 74.2%</div>
+      </div>
+      <div class="ob-kpi">
+        <div class="ob-kpi-label">
+          <span>双轨重呼待触发队列</span>
+          <span class="ob-tag warn">未呼优先 ON</span>
+        </div>
+        <div class="ob-kpi-val">194 <span style="font-size:13px;font-weight:400;color:var(--bt-ink-2)">通待重呼</span></div>
+        <div class="ob-kpi-foot">普通间隔轨 62 · 高级状态混合轨 132</div>
+      </div>
+      <div class="ob-kpi">
+        <div class="ob-kpi-label">
+          <span>黑名单与午休策略拦截</span>
+          <span class="ob-tag">双重校验</span>
+        </div>
+        <div class="ob-kpi-val">87 <span style="font-size:13px;font-weight:400;color:var(--bt-ink-2)">条已过滤</span></div>
+        <div class="ob-kpi-foot">全局黑名单 54 · 地域禁呼 21 · 重复剔除 12</div>
+      </div>
+    </section>
+
+    <!-- 8-State Task List Section -->
+    <section class="ob-section anno-target" data-anno-id="outbound-tasks" data-anno-title="8态外呼任务列表与启停调度">
+      <div class="ob-sec-head">
+        <h2 class="ob-sec-title">任务调度列表 <span class="ob-sec-desc">点击任意任务行，下方联动刷新该任务的实时明细队列</span></h2>
+      </div>
+
+      <!-- 8-state Filter Tabs -->
+      <div class="ob-state-tabs" id="state-tabs" role="tablist" aria-label="外呼任务 8 态筛选"></div>
+
+      <!-- Toolbar -->
+      <div class="ob-toolbar">
+        <div class="ob-toolbar-left">
+          <label class="ob-field-inline">
+            <span>检索</span>
+            <input type="search" id="task-search" class="ob-input" aria-label="搜索任务名称或机器人" style="width:220px" />
+          </label>
+          <label class="ob-field-inline">
+            <span>优先级</span>
+            <select id="task-priority-filter" class="ob-select" aria-label="按外呼优先级筛选">
+              <option value="all">全部优先级 (P1-P5)</option>
+              <option value="1">P1 最高优先级</option>
+              <option value="2">P2 高优先级</option>
+              <option value="3">P3 标准优先级</option>
+              <option value="4">P4 低优先级</option>
+              <option value="5">P5 兜底优先级</option>
+            </select>
+          </label>
+        </div>
+        <div class="ob-toolbar-left">
+          <span class="ob-sec-desc" id="task-summary-text"></span>
+        </div>
+      </div>
+
+      <!-- Task Table -->
+      <div class="ob-table-wrap">
+        <table class="ob-table" aria-label="外呼任务列表">
+          <thead>
+            <tr>
+              <th>任务名称与配置</th>
+              <th>状态</th>
+              <th>完成进度</th>
+              <th>接通数</th>
+              <th>禁呼规则</th>
+              <th>弹性 AI 坐席</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody id="task-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Linked Bottom Section: 任务明细队列 -->
+    <section class="ob-section anno-target" data-anno-id="outbound-queue" data-anno-title="任务明细队列与重呼轨迹 dialHistoryList">
+      <div class="ob-sec-head">
+        <div>
+          <h2 class="ob-sec-title">
+            任务明细队列
+            <span class="ob-tag accent" id="linked-task-badge">华东区 Q4 续费提醒</span>
+          </h2>
+          <p class="ob-sub" id="linked-task-meta" style="margin-top:3px">点击任意通话行，展开右侧实时转写与督导控制抽屉（监听 / 耳语 / 人工接管 / 挂断 / 转 DS Bot）</p>
+        </div>
+        <div class="ob-actions">
+          <label class="ob-field-inline">
+            <span>通话状态</span>
+            <select id="call-status-filter" class="ob-select" aria-label="筛选通话状态">
+              <option value="all">全部状态</option>
+              <option value="通话中">通话中</option>
+              <option value="已接通">已接通</option>
+              <option value="等待重呼">等待重呼</option>
+              <option value="未接通">未接通</option>
+            </select>
+          </label>
+          <button type="button" class="ob-btn sm" id="btn-sim-call">模拟下一通进线</button>
+        </div>
+      </div>
+
+      <div class="ob-table-wrap">
+        <table class="ob-table" aria-label="任务明细队列">
+          <thead>
+            <tr>
+              <th>被叫号码</th>
+              <th>客户姓名与变量</th>
+              <th>执行机器人</th>
+              <th>轮次</th>
+              <th>时长</th>
+              <th>状态</th>
+              <th>AI 判定</th>
+              <th>重呼轨迹 (dialHistoryList)</th>
+              <th>详情</th>
+            </tr>
+          </thead>
+          <tbody id="call-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Collapsible PRD Feature Breakdown Card -->
+    <details class="ob-prd-details anno-target" data-anno-id="outbound-prd-spec" data-anno-title="外呼任务PRD功能拆解与操作逻辑卡">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡 · 外呼任务（点击展开/收起）</span>
+        <span class="ob-tag accent">对齐 spec §2.3 &amp; API §2.1</span>
+      </summary>
+      <div class="ob-prd-grid">
+        <div class="ob-prd-card">
+          <h4>1. 8 态任务状态机与并发抢占</h4>
+          <ul>
+            <li>覆盖 <code>草稿 / 待拨 / 拨打中 / 暂停 / 弹性缓拨 / 待审批 / 异常终止 / 已完成</code> 全 8 态。</li>
+            <li><code>outboundLevel</code> 1–5 级优先级决定多线程并发池抢占顺序；并发触顶且开启 <code>aiSeatsFlag</code> 时自动降级进入 <code>弹性缓拨</code>，不阻塞高优任务。</li>
+            <li><code>异常终止</code> 由策略熔断或外显号码接通率预警触发，联动线路与号池告警。</li>
+          </ul>
+        </div>
+        <div class="ob-prd-card">
+          <h4>2. 双轨重呼与未呼优先引擎</h4>
+          <ul>
+            <li><strong>普通模式</strong>（<code>recallModel=2</code>）：统一勾选重呼状态、最大次数与重呼间隔（硬约束 <code>recallPeriodMin ≥ 5</code> 分钟）。</li>
+            <li><strong>高级模式</strong>（<code>recallModel=1</code>）：按 <code>关机(15)/占线(9)/无人接听(5)</code> 独立配次冷却，并支持 <code>recallSettingsSwitch</code> 混合编排 <code>interval</code>（间隔分钟）与 <code>time</code>（次日指定时刻）。</li>
+            <li><code>notCallFirstSwitch</code> 开启后，新导入首呼名单优先于重呼队列拨打；每次重呼保留独立 <code>dialHistoryList</code> 记录，不覆盖首呼。</li>
+          </ul>
+        </div>
+        <div class="ob-prd-card">
+          <h4>3. 跨页联动与实时督导闭环</h4>
+          <ul>
+            <li>新建任务机器人下拉<strong>仅列出 <code>env=prod</code> 正式态机器人</strong>，并自动校验 Excel 变量列（<code>{{name}}</code>、<code>{{amount}}</code>）与黑名单剔除。</li>
+            <li>明细抽屉支持实时督导 4 态（<code>监听 / 耳语 / 人工接管 / 挂断</code>）与一键 <code>转 DS Bot</code> 携带上下文建会话。</li>
+            <li>挂断后自动落盘正式录音与早期媒体录音至 <code>记录与质检</code>，规则命中同步写入 <code>事件与线索</code>。</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- Right Call Detail Slide-Over Drawer -->
+  <div class="ob-drawer-mask" id="call-drawer-mask" role="dialog" aria-modal="true" aria-label="通话实时详情与督导抽屉">
+    <div class="ob-drawer call-drawer anno-target" data-anno-id="outbound-call-drawer" data-anno-title="右侧通话详情抽屉与督导接管">
+      <div class="ob-drawer-head">
+        <div>
+          <h3 class="ob-drawer-title" id="cd-title">通话详情</h3>
+          <div class="ob-sub" id="cd-subtitle"></div>
+        </div>
+        <button type="button" class="ob-btn sm" id="btn-close-call-drawer">关闭</button>
+      </div>
+      <div class="ob-drawer-body">
+        <!-- Status & Verdict -->
+        <div class="ob-form-sec" style="padding:12px">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap" id="cd-badges"></div>
+            <span class="ob-mono" style="color:var(--bt-ink-2)" id="cd-record-code"></span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px;color:var(--bt-ink-2)" id="cd-vars"></div>
+        </div>
+
+        <!-- Supervisor Status Banner -->
+        <div id="cd-sup-banner" style="display:none;padding:8px 12px;border-radius:10px;font-size:12px;background:color-mix(in srgb,var(--bt-accent) 10%,transparent);color:var(--bt-accent);border:1px solid color-mix(in srgb,var(--bt-accent) 25%,transparent)"></div>
+
+        <!-- Whisper / Takeover Input -->
+        <div class="ob-whisper-box" id="cd-whisper-box">
+          <input type="text" id="cd-whisper-input" class="ob-input" style="flex:1" aria-label="输入耳语指导或人工接管发言" />
+          <button type="button" class="ob-btn pri sm" id="btn-send-whisper">发送</button>
+        </div>
+
+        <!-- dialHistoryList Timeline -->
+        <div class="ob-form-sec" style="padding:12px">
+          <div class="ob-form-sec-title">
+            <span>重呼轨迹 (dialHistoryList)</span>
+            <span class="ob-sec-desc">每次重呼独立留痕，不覆盖首呼</span>
+          </div>
+          <div id="cd-history-list" style="display:flex;flex-direction:column;gap:6px"></div>
+        </div>
+
+        <!-- Live Transcript -->
+        <div>
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+            <span style="font-size:13px;font-weight:600">实时转写气泡</span>
+            <span class="ob-sec-desc" id="cd-turn-info"></span>
+          </div>
+          <div class="ob-chat-box" id="cd-transcript"></div>
+        </div>
+      </div>
+
+      <!-- Call Control Footer -->
+      <div class="ob-drawer-foot">
+        <div class="ob-ctrl-bar">
+          <button type="button" class="ob-btn sm" id="act-listen">监听</button>
+          <button type="button" class="ob-btn sm" id="act-whisper">耳语</button>
+          <button type="button" class="ob-btn sm" id="act-takeover">人工接管</button>
+          <button type="button" class="ob-btn danger sm" id="act-hangup">挂断</button>
+        </div>
+        <button type="button" class="ob-btn pri sm" id="act-to-dsbot">转 DS Bot</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Create Outbound Task Slide-Over Drawer -->
+  <div class="ob-drawer-mask" id="create-drawer-mask" role="dialog" aria-modal="true" aria-label="新建外呼任务抽屉">
+    <div class="ob-drawer anno-target" data-anno-id="outbound-create-drawer" data-anno-title="新建外呼任务滑出抽屉（排期/双轨重呼/Excel预检）">
+      <div class="ob-drawer-head">
+        <div>
+          <h3 class="ob-drawer-title">新建外呼任务</h3>
+          <div class="ob-sub">配置排期、仅正式态机器人、双轨重呼引擎与 Excel 变量列号单预检</div>
+        </div>
+        <button type="button" class="ob-btn sm" id="btn-close-create">关闭</button>
+      </div>
+
+      <div class="ob-drawer-body">
+        <!-- Section 1: Basic & Schedule -->
+        <div class="ob-form-sec">
+          <div class="ob-form-sec-title">
+            <span>一、基础信息与排期</span>
+            <span class="ob-tag accent">仅列出 env=prod 正式态机器人</span>
+          </div>
+          <div class="ob-form-grid">
+            <div class="ob-field full">
+              <label class="ob-label" for="f-task-name">任务名称</label>
+              <input type="text" id="f-task-name" class="ob-input" value="Q4 企业版续费专项提醒（华北）" />
+            </div>
+            <div class="ob-field">
+              <label class="ob-label" for="f-robot">执行机器人（仅已发布正式态）</label>
+              <select id="f-robot" class="ob-select">
+                <option value="续费提醒机器人 v2.4|env=prod">续费提醒机器人 v2.4（正式态 · 已发布）</option>
+                <option value="会员权益激活助手 v1.8|env=prod">会员权益激活助手 v1.8（正式态 · 已发布）</option>
+                <option value="企业账单温和催收 v3.1|env=prod">企业账单温和催收 v3.1（正式态 · 已发布）</option>
+                <option value="满意度回访专员 v1.5|env=prod">满意度回访专员 v1.5（正式态 · 已发布）</option>
+              </select>
+              <span style="font-size:11px;color:var(--bt-ink-3)">已自动过滤 2 个测试态（env=test）机器人，发布后可选</span>
+            </div>
+            <div class="ob-field">
+              <label class="ob-label" for="f-priority">外呼优先级 (outboundLevel)</label>
+              <select id="f-priority" class="ob-select">
+                <option value="1">P1 最高（优先抢占并发池）</option>
+                <option value="2" selected>P2 高优先级</option>
+                <option value="3">P3 标准优先级</option>
+                <option value="4">P4 低优先级</option>
+                <option value="5">P5 兜底优先级</option>
+              </select>
+            </div>
+            <div class="ob-field">
+              <label class="ob-label" for="f-start-date">开始日期</label>
+              <input type="date" id="f-start-date" class="ob-input" value="2026-12-18" />
+            </div>
+            <div class="ob-field">
+              <label class="ob-label" for="f-end-date">结束日期</label>
+              <input type="date" id="f-end-date" class="ob-input" value="2026-12-31" />
+            </div>
+            <div class="ob-field full">
+              <span class="ob-label">拨打周期（周一至周日，outboundCircleValue）</span>
+              <div class="ob-weekday-pills" id="f-weekdays">
+                <button type="button" class="ob-day-pill on" data-day="1">周一</button>
+                <button type="button" class="ob-day-pill on" data-day="2">周二</button>
+                <button type="button" class="ob-day-pill on" data-day="3">周三</button>
+                <button type="button" class="ob-day-pill on" data-day="4">周四</button>
+                <button type="button" class="ob-day-pill on" data-day="5">周五</button>
+                <button type="button" class="ob-day-pill" data-day="6">周六</button>
+                <button type="button" class="ob-day-pill" data-day="7">周日</button>
+              </div>
+            </div>
+            <div class="ob-field full">
+              <span class="ob-label">
+                <span>拨打时段 (outboundTimeInterval)</span>
+                <button type="button" class="ob-btn sm" id="btn-add-window">+ 添加时段</button>
+              </span>
+              <div id="f-time-windows" style="display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;align-items:center;gap:8px">
+                  <input type="time" class="ob-input" value="09:00" aria-label="上午开始时间" />
+                  <span>至</span>
+                  <input type="time" class="ob-input" value="11:59" aria-label="上午结束时间" />
+                  <span class="ob-tag">早间窗</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px">
+                  <input type="time" class="ob-input" value="14:00" aria-label="下午开始时间" />
+                  <span>至</span>
+                  <input type="time" class="ob-input" value="20:30" aria-label="下午结束时间" />
+                  <span class="ob-tag">午后窗</span>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="ob-set-list">
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">午休禁呼（12:00 - 14:00）</div>
+                <div class="ob-set-hint">强制屏蔽午间休息时段，防止打扰客户与投诉</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-lunch-mute" aria-label="午休禁呼开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">法定节假日自动禁呼</div>
+                <div class="ob-set-hint">引用「统一设置 · 路由默认值」中的年度节假日表</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-holiday-mute" aria-label="法定节假日自动禁呼开关"></button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 2: Outbound Strategy & Dual-Track Recall -->
+        <div class="ob-form-sec">
+          <div class="ob-form-sec-title">
+            <span>二、外呼策略与双轨重呼引擎</span>
+            <span class="ob-sec-desc">振铃超时 answerTimeout 默认 45s（20-50s）</span>
+          </div>
+          <div class="ob-set-list">
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">弹性 AI 坐席 (aiSeatsFlag)</div>
+                <div class="ob-set-hint">空闲时可超额借用租户并发池，忙碌时自动缓拨不阻塞</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-elastic-seats" aria-label="弹性 AI 坐席开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">主叫智能调度 (didStrategy)</div>
+                <div class="ob-set-hint">按归属地、运营商与外显频次动态轮选健康 DID 号码</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-smart-did" aria-label="主叫智能调度开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">全局黑名单双重过滤 (blacklistGroupIds)</div>
+                <div class="ob-set-hint">名单入队预检与发起外呼前双重校验全局黑名单组</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-blacklist" aria-label="全局黑名单过滤开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">多号码 ; 分隔顺序轮拨</div>
+                <div class="ob-set-hint">单客户含多个号码（如 138****1201;010-8821****）时按序依次拨打</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-multi-num" aria-label="多号码顺序轮拨开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">号码组存在接通即终态</div>
+                <div class="ob-set-hint">任一号码接通后立即终止该客户同组其余号码拨打</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-stop-connect" aria-label="接通即终态开关"></button>
+            </div>
+            <div class="ob-set-row">
+              <div>
+                <div class="ob-set-name">优先拨打未呼名单 (notCallFirstSwitch)</div>
+                <div class="ob-set-hint">重呼队列不挤占新导入首呼名单，保障首轮触达效率</div>
+              </div>
+              <button type="button" class="ob-switch on" id="sw-uncalled-first" aria-label="优先拨打未呼名单开关"></button>
+            </div>
+          </div>
+
+          <!-- Dual-Track Recall Mode Switch -->
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:4px">
+            <span style="font-size:12.5px;font-weight:600">双轨重呼模式 (recallModel)</span>
+            <div class="ob-seg" id="recall-mode-seg">
+              <button type="button" class="ob-seg-btn" data-mode="off">关闭重呼</button>
+              <button type="button" class="ob-seg-btn" data-mode="simple">普通轨 · 统一间隔</button>
+              <button type="button" class="ob-seg-btn on" data-mode="advanced">高级轨 · 按状态+混合编排</button>
+            </div>
+          </div>
+
+          <!-- Simple Recall Panel -->
+          <div id="recall-simple-panel" style="display:none;padding:12px;background:var(--bt-sidebar);border-radius:10px">
+            <div class="ob-form-grid">
+              <div class="ob-field full">
+                <span class="ob-label">触发重呼状态 (recallStatus)</span>
+                <div style="display:flex;gap:8px;flex-wrap:wrap;font-size:12px">
+                  <label><input type="checkbox" checked /> 关机 (15)</label>
+                  <label><input type="checkbox" checked /> 占线 (9)</label>
+                  <label><input type="checkbox" checked /> 无人接听 (5)</label>
+                  <label><input type="checkbox" checked /> 无法接通 (12)</label>
+                  <label><input type="checkbox" /> 停机 (14)</label>
+                  <label><input type="checkbox" /> 拨打失败 (6)</label>
+                </div>
+              </div>
+              <div class="ob-field">
+                <label class="ob-label" for="f-simple-times">最大重呼次数 (maxRecallTimes)</label>
+                <input type="number" id="f-simple-times" class="ob-input" value="3" min="1" max="10" />
+              </div>
+              <div class="ob-field">
+                <label class="ob-label" for="f-simple-min">统一重呼间隔（分钟，≥ 5）</label>
+                <input type="number" id="f-simple-min" class="ob-input" value="15" min="5" max="1440" />
+              </div>
+            </div>
+          </div>
+
+          <!-- Advanced Recall Panel -->
+          <div id="recall-advanced-panel" style="display:flex;flex-direction:column;gap:10px;padding:12px;background:var(--bt-sidebar);border-radius:10px">
+            <div style="font-size:12px;font-weight:600">按未接通状态独立配次与冷却 (recallStrategy)</div>
+            <div style="display:flex;flex-direction:column;gap:6px">
+              <div style="display:grid;grid-template-columns:110px 1fr 1fr;gap:8px;align-items:center">
+                <span class="ob-tag warn">关机 (15)</span>
+                <label class="ob-field-inline"><span>重呼</span><input type="number" class="ob-input" value="2" min="0" max="5" style="width:62px" /><span>次</span></label>
+                <label class="ob-field-inline"><span>冷却</span><input type="number" class="ob-input" value="120" min="5" style="width:74px" /><span>分钟</span></label>
+              </div>
+              <div style="display:grid;grid-template-columns:110px 1fr 1fr;gap:8px;align-items:center">
+                <span class="ob-tag accent">占线 (9)</span>
+                <label class="ob-field-inline"><span>重呼</span><input type="number" class="ob-input" value="3" min="0" max="5" style="width:62px" /><span>次</span></label>
+                <label class="ob-field-inline"><span>冷却</span><input type="number" class="ob-input" value="10" min="5" style="width:74px" /><span>分钟</span></label>
+              </div>
+              <div style="display:grid;grid-template-columns:110px 1fr 1fr;gap:8px;align-items:center">
+                <span class="ob-tag">无人接听 (5)</span>
+                <label class="ob-field-inline"><span>重呼</span><input type="number" class="ob-input" value="2" min="0" max="5" style="width:62px" /><span>次</span></label>
+                <label class="ob-field-inline"><span>冷却</span><input type="number" class="ob-input" value="30" min="5" style="width:74px" /><span>分钟</span></label>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--bt-line);padding-top:10px;display:flex;flex-direction:column;gap:8px">
+              <div style="display:flex;align-items:center;justify-content:space-between">
+                <span style="font-size:12px;font-weight:600">高阶混合编排 (recallSettingsSwitch: interval + time)</span>
+                <button type="button" class="ob-switch on" id="sw-mixed-schedule" aria-label="开启混合编排"></button>
+              </div>
+              <div id="mixed-schedule-rows" style="display:flex;flex-direction:column;gap:6px">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
+                  <span class="ob-tag">第 1 次重呼</span>
+                  <select class="ob-select" aria-label="第1次重呼方式" style="height:28px;font-size:12px">
+                    <option value="interval" selected>interval · 间隔分钟</option>
+                    <option value="time">time · 指定次日时刻</option>
+                  </select>
+                  <input type="number" class="ob-input" value="10" min="5" style="width:68px;height:28px" aria-label="间隔分钟数" />
+                  <span>分钟后触发</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-size:12px">
+                  <span class="ob-tag">第 2 次重呼</span>
+                  <select class="ob-select" aria-label="第2次重呼方式" style="height:28px;font-size:12px">
+                    <option value="interval">interval · 间隔分钟</option>
+                    <option value="time" selected>time · 指定次日时刻</option>
+                  </select>
+                  <span>第</span>
+                  <input type="number" class="ob-input" value="1" min="1" max="7" style="width:52px;height:28px" aria-label="间隔天数" />
+                  <span>天</span>
+                  <input type="time" class="ob-input" value="13:51" style="height:28px" aria-label="指定时刻" />
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Section 3: Excel Variable-Column Import Precheck Simulator -->
+        <div class="ob-form-sec">
+          <div class="ob-form-sec-title">
+            <span>三、Excel 变量列号单导入预检模拟器</span>
+            <span class="ob-sec-desc">单批上限 2,000 条 · 自动匹配机器人变量槽位</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <select id="f-excel-sample" class="ob-select" style="flex:1;min-width:220px" aria-label="选择示例号单文件">
+              <option value="renew">Q4_企业续费客户名单_1280条.xlsx（含 {{name}} {{amount}} {{expireDate}}）</option>
+              <option value="multi">大客户多号码轮拨测试单_540条.xlsx（含 ; 多号码与黑名单）</option>
+            </select>
+            <button type="button" class="ob-btn pri" id="btn-run-precheck">执行号单预检</button>
+          </div>
+
+          <div id="precheck-result" style="display:none;flex-direction:column;gap:10px;margin-top:4px">
+            <div class="ob-precheck-grid" id="precheck-stats"></div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:12px">
+              <span style="color:var(--bt-ink-2)">识别变量列：</span>
+              <span id="precheck-vars" style="display:inline-flex;gap:5px;flex-wrap:wrap"></span>
+            </div>
+            <div class="ob-table-wrap">
+              <table class="ob-table" style="font-size:11.5px" aria-label="预检样本预览">
+                <thead>
+                  <tr><th>手机号 / 号码组</th><th>{{name}}</th><th>{{amount}}</th><th>{{expireDate}}</th><th>预检结论</th></tr>
+                </thead>
+                <tbody id="precheck-preview-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="ob-drawer-foot">
+        <span class="ob-sec-desc" id="create-foot-hint">提交后将写入任务调度列表并同步导入导出中心</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="ob-btn" id="btn-cancel-create">取消</button>
+          <button type="button" class="ob-btn" id="btn-save-draft">存为草稿</button>
+          <button type="button" class="ob-btn pri" id="btn-create-pending">创建并加入待拨</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      const toast = (msg) => {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          let el = document.getElementById('ob-fallback-toast');
+          if (!el) {
+            el = document.createElement('div');
+            el.id = 'ob-fallback-toast';
+            el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#141414;color:#fff;padding:8px 16px;border-radius:10px;font-size:12.5px;z-index:1000;box-shadow:0 8px 28px rgba(0,0,0,.22)';
+            document.body.appendChild(el);
+          }
+          el.textContent = msg;
+          el.style.display = 'block';
+          clearTimeout(el._t);
+          el._t = setTimeout(() => { el.style.display = 'none'; }, 2400);
+        }
+      };
+
+      const STATES = ['全部', '草稿', '待拨', '拨打中', '暂停', '弹性缓拨', '待审批', '异常终止', '已完成'];
+
+      const tasks = [
+        {
+          id: 'T-20261218-01',
+          name: '华东区 Q4 续费提醒',
+          robot: '续费提醒机器人 v2.4',
+          priority: 1,
+          state: '拨打中',
+          recallTag: '高级双轨',
+          dialed: 684,
+          total: 1200,
+          connected: 412,
+          forbidden: '12:00-14:00 午休 · 法定节假日',
+          elastic: true,
+          elasticNote: '空闲超配 +4'
+        },
+        {
+          id: 'T-20261218-02',
+          name: '高潜线索二次回访批次',
+          robot: '续费提醒机器人 v2.4',
+          priority: 3,
+          state: '弹性缓拨',
+          recallTag: '高级双轨',
+          dialed: 210,
+          total: 800,
+          connected: 98,
+          forbidden: '12:00-14:00 午休',
+          elastic: true,
+          elasticNote: '忙碌降配缓拨'
+        },
+        {
+          id: 'T-20261218-03',
+          name: '双十二会员权益激活通知',
+          robot: '会员权益激活助手 v1.8',
+          priority: 2,
+          state: '待拨',
+          recallTag: '普通重呼',
+          dialed: 0,
+          total: 2000,
+          connected: 0,
+          forbidden: '仅工作日 · 午休禁呼',
+          elastic: true,
+          elasticNote: '定时 12-19 09:30'
+        },
+        {
+          id: 'T-20261218-04',
+          name: '企业账单逾期温和提醒',
+          robot: '企业账单温和催收 v3.1',
+          priority: 1,
+          state: '暂停',
+          recallTag: '高级双轨',
+          dialed: 320,
+          total: 500,
+          connected: 189,
+          forbidden: '20:00后禁呼 · 节假日',
+          elastic: false,
+          elasticNote: '固定 8 席'
+        },
+        {
+          id: 'T-20261218-05',
+          name: '大客户满意度抽样回访',
+          robot: '满意度回访专员 v1.5',
+          priority: 2,
+          state: '待审批',
+          recallTag: '普通重呼',
+          dialed: 0,
+          total: 350,
+          connected: 0,
+          forbidden: '12:00-14:00 午休',
+          elastic: true,
+          elasticNote: '待 DS Bot 审批'
+        },
+        {
+          id: 'T-20261218-06',
+          name: '新客首单物流确认（草稿）',
+          robot: '会员权益激活助手 v1.8',
+          priority: 4,
+          state: '草稿',
+          recallTag: '关闭重呼',
+          dialed: 0,
+          total: 150,
+          connected: 0,
+          forbidden: '12:00-14:00 午休',
+          elastic: true,
+          elasticNote: '未提交排期'
+        },
+        {
+          id: 'T-20261218-07',
+          name: '华南区渠道邀约专班',
+          robot: '续费提醒机器人 v2.4',
+          priority: 3,
+          state: '异常终止',
+          recallTag: '高级双轨',
+          dialed: 142,
+          total: 600,
+          connected: 21,
+          forbidden: '12:00-14:00 午休',
+          elastic: false,
+          elasticNote: '外显接通率熔断'
+        },
+        {
+          id: 'T-20261217-08',
+          name: '11 月老客周年庆回访',
+          robot: '满意度回访专员 v1.5',
+          priority: 2,
+          state: '已完成',
+          recallTag: '普通重呼',
+          dialed: 1500,
+          total: 1500,
+          connected: 1026,
+          forbidden: '12:00-14:00 午休',
+          elastic: true,
+          elasticNote: '已完成'
+        }
+      ];
+
+      const callsByTask = {
+        'T-20261218-01': [
+          {
+            id: 'C-901',
+            recordCode: 'AR-20261218-88412',
+            phone: '138****4920',
+            multiPhone: true,
+            customer: '周明远',
+            vars: { name: '周明远', amount: '¥28,800', expireDate: '2026-12-25' },
+            robot: '续费提醒机器人 v2.4',
+            turns: 5,
+            durationSec: 84,
+            status: '通话中',
+            verdict: 'A 类 · 明确续费意向',
+            verdictTone: 'ok',
+            dialHistoryList: [
+              { seq: 1, callId: 'call_771a', status: '占线(9)', time: '09:42', dur: '0s' },
+              { seq: 2, callId: 'call_794b', status: '通话中(3)', time: '09:53', dur: '进行中' }
+            ],
+            transcript: [
+              { role: 'bot', time: '09:53:04', text: '您好周先生，这里是星瀚云企业服务专席，提醒您贵司当前年度版套餐将于 12 月 25 日到期，续费金额 28,800 元，提前续约可享额外两个月扩容配额。' },
+              { role: 'user', time: '09:53:18', text: '哦对了，我们财务这周刚好在走预算，我想确认下对公发票能不能先开？' },
+              { role: 'bot', time: '09:53:24', text: '完全支持先票后款。您这边确认续费档位后，我可以直接把电子对公账单和开票申请单推送给您的专属顾问，今天下午即可出票。' },
+              { role: 'user', time: '09:53:39', text: '那挺好的，不过我还想顺便问下明年并发坐席加购有没有阶梯折扣？' },
+              { role: 'bot', time: '09:53:46', text: '有的，增购 10 席以上可享 85 折。我已为您标记高意向续费需求，稍后顾问会带正式报价单联系您。' }
+            ]
+          },
+          {
+            id: 'C-902',
+            recordCode: 'AR-20261218-88409',
+            phone: '186****7315',
+            multiPhone: false,
+            customer: '林嘉禾',
+            vars: { name: '林嘉禾', amount: '¥12,000', expireDate: '2026-12-28' },
+            robot: '续费提醒机器人 v2.4',
+            turns: 4,
+            durationSec: 63,
+            status: '已接通',
+            verdict: 'B 类 · 需发资料对比',
+            verdictTone: 'accent',
+            dialHistoryList: [
+              { seq: 1, callId: 'call_762c', status: '已接通(201)', time: '09:38', dur: '63s' }
+            ],
+            transcript: [
+              { role: 'bot', time: '09:38:03', text: '您好林女士，通知您贵司服务将于 12 月 28 日到期，本期续费 12,000 元，请问是否需要为您保留原配置自动续期？' },
+              { role: 'user', time: '09:38:16', text: '我现在在开会，你把今年的对比方案发我邮箱或者微信吧，我晚点看。' },
+              { role: 'bot', time: '09:38:22', text: '好的不打扰您开会，我马上触发方案短信和顾问企微推送，祝您工作顺利。' }
+            ]
+          },
+          {
+            id: 'C-903',
+            recordCode: 'AR-20261218-88395',
+            phone: '139****1088',
+            multiPhone: true,
+            customer: '陈志豪',
+            vars: { name: '陈志豪', amount: '¥56,000', expireDate: '2026-12-22' },
+            robot: '续费提醒机器人 v2.4',
+            turns: 0,
+            durationSec: 0,
+            status: '等待重呼',
+            verdict: '待重呼 · 次日 13:51',
+            verdictTone: 'warn',
+            dialHistoryList: [
+              { seq: 1, callId: 'call_710d', status: '无人接听(5)', time: '09:10', dur: '0s' },
+              { seq: 2, callId: 'call_741e', status: '关机(15)', time: '09:40', dur: '0s' }
+            ],
+            transcript: [
+              { role: 'sys', time: '09:40:28', text: '高级双轨命中：第 1 次按间隔 30 分钟重呼（关机 15），已编排第 2 次重呼于第 1 天 13:51 自动触发。' }
+            ]
+          },
+          {
+            id: 'C-904',
+            recordCode: 'AR-20261218-88380',
+            phone: '150****6641',
+            multiPhone: false,
+            customer: '许婉清',
+            vars: { name: '许婉清', amount: '¥9,600', expireDate: '2026-12-30' },
+            robot: '续费提醒机器人 v2.4',
+            turns: 3,
+            durationSec: 47,
+            status: '已接通',
+            verdict: 'C 类 · 暂不续费',
+            verdictTone: 'default',
+            dialHistoryList: [
+              { seq: 1, callId: 'call_698f', status: '已接通(201)', time: '09:21', dur: '47s' }
+            ],
+            transcript: [
+              { role: 'bot', time: '09:21:05', text: '您好许女士，提醒您贵司套餐将于月底到期，是否需要为您安排续约？' },
+              { role: 'user', time: '09:21:19', text: '我们这个项目已经结项了，今年暂时不续了，谢谢。' },
+              { role: 'bot', time: '09:21:26', text: '明白了，感谢您的反馈，我已为您登记到期不续约，后续有新项目随时联系我们。' }
+            ]
+          }
+        ]
+      };
+
+      let activeStateTab = '全部';
+      let selectedTaskId = tasks[0].id;
+      let activeCallId = null;
+      let activeSupMode = null;
+
+      function getCallsForTask(taskId) {
+        if (callsByTask[taskId]) return callsByTask[taskId];
+        const t = tasks.find((x) => x.id === taskId) || tasks[0];
+        return [
+          {
+            id: 'C-GEN-1',
+            recordCode: 'AR-20261218-77001',
+            phone: '137****2091',
+            multiPhone: false,
+            customer: '赵启明',
+            vars: { name: '赵启明', amount: '¥15,000', expireDate: '2026-12-31' },
+            robot: t.robot,
+            turns: t.dialed > 0 ? 4 : 0,
+            durationSec: t.dialed > 0 ? 58 : 0,
+            status: t.dialed > 0 ? '已接通' : '等待重呼',
+            verdict: t.dialed > 0 ? 'A 类 · 已预约顾问回电' : '待调度发呼',
+            verdictTone: t.dialed > 0 ? 'ok' : 'warn',
+            dialHistoryList: t.dialed > 0
+              ? [{ seq: 1, callId: 'call_501a', status: '已接通(201)', time: '10:02', dur: '58s' }]
+              : [{ seq: 1, callId: 'pending', status: '待首呼', time: '--:--', dur: '0s' }],
+            transcript: t.dialed > 0
+              ? [
+                  { role: 'bot', time: '10:02:05', text: '您好赵先生，致电确认您本期的权益方案与后续安排。' },
+                  { role: 'user', time: '10:02:18', text: '好的，明天上午十点让你们顾问直接打我这个号就行。' }
+                ]
+              : [{ role: 'sys', time: '--:--', text: '该任务尚未产生通话记录，启动任务后将按排期自动进入外呼队列。' }]
+          }
+        ];
+      }
+
+      function stateTone(st) {
+        if (st === '拨打中' || st === '已完成') return 'ok';
+        if (st === '弹性缓拨' || st === '待审批' || st === '暂停') return 'warn';
+        if (st === '异常终止') return 'danger';
+        if (st === '待拨') return 'accent';
+        return '';
+      }
+
+      function formatSec(sec) {
+        const m = String(Math.floor(sec / 60)).padStart(2, '0');
+        const s = String(sec % 60).padStart(2, '0');
+        return m + ':' + s;
+      }
+
+      function renderStateTabs() {
+        const host = document.getElementById('state-tabs');
+        host.innerHTML = STATES.map((st) => {
+          const cnt = st === '全部' ? tasks.length : tasks.filter((t) => t.state === st).length;
+          return `<button type="button" class="ob-state-tab ${activeStateTab === st ? 'on' : ''}" data-st="${st}">
+            <span>${st}</span><span class="ob-tab-cnt">${cnt}</span>
+          </button>`;
+        }).join('');
+        host.querySelectorAll('.ob-state-tab').forEach((btn) => {
+          btn.addEventListener('click', () => {
+            activeStateTab = btn.dataset.st;
+            renderStateTabs();
+            renderTasks();
+          });
+        });
+      }
+
+      function renderTasks() {
+        const kw = document.getElementById('task-search').value.trim().toLowerCase();
+        const pri = document.getElementById('task-priority-filter').value;
+        const list = tasks.filter((t) => {
+          if (activeStateTab !== '全部' && t.state !== activeStateTab) return false;
+          if (pri !== 'all' && String(t.priority) !== pri) return false;
+          if (kw && !t.name.toLowerCase().includes(kw) && !t.robot.toLowerCase().includes(kw)) return false;
+          return true;
+        });
+
+        document.getElementById('task-summary-text').textContent = `当前筛选 ${list.length} 个任务 / 共 ${tasks.length} 个任务`;
+
+        const tbody = document.getElementById('task-tbody');
+        if (!list.length) {
+          tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--bt-ink-3);padding:24px">当前状态下暂无外呼任务</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = list.map((t) => {
+          const pct = t.total ? Math.round((t.dialed / t.total) * 100) : 0;
+          const rate = t.dialed ? ((t.connected / t.dialed) * 100).toFixed(1) + '%' : '0.0%';
+          const tone = stateTone(t.state);
+          const fillClass = t.state === '已完成' ? 'ok' : t.state === '异常终止' ? 'danger' : t.state === '弹性缓拨' ? 'warn' : '';
+          let actionLabel = '开始';
+          if (t.state === '拨打中') actionLabel = '暂停';
+          else if (t.state === '暂停' || t.state === '弹性缓拨') actionLabel = '继续';
+          else if (t.state === '待审批') actionLabel = '批准通过';
+          else if (t.state === '已完成' || t.state === '异常终止') actionLabel = '复制重拨';
+
+          return `<tr data-task-id="${t.id}" class="${t.id === selectedTaskId ? 'selected' : ''}">
+            <td>
+              <div style="font-weight:600;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span>${t.name}</span>
+                <span class="ob-tag">P${t.priority}</span>
+                <span class="ob-tag accent">${t.recallTag}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2);margin-top:2px">${t.robot} · <span class="ob-mono">${t.id}</span></div>
+            </td>
+            <td>
+              <span class="ob-tag ${tone}">
+                ${t.state === '拨打中' ? '<span class="ob-dot pulse"></span>' : ''}
+                ${t.state}
+              </span>
+            </td>
+            <td>
+              <div class="ob-prog-wrap">
+                <div class="ob-prog-meta"><span>${t.dialed.toLocaleString()} / ${t.total.toLocaleString()}</span><span>${pct}%</span></div>
+                <div class="ob-prog-track"><div class="ob-prog-fill ${fillClass}" style="width:${pct}%"></div></div>
+              </div>
+            </td>
+            <td style="font-variant-numeric:tabular-nums">
+              <div style="font-weight:600">${t.connected.toLocaleString()}</div>
+              <div style="font-size:11px;color:var(--bt-ink-2)">接通率 ${rate}</div>
+            </td>
+            <td style="font-size:12px;color:var(--bt-ink-2)">${t.forbidden}</td>
+            <td>
+              <div style="display:flex;align-items:center;gap:8px">
+                <button type="button" class="ob-switch ${t.elastic ? 'on' : ''}" data-toggle-elastic="${t.id}" aria-label="切换弹性AI坐席"></button>
+                <span style="font-size:11.5px;color:var(--bt-ink-2)">${t.elasticNote}</span>
+              </div>
+            </td>
+            <td>
+              <button type="button" class="ob-btn sm ${t.state === '拨打中' ? '' : 'pri'}" data-action-task="${t.id}">${actionLabel}</button>
+            </td>
+          </tr>`;
+        }).join('');
+
+        tbody.querySelectorAll('tr[data-task-id]').forEach((row) => {
+          row.addEventListener('click', (e) => {
+            if (e.target.closest('button')) return;
+            selectedTaskId = row.dataset.taskId;
+            renderTasks();
+            renderCallQueue();
+          });
+        });
+
+        tbody.querySelectorAll('[data-toggle-elastic]').forEach((sw) => {
+          sw.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const t = tasks.find((x) => x.id === sw.dataset.toggleElastic);
+            if (!t) return;
+            t.elastic = !t.elastic;
+            t.elasticNote = t.elastic ? '空闲超配已启用' : '固定配额模式';
+            renderTasks();
+            toast(`任务「${t.name}」已${t.elastic ? '开启' : '关闭'}弹性 AI 坐席`);
+          });
+        });
+
+        tbody.querySelectorAll('[data-action-task]').forEach((btn) => {
+          btn.addEventListener('click', (e) => {
+            e.stopPropagation();
+            const t = tasks.find((x) => x.id === btn.dataset.actionTask);
+            if (!t) return;
+            if (t.state === '拨打中') {
+              t.state = '暂停';
+              toast(`已暂停任务「${t.name}」`);
+            } else if (t.state === '暂停' || t.state === '待拨' || t.state === '弹性缓拨' || t.state === '草稿') {
+              t.state = '拨打中';
+              if (t.dialed === 0) t.dialed = 12;
+              toast(`已启动任务「${t.name}」，进入拨打中队列`);
+            } else if (t.state === '待审批') {
+              t.state = '待拨';
+              t.elasticNote = '审批已通过';
+              toast(`已批准「${t.name}」，任务进入待拨队列`);
+            } else {
+              toast(`已基于「${t.name}」生成未接通名单重拨副本`);
+            }
+            renderStateTabs();
+            renderTasks();
+          });
+        });
+      }
+
+      function renderCallQueue() {
+        const t = tasks.find((x) => x.id === selectedTaskId) || tasks[0];
+        document.getElementById('linked-task-badge').textContent = t.name;
+        const filter = document.getElementById('call-status-filter').value;
+        const list = getCallsForTask(t.id).filter((c) => filter === 'all' || c.status === filter);
+        const tbody = document.getElementById('call-tbody');
+
+        if (!list.length) {
+          tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--bt-ink-3);padding:20px">当前筛选下暂无通话明细</td></tr>`;
+          return;
+        }
+
+        tbody.innerHTML = list.map((c) => {
+          const stTone = c.status === '通话中' ? 'ok' : c.status === '已接通' ? 'accent' : c.status === '等待重呼' ? 'warn' : 'danger';
+          const histHtml = c.dialHistoryList.map((h) => `<span class="ob-hist-chip">#${h.seq} ${h.status} ${h.time}</span>`).join('');
+          return `<tr data-call-id="${c.id}">
+            <td>
+              <div class="ob-mono" style="font-weight:600">${c.phone}</div>
+              ${c.multiPhone ? '<span class="ob-tag" style="margin-top:2px">; 多号码组</span>' : ''}
+            </td>
+            <td>
+              <div style="font-weight:500">${c.customer}</div>
+              <div style="font-size:11px;color:var(--bt-ink-2)">金额 ${c.vars.amount} · 到期 ${c.vars.expireDate}</div>
+            </td>
+            <td style="font-size:12px">${c.robot}</td>
+            <td style="font-variant-numeric:tabular-nums">${c.turns} 轮</td>
+            <td class="ob-mono" data-dur-id="${c.id}">${formatSec(c.durationSec)}</td>
+            <td><span class="ob-tag ${stTone}">${c.status === '通话中' ? '<span class="ob-dot pulse"></span>' : ''}${c.status}</span></td>
+            <td><span class="ob-tag ${c.verdictTone}">${c.verdict}</span></td>
+            <td><div class="ob-hist-chain">${histHtml}</div></td>
+            <td><button type="button" class="ob-btn sm" data-open-call="${c.id}">实时详情</button></td>
+          </tr>`;
+        }).join('');
+
+        tbody.querySelectorAll('tr[data-call-id]').forEach((row) => {
+          row.addEventListener('click', () => openCallDrawer(row.dataset.callId));
+        });
+      }
+
+      function findCall(callId) {
+        return getCallsForTask(selectedTaskId).find((c) => c.id === callId);
+      }
+
+      function openCallDrawer(callId) {
+        const c = findCall(callId);
+        if (!c) return;
+        activeCallId = callId;
+        activeSupMode = null;
+        renderCallDrawerContent(c);
+        document.getElementById('call-drawer-mask').classList.add('open');
+      }
+
+      function renderCallDrawerContent(c) {
+        document.getElementById('cd-title').textContent = `${c.customer} · ${c.phone}`;
+        document.getElementById('cd-subtitle').textContent = `执行机器人：${c.robot} · 已通话 ${formatSec(c.durationSec)}`;
+        document.getElementById('cd-record-code').textContent = c.recordCode;
+
+        const stTone = c.status === '通话中' ? 'ok' : c.status === '已接通' ? 'accent' : c.status === '等待重呼' ? 'warn' : 'danger';
+        document.getElementById('cd-badges').innerHTML = `
+          <span class="ob-tag ${stTone}">${c.status}</span>
+          <span class="ob-tag ${c.verdictTone}">${c.verdict}</span>
+          ${c.multiPhone ? '<span class="ob-tag">; 号码组接通即终态</span>' : ''}
+        `;
+
+        document.getElementById('cd-vars').innerHTML = Object.entries(c.vars)
+          .map(([k, v]) => `<span class="ob-tag">{{${k}}}: ${v}</span>`).join('');
+
+        document.getElementById('cd-history-list').innerHTML = c.dialHistoryList.map((h) => `
+          <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;padding:6px 8px;background:var(--bt-sidebar);border-radius:8px">
+            <span><strong>第 ${h.seq} 次</strong> · ${h.status}</span>
+            <span class="ob-mono" style="color:var(--bt-ink-2)">${h.callId} · ${h.time} · ${h.dur}</span>
+          </div>
+        `).join('');
+
+        document.getElementById('cd-turn-info').textContent = `共 ${c.turns} 轮对话`;
+        document.getElementById('cd-transcript').innerHTML = c.transcript.map((m) => `
+          <div class="ob-msg ${m.role}">
+            ${m.role !== 'sys' ? `<div class="ob-msg-meta"><span>${m.role === 'bot' ? 'AI 语音助手' : c.customer}</span><span>${m.time}</span></div>` : ''}
+            <div class="ob-bubble">${m.text}</div>
+          </div>
+        `).join('');
+
+        updateSupUI();
+      }
+
+      function updateSupUI() {
+        const banner = document.getElementById('cd-sup-banner');
+        const box = document.getElementById('cd-whisper-box');
+        ['act-listen', 'act-whisper', 'act-takeover'].forEach((id) => {
+          document.getElementById(id).classList.remove('on');
+        });
+        if (!activeSupMode) {
+          banner.style.display = 'none';
+          box.classList.remove('open');
+          return;
+        }
+        banner.style.display = 'block';
+        if (activeSupMode === 'listen') {
+          document.getElementById('act-listen').classList.add('on');
+          banner.textContent = '督导监听中 (LISTENING)：实时单向收听双声道音频流，客户与机器人无感知。';
+          box.classList.remove('open');
+        } else if (activeSupMode === 'whisper') {
+          document.getElementById('act-whisper').classList.add('on');
+          banner.textContent = '督导耳语中 (WHISPERING)：输入指令仅推送给 AI 机器人侧，客户不可听见。';
+          box.classList.add('open');
+        } else if (activeSupMode === 'takeover') {
+          document.getElementById('act-takeover').classList.add('on');
+          banner.textContent = '人工已接管 (JOINING)：AI 机器人已静音让出声道，当前由人工坐席直接与客户对话。';
+          box.classList.add('open');
+        }
+      }
+
+      // Supervisor actions
+      document.getElementById('act-listen').addEventListener('click', () => {
+        activeSupMode = activeSupMode === 'listen' ? null : 'listen';
+        updateSupUI();
+        if (activeSupMode) toast('已开启实时监听 (LISTENING)');
+      });
+      document.getElementById('act-whisper').addEventListener('click', () => {
+        activeSupMode = activeSupMode === 'whisper' ? null : 'whisper';
+        updateSupUI();
+        if (activeSupMode) toast('已进入耳语模式 (WHISPERING)');
+      });
+      document.getElementById('act-takeover').addEventListener('click', () => {
+        const c = findCall(activeCallId);
+        activeSupMode = 'takeover';
+        if (c) {
+          c.transcript.push({ role: 'sys', time: '刚刚', text: '督导已执行人工接管（JOINING），AI 坐席切换至旁听模式。' });
+          renderCallDrawerContent(c);
+        }
+        toast('已接管当前通话');
+      });
+      document.getElementById('btn-send-whisper').addEventListener('click', () => {
+        const input = document.getElementById('cd-whisper-input');
+        const txt = input.value.trim();
+        const c = findCall(activeCallId);
+        if (!txt || !c) return;
+        if (activeSupMode === 'whisper') {
+          c.transcript.push({ role: 'sys', time: '刚刚', text: `【耳语指令 → AI】${txt}` });
+          toast('耳语提示已实时注入 AI 话术上下文');
+        } else {
+          c.transcript.push({ role: 'bot', time: '刚刚', text: `【人工坐席】${txt}` });
+          c.turns += 1;
+          toast('人工发言已发送');
+        }
+        input.value = '';
+        renderCallDrawerContent(c);
+      });
+      document.getElementById('act-hangup').addEventListener('click', () => {
+        const c = findCall(activeCallId);
+        if (!c) return;
+        c.status = '已接通';
+        c.transcript.push({ role: 'sys', time: '刚刚', text: '督导执行强拆挂断（KICK），通话录音与转写已落盘至「记录与质检」。' });
+        activeSupMode = null;
+        renderCallDrawerContent(c);
+        renderCallQueue();
+        toast('通话已挂断并归档至记录与质检');
+      });
+      document.getElementById('act-to-dsbot').addEventListener('click', () => {
+        const c = findCall(activeCallId);
+        if (!c) return;
+        toast(`已携带 ${c.customer} (${c.phone}) · ${c.verdict} 转交至 DS Bot 会话`);
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          setTimeout(() => window.ToneProto.navigate('07-events.html'), 650);
+        }
+      });
+
+      document.getElementById('btn-close-call-drawer').addEventListener('click', () => {
+        document.getElementById('call-drawer-mask').classList.remove('open');
+      });
+      document.getElementById('call-drawer-mask').addEventListener('click', (e) => {
+        if (e.target.id === 'call-drawer-mask') e.currentTarget.classList.remove('open');
+      });
+
+      // Create Task Drawer Controls
+      const createMask = document.getElementById('create-drawer-mask');
+      document.getElementById('btn-open-create').addEventListener('click', () => createMask.classList.add('open'));
+      document.getElementById('btn-close-create').addEventListener('click', () => createMask.classList.remove('open'));
+      document.getElementById('btn-cancel-create').addEventListener('click', () => createMask.classList.remove('open'));
+      createMask.addEventListener('click', (e) => {
+        if (e.target === createMask) createMask.classList.remove('open');
+      });
+
+      // Weekday pills
+      document.querySelectorAll('#f-weekdays .ob-day-pill').forEach((p) => {
+        p.addEventListener('click', () => p.classList.toggle('on'));
+      });
+
+      // Switches inside create drawer
+      createMask.querySelectorAll('.ob-switch').forEach((sw) => {
+        sw.addEventListener('click', () => {
+          sw.classList.toggle('on');
+          if (sw.id === 'sw-mixed-schedule') {
+            document.getElementById('mixed-schedule-rows').style.display = sw.classList.contains('on') ? 'flex' : 'none';
+          }
+        });
+      });
+
+      // Add time window
+      document.getElementById('btn-add-window').addEventListener('click', () => {
+        const box = document.getElementById('f-time-windows');
+        if (box.children.length >= 4) {
+          toast('最多支持配置 4 段外呼时段');
+          return;
+        }
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px';
+        row.innerHTML = `<input type="time" class="ob-input" value="18:30" aria-label="新增开始时间" />
+          <span>至</span>
+          <input type="time" class="ob-input" value="20:30" aria-label="新增结束时间" />
+          <span class="ob-tag">晚间加拨</span>`;
+        box.appendChild(row);
+      });
+
+      // Recall mode segmented switch
+      let currentRecallMode = 'advanced';
+      document.querySelectorAll('#recall-mode-seg .ob-seg-btn').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          currentRecallMode = btn.dataset.mode;
+          document.querySelectorAll('#recall-mode-seg .ob-seg-btn').forEach((b) => b.classList.toggle('on', b === btn));
+          document.getElementById('recall-simple-panel').style.display = currentRecallMode === 'simple' ? 'block' : 'none';
+          document.getElementById('recall-advanced-panel').style.display = currentRecallMode === 'advanced' ? 'flex' : 'none';
+        });
+      });
+
+      // Excel Precheck Simulator
+      let lastPrecheckValid = 1196;
+      const PRECHECK_SAMPLES = {
+        renew: {
+          total: 1280, valid: 1196, deduped: 38, blacklisted: 29, invalid: 17,
+          vars: ['{{name}}', '{{amount}}', '{{expireDate}}'],
+          rows: [
+            ['138****9120', '宋佳宁', '¥24,000', '2026-12-29', '<span class="ob-tag ok">校验通过</span>'],
+            ['186****4402', '梁思成', '¥18,500', '2026-12-26', '<span class="ob-tag danger">全局黑名单拦截</span>'],
+            ['139****3318', '沈知行', '¥42,000', '2026-12-24', '<span class="ob-tag warn">重复号码已剔除</span>']
+          ]
+        },
+        multi: {
+          total: 540, valid: 492, deduped: 19, blacklisted: 21, invalid: 8,
+          vars: ['{{name}}', '{{amount}}', '{{expireDate}}', '{{phoneGroup}}'],
+          rows: [
+            ['135****8821;021-5082****', '陆景深', '¥68,000', '2026-12-23', '<span class="ob-tag ok">多号码组通过</span>'],
+            ['177****0093', '唐若溪', '¥12,800', '2026-12-27', '<span class="ob-tag danger">全局黑名单拦截</span>'],
+            ['130****11', '韩文博', '¥9,200', '2026-12-30', '<span class="ob-tag danger">号码格式无效</span>']
+          ]
+        }
+      };
+
+      document.getElementById('btn-run-precheck').addEventListener('click', () => {
+        const key = document.getElementById('f-excel-sample').value;
+        const data = PRECHECK_SAMPLES[key];
+        lastPrecheckValid = data.valid;
+        document.getElementById('precheck-stats').innerHTML = `
+          <div class="ob-precheck-stat"><div class="ob-precheck-num">${data.total}</div><div class="ob-precheck-lbl">总计行数</div></div>
+          <div class="ob-precheck-stat"><div class="ob-precheck-num" style="color:#009252">${data.valid}</div><div class="ob-precheck-lbl">有效可拨</div></div>
+          <div class="ob-precheck-stat"><div class="ob-precheck-num" style="color:var(--bt-warn)">${data.deduped}</div><div class="ob-precheck-lbl">剔除重复</div></div>
+          <div class="ob-precheck-stat"><div class="ob-precheck-num" style="color:var(--bt-danger)">${data.blacklisted}</div><div class="ob-precheck-lbl">黑名单拦截</div></div>
+          <div class="ob-precheck-stat"><div class="ob-precheck-num">${data.invalid}</div><div class="ob-precheck-lbl">无效号码</div></div>
+        `;
+        document.getElementById('precheck-vars').innerHTML = data.vars.map((v) => `<span class="ob-tag accent ob-mono">${v}</span>`).join('');
+        document.getElementById('precheck-preview-tbody').innerHTML = data.rows.map((r) => `
+          <tr><td class="ob-mono">${r[0]}</td><td>${r[1]}</td><td>${r[2]}</td><td>${r[3]}</td><td>${r[4]}</td></tr>
+        `).join('');
+        document.getElementById('precheck-result').style.display = 'flex';
+        toast(`预检完成：有效可拨 ${data.valid} 条，已识别 ${data.vars.length} 个变量列`);
+      });
+
+      function submitNewTask(targetState) {
+        const name = document.getElementById('f-task-name').value.trim() || '未命名外呼任务';
+        const robot = document.getElementById('f-robot').value.split('|')[0];
+        const priority = Number(document.getElementById('f-priority').value);
+        const elastic = document.getElementById('sw-elastic-seats').classList.contains('on');
+        const lunchMute = document.getElementById('sw-lunch-mute').classList.contains('on');
+        const holidayMute = document.getElementById('sw-holiday-mute').classList.contains('on');
+        const recallTag = currentRecallMode === 'advanced' ? '高级双轨' : currentRecallMode === 'simple' ? '普通重呼' : '关闭重呼';
+        const id = 'T-20261218-' + String(tasks.length + 1).padStart(2, '0');
+        tasks.unshift({
+          id,
+          name,
+          robot,
+          priority,
+          state: targetState,
+          recallTag,
+          dialed: 0,
+          total: lastPrecheckValid,
+          connected: 0,
+          forbidden: [lunchMute ? '12:00-14:00 午休' : '', holidayMute ? '法定节假日' : ''].filter(Boolean).join(' · ') || '无禁呼限制',
+          elastic,
+          elasticNote: elastic ? '空闲超配就绪' : '固定配额'
+        });
+        selectedTaskId = id;
+        activeStateTab = targetState;
+        createMask.classList.remove('open');
+        renderStateTabs();
+        renderTasks();
+        renderCallQueue();
+        toast(`已${targetState === '草稿' ? '存为草稿' : '创建并加入待拨'}：${name}`);
+      }
+
+      document.getElementById('btn-save-draft').addEventListener('click', () => submitNewTask('草稿'));
+      document.getElementById('btn-create-pending').addEventListener('click', () => submitNewTask('待拨'));
+
+      // Toolbar & Simulators
+      document.getElementById('task-search').addEventListener('input', renderTasks);
+      document.getElementById('task-priority-filter').addEventListener('change', renderTasks);
+      document.getElementById('call-status-filter').addEventListener('change', renderCallQueue);
+      document.getElementById('btn-export-report').addEventListener('click', () => {
+        toast('外呼任务每日统计报表（含轮次分桶与接通率）已提交至「导入导出中心」');
+      });
+      document.getElementById('btn-sim-call').addEventListener('click', () => {
+        const list = callsByTask[selectedTaskId] || (callsByTask[selectedTaskId] = getCallsForTask(selectedTaskId));
+        const num = '136****' + String(Math.floor(1000 + Math.random() * 9000));
+        list.unshift({
+          id: 'C-SIM-' + Date.now(),
+          recordCode: 'AR-20261218-' + Math.floor(89000 + Math.random() * 900),
+          phone: num,
+          multiPhone: false,
+          customer: '顾清扬',
+          vars: { name: '顾清扬', amount: '¥36,000', expireDate: '2026-12-27' },
+          robot: (tasks.find((x) => x.id === selectedTaskId) || tasks[0]).robot,
+          turns: 2,
+          durationSec: 19,
+          status: '通话中',
+          verdict: '实时分析中',
+          verdictTone: 'accent',
+          dialHistoryList: [{ seq: 1, callId: 'call_sim1', status: '通话中(3)', time: '刚刚', dur: '进行中' }],
+          transcript: [
+            { role: 'bot', time: '刚刚', text: '您好顾先生，致电与您确认贵司本季度续约方案与专属扩容权益。' },
+            { role: 'user', time: '刚刚', text: '嗯我在听，你简要说一下今年的续费优惠。' }
+          ]
+        });
+        renderCallQueue();
+        toast(`已模拟新通话进线：顾清扬 (${num})`);
+      });
+
+      // Live duration ticker for active calls
+      setInterval(() => {
+        const list = callsByTask[selectedTaskId];
+        if (!list) return;
+        list.forEach((c) => {
+          if (c.status === '通话中') {
+            c.durationSec += 1;
+            const cell = document.querySelector(`[data-dur-id="${c.id}"]`);
+            if (cell) cell.textContent = formatSec(c.durationSec);
+          }
+        });
+      }, 1000);
+
+      renderStateTabs();
+      renderTasks();
+      renderCallQueue();
+    })();
+  </script>
+</body>
+</html>

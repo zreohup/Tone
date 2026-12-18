@@ -10,7 +10,7 @@ import (
 // TestPropRedactDialVarsZeroTokenLeak proves I-2:
 // For any random media_token (including base64url chars '-', '_', '=', '+', '/'),
 // RedactDialVars(BuildOutboundDialVars(...)) never leaks the raw or URL-encoded token
-// while preserving vox_dept_id.
+// while preserving tone_dept_id.
 func TestPropRedactDialVarsZeroTokenLeak(t *testing.T) {
 	rng := rand.New(rand.NewSource(2026121705))
 	tokenAlphabet := "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_+/="
@@ -39,8 +39,8 @@ func TestPropRedactDialVarsZeroTokenLeak(t *testing.T) {
 				t.Fatalf("iter %d: token leaked in var %q = %q (tok=%q)", i, k, v, tok)
 			}
 		}
-		if redacted["vox_dept_id"] != deptID {
-			t.Fatalf("iter %d: vox_dept_id lost: got=%q want=%q", i, redacted["vox_dept_id"], deptID)
+		if redacted["tone_dept_id"] != deptID {
+			t.Fatalf("iter %d: tone_dept_id lost: got=%q want=%q", i, redacted["tone_dept_id"], deptID)
 		}
 	}
 }

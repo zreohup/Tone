@@ -335,7 +335,7 @@ describe('Wave 10 admin & ops backend contract alignment', () => {
         capturedUserBody = body
         return {
           status: 201,
-          body: JSON.stringify({ id: 'usr_new_1', temp_password: 'Vox!Temp#2026' }),
+          body: JSON.stringify({ id: 'usr_new_1', temp_password: 'Tone!Temp#2026' }),
         }
       }
       return { status: 200, body: '{}' }
@@ -348,7 +348,7 @@ describe('Wave 10 admin & ops backend contract alignment', () => {
       fireEvent.click(screen.getByRole('button', { name: /新建或同步成员/ }))
 
       const banner = await screen.findByTestId('temp-password-banner')
-      expect(banner.textContent).toContain('Vox!Temp#2026')
+      expect(banner.textContent).toContain('Tone!Temp#2026')
       expect(screen.getByText('复制临时密码')).toBeTruthy()
 
       const parsedReq = JSON.parse(capturedUserBody) as Record<string, unknown>

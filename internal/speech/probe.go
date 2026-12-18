@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/llm"
-	"vox/internal/seal"
+	"tone/internal/llm"
+	"tone/internal/seal"
 )
 
 const (
@@ -273,7 +273,7 @@ func probeRealtime(
 
 func probeLocalOmniPolicy() seal.NetPolicy {
 	ed := strings.ToLower(strings.TrimSpace(os.Getenv("EDITION")))
-	netMode := strings.ToLower(strings.TrimSpace(os.Getenv("VOX_NET_MODE")))
+	netMode := strings.ToLower(strings.TrimSpace(os.Getenv("TONE_NET_MODE")))
 	if ed == "cloud" && netMode != "onprem" {
 		return seal.DefaultNetPolicy("cloud")
 	}

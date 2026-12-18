@@ -18,9 +18,9 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/kb"
-	"vox/internal/llm"
-	"vox/internal/tenant"
+	"tone/internal/kb"
+	"tone/internal/llm"
+	"tone/internal/tenant"
 )
 
 type stubProxyLLM struct {
@@ -139,29 +139,29 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 	}
 
 	// 4. Dynamic /internal/sandbox/register and /internal/sandbox/revoke on :18080:
-	//    - Missing or wrong X-Vox-Runner-Token MUST return 401
+	//    - Missing or wrong X-Tone-Runner-Token MUST return 401
 	//    - Sandbox CIDR MUST return 403 even with valid token
-	//    - Valid X-Vox-Runner-Token from core_net returns 200
+	//    - Valid X-Tone-Runner-Token from core_net returns 200
 	reqNoTok := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
 	reqNoTok.RemoteAddr = "172.18.0.5:40000"
 	rrNoTok := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrNoTok, reqNoTok)
 	if rrNoTok.Code != http.StatusUnauthorized {
-		t.Fatalf("missing X-Vox-Runner-Token status=%d, want 401", rrNoTok.Code)
+		t.Fatalf("missing X-Tone-Runner-Token status=%d, want 401", rrNoTok.Code)
 	}
 
 	reqBadTok := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
 	reqBadTok.RemoteAddr = "172.18.0.5:40000"
-	reqBadTok.Header.Set("X-Vox-Runner-Token", "wrong-secret")
+	reqBadTok.Header.Set("X-Tone-Runner-Token", "wrong-secret")
 	rrBadTok := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrBadTok, reqBadTok)
 	if rrBadTok.Code != http.StatusUnauthorized {
-		t.Fatalf("wrong X-Vox-Runner-Token status=%d, want 401", rrBadTok.Code)
+		t.Fatalf("wrong X-Tone-Runner-Token status=%d, want 401", rrBadTok.Code)
 	}
 
 	reqRegBlocked := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
 	reqRegBlocked.RemoteAddr = "10.240.3.9:40000"
-	reqRegBlocked.Header.Set("X-Vox-Runner-Token", "runner-secret-wave4")
+	reqRegBlocked.Header.Set("X-Tone-Runner-Token", "runner-secret-wave4")
 	rrRegBlocked := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrRegBlocked, reqRegBlocked)
 	if rrRegBlocked.Code != http.StatusForbidden {
@@ -170,7 +170,7 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 
 	reqReg := httptest.NewRequest(http.MethodPost, "/internal/sandbox/register", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x","expected_ip":"10.240.3.9"}`))
 	reqReg.RemoteAddr = "172.18.0.5:40000"
-	reqReg.Header.Set("X-Vox-Runner-Token", "runner-secret-wave4")
+	reqReg.Header.Set("X-Tone-Runner-Token", "runner-secret-wave4")
 	rrReg := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrReg, reqReg)
 	if rrReg.Code != http.StatusOK {
@@ -196,7 +196,7 @@ func TestSandboxProxy18080DualFactorPromptScrubAndWeKnora(t *testing.T) {
 
 	reqRev := httptest.NewRequest(http.MethodPost, "/internal/sandbox/revoke", strings.NewReader(`{"token":"vst_org_x_1111","tenant_id":"org_x"}`))
 	reqRev.RemoteAddr = "172.18.0.5:40002"
-	reqRev.Header.Set("X-Vox-Runner-Token", "runner-secret-wave4")
+	reqRev.Header.Set("X-Tone-Runner-Token", "runner-secret-wave4")
 	rrRev := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrRev, reqRev)
 	if rrRev.Code != http.StatusOK {
@@ -227,8 +227,8 @@ func TestDualKeyRotationRequestIDAndMediaWSHook(t *testing.T) {
 		t.Fatalf("keygen 3: %v", err)
 	}
 
-	t.Setenv("VOX_LICENSE_PUBKEY_HEX", hex.EncodeToString(pub1)+","+hex.EncodeToString(pub2))
-	t.Setenv("VOX_SIP_SECRET", "sip-primary-secret,sip-secondary-secret")
+	t.Setenv("TONE_LICENSE_PUBKEY_HEX", hex.EncodeToString(pub1)+","+hex.EncodeToString(pub2))
+	t.Setenv("TONE_SIP_SECRET", "sip-primary-secret,sip-secondary-secret")
 
 	var capturedRID string
 	mediaHook := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -318,7 +318,7 @@ func TestIssueRTCCredsTwoPartFormat(t *testing.T) {
 	p, err := NewPortal(Config{
 		Edition:   EditionCloud,
 		SIPSecret: []byte("test-sip-secret"),
-		SIPDomain: "vox.cloud",
+		SIPDomain: "tone.cloud",
 		Now:       func() time.Time { return now },
 	})
 	if err != nil {
@@ -409,7 +409,7 @@ func TestVoiceDispatchAndWSRelay18080(t *testing.T) {
 	// 2. StrictCascade dispatch returns local_cascade with strict_cascade=true and empty endpoint_url.
 	reqSC, _ := http.NewRequest(http.MethodPost, proxySrv.URL+"/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"t_relay","call_id":"call-sc1","strict_cascade":true}`))
 	reqSC.Header.Set("Content-Type", "application/json")
-	reqSC.Header.Set("X-Vox-Runner-Token", "runner-secret-relay")
+	reqSC.Header.Set("X-Tone-Runner-Token", "runner-secret-relay")
 	respSC, err := http.DefaultClient.Do(reqSC)
 	if err != nil {
 		t.Fatalf("post strict_cascade: %v", err)

@@ -38,7 +38,7 @@ func (f *fakeESLConn) sendEventPlain(kv map[string]string) {
 }
 
 func TestCustomerStereoRecordVarsHasAll8Vars(t *testing.T) {
-	vars, err := CustomerStereoRecordVars("0193c9a0-1111-7000-8000-000000000001", "/var/lib/vox/rec/test.wav")
+	vars, err := CustomerStereoRecordVars("0193c9a0-1111-7000-8000-000000000001", "/var/lib/tone/rec/test.wav")
 	if err != nil {
 		t.Fatalf("CustomerStereoRecordVars: %v", err)
 	}
@@ -50,7 +50,7 @@ func TestCustomerStereoRecordVarsHasAll8Vars(t *testing.T) {
 		"media_bug_answer_req":      "true",
 		"recording_follow_transfer": "true",
 		"RECORD_MIN_SEC":            "0",
-		"vox_call_id":               "0193c9a0-1111-7000-8000-000000000001",
+		"tone_call_id":               "0193c9a0-1111-7000-8000-000000000001",
 	}
 	for k, v := range want {
 		if vars[k] != v {
@@ -176,7 +176,7 @@ func TestOverflowBridgeRejectsVoicemailAndBridgesOnDTMF1(t *testing.T) {
 		CallID:         "0193c9a0-1111-7000-8000-000000000001",
 		LegAUUID:       "leg-a-uuid-1111",
 		DutyPhones:     []string{"13800000001", "13800000002"},
-		PromptMedia:    "/var/lib/vox/prompts/confirm.wav",
+		PromptMedia:    "/var/lib/tone/prompts/confirm.wav",
 		PromptDuration: 20 * time.Millisecond,
 		DTMFWait:       60 * time.Millisecond,
 		AnswerTimeout:  500 * time.Millisecond,
@@ -380,7 +380,7 @@ func TestOverflowBridgeDynamicESLProviderReconnect(t *testing.T) {
 		CallID:         "0193c9a0-1111-7000-8000-000000000003",
 		LegAUUID:       "leg-a-uuid-3333",
 		DutyPhones:     []string{"13800000011", "13800000012"},
-		PromptMedia:    "/var/lib/vox/prompts/confirm.wav",
+		PromptMedia:    "/var/lib/tone/prompts/confirm.wav",
 		PromptDuration: 20 * time.Millisecond,
 		DTMFWait:       80 * time.Millisecond,
 		AnswerTimeout:  500 * time.Millisecond,
@@ -398,7 +398,7 @@ func TestOverflowBridgeDynamicESLProviderReconnect(t *testing.T) {
 	cmds2 := srv2.snapshotCmds()
 	var sawPlayback, sawBridge bool
 	for _, c := range cmds2 {
-		if strings.HasPrefix(c, "api uuid_broadcast ") && strings.Contains(c, "/var/lib/vox/prompts/confirm.wav") {
+		if strings.HasPrefix(c, "api uuid_broadcast ") && strings.Contains(c, "/var/lib/tone/prompts/confirm.wav") {
 			sawPlayback = true
 		}
 		if strings.HasPrefix(c, "api uuid_bridge leg-a-uuid-3333 ") {

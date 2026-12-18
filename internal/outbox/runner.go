@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	DefaultRunnerSocket  = "/run/vox-runner/runner.sock"
+	DefaultRunnerSocket  = "/run/tone-runner/runner.sock"
 	defaultRunnerTimeout = 8 * time.Second
 )
 
@@ -32,7 +32,7 @@ type SandboxStatus struct {
 	Ready    bool   `json:"ready"`
 }
 
-// RunnerClient communicates with the zero-network vox runner sidecar over runner.sock
+// RunnerClient communicates with the zero-network tone runner sidecar over runner.sock
 // using singleflight coalescing so concurrent wakeups avoid duplicate container starts.
 type RunnerClient struct {
 	socketPath string
@@ -40,7 +40,7 @@ type RunnerClient struct {
 	sf         singleflight.Group
 }
 
-// NewRunnerClient constructs a Unix-socket client for /run/vox-runner/runner.sock.
+// NewRunnerClient constructs a Unix-socket client for /run/tone-runner/runner.sock.
 func NewRunnerClient(socketPath string) *RunnerClient {
 	sock := strings.TrimSpace(socketPath)
 	if sock == "" {

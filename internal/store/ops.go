@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const OutboxNotifyChannel = "vox_outbox"
+const OutboxNotifyChannel = "tone_outbox"
 
 var outboxSeq atomic.Uint64
 

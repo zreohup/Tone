@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"vox/internal/llm"
+	"tone/internal/llm"
 )
 
 func TestProbeSpeech_ASRTTSAndRealtime(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/seal"
-	"vox/internal/store"
+	"tone/internal/seal"
+	"tone/internal/store"
 )
 
 type hubCredResolver struct {
@@ -143,13 +143,13 @@ func collectNonSilent8kFrames(t *testing.T, sess LiveSession, text string) (int,
 }
 
 func TestCascadeHub(t *testing.T) {
-	t.Setenv("VOX_VOXCPM_TTS_URL", "")
-	t.Setenv("VOX_MING_TTS_URL", "")
-	t.Setenv("VOX_COSY_TTS_URL", "")
-	t.Setenv("VOX_QWEN3_TTS_URL", "")
-	t.Setenv("VOX_MOSS_LOCAL_TTS_URL", "")
-	t.Setenv("VOX_OPENAI_TTS_URL", "")
-	t.Setenv("VOX_NET_MODE", "")
+	t.Setenv("TONE_VOXCPM_TTS_URL", "")
+	t.Setenv("TONE_MING_TTS_URL", "")
+	t.Setenv("TONE_COSY_TTS_URL", "")
+	t.Setenv("TONE_QWEN3_TTS_URL", "")
+	t.Setenv("TONE_MOSS_LOCAL_TTS_URL", "")
+	t.Setenv("TONE_OPENAI_TTS_URL", "")
+	t.Setenv("TONE_NET_MODE", "")
 
 	const tenantID = "ten_cascade_hub"
 	masterKey := make([]byte, 32)
@@ -464,7 +464,7 @@ func TestCascadeHub(t *testing.T) {
 
 	t.Run("vault_minimax_cloud_cascade_call", func(t *testing.T) {
 		resetCounters()
-		t.Setenv("VOX_NET_MODE", "")
+		t.Setenv("TONE_NET_MODE", "")
 		rt := newRouter("cloud")
 		sess, kind, err := rt.OpenLive(context.Background(), tenantID, "", LiveConfig{
 			CallID:        "call_minimax_1",
@@ -497,7 +497,7 @@ func TestCascadeHub(t *testing.T) {
 
 	t.Run("onprem_minimax_zero_http_fallback", func(t *testing.T) {
 		resetCounters()
-		t.Setenv("VOX_NET_MODE", "onprem")
+		t.Setenv("TONE_NET_MODE", "onprem")
 		rt := newRouter("cloud")
 		sess, kind, err := rt.OpenLive(context.Background(), tenantID, "", LiveConfig{
 			CallID:        "call_minimax_onprem_1",
@@ -518,7 +518,7 @@ func TestCascadeHub(t *testing.T) {
 			t.Fatalf("expected non-silent 8kHz PCM16 fallback frames, got frames=%d samples=%d peak=%d", frames, samples, peak)
 		}
 		if minimaxHits.Load() != 0 {
-			t.Fatalf("expected 0 HTTP hits to MiniMax under VOX_NET_MODE=onprem, got %d", minimaxHits.Load())
+			t.Fatalf("expected 0 HTTP hits to MiniMax under TONE_NET_MODE=onprem, got %d", minimaxHits.Load())
 		}
 		if voxcpmHits.Load()+mingHits.Load() < 1 {
 			t.Fatalf("expected local VoxCPM2 or Ming fallback hit >= 1, got voxcpm=%d ming=%d", voxcpmHits.Load(), mingHits.Load())

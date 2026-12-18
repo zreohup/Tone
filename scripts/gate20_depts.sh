@@ -7,10 +7,10 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ -z "${VOX_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
-  VOX_PG_USER="${USER:-$(whoami)}"
-  VOX_TEST_PG_DSN="postgres://${VOX_PG_USER}@127.0.0.1:5432/vox_test?sslmode=disable"
-  export VOX_TEST_PG_DSN
+if [ -z "${TONE_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+  TONE_PG_USER="${USER:-$(whoami)}"
+  TONE_TEST_PG_DSN="postgres://${TONE_PG_USER}@127.0.0.1:5432/tone_test?sslmode=disable"
+  export TONE_TEST_PG_DSN
 fi
 
 step() {
@@ -37,7 +37,7 @@ run_required_tests() {
   fi
   printf '%s\n' "$out"
   if printf '%s\n' "$out" | grep -q -- '--- SKIP:'; then
-    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 VOX_TEST_PG_DSN is active"
+    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 TONE_TEST_PG_DSN is active"
   fi
   if ! printf '%s\n' "$out" | grep -q -- '--- PASS:'; then
     fail "$label: no matching tests ran ($pkg / $pattern)"
@@ -74,8 +74,8 @@ pass "Check 1/10: lint.sh (5/5), ds-bot clean at 9f5c1ee, and zero patch filenam
 
 # Check 2/10: PG17 migrations 001..011, 24/24/24 forced RLS, internal/store -race
 step "Check 2/10: PG17 migrations 001..011, 24/24/24 forced RLS, and internal/store -race"
-if [ -z "${VOX_TEST_PG_DSN:-}" ]; then
-  fail "Check 2/10: VOX_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
+if [ -z "${TONE_TEST_PG_DSN:-}" ]; then
+  fail "Check 2/10: TONE_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
 fi
 if [ ! -f migrations/011_dept_queues.sql ]; then
   fail "Check 2/10: migrations/011_dept_queues.sql missing"
@@ -99,14 +99,14 @@ pass "Check 3/10: RedisGate InboundResv anti-starvation and dept inbound cap pas
 step "Check 4/10: DialPool multi-queue DRR, multi-tenant dpt_default isolation, and due brief patrol Priority=60"
 run_required_tests "Check 4/10" "./internal/trunk/..." '^(TestDialPoolMultiQueuePriorityAndDRR|TestDialPoolPauseResumeZeroDrop|TestDialPoolDeptMaxOutboundAndSnapshots|TestDialPoolMultiTenantDefaultDeptIsolation)$'
 go test -race -count=1 ./internal/trunk/...
-run_required_tests "Check 4/10" "./cmd/voxd/..." '^TestRunDueBriefPatrolInheritsDeptAndPriority60PG$'
+run_required_tests "Check 4/10" "./cmd/toned/..." '^TestRunDueBriefPatrolInheritsDeptAndPriority60PG$'
 pass "Check 4/10: DialPool multi-queue DRR, multi-tenant dpt_default isolation, and due brief patrol Priority=60 passed"
 
 # Check 5/10: 4-layer LoadSessionSpec + CompileRolePrompt full-duplex/cascade parity
 step "Check 5/10: 4-layer LoadSessionSpec and CompileRolePrompt full-duplex/cascade parity"
 run_required_tests "Check 5/10" "./internal/speech/..." '^(TestLoadSessionSpecFourLayerPrecedence|TestCompileRolePromptParityAndZeroSelfDisclosure|TestRenderTurn0Greeting)$'
 go test -race -count=1 ./internal/speech/...
-run_required_tests "Check 5/10" "./cmd/voxd/..." '^TestMediaWS4LayerSessionSpecDualPathPG$'
+run_required_tests "Check 5/10" "./cmd/toned/..." '^TestMediaWS4LayerSessionSpecDualPathPG$'
 pass "Check 5/10: 4-layer LoadSessionSpec and CompileRolePrompt parity passed"
 
 # Check 6/10: 20ms natural ambient loops + Pacer empty-window ambient + continuous barge-in + 100% left-channel 51-bit BCH watermark
@@ -120,12 +120,12 @@ step "Check 7/10: 3 dialect modes, IdentityScrubber streaming variants, and zero
 run_required_tests "Check 7/10" "./internal/speech/..." '^TestLoadSessionSpecDialectModes$'
 run_required_tests "Check 7/10" "./internal/llm/..." '^TestIdentityScrubberStreamingCrossChunkVariants$'
 go test -race -count=1 ./internal/llm/...
-run_required_tests "Check 7/10" "./cmd/voxd/..." '^(TestMediaWSIdentityScrubberBeforeTTS|TestMediaWSEscalateHeavyAndIMEscalationPG|TestMediaWSGreetingAndSoothingIdentityScrub)$'
+run_required_tests "Check 7/10" "./cmd/toned/..." '^(TestMediaWSIdentityScrubberBeforeTTS|TestMediaWSEscalateHeavyAndIMEscalationPG|TestMediaWSGreetingAndSoothingIdentityScrub)$'
 
-SCRUB_BYPASS="$(grep -rn 'llm\.ScrubText' cmd/voxd/media_ws.go 2>/dev/null || true)"
+SCRUB_BYPASS="$(grep -rn 'llm\.ScrubText' cmd/toned/media_ws.go 2>/dev/null || true)"
 if [ -n "$SCRUB_BYPASS" ]; then
   printf '%s\n' "$SCRUB_BYPASS" >&2
-  fail "Check 7/10: raw llm.ScrubText bypass found in cmd/voxd/media_ws.go (must use scrubIdentityText)"
+  fail "Check 7/10: raw llm.ScrubText bypass found in cmd/toned/media_ws.go (must use scrubIdentityText)"
 fi
 
 RESIDUAL_AI_COPY="$(grep -rnE '我是AI|智能语音回环试拨通道|AI 通话跟进简报' cmd internal ui/src \
@@ -139,7 +139,7 @@ if [ -n "$RESIDUAL_AI_COPY" ]; then
 fi
 pass "Check 7/10: 3 dialect modes, IdentityScrubber 12+ variants, and zero residual AI copy passed"
 
-# Check 8/10: SIP dept_id/vox_dept_id + ShouldEscalateToIM/RetriesExhausted + SetQueueHub + dual-tenant dpt_default isolation
+# Check 8/10: SIP dept_id/tone_dept_id + ShouldEscalateToIM/RetriesExhausted + SetQueueHub + dual-tenant dpt_default isolation
 step "Check 8/10: SIP dept_id passthrough, IM escalation & RetriesExhausted, SetQueueHub, and dual-tenant dpt_default isolation"
 run_required_tests "Check 8/10" "./internal/sip/..." '^(TestBuildMediaStreamURL|TestBuildOutboundDialVarsAndRedaction)$'
 go test -race -count=1 ./internal/sip/...
@@ -147,7 +147,7 @@ run_required_tests "Check 8/10" "./internal/outbox/..." '^(TestShouldEscalateToI
 go test -race -count=1 ./internal/outbox/...
 run_required_tests "Check 8/10" "./internal/mcp/..." '^(TestQueueToolsZeroTenantIDOnInputs|TestQueueHubOrthogonalCountsAndSecurityLock|TestAll10ToolsUnchangedAndCallHubAdds5Tools)$'
 go test -race -count=1 ./internal/mcp/...
-run_required_tests "Check 8/10" "./cmd/voxd/..." '^(TestVoxQueueHubCallbackBriefAuditAndDialPoolPG|TestVoxQueueLiveSnapshotsPauseResumeAndInboundResvPG|TestMediaWSActiveCallsSnapshotTenantIsolation|TestEscalationOnRetriesExhaustedActionableVsColdBatchPG|TestVoxQueueLiveDualTenantDefaultDeptIsolationPG)$'
+run_required_tests "Check 8/10" "./cmd/toned/..." '^(TestToneQueueHubCallbackBriefAuditAndDialPoolPG|TestToneQueueLiveSnapshotsPauseResumeAndInboundResvPG|TestMediaWSActiveCallsSnapshotTenantIsolation|TestEscalationOnRetriesExhaustedActionableVsColdBatchPG|TestToneQueueLiveDualTenantDefaultDeptIsolationPG)$'
 run_required_tests "Check 8/10" "./internal/api/..." '^(TestDeptsCRUDConflictAndAudits|TestQueuesLivePauseResumeTrunksBatchesAndOpsOverview|TestWSHubCallActiveEndedAndUtteranceMeta|TestDualTenantDefaultDeptQueueIsolation)$'
 go test -race -count=1 ./internal/api/...
 pass "Check 8/10: SIP dept_id, IM escalation/RetriesExhausted, SetQueueHub, and dual-tenant dpt_default isolation passed"

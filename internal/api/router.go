@@ -114,7 +114,7 @@ func (p *Portal) buildMainHandler() http.Handler {
 func resolveWebDistDir(configured string) string {
 	candidates := []string{
 		strings.TrimSpace(configured),
-		"/usr/share/vox/web",
+		"/usr/share/tone/web",
 		"./ui/dist",
 	}
 	for _, dir := range candidates {

@@ -127,7 +127,7 @@ export function BootstrapPage({ mode }: { mode: 'bootstrap' | 'force-password' }
     }
     let cancelled = false
     const account = encodeURIComponent((adminLogin.trim() || 'orgadmin').slice(0, 32))
-    const uri = `otpauth://totp/Vox:${account}?secret=${secret}&issuer=Vox&digits=6&period=30`
+    const uri = `otpauth://totp/Tone:${account}?secret=${secret}&issuer=Tone&digits=6&period=30`
     void import('../../lib/qr-svg')
       .then((mod) => {
         if (cancelled) return

@@ -19,9 +19,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vox/internal/seal"
-	"vox/internal/speech"
-	"vox/internal/store"
+	"tone/internal/seal"
+	"tone/internal/speech"
+	"tone/internal/store"
 )
 
 const (
@@ -126,7 +126,7 @@ func (p *Portal) isOnPremNetMode() bool {
 	if strings.EqualFold(strings.TrimSpace(p.edition), EditionOnPrem) {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), EditionOnPrem)
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), EditionOnPrem)
 }
 
 func isCloudVoiceEngine(engine string) bool {
@@ -314,11 +314,11 @@ func validateVoiceDesignPromptAndText(prompt, previewText string) error {
 
 func (p *Portal) voicePreviewQIMKey() []byte {
 	if p.vault != nil {
-		if k, err := p.vault.DeriveSubkey("vox:voice-preview-qim:v1", 32); err == nil && len(k) > 0 {
+		if k, err := p.vault.DeriveSubkey("tone:voice-preview-qim:v1", 32); err == nil && len(k) > 0 {
 			return k
 		}
 	}
-	sum := sha256.Sum256([]byte("vox:voice-preview-qim:fallback:v1|" + p.edition))
+	sum := sha256.Sum256([]byte("tone:voice-preview-qim:fallback:v1|" + p.edition))
 	return sum[:]
 }
 
@@ -421,10 +421,10 @@ func synthesizeOfflineVoiceWAV(tenantID, seedKey, text string, sampleRate int) [
 func (p *Portal) voiceAudioDir() string {
 	dir := strings.TrimSpace(p.cfg.AudioBaseDir)
 	if dir == "" {
-		dir = strings.TrimSpace(os.Getenv("VOX_AUDIO_DIR"))
+		dir = strings.TrimSpace(os.Getenv("TONE_AUDIO_DIR"))
 	}
 	if dir == "" {
-		dir = filepath.Join(os.TempDir(), "vox-recordings")
+		dir = filepath.Join(os.TempDir(), "tone-recordings")
 	}
 	return dir
 }
@@ -432,17 +432,17 @@ func (p *Portal) voiceAudioDir() string {
 func (p *Portal) localEngineURL(engineKind string) string {
 	switch strings.ToLower(strings.TrimSpace(engineKind)) {
 	case "local_qwen3":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_QWEN3_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_QWEN3_TTS_URL")), "/")
 	case "local_moss":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_MOSS_LOCAL_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_MOSS_LOCAL_TTS_URL")), "/")
 	case "local_cosy":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_COSY_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_COSY_TTS_URL")), "/")
 	case "local_ming":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_MING_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_MING_TTS_URL")), "/")
 	case "local_voxcpm":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_VOXCPM_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_VOXCPM_TTS_URL")), "/")
 	case "openai_tts":
-		return strings.TrimRight(strings.TrimSpace(os.Getenv("VOX_OPENAI_TTS_URL")), "/")
+		return strings.TrimRight(strings.TrimSpace(os.Getenv("TONE_OPENAI_TTS_URL")), "/")
 	default:
 		return ""
 	}
@@ -567,7 +567,7 @@ func (p *Portal) checkVoicePreviewRateLimit(ctx context.Context, tenantID string
 	if p.kv == nil {
 		return true, nil
 	}
-	key := "vox:vcatprev:rl:" + strings.TrimSpace(tenantID)
+	key := "tone:vcatprev:rl:" + strings.TrimSpace(tenantID)
 	cnt, err := p.kv.IncrWithWindow(ctx, key, time.Minute)
 	if err != nil {
 		return true, err
@@ -576,7 +576,7 @@ func (p *Portal) checkVoicePreviewRateLimit(ctx context.Context, tenantID string
 }
 
 func voiceDesignIndexKey(tenantID string) string {
-	return "vox:vdesign_idx:" + strings.TrimSpace(tenantID)
+	return "tone:vdesign_idx:" + strings.TrimSpace(tenantID)
 }
 
 func (p *Portal) countPendingVoiceDesigns(ctx context.Context, tenantID string) int {
@@ -655,7 +655,7 @@ func (p *Portal) untrackPendingVoiceDesign(ctx context.Context, tenantID, token 
 }
 
 func voiceDesignKVKey(tenantID, token string) string {
-	return "vox:vdesign:" + strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(token)
+	return "tone:vdesign:" + strings.TrimSpace(tenantID) + ":" + strings.TrimSpace(token)
 }
 
 func (p *Portal) handleVoicesCatalog(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -882,7 +882,7 @@ func (p *Portal) handleVoicesCatalogPreview(w http.ResponseWriter, r *http.Reque
 
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Vox-Watermark", "bch51")
+	w.Header().Set("X-Tone-Watermark", "bch51")
 	w.WriteHeader(http.StatusOK)
 	if _, wErr := w.Write(wmWAV); wErr != nil {
 		return
@@ -1256,7 +1256,7 @@ func (p *Portal) handleVoicesDesign(w http.ResponseWriter, r *http.Request, ac *
 		return
 	}
 	if p.kv != nil {
-		if cnt, rErr := p.kv.IncrWithWindow(r.Context(), "vox:vdesign_rl:"+ac.Claims.TID, time.Minute); rErr == nil && cnt > 10 {
+		if cnt, rErr := p.kv.IncrWithWindow(r.Context(), "tone:vdesign_rl:"+ac.Claims.TID, time.Minute); rErr == nil && cnt > 10 {
 			writeError(w, r, http.StatusTooManyRequests, "rate_limited", "voice design rate limit exceeded")
 			return
 		}
@@ -1811,7 +1811,7 @@ func (p *Portal) handleVoicePreviewResolved(w http.ResponseWriter, r *http.Reque
 
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Vox-Watermark", "bch51")
+	w.Header().Set("X-Tone-Watermark", "bch51")
 	w.WriteHeader(http.StatusOK)
 	if _, wErr := w.Write(wmWAV); wErr != nil {
 		return

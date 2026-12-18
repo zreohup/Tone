@@ -62,9 +62,9 @@ func TestSecretJSONAndLogRedaction(t *testing.T) {
 }
 
 func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping PostgreSQL 17 vault tests")
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping PostgreSQL 17 vault tests")
 	}
 
 	ctx := context.Background()
@@ -82,7 +82,7 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 	}
 
 	var migCnt, pubTables, rlsEnabled, rlsForced, sysFuncs int
-	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM tone_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
 	if migCnt != 13 {
@@ -108,27 +108,27 @@ func TestVaultMigration23TablesAnd13SysFuncs(t *testing.T) {
 		SELECT COUNT(*)
 		FROM pg_catalog.pg_proc p
 		JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'vox_sys'
+		WHERE n.nspname = 'tone_sys'
 		  AND p.proname IN ('sys_resolve_provider_cred', 'sys_touch_sip_registration', 'sys_resolve_cred_chain', 'sys_resolve_sip_reg')
 		  AND p.prosecdef = true
-		  AND pg_get_userbyid(p.proowner) = 'vox_sys'
+		  AND pg_get_userbyid(p.proowner) = 'tone_sys'
 	`).Scan(&sysFuncs); err != nil {
-		t.Fatalf("inspect new vox_sys functions: %v", err)
+		t.Fatalf("inspect new tone_sys functions: %v", err)
 	}
 	if sysFuncs != 4 {
-		t.Fatalf("expected all 4 vault vox_sys SECURITY DEFINER functions owned by vox_sys, got %d", sysFuncs)
+		t.Fatalf("expected all 4 vault tone_sys SECURITY DEFINER functions owned by tone_sys, got %d", sysFuncs)
 	}
 
 	var canExecChain, canExecSIPReg bool
 	if err := adminPool.QueryRow(ctx, `
 		SELECT
-			has_function_privilege('vox_app', 'vox_sys.sys_resolve_cred_chain(text,text,text)', 'EXECUTE'),
-			has_function_privilege('vox_app', 'vox_sys.sys_resolve_sip_reg(text)', 'EXECUTE')
+			has_function_privilege('tone_app', 'tone_sys.sys_resolve_cred_chain(text,text,text)', 'EXECUTE'),
+			has_function_privilege('tone_app', 'tone_sys.sys_resolve_sip_reg(text)', 'EXECUTE')
 	`).Scan(&canExecChain, &canExecSIPReg); err != nil {
-		t.Fatalf("inspect vox_app execute privileges: %v", err)
+		t.Fatalf("inspect tone_app execute privileges: %v", err)
 	}
 	if !canExecChain || !canExecSIPReg {
-		t.Fatalf("expected vox_app EXECUTE on new vox_sys functions, got chain=%v sip_reg=%v", canExecChain, canExecSIPReg)
+		t.Fatalf("expected tone_app EXECUTE on new tone_sys functions, got chain=%v sip_reg=%v", canExecChain, canExecSIPReg)
 	}
 }
 
@@ -603,7 +603,7 @@ func TestNormalizeSchemaSpecAndPutSchema(t *testing.T) {
 	}
 
 	// End-to-end PutSchema normalizes top-level array before storing in PG.
-	if strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")) == "" {
+	if strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")) == "" {
 		return
 	}
 	st, _ := setupRLSStore(t)
@@ -638,8 +638,8 @@ func TestNormalizeSchemaSpecAndPutSchema(t *testing.T) {
 }
 
 func TestProviderCredLocalOmniRoundTrip(t *testing.T) {
-	if strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")) == "" {
-		t.Skip("VOX_TEST_PG_DSN is not set; skipping local_omni provider_creds PG17 test")
+	if strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")) == "" {
+		t.Skip("TONE_TEST_PG_DSN is not set; skipping local_omni provider_creds PG17 test")
 	}
 	st, _ := setupRLSStore(t)
 	ctx := context.Background()

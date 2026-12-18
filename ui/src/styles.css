@@ -211,13 +211,13 @@ body,
   border-radius: 9999px;
 }
 
-@keyframes vox-pulse {
+@keyframes tone-pulse {
   0%, 100% { opacity: 0.45; }
   50% { opacity: 0.95; }
 }
 
-.vox-pulse {
-  animation: vox-pulse 2s ease-in-out infinite;
+.tone-pulse {
+  animation: tone-pulse 2s ease-in-out infinite;
 }
 
 @keyframes dot-wave {
@@ -254,7 +254,7 @@ body,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .vox-pulse,
+  .tone-pulse,
   .caret {
     animation: none !important;
   }

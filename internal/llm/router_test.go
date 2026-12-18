@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/tenant"
+	"tone/internal/tenant"
 )
 
 type fakeCredResolver struct {
@@ -203,7 +203,7 @@ func TestTenantRouter_FourTierWaterfallAndOpsManagedLock(t *testing.T) {
 		t.Fatalf("expected reasoning_effort=none and enable_thinking=false in request")
 	}
 
-	// Switch tenant to ops_managed and trigger vox_cred_epoch hot invalidation.
+	// Switch tenant to ops_managed and trigger tone_cred_epoch hot invalidation.
 	resolver.mu.Lock()
 	for i := range resolver.entries["t1|chat"] {
 		resolver.entries["t1|chat"][i].ModelMode = ModeOpsManaged

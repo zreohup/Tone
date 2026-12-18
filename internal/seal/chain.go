@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	EnvelopeVersion     = "vox.seal.v2"
+	EnvelopeVersion     = "tone.seal.v2"
 	SampleRate8k        = 8000
 	StereoChannels      = 2
 	BitsPerSample16     = 16

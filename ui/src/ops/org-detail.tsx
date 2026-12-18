@@ -182,7 +182,7 @@ export function OrgDetailPanel({
       if (!tid) return
       setLoading(true)
       setErrMsg('')
-      const headers = grant.trim() ? { 'X-Vox-Support-Grant': grant.trim() } : undefined
+      const headers = grant.trim() ? { 'X-Tone-Support-Grant': grant.trim() } : undefined
       const base = `/api/v1/ops/tenants/${encodeURIComponent(tid)}`
       try {
         if (activeTab === 'overview') {

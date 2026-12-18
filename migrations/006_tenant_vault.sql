@@ -1,6 +1,6 @@
 -- 006_tenant_vault.sql: Wave 9 tenant governance locks, ops self-lock protection,
 -- trunk reverse-reg/probe extensions, 23rd RLS table (provider_creds), and
--- vox_sys narrow routines (#12 sys_resolve_provider_cred, #13 sys_touch_sip_registration).
+-- tone_sys narrow routines (#12 sys_resolve_provider_cred, #13 sys_touch_sip_registration).
 
 -- 1. public.tenants governance lock & credential cache epoch extensions
 ALTER TABLE public.tenants
@@ -89,7 +89,7 @@ UPDATE public.trunks
 -- 3. 23rd RLS table: public.provider_creds
 CREATE TABLE IF NOT EXISTS public.provider_creds (
     tenant_id    TEXT NOT NULL DEFAULT 'local' REFERENCES public.tenants(tenant_id) ON DELETE CASCADE,
-    id           TEXT NOT NULL DEFAULT ('prc_' || public.vox_id7()),
+    id           TEXT NOT NULL DEFAULT ('prc_' || public.tone_id7()),
     category     TEXT NOT NULL CHECK (category IN ('chat', 'realtime', 'asr', 'tts')),
     protocol     TEXT NOT NULL CHECK (protocol IN (
         'openai_compat', 'anthropic_compat', 'strata_local',
@@ -128,7 +128,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_provider_creds_default
 CREATE INDEX IF NOT EXISTS idx_provider_creds_lookup
     ON public.provider_creds (tenant_id, category, enabled, priority ASC);
 
-ALTER TABLE public.provider_creds OWNER TO vox_migrator;
+ALTER TABLE public.provider_creds OWNER TO tone_migrator;
 ALTER TABLE public.provider_creds ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.provider_creds FORCE ROW LEVEL SECURITY;
 
@@ -137,18 +137,18 @@ CREATE POLICY provider_creds_rls ON public.provider_creds
     USING (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''))
     WITH CHECK (tenant_id = NULLIF(current_setting('app.tenant_id', true), ''));
 
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.provider_creds TO vox_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.provider_creds TO vox_sys;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.provider_creds TO tone_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.provider_creds TO tone_sys;
 
 -- 4. Partition-friendly fallback index for non-UUID external call ID lookups
 CREATE INDEX IF NOT EXISTS idx_calls_tenant_ext_id_desc
     ON public.calls (tenant_id, ext_call_id, id DESC)
     WHERE ext_call_id <> '';
 
--- 5. Update vox_sys.sys_ops_list_tenants() and sys_due_brief_tenants() to exclude 'ops'
+-- 5. Update tone_sys.sys_ops_list_tenants() and sys_due_brief_tenants() to exclude 'ops'
 --    and surface governance columns.
-DROP FUNCTION IF EXISTS vox_sys.sys_ops_list_tenants();
-CREATE OR REPLACE FUNCTION vox_sys.sys_ops_list_tenants()
+DROP FUNCTION IF EXISTS tone_sys.sys_ops_list_tenants();
+CREATE OR REPLACE FUNCTION tone_sys.sys_ops_list_tenants()
 RETURNS TABLE (
     tenant_id             TEXT,
     code                  TEXT,
@@ -273,11 +273,11 @@ AS $$
     WHERE t.tenant_id <> 'ops'
     ORDER BY t.created_at ASC, t.tenant_id ASC;
 $$;
-ALTER FUNCTION vox_sys.sys_ops_list_tenants() OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_ops_list_tenants() FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_ops_list_tenants() TO vox_app;
+ALTER FUNCTION tone_sys.sys_ops_list_tenants() OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_ops_list_tenants() FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_ops_list_tenants() TO tone_app;
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_due_brief_tenants(p_now TIMESTAMPTZ DEFAULT NOW())
+CREATE OR REPLACE FUNCTION tone_sys.sys_due_brief_tenants(p_now TIMESTAMPTZ DEFAULT NOW())
 RETURNS TABLE (tenant_id TEXT)
 LANGUAGE sql
 SECURITY DEFINER
@@ -294,12 +294,12 @@ AS $$
       AND b.remind_fired_at IS NULL
     ORDER BY b.tenant_id ASC;
 $$;
-ALTER FUNCTION vox_sys.sys_due_brief_tenants(TIMESTAMPTZ) OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_due_brief_tenants(TIMESTAMPTZ) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_due_brief_tenants(TIMESTAMPTZ) TO vox_app;
+ALTER FUNCTION tone_sys.sys_due_brief_tenants(TIMESTAMPTZ) OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_due_brief_tenants(TIMESTAMPTZ) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_due_brief_tenants(TIMESTAMPTZ) TO tone_app;
 
--- 6. vox_sys narrow function #12: sys_resolve_provider_cred
-CREATE OR REPLACE FUNCTION vox_sys.sys_resolve_provider_cred(
+-- 6. tone_sys narrow function #12: sys_resolve_provider_cred
+CREATE OR REPLACE FUNCTION tone_sys.sys_resolve_provider_cred(
     p_tenant_id TEXT,
     p_category  TEXT,
     p_cred_id   TEXT DEFAULT NULL
@@ -357,12 +357,12 @@ AS $$
         c.updated_at DESC,
         c.id ASC;
 $$;
-ALTER FUNCTION vox_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) TO vox_app;
+ALTER FUNCTION tone_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_resolve_provider_cred(TEXT, TEXT, TEXT) TO tone_app;
 
--- 7. vox_sys narrow function #13: sys_touch_sip_registration
-CREATE OR REPLACE FUNCTION vox_sys.sys_touch_sip_registration(
+-- 7. tone_sys narrow function #13: sys_touch_sip_registration
+CREATE OR REPLACE FUNCTION tone_sys.sys_touch_sip_registration(
     p_tenant_id   TEXT,
     p_trunk_id    TEXT,
     p_source_addr TEXT,
@@ -416,12 +416,12 @@ BEGIN
        AND id = p_trunk_id;
 
     IF v_prev_reg IS NULL OR v_prev_addr IS DISTINCT FROM v_src THEN
-        PERFORM pg_notify('vox_trunk_changed', p_tenant_id);
+        PERFORM pg_notify('tone_trunk_changed', p_tenant_id);
     END IF;
 
     RETURN true;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) TO vox_app;
+ALTER FUNCTION tone_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_touch_sip_registration(TEXT, TEXT, TEXT, TEXT, TEXT, INT) TO tone_app;

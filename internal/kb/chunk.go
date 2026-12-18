@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 const (

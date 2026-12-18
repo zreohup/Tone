@@ -22,7 +22,7 @@ var (
 	reDiagBearer        = regexp.MustCompile(`(?i)\bBearer\s+(?:\[REDACTED\]|[^\s"',;&\]}\\]+)`)
 	reDiagDSBot         = regexp.MustCompile(`\bdsb_live_[A-Za-z0-9_-]+`)
 	reDiagSK            = regexp.MustCompile(`\bsk-[A-Za-z0-9._-]{3,}`)
-	reDiagVoxTok        = regexp.MustCompile(`\b(vst|vct|vrt)_[A-Za-z0-9._~+/=-]+`)
+	reDiagToneTok        = regexp.MustCompile(`\b(vst|vct|vrt)_[A-Za-z0-9._~+/=-]+`)
 	reDiagInline        = regexp.MustCompile(`(?i)\b([a-z0-9_.-]*(?:key|token|secret|password|pwd|authorization))\s*([=:])\s*(?:Bearer\s+)?(?:(?:sk-|dsb_live_|vst_|vct_|vrt_)?\[REDACTED\]|[^\s"',;&\]}]+)`)
 	reDiagIntlPhone     = regexp.MustCompile(`(\+\d{1,3})(?:[- ]?\d){3,}[- ]?(\d{4})\b`)
 	reDiagCNMobile      = regexp.MustCompile(`\b(1[3-9]\d)\d{4}(\d{4})\b`)
@@ -40,7 +40,7 @@ func RedactText(input string) string {
 	s = reDiagBearer.ReplaceAllString(s, "Bearer [REDACTED]")
 	s = reDiagDSBot.ReplaceAllString(s, "dsb_live_[REDACTED]")
 	s = reDiagSK.ReplaceAllString(s, "sk-[REDACTED]")
-	s = reDiagVoxTok.ReplaceAllString(s, "${1}_[REDACTED]")
+	s = reDiagToneTok.ReplaceAllString(s, "${1}_[REDACTED]")
 	s = reDiagInline.ReplaceAllString(s, "${1}${2}[REDACTED]")
 	s = reDiagIntlPhone.ReplaceAllString(s, "${1}****${2}")
 	s = reDiagCNMobile.ReplaceAllString(s, "${1}****${2}")
@@ -209,7 +209,7 @@ func (s *Store) UpsertDiagIncident(ctx context.Context, tenantID string, in Diag
 					user_id, occurrences, dispatched_at, dsbot_pending, thread_key,
 					first_seen_at, last_seen_at
 				) VALUES (
-					$1, COALESCE(NULLIF($2, ''), public.vox_id7()), $3, $4, $5, 'open',
+					$1, COALESCE(NULLIF($2, ''), public.tone_id7()), $3, $4, $5, 'open',
 					$6, $7, $8, $9, $10::text::jsonb,
 					$11, $12, $13, $14, $15,
 					$16, 1, NOW(), $17, $18,
@@ -657,7 +657,7 @@ func (s *Store) GetDiagOutboxStats(ctx context.Context, tenantID string) (DiagOu
 }
 
 // CheckMonthlyPartitionsReady verifies whether current and next UTC month partitions exist
-// for co-located calls and audits tables in vox_parts.
+// for co-located calls and audits tables in tone_parts.
 func (s *Store) CheckMonthlyPartitionsReady(ctx context.Context) (currentReady bool, nextReady bool, err error) {
 	if s == nil || s.pool == nil {
 		return false, false, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -672,20 +672,20 @@ func (s *Store) CheckMonthlyPartitionsReady(ctx context.Context) (currentReady b
 			EXISTS (
 				SELECT 1 FROM pg_catalog.pg_class c
 				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'vox_parts' AND c.relname = 'calls_' || m.cur_ym
+				WHERE n.nspname = 'tone_parts' AND c.relname = 'calls_' || m.cur_ym
 			) AND EXISTS (
 				SELECT 1 FROM pg_catalog.pg_class c
 				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'vox_parts' AND c.relname = 'audits_' || m.cur_ym
+				WHERE n.nspname = 'tone_parts' AND c.relname = 'audits_' || m.cur_ym
 			),
 			EXISTS (
 				SELECT 1 FROM pg_catalog.pg_class c
 				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'vox_parts' AND c.relname = 'calls_' || m.nxt_ym
+				WHERE n.nspname = 'tone_parts' AND c.relname = 'calls_' || m.nxt_ym
 			) AND EXISTS (
 				SELECT 1 FROM pg_catalog.pg_class c
 				JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-				WHERE n.nspname = 'vox_parts' AND c.relname = 'audits_' || m.nxt_ym
+				WHERE n.nspname = 'tone_parts' AND c.relname = 'audits_' || m.nxt_ym
 			)
 		FROM months m
 	`).Scan(&currentReady, &nextReady)

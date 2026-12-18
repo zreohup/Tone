@@ -170,9 +170,9 @@ func CustomerStereoRecordVars(callID string, recordPath string) (map[string]stri
 		"RECORD_MIN_SEC":              "0",
 		"record_sample_rate":          DefaultRecordRateHz,
 		"enable_file_write_buffering": "true",
-		"vox_call_id":                 cid,
-		"vox_customer_channel":        CustomerRightChannel,
-		"vox_record_path":             cleanPath,
+		"tone_call_id":                 cid,
+		"tone_customer_channel":        CustomerRightChannel,
+		"tone_record_path":             cleanPath,
 	}, nil
 }
 
@@ -221,7 +221,7 @@ func BuildUUIDStereoRecordCommands(channelUUID string, callID string, recordPath
 		assigns = append(assigns, k+"="+vars[k])
 	}
 	setVarCmd = fmt.Sprintf("api uuid_setvar_multi %s %s", uuid, strings.Join(assigns, ";"))
-	recordCmd = fmt.Sprintf("api uuid_record %s start %s", uuid, vars["vox_record_path"])
+	recordCmd = fmt.Sprintf("api uuid_record %s start %s", uuid, vars["tone_record_path"])
 	return setVarCmd, recordCmd, nil
 }
 

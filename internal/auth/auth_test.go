@@ -28,7 +28,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type testSRV struct {
@@ -119,11 +119,11 @@ func TestDiscoverPipelineAndCertPinning(t *testing.T) {
 	// P0 file load
 	tmpDir := t.TempDir()
 	p0Path := filepath.Join(tmpDir, "endpoint.json")
-	if err := os.WriteFile(p0Path, []byte(`{"url":"https://vox.internal:8443","tenant_code":"local","ca_sha256":"`+pinHex+`"}`), 0o600); err != nil {
+	if err := os.WriteFile(p0Path, []byte(`{"url":"https://tone.internal:8443","tenant_code":"local","ca_sha256":"`+pinHex+`"}`), 0o600); err != nil {
 		t.Fatalf("write p0 file: %v", err)
 	}
 	cfg, err := DiscoverEndpoint(context.Background(), DiscoverOpts{EndpointFilePath: p0Path})
-	if err != nil || cfg.Source != "p0_file" || cfg.URL != "https://vox.internal:8443" {
+	if err != nil || cfg.Source != "p0_file" || cfg.URL != "https://tone.internal:8443" {
 		t.Fatalf("P0 discovery failed: cfg=%+v err=%v", cfg, err)
 	}
 
@@ -132,8 +132,8 @@ func TestDiscoverPipelineAndCertPinning(t *testing.T) {
 		EndpointFilePath: filepath.Join(tmpDir, "missing.json"),
 		SearchDomains:    []string{"corp.local"},
 		SRV: testSRV{
-			srvs: map[string][]*net.SRV{"_voxd._tcp.corp.local": {{Target: "voice.corp.local.", Port: 8443, Priority: 1, Weight: 10}}},
-			txts: map[string][]string{"_voxd._tcp.corp.local": {"tenant=org_1;ca_sha256=" + pinHex}},
+			srvs: map[string][]*net.SRV{"_toned._tcp.corp.local": {{Target: "voice.corp.local.", Port: 8443, Priority: 1, Weight: 10}}},
+			txts: map[string][]string{"_toned._tcp.corp.local": {"tenant=org_1;ca_sha256=" + pinHex}},
 		},
 	})
 	if err != nil || cfg.Source != "p1_dns_srv" || cfg.TenantCode != "org_1" || cfg.CASHA256 != pinHex {
@@ -182,7 +182,7 @@ func TestDiscoverPipelineAndCertPinning(t *testing.T) {
 			http.NotFound(w, r)
 			return
 		}
-		_, _ = w.Write([]byte(`{"url":"https://alpha.vox.cloud","tenant_code":"org_alpha"}`))
+		_, _ = w.Write([]byte(`{"url":"https://alpha.tone.cloud","tenant_code":"org_alpha"}`))
 	}))
 	defer portal.Close()
 	cfg, err = DiscoverEndpoint(context.Background(), DiscoverOpts{
@@ -191,7 +191,7 @@ func TestDiscoverPipelineAndCertPinning(t *testing.T) {
 		ShortCode:        "ALPHA-01",
 		CloudPortalURL:   portal.URL,
 	})
-	if err != nil || cfg.Source != "p2_cloud_short_code" || cfg.URL != "https://alpha.vox.cloud" {
+	if err != nil || cfg.Source != "p2_cloud_short_code" || cfg.URL != "https://alpha.tone.cloud" {
 		t.Fatalf("P2 cloud failed: cfg=%+v err=%v", cfg, err)
 	}
 
@@ -207,7 +207,7 @@ func TestDiscoverPipelineAndCertPinning(t *testing.T) {
 	// Verify mDNS wire packet parser directly.
 	var pkt bytes.Buffer
 	pkt.Write([]byte{0, 0, 0x84, 0, 0, 0, 0, 2, 0, 0, 0, 0})
-	// Answer 1: SRV (_voxd._tcp.local -> voxd.local:8443)
+	// Answer 1: SRV (_toned._tcp.local -> toned.local:8443)
 	pkt.Write([]byte{5, '_', 'v', 'o', 'x', 'd', 4, '_', 't', 'c', 'p', 5, 'l', 'o', 'c', 'a', 'l', 0})
 	pkt.Write([]byte{0, 33, 0, 1, 0, 0, 0, 60})
 	rdata := []byte{0, 0, 0, 0, byte(8443 >> 8), byte(8443 & 0xff), 4, 'v', 'o', 'x', 'd', 5, 'l', 'o', 'c', 'a', 'l', 0}
@@ -283,11 +283,11 @@ func TestJWTLifecyclePwdResetAndRevocation(t *testing.T) {
 	if err != nil || got.Cnf.JKT != SPKIThumbprint(spki) {
 		t.Fatalf("VerifyAccessToken failed: got=%+v err=%v", got, err)
 	}
-	if uVal, kErr := kv.Get(context.Background(), "vox:uver:local:usr_1"); kErr != nil || uVal != "1:active" {
-		t.Fatalf("expected vox:uver:local:usr_1=1:active, got %q err=%v", uVal, kErr)
+	if uVal, kErr := kv.Get(context.Background(), "tone:uver:local:usr_1"); kErr != nil || uVal != "1:active" {
+		t.Fatalf("expected tone:uver:local:usr_1=1:active, got %q err=%v", uVal, kErr)
 	}
-	if tVal, kErr := kv.Get(context.Background(), "vox:tstatus:local"); kErr != nil || tVal != "active" {
-		t.Fatalf("expected vox:tstatus:local=active, got %q err=%v", tVal, kErr)
+	if tVal, kErr := kv.Get(context.Background(), "tone:tstatus:local"); kErr != nil || tVal != "active" {
+		t.Fatalf("expected tone:tstatus:local=active, got %q err=%v", tVal, kErr)
 	}
 
 	// Instant revocation (<50ms via Redis hot cache)
@@ -404,7 +404,7 @@ func TestPoPAndEmergencyStepUpAndGrace(t *testing.T) {
 		t.Fatalf("expected immediate session_revoked after active kick, got %v", err)
 	}
 
-	// :8081 X-Vox-StepUp TOTP
+	// :8081 X-Tone-StepUp TOTP
 	secret, err := GenerateTOTPSecret()
 	if err != nil {
 		t.Fatalf("GenerateTOTPSecret: %v", err)
@@ -751,14 +751,14 @@ func TestRBACArgon2idTOTPAndCanonicalErrors(t *testing.T) {
 	if err := ValidatePasswordComplexity("alllowercase1"); err == nil {
 		t.Fatalf("expected 2-class password rejected")
 	}
-	hash, err := HashPassword("VoxSecure#2026")
+	hash, err := HashPassword("ToneSecure#2026")
 	if err != nil {
 		t.Fatalf("HashPassword: %v", err)
 	}
 	if !strings.HasPrefix(hash, "$argon2id$v=19$m=65536,t=3,p=4$") {
 		t.Fatalf("unexpected argon2id PHC format: %s", hash)
 	}
-	if ok, vErr := VerifyArgon2id("VoxSecure#2026", hash); vErr != nil || !ok {
+	if ok, vErr := VerifyArgon2id("ToneSecure#2026", hash); vErr != nil || !ok {
 		t.Fatalf("VerifyArgon2id valid failed: ok=%v err=%v", ok, vErr)
 	}
 	if ok, _ := VerifyArgon2id("WrongPassword#1", hash); ok {
@@ -770,7 +770,7 @@ func TestRBACArgon2idTOTPAndCanonicalErrors(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GenerateTOTPSecret: %v", err)
 	}
-	uri := ProvisioningURI("Vox", "admin@local", sec)
+	uri := ProvisioningURI("Tone", "admin@local", sec)
 	if !strings.HasPrefix(uri, "otpauth://totp/") {
 		t.Fatalf("unexpected provisioning uri: %s", uri)
 	}
@@ -794,9 +794,9 @@ func TestRBACArgon2idTOTPAndCanonicalErrors(t *testing.T) {
 }
 
 func TestPG17AuthStoreAndVDILiveFence(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN not set")
+		t.Skip("TONE_TEST_PG_DSN not set")
 	}
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, dsn)
@@ -808,8 +808,8 @@ func TestPG17AuthStoreAndVDILiveFence(t *testing.T) {
 	if err := store.Migrate(ctx, adminPool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	const appRole = "vox_rls_app"
-	const appPass = "vox_rls_secret_2026"
+	const appRole = "tone_rls_app"
+	const appPass = "tone_rls_secret_2026"
 	if err := store.EnsureAppRole(ctx, adminPool, appRole, appPass); err != nil {
 		t.Fatalf("ensure app role: %v", err)
 	}

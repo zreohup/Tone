@@ -1,0 +1,1729 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Tone × DS Bot 语音工作台 · 交互原型</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    html, body {
+      height: 100%;
+      overflow: hidden;
+    }
+
+    .app-shell {
+      display: flex;
+      height: 100vh;
+      width: 100vw;
+      background: var(--bt-main);
+    }
+
+    /* Left 280px DS Bot Mist Sidebar */
+    .sidebar {
+      width: 280px;
+      flex-shrink: 0;
+      background: var(--bt-sidebar);
+      border-right: 1px solid var(--bt-line);
+      display: flex;
+      flex-direction: column;
+      user-select: none;
+      position: relative;
+      z-index: 30;
+    }
+
+    .sb-head {
+      height: 52px;
+      padding: 0 16px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+
+    .sb-brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+
+    .sb-logo {
+      width: 28px;
+      height: 28px;
+      border-radius: 8px;
+      corner-shape: superellipse(1.5);
+      background: var(--bt-accent);
+      color: var(--bt-accent-ink);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      font-size: 14px;
+      flex-shrink: 0;
+    }
+
+    .sb-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--bt-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sb-mode-badge {
+      font-size: 10px;
+      padding: 2px 6px;
+      border-radius: 4px;
+      background: var(--bt-accent-soft);
+      color: var(--bt-accent);
+      font-weight: 500;
+      white-space: nowrap;
+    }
+
+    .sb-nav {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sb-divider {
+      height: 1px;
+      background: var(--bt-line);
+      margin: 8px 6px;
+      flex-shrink: 0;
+    }
+
+    .sb-group {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sb-item {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      height: 36px;
+      padding: 0 10px;
+      border-radius: var(--bt-r-row);
+      corner-shape: superellipse(1.5);
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .sb-item:hover {
+      background: var(--bt-hover);
+      color: var(--bt-ink);
+    }
+
+    .sb-item.active {
+      background: var(--bt-card);
+      color: var(--bt-ink);
+      box-shadow: var(--bt-sh-1);
+    }
+
+    .sb-item svg {
+      width: 16px;
+      height: 16px;
+      flex-shrink: 0;
+      opacity: 0.82;
+    }
+
+    .sb-item.active svg {
+      color: var(--bt-accent);
+      opacity: 1;
+    }
+
+    .sb-item-text {
+      flex: 1;
+      min-width: 0;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .sb-arrow {
+      font-size: 12px;
+      color: var(--bt-ink-3);
+      transition: transform 0.16s ease;
+      flex-shrink: 0;
+    }
+
+    .sb-group.open > .sb-item .sb-arrow {
+      transform: rotate(90deg);
+      color: var(--bt-ink-2);
+    }
+
+    .sb-sublist {
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+      padding: 2px 0 4px 26px;
+    }
+
+    .sb-group.open > .sb-sublist {
+      display: flex;
+    }
+
+    .sb-subitem {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: var(--bt-r-md);
+      corner-shape: superellipse(1.5);
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .sb-subitem:hover {
+      background: var(--bt-hover);
+      color: var(--bt-ink);
+    }
+
+    .sb-subitem.active {
+      background: var(--bt-card);
+      color: var(--bt-accent);
+      box-shadow: var(--bt-sh-1);
+    }
+
+    .sb-item-badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--bt-tag-bg);
+      color: var(--bt-tag-ink);
+    }
+
+    /* Hover Flyout Submenu Card */
+    .sb-flyout {
+      position: fixed;
+      left: 274px;
+      top: 60px;
+      min-width: 212px;
+      padding: 6px;
+      border-radius: var(--bt-r-card);
+      corner-shape: superellipse(1.5);
+      background: var(--bt-card);
+      border: 0.5px solid var(--bt-line-2);
+      box-shadow: var(--bt-sh-2);
+      z-index: 55;
+      display: none;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .sb-flyout.show {
+      display: flex;
+    }
+
+    .sb-flyout-head {
+      padding: 6px 10px 6px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--bt-ink-3);
+      border-bottom: 1px solid var(--bt-line);
+      margin-bottom: 4px;
+    }
+
+    .sb-flyout-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      height: 32px;
+      padding: 0 10px;
+      border: none;
+      border-radius: var(--bt-r-sm);
+      background: transparent;
+      color: var(--bt-ink);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+    }
+
+    .sb-flyout-item:hover {
+      background: var(--bt-hover);
+      color: var(--bt-accent);
+    }
+
+    /* Sidebar Menu Item Annotation Controls */
+    .sb-anno-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      height: 20px;
+      padding: 0 6px;
+      border-radius: 999px;
+      border: 1px solid var(--bt-line-2);
+      background: var(--bt-card);
+      color: var(--bt-ink-2);
+      font-size: 10px;
+      font-weight: 500;
+      cursor: pointer;
+      opacity: 0;
+      flex-shrink: 0;
+      transition: opacity 0.12s ease, border-color 0.12s ease, color 0.12s ease;
+    }
+
+    .sb-item:hover .sb-anno-btn,
+    .sb-subitem:hover .sb-anno-btn,
+    .sb-flyout-item:hover .sb-anno-btn,
+    .sb-anno-btn:focus-visible,
+    .sb-anno-btn.has-anno {
+      opacity: 1;
+    }
+
+    .sb-anno-btn:hover {
+      border-color: var(--bt-accent);
+      color: var(--bt-accent);
+    }
+
+    .sb-anno-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      corner-shape: round;
+      flex-shrink: 0;
+    }
+
+    .sb-anno-btn.state-keep {
+      background: var(--bt-accent-soft);
+      border-color: color-mix(in srgb, var(--bt-accent) 32%, transparent);
+      color: var(--bt-accent);
+    }
+    .sb-anno-btn.state-keep .sb-anno-dot { background: var(--bt-accent); }
+
+    .sb-anno-btn.state-modify {
+      background: var(--bt-warn-soft);
+      border-color: color-mix(in srgb, var(--bt-star) 38%, transparent);
+      color: var(--bt-warn);
+    }
+    .sb-anno-btn.state-modify .sb-anno-dot { background: var(--bt-star); }
+
+    .sb-anno-btn.state-add {
+      background: var(--bt-green-soft);
+      border-color: color-mix(in srgb, var(--bt-green) 38%, transparent);
+      color: #008a4e;
+    }
+    body[data-ds-dark-theme] .sb-anno-btn.state-add { color: #34e095; }
+    .sb-anno-btn.state-add .sb-anno-dot { background: var(--bt-green); }
+
+    .sb-anno-btn.state-cut {
+      background: var(--bt-danger-soft);
+      border-color: color-mix(in srgb, var(--bt-danger) 38%, transparent);
+      color: var(--bt-danger);
+    }
+    .sb-anno-btn.state-cut .sb-anno-dot { background: var(--bt-danger); }
+
+    .sb-add-menu-btn {
+      margin-top: 6px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      height: 30px;
+      width: 100%;
+      border-radius: var(--bt-r-md);
+      corner-shape: superellipse(1.5);
+      border: 1px dashed var(--bt-line-2);
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .sb-add-menu-btn:hover {
+      background: var(--bt-hover);
+      color: var(--bt-accent);
+      border-color: var(--bt-accent);
+    }
+
+    .sb-foot {
+      padding: 10px;
+      border-top: 1px solid var(--bt-line);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+
+    .sb-foot-btn {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: var(--bt-r-row);
+      corner-shape: superellipse(1.5);
+      border: none;
+      background: transparent;
+      color: var(--bt-ink);
+      font-size: 13px;
+      font-weight: 500;
+      cursor: pointer;
+      width: 100%;
+      text-align: left;
+      transition: background 0.12s ease;
+    }
+
+    .sb-foot-btn:hover {
+      background: var(--bt-hover);
+    }
+
+    .sb-copyright {
+      padding: 6px 10px 2px;
+      font-size: 11px;
+      color: var(--bt-ink-3);
+      text-align: center;
+    }
+
+    /* Right Main Stage */
+    .main-col {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bt-main);
+    }
+
+    .topbar {
+      height: 52px;
+      flex-shrink: 0;
+      padding: 0 14px;
+      border-bottom: 1px solid var(--bt-line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bt-main);
+    }
+
+    /* Top Multi-Tab Strip */
+    .tab-strip {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      overflow-x: auto;
+      padding: 4px 0;
+      scrollbar-width: none;
+    }
+
+    .tab-strip::-webkit-scrollbar {
+      display: none;
+    }
+
+    .top-tab {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 30px;
+      padding: 0 10px;
+      border-radius: var(--bt-r-md);
+      corner-shape: superellipse(1.5);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+    }
+
+    .top-tab:hover {
+      background: var(--bt-hover);
+      color: var(--bt-ink);
+    }
+
+    .top-tab.active {
+      background: var(--bt-card);
+      color: var(--bt-ink);
+      border-color: var(--bt-line);
+      box-shadow: var(--bt-sh-1);
+    }
+
+    .top-tab-close {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      corner-shape: round;
+      font-size: 11px;
+      color: var(--bt-ink-3);
+      transition: background 0.12s ease, color 0.12s ease;
+    }
+
+    .top-tab-close:hover {
+      background: var(--bt-active);
+      color: var(--bt-ink);
+    }
+
+    .tb-open-link {
+      font-size: 12px;
+      color: var(--bt-ink-3);
+      text-decoration: none;
+      padding: 4px 7px;
+      border-radius: var(--bt-r-sm);
+      white-space: nowrap;
+      flex-shrink: 0;
+      transition: color 0.12s ease, background 0.12s ease;
+    }
+
+    .tb-open-link:hover {
+      color: var(--bt-accent);
+      background: var(--bt-hover);
+    }
+
+    .tb-right {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: nowrap;
+      flex-shrink: 0;
+    }
+
+    .kbd-hint {
+      font-family: var(--bt-mono);
+      font-size: 11px;
+      padding: 1px 5px;
+      border-radius: 4px;
+      background: var(--bt-tag-bg);
+      color: var(--bt-ink-2);
+    }
+
+    .anno-count-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 5px;
+      border-radius: 999px;
+      corner-shape: round;
+      background: var(--bt-accent);
+      color: var(--bt-accent-ink);
+      font-size: 11px;
+      font-weight: 600;
+    }
+
+    .stage-wrap {
+      flex: 1;
+      position: relative;
+      min-height: 0;
+      background: var(--bt-main);
+    }
+
+    #stage-frame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+      background: var(--bt-main);
+    }
+
+    /* Native DS Bot Read-only Notice */
+    .native-notice {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 32px;
+      background: var(--bt-main);
+    }
+
+    .native-notice.show {
+      display: flex;
+    }
+
+    .native-card {
+      max-width: 520px;
+      width: 100%;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 16px;
+      corner-shape: superellipse(1.5);
+      padding: 28px;
+      text-align: center;
+      box-shadow: var(--bt-sh-1);
+    }
+
+    .native-icon {
+      width: 52px;
+      height: 52px;
+      margin: 0 auto 14px;
+      border-radius: 14px;
+      background: var(--bt-accent-soft);
+      color: var(--bt-accent);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: 600;
+    }
+
+    /* Settings Modal (1100 x 780) */
+    .settings-modal {
+      width: min(1100px, calc(100vw - 48px));
+      height: min(780px, calc(100vh - 48px));
+      max-height: calc(100vh - 48px);
+      border-radius: var(--bt-r-set);
+      corner-shape: superellipse(1.5);
+      background: var(--bt-main);
+      border: 0.5px solid var(--bt-line-2);
+      box-shadow: var(--bt-sh-4);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+      position: relative;
+    }
+
+    .settings-close-float {
+      position: absolute;
+      top: 12px;
+      right: 14px;
+      z-index: 10;
+    }
+
+    #settings-frame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+    }
+
+    /* Command Palette */
+    .cmd-modal {
+      width: min(560px, 100%);
+      background: var(--bt-card);
+      border: 0.5px solid var(--bt-line-2);
+      border-radius: 14px;
+      corner-shape: superellipse(1.5);
+      box-shadow: var(--bt-sh-4);
+      overflow: hidden;
+      margin-bottom: 12vh;
+    }
+
+    .cmd-input-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--bt-line);
+    }
+
+    .cmd-input {
+      flex: 1;
+      border: none;
+      background: transparent;
+      font-size: 14px;
+      color: var(--bt-ink);
+      outline: none;
+    }
+
+    .cmd-list {
+      max-height: 360px;
+      overflow-y: auto;
+      padding: 6px;
+    }
+
+    .cmd-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      border-radius: var(--bt-r-md);
+      background: transparent;
+      color: var(--bt-ink);
+      font-size: 13px;
+      text-align: left;
+      cursor: pointer;
+    }
+
+    .cmd-item:hover, .cmd-item.selected {
+      background: var(--bt-hover);
+    }
+
+    /* Annotation List Drawer */
+    .anno-card {
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-card);
+      padding: 12px;
+      margin-bottom: 10px;
+    }
+
+    .anno-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .anno-card-note {
+      margin-top: 8px;
+      padding: 8px 10px;
+      border-radius: var(--bt-r-md);
+      background: var(--bt-bubble);
+      font-size: 12px;
+      line-height: 18px;
+      color: var(--bt-ink);
+      white-space: pre-wrap;
+    }
+
+    .transfer-item {
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-card);
+      padding: 12px 14px;
+      margin-bottom: 10px;
+    }
+  </style>
+</head>
+<body data-page-name="Tone × DS Bot 主壳">
+  <div class="app-shell">
+    <!-- Left 280px Sidebar -->
+    <aside class="sidebar">
+      <div class="sb-head">
+        <div class="sb-brand">
+          <div class="sb-logo">T</div>
+          <span class="sb-title" id="sb-brand-title">Tone 语音工作台</span>
+        </div>
+        <span class="sb-mode-badge" id="sb-mode-badge">原型评审</span>
+      </div>
+
+      <!-- Tone Voice Workspace 2-Level Nav (Rendered by JS) -->
+      <nav class="sb-nav" id="nav-tone" aria-label="语音工作台菜单"></nav>
+
+      <!-- DS Bot Native Sidebar (Shown in native mode) -->
+      <nav class="sb-nav" id="nav-dsbot" style="display:none;" aria-label="DS Bot 原厂会话">
+        <button type="button" class="bt-btn pri" style="width:100%;margin-bottom:10px;" onclick="ToneProto.toast('原厂 DS Bot 新会话在 ./ds-bot 宿主中运行')">+ 新会话</button>
+        <div style="padding:8px 10px 4px;font-size:11px;color:var(--bt-ink-3);">原厂保留会话列表</div>
+        <button type="button" class="sb-item active" onclick="ToneProto.toast('原厂 DS Bot 会话视图只读示意')">
+          <span class="sb-item-text">高意向线索批量重呼审批</span>
+          <span class="bt-weak" style="font-size:11px;">刚刚</span>
+        </button>
+        <button type="button" class="sb-item" onclick="ToneProto.toast('原厂 DS Bot 会话视图只读示意')">
+          <span class="sb-item-text">外呼转化率周报复盘</span>
+          <span class="bt-weak" style="font-size:11px;">2 小时前</span>
+        </button>
+        <button type="button" class="sb-item" onclick="ToneProto.toast('原厂 DS Bot 会话视图只读示意')">
+          <span class="sb-item-text">敏感词触发工单汇总</span>
+          <span class="bt-weak" style="font-size:11px;">昨天</span>
+        </button>
+      </nav>
+
+      <!-- Fixed Bottom Actions -->
+      <div class="sb-foot">
+        <button type="button" class="sb-foot-btn" id="btn-open-settings">
+          <span>⚙</span>
+          <span>设置</span>
+        </button>
+        <button type="button" class="sb-foot-btn" id="btn-mode-switch">
+          <span>⇄</span>
+          <span id="mode-switch-label">切换至 DS Bot 原厂模式</span>
+        </button>
+        <div class="sb-copyright">版权所有 浙江星瀚云科技有限公司</div>
+      </div>
+    </aside>
+
+    <!-- Floating Hover Flyout Submenu -->
+    <div class="sb-flyout" id="sb-flyout" role="menu" aria-label="二级快捷菜单"></div>
+
+    <!-- Main Stage Column -->
+    <main class="main-col">
+      <header class="topbar">
+        <div class="tab-strip" id="tab-strip" role="tablist" aria-label="已打开页面标签"></div>
+        <a class="tb-open-link" id="open-standalone" href="./01-home.html" target="_blank" rel="noopener" title="在新窗口打开当前页">新窗口 ↗</a>
+        <div class="tb-right">
+          <button type="button" class="bt-btn sm" id="btn-cmd-k">
+            <span>跳转</span>
+            <span class="kbd-hint">⌘K</span>
+          </button>
+          <button type="button" class="bt-btn sm" id="btn-transfer">导入导出中心</button>
+          <button type="button" class="bt-btn sm" id="btn-quick-dial">临时拨号</button>
+          <button type="button" class="bt-btn sm" id="btn-theme" aria-label="深浅色切换">深色</button>
+          <button type="button" class="bt-btn sm pri" id="btn-anno-drawer">
+            <span>批注清单</span>
+            <span class="anno-count-dot" id="anno-count">0</span>
+          </button>
+        </div>
+      </header>
+
+      <div class="stage-wrap">
+        <iframe id="stage-frame" src="./01-home.html" title="原型预览主舞台"></iframe>
+
+        <!-- DS Bot Native Mode Notice -->
+        <div class="native-notice" id="native-notice">
+          <div class="native-card">
+            <div class="native-icon">DS</div>
+            <h2 style="margin:0 0 8px;font-size:17px;font-weight:600;">DS Bot 原厂模式</h2>
+            <p style="margin:0 0 18px;font-size:13px;line-height:22px;color:var(--bt-ink-2);">
+              此处严格 1:1 保留原厂 <code>./ds-bot</code> 页面与功能，零修改。<br>
+              包含原生会话流、提示词轨迹、内置业务审批卡（批准执行 / 驳回）及底部浮动输入框。
+            </p>
+            <div class="bt-flex" style="justify-content:center;">
+              <button type="button" class="bt-btn pri" id="btn-back-tone">返回 Tone 语音工作台</button>
+              <button type="button" class="bt-btn" onclick="openSettingsModal()">打开统一设置弹窗</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Settings Modal (1100 x 780) -->
+  <div class="bt-modal-bg" id="settings-modal-bg" role="dialog" aria-modal="true" aria-label="统一设置弹窗">
+    <div class="settings-modal">
+      <button type="button" class="bt-btn sm ghost settings-close-float" id="btn-close-settings" aria-label="关闭设置">✕ 关闭</button>
+      <iframe id="settings-frame" src="" title="统一设置总控台"></iframe>
+    </div>
+  </div>
+
+  <!-- Command Palette (⌘K) -->
+  <div class="bt-modal-bg" id="cmd-modal-bg" role="dialog" aria-modal="true" aria-label="快速跳转命令面板">
+    <div class="cmd-modal">
+      <div class="cmd-input-row">
+        <span style="color:var(--bt-ink-3);">⌘</span>
+        <input type="text" id="cmd-input" class="cmd-input" aria-label="搜索页面或设置项" autocomplete="off">
+        <span class="kbd-hint">ESC</span>
+      </div>
+      <div class="cmd-list" id="cmd-list"></div>
+    </div>
+  </div>
+
+  <!-- Quick Dial Modal -->
+  <div class="bt-modal-bg" id="dial-modal-bg" role="dialog" aria-modal="true" aria-label="临时拨号">
+    <div class="bt-modal">
+      <div class="bt-modal-head">
+        <div style="font-size:15px;font-weight:600;">临时拨号</div>
+        <button type="button" class="bt-btn sm ghost" data-close-dial aria-label="关闭">✕</button>
+      </div>
+      <div class="bt-modal-body bt-stack">
+        <div class="bt-field">
+          <label class="bt-field-label" for="dial-phone">目标被叫号码</label>
+          <input id="dial-phone" class="bt-input bt-mono" type="tel" value="13800138000" aria-label="目标被叫号码">
+        </div>
+        <div class="bt-field">
+          <label class="bt-field-label" for="dial-bot">选择已发布正式机器人（仅 env=prod）</label>
+          <select id="dial-bot" class="bt-select" aria-label="选择机器人">
+            <option value="bot-prod-1">企业续费回访助手 v2.4（正式）</option>
+            <option value="bot-prod-2">高意向线索邀约专员 v1.8（正式）</option>
+            <option value="bot-prod-3">售后服务满意度回访 v3.1（正式）</option>
+          </select>
+        </div>
+        <div class="bt-field">
+          <label class="bt-field-label" for="dial-did">主叫线路与显号策略</label>
+          <select id="dial-did" class="bt-select" aria-label="主叫线路">
+            <option value="smart">智能调度（按归属地与健康度自动轮选，推荐）</option>
+            <option value="did-hz">杭州固话池 0571-8890xxxx（接通率 68%）</option>
+            <option value="did-sh">上海线路池 021-6012xxxx（接通率 64%）</option>
+          </select>
+        </div>
+        <div class="bt-muted" style="font-size:12px;">
+          发起后将立即插入当前外呼队列顶部，不占用批量任务排期配额，通话结果自动落盘至「记录与质检」。
+        </div>
+      </div>
+      <div class="bt-modal-foot">
+        <button type="button" class="bt-btn sm" data-close-dial>取消</button>
+        <button type="button" class="bt-btn sm pri" id="btn-submit-dial">立即发起测试外呼</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Propose New Menu Modal -->
+  <div class="bt-modal-bg" id="new-menu-modal-bg" role="dialog" aria-modal="true" aria-label="新增菜单建议">
+    <div class="bt-modal">
+      <div class="bt-modal-head">
+        <div style="font-size:15px;font-weight:600;">+ 新增菜单建议</div>
+        <button type="button" class="bt-btn sm ghost" data-close-new-menu aria-label="关闭">✕</button>
+      </div>
+      <div class="bt-modal-body bt-stack">
+        <div class="bt-field">
+          <label class="bt-field-label" for="new-menu-parent">建议归属层级</label>
+          <select id="new-menu-parent" class="bt-select" aria-label="建议归属层级">
+            <option value="一级菜单">作为新的一级菜单</option>
+            <option value="工作台">工作台 → 二级子菜单</option>
+            <option value="触达">触达 → 二级子菜单</option>
+            <option value="AI 中心">AI 中心 → 二级子菜单</option>
+            <option value="工单与协作">工单与协作 → 二级子菜单</option>
+            <option value="智能知识库">智能知识库 → 二级子菜单</option>
+            <option value="数据运营">数据运营 → 二级子菜单</option>
+            <option value="配置管理">配置管理 → 二级子菜单</option>
+          </select>
+        </div>
+        <div class="bt-field">
+          <label class="bt-field-label" for="new-menu-name">建议菜单名称</label>
+          <input id="new-menu-name" class="bt-input" type="text" aria-label="建议菜单名称">
+        </div>
+        <div class="bt-field">
+          <label class="bt-field-label" for="new-menu-note">功能说明与理由</label>
+          <textarea id="new-menu-note" class="bt-textarea" aria-label="功能说明与理由"></textarea>
+        </div>
+      </div>
+      <div class="bt-modal-foot">
+        <button type="button" class="bt-btn sm" data-close-new-menu>取消</button>
+        <button type="button" class="bt-btn sm pri" id="btn-save-new-menu">加入批注清单</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Transfer Center Drawer -->
+  <div class="bt-drawer-bg" id="transfer-bg"></div>
+  <aside class="bt-drawer" id="transfer-drawer" aria-label="导入导出中心">
+    <div class="bt-drawer-head">
+      <div>
+        <h3 class="bt-drawer-title">导入导出中心</h3>
+        <div class="bt-muted" style="font-size:12px;margin-top:2px;">全站异步上传与打包任务统一收口，不阻塞当前页操作</div>
+      </div>
+      <button type="button" class="bt-btn sm ghost" id="btn-close-transfer" aria-label="关闭">✕</button>
+    </div>
+    <div class="bt-drawer-body" id="transfer-list">
+      <div class="transfer-item">
+        <div class="bt-between" style="margin-bottom:6px;">
+          <strong style="font-size:13px;">华东区 Q4 续费号单导入预检.xlsx</strong>
+          <span class="bt-tag ok">已完成</span>
+        </div>
+        <div class="bt-muted" style="font-size:12px;margin-bottom:8px;">总计 2,000 行 · 有效 1,892 · 去重 48 · 黑名单拦截 39 · 无效 21 · 识别变量列 4 个</div>
+        <div class="bt-progress"><div class="bt-progress-fill" style="width:100%;background:var(--bt-green);"></div></div>
+      </div>
+
+      <div class="transfer-item">
+        <div class="bt-between" style="margin-bottom:6px;">
+          <strong style="font-size:13px;">12 月质检录音与转写打包.zip</strong>
+          <span class="bt-tag accent">打包中 72%</span>
+        </div>
+        <div class="bt-muted" style="font-size:12px;margin-bottom:8px;">包含正式录音 + 早期媒体音轨（共 340 通，含调试追踪 JSON）</div>
+        <div class="bt-progress"><div class="bt-progress-fill" style="width:72%;"></div></div>
+      </div>
+
+      <div class="transfer-item">
+        <div class="bt-between" style="margin-bottom:6px;">
+          <strong style="font-size:13px;">企业续费回访助手_v2.4_配置包.json</strong>
+          <span class="bt-tag ok">可下载</span>
+        </div>
+        <div class="bt-between" style="margin-top:8px;">
+          <span class="bt-muted" style="font-size:12px;">含九要素提示词、音色与分档护栏</span>
+          <button type="button" class="bt-btn sm" onclick="ToneProto.toast('已触发配置文件下载')">下载</button>
+        </div>
+      </div>
+
+      <div class="transfer-item">
+        <div class="bt-between" style="margin-bottom:6px;">
+          <strong style="font-size:13px;">全局黑名单清单导出_20261218.csv</strong>
+          <span class="bt-tag ok">可下载</span>
+        </div>
+        <div class="bt-between" style="margin-top:8px;">
+          <span class="bt-muted" style="font-size:12px;">共 1,426 条记录（含有效期与作用域）</span>
+          <button type="button" class="bt-btn sm" onclick="ToneProto.toast('已触发黑名单 CSV 下载')">下载</button>
+        </div>
+      </div>
+    </div>
+    <div class="bt-drawer-foot">
+      <button type="button" class="bt-btn sm" onclick="ToneProto.toast('已刷新异步任务状态')">刷新状态</button>
+    </div>
+  </aside>
+
+  <!-- Annotation Review Drawer -->
+  <div class="bt-drawer-bg" id="anno-bg"></div>
+  <aside class="bt-drawer" id="anno-drawer" aria-label="批注清单">
+    <div class="bt-drawer-head">
+      <div>
+        <h3 class="bt-drawer-title">评审批注清单</h3>
+        <div class="bt-muted" style="font-size:12px;margin-top:2px;">跨页收集全部修改/新增/砍掉意见，一键复制发回对话</div>
+      </div>
+      <button type="button" class="bt-btn sm ghost" id="btn-close-anno" aria-label="关闭">✕</button>
+    </div>
+    <div class="bt-drawer-body">
+      <div class="bt-card" style="margin-bottom:14px;padding:12px;">
+        <div style="font-size:12px;font-weight:600;margin-bottom:8px;">+ 添加全局新需求 / 总体意见</div>
+        <div class="bt-stack" style="gap:8px;">
+          <input id="global-anno-title" class="bt-input" type="text" aria-label="需求标题" value="">
+          <textarea id="global-anno-note" class="bt-textarea" style="min-height:56px;" aria-label="需求详细说明"></textarea>
+          <div class="bt-between">
+            <select id="global-anno-dec" class="bt-select" style="width:120px;" aria-label="评审结论">
+              <option value="add">需新增</option>
+              <option value="modify">需修改</option>
+              <option value="cut">砍掉</option>
+              <option value="keep">保留</option>
+            </select>
+            <button type="button" class="bt-btn sm pri" id="btn-add-global-anno">加入批注清单</button>
+          </div>
+        </div>
+      </div>
+      <div id="anno-list-container"></div>
+    </div>
+    <div class="bt-drawer-foot" style="justify-content:space-between;">
+      <button type="button" class="bt-btn sm" id="btn-export-json">导出 JSON</button>
+      <button type="button" class="bt-btn sm pri" id="btn-copy-md">复制 Markdown 批注</button>
+    </div>
+  </aside>
+
+  <script src="./shared.js"></script>
+  <script>
+    const RECENT_KEY = 'tone_proto_recent_v1';
+
+    const NAV_TREE = [
+      {
+        id: 'home',
+        title: '首页',
+        file: '01-home.html',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 9.5L10 4l6.5 5.5V16a1 1 0 0 1-1 1H4.5a1 1 0 0 1-1-1V9.5z"/><path d="M8 17v-5h4v5"/></svg>'
+      },
+      {
+        id: 'desk',
+        title: '工作台',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>',
+        children: [
+          { title: '实时监控总览', file: '01-overview.html' },
+          { title: '呼入坐席台', file: '04-inbound.html' },
+          { title: '事件与线索', file: '07-events.html' }
+        ]
+      },
+      {
+        id: 'reach',
+        title: '触达',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l1.5 3.5-2 1.5a9 9 0 0 0 3.5 3.5l1.5-2L16 12v3a1.5 1.5 0 0 1-1.5 1.5A11 11 0 0 1 3.5 5.5 1.5 1.5 0 0 1 5 4z"/><path d="M13 4h3v3M16 4l-4 4"/></svg>',
+        children: [
+          { title: '智能外呼任务', file: '03-outbound.html' },
+          { title: '呼入路由与技能组', file: '04-inbound.html', hash: '#routing' }
+        ]
+      },
+      {
+        id: 'ai-center',
+        title: 'AI 中心',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="12" height="10" rx="3"/><path d="M10 3v3M7.5 11h.01M12.5 11h.01M8 13.8h4"/></svg>',
+        children: [
+          { title: '机器人平台', file: '02-robots.html' },
+          { title: '音色与九要素', file: '02-robots.html', hash: '#voice' },
+          { title: '快速探测与运营', file: '02-robots.html', hash: '#ops' }
+        ]
+      },
+      {
+        id: 'collab',
+        title: '工单与协作',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3l6 3.5v7L10 17l-6-3.5v-7L10 3z"/><path d="M10 7.5v3.5M10 13.5h.01"/></svg>',
+        children: [
+          { title: '线索与异常工单', file: '07-events.html' },
+          { title: 'DS Bot 协同总群', action: 'dsbot' }
+        ]
+      },
+      {
+        id: 'kb',
+        title: '智能知识库',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h9v13H6a2 2 0 0 0-2 2V5z"/><path d="M4 16a2 2 0 0 1 2-2h9"/></svg>',
+        children: [
+          { title: '文档与 FAQ 知识库', file: '06-kb.html' },
+          { title: '召回测试', file: '06-kb.html', hash: '#recall' }
+        ]
+      },
+      {
+        id: 'data-ops',
+        title: '数据运营',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15V9M9 15V5M14 15v-3M3 15h14"/></svg>',
+        children: [
+          { title: '数据总览', file: '01-overview.html' },
+          { title: '通话记录与质检', file: '05-records.html' }
+        ]
+      },
+      {
+        id: 'config',
+        title: '配置管理',
+        icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="2.6"/><path d="M10 3.2v1.6M10 15.2v1.6M3.2 10h1.6M15.2 10h1.6M5.2 5.2l1.1 1.1M13.7 13.7l1.1 1.1M14.8 5.2l-1.1 1.1M6.3 13.7l-1.1 1.1"/></svg>',
+        children: [
+          { title: '线路与号池', file: '08-settings.html', hash: '#trunks', isSettings: true },
+          { title: '路由与工作时间', file: '08-settings.html', hash: '#routing', isSettings: true },
+          { title: 'Webhook 与死信补推', file: '08-settings.html', hash: '#webhook', isSettings: true },
+          { title: '成员权限与审计日志', file: '08-settings.html', hash: '#audit', isSettings: true }
+        ]
+      }
+    ];
+
+    const PAGE_TITLES = {
+      '01-home.html': '首页',
+      '00-prd-tree.html': 'PRD 功能清单总树',
+      '01-overview.html': '实时监控总览',
+      '02-robots.html': '机器人平台',
+      '03-outbound.html': '智能外呼任务',
+      '04-inbound.html': '呼入调度',
+      '05-records.html': '通话记录与质检',
+      '06-kb.html': '智能知识库',
+      '07-events.html': '事件与线索'
+    };
+
+    const PAGES = [
+      { file: '01-home.html', title: '首页', group: '工作台首页', keywords: 'home 首页 历史访问 待办 企业信息' },
+      { file: '00-prd-tree.html', title: 'PRD 功能清单总树', group: '需求全景', keywords: 'prd tree 清单 功能树 拆解' },
+      { file: '01-overview.html', title: '实时监控总览', group: '工作台', keywords: 'overview 监控 并发 弹性坐席 告警 数据总览' },
+      { file: '02-robots.html', title: '机器人平台', group: 'AI 中心', keywords: 'robot 音色 九要素 护栏 发布 测试 正式' },
+      { file: '03-outbound.html', title: '智能外呼任务', group: '触达', keywords: 'outbound 重呼 排期 预检 黑名单 接管' },
+      { file: '04-inbound.html', title: '呼入调度', group: '工作台', keywords: 'inbound acd 排队 溢出 回头客 漏斗 技能组' },
+      { file: '05-records.html', title: '通话记录与质检', group: '数据运营', keywords: 'records 录音 早期媒体 nsd 调试 转写 标签' },
+      { file: '06-kb.html', title: '文档与 FAQ 知识库', group: '智能知识库', keywords: 'kb 文档 faq 商品库 切片 召回' },
+      { file: '07-events.html', title: '事件与线索', group: '工单与协作', keywords: 'events 线索 敏感词 投诉 审批 批量跟进' },
+      { file: '08-settings.html', title: '设置 · 线路与号池', group: '配置管理', isSettings: true, hash: '#trunks', keywords: 'sip did 号池 并发 黑名单' },
+      { file: '08-settings.html', title: '设置 · 路由与工作时间', group: '配置管理', isSettings: true, hash: '#routing', keywords: '路由 工作时间 节假日 溢流 黏性' },
+      { file: '08-settings.html', title: '设置 · Webhook 与死信补推', group: '配置管理', isSettings: true, hash: '#webhook', keywords: 'webhook 回调 熔断 死信 补推' },
+      { file: '08-settings.html', title: '设置 · 成员权限与审计日志', group: '配置管理', isSettings: true, hash: '#audit', keywords: '权限 角色 审计 日志' }
+    ];
+
+    let currentMode = 'tone';
+    let currentKey = '01-home.html';
+    const expandedGroups = new Set(['desk', 'ai-center']);
+    let openTabs = [
+      { key: '01-home.html', file: '01-home.html', hash: '', title: '首页', pinned: true }
+    ];
+
+    const stageFrame = document.getElementById('stage-frame');
+    const tabStrip = document.getElementById('tab-strip');
+    const openStandalone = document.getElementById('open-standalone');
+    const nativeNotice = document.getElementById('native-notice');
+    const navTone = document.getElementById('nav-tone');
+    const navDsbot = document.getElementById('nav-dsbot');
+    const flyoutEl = document.getElementById('sb-flyout');
+    const sbBrandTitle = document.getElementById('sb-brand-title');
+    const sbModeBadge = document.getElementById('sb-mode-badge');
+    const modeSwitchLabel = document.getElementById('mode-switch-label');
+
+    function loadRecent() {
+      try {
+        const list = JSON.parse(localStorage.getItem(RECENT_KEY) || '[]');
+        if (Array.isArray(list) && list.length) return list;
+      } catch (e) {}
+      return [
+        { title: '机器人平台', file: '02-robots.html', hash: '' },
+        { title: '智能外呼任务', file: '03-outbound.html', hash: '' },
+        { title: '通话记录与质检', file: '05-records.html', hash: '' }
+      ];
+    }
+
+    function pushRecent(title, file, hash) {
+      if (!file || file === '01-home.html' || file === '08-settings.html') return;
+      const list = loadRecent().filter(x => !(x.file === file && (x.hash || '') === (hash || '')));
+      list.unshift({ title: title || PAGE_TITLES[file] || file, file: file, hash: hash || '' });
+      localStorage.setItem(RECENT_KEY, JSON.stringify(list.slice(0, 6)));
+    }
+
+    function menuAnnoPillHtml(menuId, menuTitle) {
+      const fullId = 'menu:' + menuId;
+      const rec = ToneProto.getAnnotation(fullId);
+      if (rec) {
+        const meta = ToneProto.DECISION_META[rec.decision] || ToneProto.DECISION_META.modify;
+        return (
+          '<span class="sb-anno-btn has-anno ' + meta.cls + '" role="button" tabindex="0" data-menu-anno-id="' + fullId + '" data-menu-anno-title="' + menuTitle + '" title="' + (rec.note ? (meta.label + '：' + rec.note) : meta.label) + '">' +
+          '<span class="sb-anno-dot"></span>' +
+          '<span>' + meta.label + '</span>' +
+          '</span>'
+        );
+      }
+      return (
+        '<span class="sb-anno-btn" role="button" tabindex="0" data-menu-anno-id="' + fullId + '" data-menu-anno-title="' + menuTitle + '" title="批注此菜单项">批注</span>'
+      );
+    }
+
+    function renderSidebar() {
+      const recent = loadRecent();
+      const parts = [];
+
+      NAV_TREE.forEach(item => {
+        if (!item.children) {
+          const isAct = currentMode === 'tone' && currentKey === item.file;
+          parts.push(
+            '<button type="button" class="sb-item' + (isAct ? ' active' : '') + '" data-nav-file="' + item.file + '" data-nav-title="' + item.title + '">' +
+            item.icon +
+            '<span class="sb-item-text">' + item.title + '</span>' +
+            menuAnnoPillHtml(item.id, '一级菜单：' + item.title) +
+            '</button>'
+          );
+          return;
+        }
+        const isOpen = expandedGroups.has(item.id);
+        const subHtml = item.children.map((sub, idx) => {
+          const subKey = sub.file ? (sub.file + (sub.hash || '')) : '';
+          const isSubAct = currentMode === 'tone' && subKey && currentKey === subKey;
+          const subId = item.id + '-' + idx;
+          return (
+            '<button type="button" class="sb-subitem' + (isSubAct ? ' active' : '') + '"' +
+            (sub.file ? ' data-nav-file="' + sub.file + '"' : '') +
+            (sub.hash ? ' data-nav-hash="' + sub.hash + '"' : '') +
+            (sub.action ? ' data-nav-action="' + sub.action + '"' : '') +
+            ' data-nav-title="' + sub.title + '">' +
+            '<span class="sb-item-text">' + sub.title + '</span>' +
+            menuAnnoPillHtml(subId, item.title + ' → ' + sub.title) +
+            '</button>'
+          );
+        }).join('');
+
+        parts.push(
+          '<div class="sb-group' + (isOpen ? ' open' : '') + '" data-group-id="' + item.id + '">' +
+          '  <button type="button" class="sb-item" data-toggle-group="' + item.id + '">' +
+          item.icon +
+          '    <span class="sb-item-text">' + item.title + '</span>' +
+          menuAnnoPillHtml(item.id, '一级菜单：' + item.title) +
+          '    <span class="sb-arrow">›</span>' +
+          '  </button>' +
+          '  <div class="sb-sublist">' + subHtml + '</div>' +
+          '</div>'
+        );
+      });
+
+      /* Bottom Divider + Recent Visits + PRD Tree + Propose Menu */
+      const recentOpen = expandedGroups.has('recent');
+      const recentSub = recent.map(r => (
+        '<button type="button" class="sb-subitem" data-nav-file="' + r.file + '" data-nav-hash="' + (r.hash || '') + '" data-nav-title="' + r.title + '">' +
+        '<span class="sb-item-text">' + r.title + '</span>' +
+        '</button>'
+      )).join('');
+
+      parts.push('<div class="sb-divider"></div>');
+      parts.push(
+        '<div class="sb-group' + (recentOpen ? ' open' : '') + '" data-group-id="recent">' +
+        '  <button type="button" class="sb-item" data-toggle-group="recent">' +
+        '    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.5"/><path d="M10 6.5V10l2.5 1.5"/></svg>' +
+        '    <span class="sb-item-text">最近访问</span>' +
+        menuAnnoPillHtml('recent', '一级菜单：最近访问') +
+        '    <span class="sb-arrow">›</span>' +
+        '  </button>' +
+        '  <div class="sb-sublist">' + recentSub + '</div>' +
+        '</div>'
+      );
+
+      const isTreeAct = currentMode === 'tone' && currentKey === '00-prd-tree.html';
+      parts.push(
+        '<button type="button" class="sb-item' + (isTreeAct ? ' active' : '') + '" data-nav-file="00-prd-tree.html" data-nav-title="PRD 功能清单总树">' +
+        '  <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h12M4 10h8M4 15h10"/><circle cx="15.5" cy="10" r="1.5"/></svg>' +
+        '  <span class="sb-item-text">PRD 功能清单总树</span>' +
+        menuAnnoPillHtml('prd-tree', '一级菜单：PRD 功能清单总树') +
+        '</button>'
+      );
+
+      parts.push(
+        '<button type="button" class="sb-add-menu-btn" id="btn-propose-menu">+ 新增菜单建议</button>'
+      );
+
+      navTone.innerHTML = parts.join('');
+    }
+
+    /* Flyout Hover Submenu */
+    let flyoutHideTimer = null;
+    let activeFlyoutGroupId = null;
+    function showFlyout(groupId, triggerEl) {
+      let title = '';
+      let children = [];
+      if (groupId === 'recent') {
+        title = '最近访问';
+        children = loadRecent();
+      } else {
+        const g = NAV_TREE.find(x => x.id === groupId);
+        if (!g || !g.children) return;
+        title = g.title;
+        children = g.children;
+      }
+      activeFlyoutGroupId = groupId;
+      clearTimeout(flyoutHideTimer);
+      const rect = triggerEl.getBoundingClientRect();
+      const top = Math.min(Math.max(12, rect.top - 4), window.innerHeight - 240);
+      flyoutEl.style.top = top + 'px';
+      flyoutEl.innerHTML = '<div class="sb-flyout-head">' + title + '</div>' + children.map((sub, idx) => {
+        const subAnno = groupId === 'recent'
+          ? '<span style="color:var(--bt-ink-3);font-size:11px;">↗</span>'
+          : menuAnnoPillHtml(groupId + '-' + idx, title + ' → ' + sub.title);
+        return (
+          '<button type="button" class="sb-flyout-item"' +
+          (sub.file ? ' data-nav-file="' + sub.file + '"' : '') +
+          (sub.hash ? ' data-nav-hash="' + sub.hash + '"' : '') +
+          (sub.action ? ' data-nav-action="' + sub.action + '"' : '') +
+          ' data-nav-title="' + sub.title + '">' +
+          '<span class="sb-item-text">' + sub.title + '</span>' +
+          subAnno +
+          '</button>'
+        );
+      }).join('');
+      flyoutEl.classList.add('show');
+    }
+
+    function scheduleHideFlyout() {
+      clearTimeout(flyoutHideTimer);
+      flyoutHideTimer = setTimeout(() => flyoutEl.classList.remove('show'), 140);
+    }
+
+    navTone.addEventListener('mouseover', e => {
+      const btn = e.target.closest('[data-toggle-group]');
+      if (btn) {
+        showFlyout(btn.getAttribute('data-toggle-group'), btn);
+      }
+    });
+    navTone.addEventListener('mouseleave', scheduleHideFlyout);
+    flyoutEl.addEventListener('mouseenter', () => clearTimeout(flyoutHideTimer));
+    flyoutEl.addEventListener('mouseleave', scheduleHideFlyout);
+
+    function handleNavClick(el) {
+      const action = el.getAttribute('data-nav-action');
+      if (action === 'dsbot') {
+        flyoutEl.classList.remove('show');
+        setMode('dsbot');
+        return;
+      }
+      const file = el.getAttribute('data-nav-file');
+      const hash = el.getAttribute('data-nav-hash') || '';
+      const title = el.getAttribute('data-nav-title') || '';
+      if (file) {
+        flyoutEl.classList.remove('show');
+        selectPage(file, hash, title);
+      }
+    }
+
+    const newMenuBg = document.getElementById('new-menu-modal-bg');
+    function openNewMenuModal() {
+      document.getElementById('new-menu-name').value = '';
+      document.getElementById('new-menu-note').value = '';
+      newMenuBg.classList.add('open');
+      setTimeout(() => document.getElementById('new-menu-name').focus(), 20);
+    }
+    newMenuBg.addEventListener('click', e => {
+      if (e.target === newMenuBg || e.target.closest('[data-close-new-menu]')) {
+        newMenuBg.classList.remove('open');
+      }
+    });
+    document.getElementById('btn-save-new-menu').addEventListener('click', () => {
+      const parent = document.getElementById('new-menu-parent').value;
+      const name = document.getElementById('new-menu-name').value.trim();
+      const note = document.getElementById('new-menu-note').value.trim();
+      if (!name) {
+        ToneProto.toast('请填写建议菜单名称');
+        return;
+      }
+      ToneProto.saveAnnotation({
+        id: 'menu:new-' + Date.now(),
+        title: '新增菜单（' + parent + '）：' + name,
+        page: '左侧导航菜单',
+        pageFile: 'index.html',
+        decision: 'add',
+        note: note
+      });
+      newMenuBg.classList.remove('open');
+      renderAnnoList();
+      ToneProto.toast('已将新增菜单建议加入批注清单');
+    });
+
+    navTone.addEventListener('click', e => {
+      const annoBtn = e.target.closest('[data-menu-anno-id]');
+      if (annoBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        flyoutEl.classList.remove('show');
+        ToneProto.openAnnoModal(
+          annoBtn.getAttribute('data-menu-anno-id'),
+          annoBtn.getAttribute('data-menu-anno-title'),
+          { page: '左侧导航菜单', pageFile: 'index.html' }
+        );
+        return;
+      }
+      if (e.target.closest('#btn-propose-menu')) {
+        openNewMenuModal();
+        return;
+      }
+      const toggleBtn = e.target.closest('[data-toggle-group]');
+      if (toggleBtn) {
+        const gid = toggleBtn.getAttribute('data-toggle-group');
+        if (expandedGroups.has(gid)) expandedGroups.delete(gid);
+        else expandedGroups.add(gid);
+        renderSidebar();
+        return;
+      }
+      const navBtn = e.target.closest('[data-nav-file], [data-nav-action]');
+      if (navBtn) handleNavClick(navBtn);
+    });
+
+    flyoutEl.addEventListener('click', e => {
+      const annoBtn = e.target.closest('[data-menu-anno-id]');
+      if (annoBtn) {
+        e.preventDefault();
+        e.stopPropagation();
+        flyoutEl.classList.remove('show');
+        ToneProto.openAnnoModal(
+          annoBtn.getAttribute('data-menu-anno-id'),
+          annoBtn.getAttribute('data-menu-anno-title'),
+          { page: '左侧导航菜单', pageFile: 'index.html' }
+        );
+        return;
+      }
+      const item = e.target.closest('.sb-flyout-item');
+      if (item) handleNavClick(item);
+    });
+
+    /* Top Multi-Tab Strip */
+    function renderTabs() {
+      if (currentMode === 'dsbot') {
+        tabStrip.innerHTML = '<span style="font-size:13px;font-weight:600;padding:0 6px;">DS Bot 原厂模式（零修改保留）</span>';
+        return;
+      }
+      tabStrip.innerHTML = openTabs.map(t => {
+        const isAct = t.key === currentKey;
+        const closeBtn = t.pinned
+          ? ''
+          : '<span class="top-tab-close" data-close-tab="' + t.key + '" title="关闭标签">×</span>';
+        return (
+          '<button type="button" role="tab" aria-selected="' + (isAct ? 'true' : 'false') + '" class="top-tab' + (isAct ? ' active' : '') + '" data-tab-key="' + t.key + '">' +
+          '<span>' + t.title + '</span>' +
+          closeBtn +
+          '</button>'
+        );
+      }).join('');
+    }
+
+    tabStrip.addEventListener('click', e => {
+      const closeBtn = e.target.closest('[data-close-tab]');
+      if (closeBtn) {
+        e.stopPropagation();
+        const key = closeBtn.getAttribute('data-close-tab');
+        const idx = openTabs.findIndex(t => t.key === key);
+        if (idx > -1) {
+          openTabs.splice(idx, 1);
+          if (currentKey === key) {
+            const fallback = openTabs[Math.max(0, idx - 1)] || openTabs[0];
+            if (fallback) selectPage(fallback.file, fallback.hash, fallback.title);
+          } else {
+            renderTabs();
+          }
+        }
+        return;
+      }
+      const tabBtn = e.target.closest('[data-tab-key]');
+      if (tabBtn) {
+        const tab = openTabs.find(t => t.key === tabBtn.getAttribute('data-tab-key'));
+        if (tab) selectPage(tab.file, tab.hash, tab.title);
+      }
+    });
+
+    function selectPage(pageFile, hash, customTitle) {
+      const cleanHash = hash || '';
+      if (pageFile === '08-settings.html') {
+        openSettingsModal(cleanHash);
+        return;
+      }
+      if (currentMode !== 'tone') setMode('tone');
+
+      const title = customTitle || PAGE_TITLES[pageFile] || pageFile;
+      const key = pageFile + cleanHash;
+      currentKey = key;
+
+      if (!openTabs.some(t => t.key === key)) {
+        openTabs.push({ key: key, file: pageFile, hash: cleanHash, title: title, pinned: pageFile === '01-home.html' });
+      }
+
+      const src = './' + pageFile + cleanHash;
+      if (stageFrame.getAttribute('src') !== src) {
+        stageFrame.setAttribute('src', src);
+      }
+      openStandalone.setAttribute('href', src);
+      pushRecent(title, pageFile, cleanHash);
+      renderSidebar();
+      renderTabs();
+
+      try {
+        window.history.replaceState(null, '', '#' + pageFile);
+      } catch (e) {}
+    }
+
+    function setMode(mode) {
+      currentMode = mode;
+      const isNative = mode === 'dsbot';
+      navTone.style.display = isNative ? 'none' : 'flex';
+      navDsbot.style.display = isNative ? 'flex' : 'none';
+      nativeNotice.classList.toggle('show', isNative);
+      stageFrame.style.visibility = isNative ? 'hidden' : 'visible';
+      sbBrandTitle.textContent = isNative ? 'DS Bot 原厂模式' : 'Tone 语音工作台';
+      sbModeBadge.textContent = isNative ? '只读保留' : '原型评审';
+      modeSwitchLabel.textContent = isNative ? '切换至 Tone 语音工作台' : '切换至 DS Bot 原厂模式';
+      openStandalone.style.display = isNative ? 'none' : 'inline-block';
+      renderTabs();
+    }
+
+    /* Settings Modal */
+    const settingsBg = document.getElementById('settings-modal-bg');
+    const settingsFrame = document.getElementById('settings-frame');
+    function openSettingsModal(hash) {
+      settingsFrame.setAttribute('src', './08-settings.html' + (hash || ''));
+      settingsBg.classList.add('open');
+    }
+    function closeSettingsModal() {
+      settingsBg.classList.remove('open');
+    }
+
+    /* Command Palette */
+    const cmdBg = document.getElementById('cmd-modal-bg');
+    const cmdInput = document.getElementById('cmd-input');
+    const cmdList = document.getElementById('cmd-list');
+    function openCmdPalette() {
+      cmdBg.classList.add('open');
+      cmdInput.value = '';
+      renderCmdList('');
+      setTimeout(() => cmdInput.focus(), 20);
+    }
+    function closeCmdPalette() {
+      cmdBg.classList.remove('open');
+    }
+    function renderCmdList(query) {
+      const q = (query || '').trim().toLowerCase();
+      const matched = PAGES.filter(p => !q || (p.title + ' ' + p.group + ' ' + p.keywords).toLowerCase().includes(q));
+      cmdList.innerHTML = matched.map((p, idx) => (
+        '<button type="button" class="cmd-item' + (idx === 0 ? ' selected' : '') + '" data-file="' + p.file + '" data-hash="' + (p.hash || '') + '" data-title="' + p.title + '">' +
+        '  <span>' + p.title + '</span>' +
+        '  <span class="bt-tag">' + p.group + '</span>' +
+        '</button>'
+      )).join('') || '<div style="padding:18px;text-align:center;color:var(--bt-ink-3);">未匹配到页面或设置项</div>';
+    }
+
+    cmdInput.addEventListener('input', () => renderCmdList(cmdInput.value));
+    cmdList.addEventListener('click', e => {
+      const item = e.target.closest('.cmd-item');
+      if (!item) return;
+      closeCmdPalette();
+      selectPage(item.getAttribute('data-file'), item.getAttribute('data-hash'), item.getAttribute('data-title'));
+    });
+
+    /* Transfer Drawer */
+    const transferBg = document.getElementById('transfer-bg');
+    const transferDrawer = document.getElementById('transfer-drawer');
+    function toggleTransfer(open) {
+      transferBg.classList.toggle('open', open);
+      transferDrawer.classList.toggle('open', open);
+    }
+
+    /* Quick Dial Modal */
+    const dialBg = document.getElementById('dial-modal-bg');
+    function toggleDial(open) {
+      dialBg.classList.toggle('open', open);
+    }
+
+    /* Annotation Drawer */
+    const annoBg = document.getElementById('anno-bg');
+    const annoDrawer = document.getElementById('anno-drawer');
+    const annoCount = document.getElementById('anno-count');
+    const annoListContainer = document.getElementById('anno-list-container');
+
+    function renderAnnoList() {
+      const items = ToneProto.getAnnotations();
+      annoCount.textContent = String(items.length);
+      if (!items.length) {
+        annoListContainer.innerHTML = '<div style="padding:28px 12px;text-align:center;color:var(--bt-ink-3);font-size:12px;">暂无批注。点击任意原型卡片右上角的「+ 批注」或在上方新增全局意见。</div>';
+        return;
+      }
+      annoListContainer.innerHTML = items.map(item => {
+        const meta = ToneProto.DECISION_META[item.decision] || ToneProto.DECISION_META.modify;
+        const tagCls = item.decision === 'add' ? 'ok' : (item.decision === 'cut' ? 'danger' : (item.decision === 'modify' ? 'warn' : 'accent'));
+        return [
+          '<div class="anno-card">',
+          '  <div class="anno-card-head">',
+          '    <div>',
+          '      <div class="bt-flex" style="gap:6px;margin-bottom:4px;">',
+          '        <span class="bt-tag ' + tagCls + '">' + meta.label + '</span>',
+          '        <span class="bt-tag">' + (item.page || item.pageFile) + '</span>',
+          '      </div>',
+          '      <div style="font-size:13px;font-weight:600;">' + item.title + '</div>',
+          '    </div>',
+          '    <div class="bt-flex" style="gap:4px;">',
+          item.pageFile && item.pageFile !== 'index.html'
+            ? '<button type="button" class="bt-btn sm ghost" data-jump-page="' + item.pageFile + '">查看</button>'
+            : '',
+          '      <button type="button" class="bt-btn sm ghost" data-del-anno="' + item.id + '" aria-label="删除">✕</button>',
+          '    </div>',
+          '  </div>',
+          item.note ? '<div class="anno-card-note">' + item.note.replace(/</g, '&lt;') + '</div>' : '',
+          '</div>'
+        ].join('');
+      }).join('');
+    }
+
+    function toggleAnnoDrawer(open) {
+      if (open) renderAnnoList();
+      annoBg.classList.toggle('open', open);
+      annoDrawer.classList.toggle('open', open);
+    }
+
+    annoListContainer.addEventListener('click', e => {
+      const jump = e.target.closest('[data-jump-page]');
+      if (jump) {
+        toggleAnnoDrawer(false);
+        selectPage(jump.getAttribute('data-jump-page'));
+        return;
+      }
+      const del = e.target.closest('[data-del-anno]');
+      if (del) {
+        ToneProto.deleteAnnotation(del.getAttribute('data-del-anno'));
+        renderAnnoList();
+        try { stageFrame.contentWindow.postMessage({ type: 'anno-updated' }, '*'); } catch (err) {}
+        ToneProto.toast('已删除批注');
+      }
+    });
+
+    document.getElementById('btn-add-global-anno').addEventListener('click', () => {
+      const titleEl = document.getElementById('global-anno-title');
+      const noteEl = document.getElementById('global-anno-note');
+      const decEl = document.getElementById('global-anno-dec');
+      const title = titleEl.value.trim();
+      if (!title) {
+        ToneProto.toast('请先填写需求标题');
+        titleEl.focus();
+        return;
+      }
+      ToneProto.addGlobalAnnotation(title, decEl.value, noteEl.value.trim());
+      titleEl.value = '';
+      noteEl.value = '';
+      renderAnnoList();
+      ToneProto.toast('已加入全局批注');
+    });
+
+    document.getElementById('btn-copy-md').addEventListener('click', async () => {
+      const md = ToneProto.exportMarkdown();
+      try {
+        await navigator.clipboard.writeText(md);
+        ToneProto.toast('已复制 Markdown 批注，可直接粘贴回对话');
+      } catch (e) {
+        const blob = new Blob([md], { type: 'text/markdown;charset=utf-8' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = 'tone-prd-annotations.md';
+        a.click();
+        ToneProto.toast('已导出 Markdown 批注文件');
+      }
+    });
+
+    document.getElementById('btn-export-json').addEventListener('click', () => {
+      const json = ToneProto.exportJSON();
+      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'tone-prd-annotations.json';
+      a.click();
+      ToneProto.toast('已导出 JSON 批注文件');
+    });
+
+    /* Theme Toggle */
+    const btnTheme = document.getElementById('btn-theme');
+    function updateThemeBtn() {
+      const isDark = document.body.hasAttribute('data-ds-dark-theme');
+      btnTheme.textContent = isDark ? '浅色' : '深色';
+    }
+    btnTheme.addEventListener('click', () => {
+      const nextDark = !document.body.hasAttribute('data-ds-dark-theme');
+      ToneProto.setTheme(nextDark);
+      updateThemeBtn();
+    });
+
+    /* Wire up Buttons */
+    document.getElementById('btn-open-settings').addEventListener('click', () => openSettingsModal());
+    document.getElementById('btn-close-settings').addEventListener('click', closeSettingsModal);
+    settingsBg.addEventListener('click', e => { if (e.target === settingsBg) closeSettingsModal(); });
+
+    document.getElementById('btn-mode-switch').addEventListener('click', () => {
+      setMode(currentMode === 'tone' ? 'dsbot' : 'tone');
+    });
+    document.getElementById('btn-back-tone').addEventListener('click', () => setMode('tone'));
+
+    document.getElementById('btn-cmd-k').addEventListener('click', openCmdPalette);
+    cmdBg.addEventListener('click', e => { if (e.target === cmdBg) closeCmdPalette(); });
+
+    document.getElementById('btn-transfer').addEventListener('click', () => toggleTransfer(true));
+    document.getElementById('btn-close-transfer').addEventListener('click', () => toggleTransfer(false));
+    transferBg.addEventListener('click', () => toggleTransfer(false));
+
+    document.getElementById('btn-quick-dial').addEventListener('click', () => toggleDial(true));
+    dialBg.addEventListener('click', e => {
+      if (e.target === dialBg || e.target.closest('[data-close-dial]')) toggleDial(false);
+    });
+    document.getElementById('btn-submit-dial').addEventListener('click', () => {
+      const phone = document.getElementById('dial-phone').value.trim();
+      if (!phone) { ToneProto.toast('请输入目标号码'); return; }
+      toggleDial(false);
+      ToneProto.toast('已向 ' + phone + ' 发起临时拨号，已置顶至外呼队列');
+    });
+
+    document.getElementById('btn-anno-drawer').addEventListener('click', () => toggleAnnoDrawer(true));
+    document.getElementById('btn-close-anno').addEventListener('click', () => toggleAnnoDrawer(false));
+    annoBg.addEventListener('click', () => toggleAnnoDrawer(false));
+
+    /* Global Shortcuts & Iframe Messages */
+    window.addEventListener('keydown', e => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        openCmdPalette();
+      } else if (e.key === 'Escape') {
+        closeCmdPalette();
+        closeSettingsModal();
+        toggleTransfer(false);
+        toggleDial(false);
+        toggleAnnoDrawer(false);
+        newMenuBg.classList.remove('open');
+        flyoutEl.classList.remove('show');
+      }
+    });
+
+    window.addEventListener('message', e => {
+      if (!e.data || typeof e.data !== 'object') return;
+      if (e.data.type === 'navigate' && e.data.page) {
+        selectPage(e.data.page, e.data.hash || '');
+      } else if (e.data.type === 'anno-updated') {
+        renderAnnoList();
+      } else if (e.data.type === 'open-settings') {
+        openSettingsModal(e.data.hash || '');
+      } else if (e.data.type === 'open-transfer') {
+        toggleTransfer(true);
+      } else if (e.data.type === 'open-quick-dial') {
+        toggleDial(true);
+      }
+    });
+
+    window.addEventListener('tone:anno-updated', () => {
+      renderAnnoList();
+      renderSidebar();
+    });
+
+    /* Init */
+    document.addEventListener('DOMContentLoaded', () => {
+      updateThemeBtn();
+      renderAnnoList();
+      renderSidebar();
+      renderTabs();
+      const hashPage = (window.location.hash || '').replace(/^#/, '');
+      if (hashPage && PAGE_TITLES[hashPage]) {
+        selectPage(hashPage);
+      }
+    });
+  </script>
+</body>
+</html>

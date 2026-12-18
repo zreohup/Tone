@@ -14,14 +14,14 @@ func TestCompileUnsealAndTraitorTag16(t *testing.T) {
 	}
 	const wantTag = uint16(41925)
 
-	blob, err := CompileVoxPack(filepath.Join("..", "..", "packs", "default"), kPack, wantTag)
+	blob, err := CompileTonePack(filepath.Join("..", "..", "packs", "default"), kPack, wantTag)
 	if err != nil {
-		t.Fatalf("CompileVoxPack: %v", err)
+		t.Fatalf("CompileTonePack: %v", err)
 	}
 
-	pack, gotTag, err := UnsealVoxPack(blob, kPack)
+	pack, gotTag, err := UnsealTonePack(blob, kPack)
 	if err != nil {
-		t.Fatalf("UnsealVoxPack: %v", err)
+		t.Fatalf("UnsealTonePack: %v", err)
 	}
 	if gotTag != wantTag || pack.Code != "default" {
 		t.Fatalf("unexpected unsealed pack: code=%s tag=%d", pack.Code, gotTag)
@@ -44,12 +44,12 @@ func TestCompileUnsealAndTraitorTag16(t *testing.T) {
 	var badKey [32]byte
 	copy(badKey[:], kPack[:])
 	badKey[0] ^= 0x01
-	if _, _, err := UnsealVoxPack(blob, badKey); !errors.Is(err, ErrPackUnsealFailed) {
+	if _, _, err := UnsealTonePack(blob, badKey); !errors.Is(err, ErrPackUnsealFailed) {
 		t.Fatalf("expected ErrPackUnsealFailed on wrong key, got %v", err)
 	}
 	tampered := append([]byte(nil), blob...)
 	tampered[len(tampered)-1] ^= 0x01
-	if _, _, err := UnsealVoxPack(tampered, kPack); !errors.Is(err, ErrPackUnsealFailed) {
+	if _, _, err := UnsealTonePack(tampered, kPack); !errors.Is(err, ErrPackUnsealFailed) {
 		t.Fatalf("expected ErrPackUnsealFailed on 1-bit tamper, got %v", err)
 	}
 }

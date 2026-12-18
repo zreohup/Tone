@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vox/internal/kb"
-	"vox/internal/llm"
+	"tone/internal/kb"
+	"tone/internal/llm"
 )
 
 type ttsClientsCtxKey struct{}
@@ -190,7 +190,7 @@ func (d *CascadeDriver) Dial(ctx context.Context, cfg LiveConfig) (LiveSession, 
 		secretOpener = ctxClients.SecretOpener
 	}
 
-	isOnPrem := strings.EqualFold(edition, "onprem") || strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+	isOnPrem := strings.EqualFold(edition, "onprem") || strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 	if isOnPrem {
 		minimaxCred = nil
 	}

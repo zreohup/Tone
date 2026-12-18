@@ -29,7 +29,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
       enforce?: string
       resolveId?: (id: string) => unknown
     }>
-    const bridge = plugins.find((p) => p?.name === 'vox-target-and-dsbot-bridge')
+    const bridge = plugins.find((p) => p?.name === 'tone-target-and-dsbot-bridge')
     expect(bridge).toBeTruthy()
     expect(bridge?.enforce).toBe('pre')
 
@@ -97,7 +97,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
     g.window = {
       go: {
         main: { Bridge: mainBridge },
-        voxapp: { Bridge: { ...mainBridge, SignIn: async () => { throw new Error('should not hit voxapp') } } },
+        toneapp: { Bridge: { ...mainBridge, SignIn: async () => { throw new Error('should not hit toneapp') } } },
       },
     }
     try {
@@ -114,7 +114,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
         'totp;654321',
       )
       expect(stepResp.needPoP).toBe(true)
-      expect(stepResp.extraHeaders['X-Vox-StepUp']).toBe('totp;654321')
+      expect(stepResp.extraHeaders['X-Tone-StepUp']).toBe('totp;654321')
       const chunk = await fetchDecryptedAudioChunk('call_1', 0)
       expect(Array.from(chunk)).toEqual([1, 2, 3])
       expect(focusHistory).toEqual([true])
@@ -124,7 +124,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
         password: 'pw',
         totpCode: '123456',
         unlockPin: '9988',
-        endpoint: 'https://vox.local:8080',
+        endpoint: 'https://tone.local:8080',
       })
       expect(session.userId).toBe('u1')
       expect(session.seatState).toBe('active_ready')
@@ -134,7 +134,7 @@ describe('dsbot-bridge & vite resolveId intercepts', () => {
         password_or_sso_code: 'pw',
         totp_code: '123456',
         shift_pin_optional: '9988',
-        endpoint: 'https://vox.local:8080',
+        endpoint: 'https://tone.local:8080',
       })
     } finally {
       g.window = prevWindow

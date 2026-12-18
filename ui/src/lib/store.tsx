@@ -24,7 +24,7 @@ import type { BriefReminderEvent, DiagWsEvent } from './ws'
 
 const loadDiag = () => import('./diag')
 const loadWs = () => import('./ws')
-const isDesktopEnv = () => typeof __VOX_TARGET__ !== 'undefined' && __VOX_TARGET__ === 'desktop'
+const isDesktopEnv = () => typeof __TONE_TARGET__ !== 'undefined' && __TONE_TARGET__ === 'desktop'
 
 export type AppRoute =
   | '/connect'
@@ -351,7 +351,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
   // Sync active call state to Go idle monitor so RINGING/IN_CALL freezes 180s lock timer
   useEffect(() => {
     if (typeof window === 'undefined') return
-    ;(window.go?.main?.Bridge ?? window.go?.voxapp?.Bridge)?.SetCallState?.(callState)
+    ;(window.go?.main?.Bridge ?? window.go?.toneapp?.Bridge)?.SetCallState?.(callState)
   }, [callState])
 
   // Install global window error & unhandledrejection diagnostic hooks asynchronously
@@ -400,7 +400,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     [appendUtterance, notify, switchShiftLogout],
   )
 
-  // Subscribe to Wails native idle/lock and guard events when running inside cmd/voxapp
+  // Subscribe to Wails native idle/lock and guard events when running inside cmd/toneapp
   useEffect(() => {
     if (typeof window === 'undefined' || !window.runtime?.EventsOn) return
     let disposed = false

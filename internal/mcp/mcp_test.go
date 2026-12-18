@@ -234,7 +234,7 @@ func (t *headerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 
 func connectTestClient(ctx context.Context, t *testing.T, endpoint string, headers map[string]string) *mcp.ClientSession {
 	client := mcp.NewClient(&mcp.Implementation{
-		Name:    "vox-e2e-client",
+		Name:    "tone-e2e-client",
 		Version: "3.0.0",
 	}, nil)
 	transport := &mcp.StreamableClientTransport{

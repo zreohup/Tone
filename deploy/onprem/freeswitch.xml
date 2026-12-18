@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <document type="freeswitch/xml">
-  <section name="configuration" description="Vox On-Premise Media Engine">
+  <section name="configuration" description="Tone On-Premise Media Engine">
     <configuration name="switch.conf" description="Core Settings">
       <settings>
         <param name="rtp-start-port" value="16384"/>
@@ -17,7 +17,7 @@
         <variable name="media_bug_answer_req" value="true"/>
         <variable name="recording_follow_transfer" value="true"/>
         <variable name="RECORD_MIN_SEC" value="0"/>
-        <variable name="vox_call_id" value=""/>
+        <variable name="tone_call_id" value=""/>
       </variables>
     </configuration>
     <configuration name="event_socket.conf" description="ESL Socket">
@@ -64,15 +64,15 @@
   </section>
   <section name="dialplan" description="Customer-Leg Stereo Recording Lock and Inbound AI Media">
     <context name="default">
-      <extension name="vox_ai_inbound">
-        <condition field="${vox_tenant_id}" expression="^$" break="never">
-          <action application="set" data="vox_tenant_id=local"/>
+      <extension name="tone_ai_inbound">
+        <condition field="${tone_tenant_id}" expression="^$" break="never">
+          <action application="set" data="tone_tenant_id=local"/>
         </condition>
-        <condition field="${vox_media_ws_host}" expression="^$" break="never">
-          <action application="set" data="vox_media_ws_host=127.0.0.1:8090"/>
+        <condition field="${tone_media_ws_host}" expression="^$" break="never">
+          <action application="set" data="tone_media_ws_host=127.0.0.1:8090"/>
         </condition>
-        <condition field="${vox_media_token}" expression="^$" break="never">
-          <action application="set" data="vox_media_token=$${VOX_MEDIA_TOKEN}"/>
+        <condition field="${tone_media_token}" expression="^$" break="never">
+          <action application="set" data="tone_media_token=$${TONE_MEDIA_TOKEN}"/>
         </condition>
         <condition field="destination_number" expression="^.*$">
           <action application="set" data="RECORD_STEREO=true"/>
@@ -82,11 +82,11 @@
           <action application="set" data="media_bug_answer_req=true"/>
           <action application="set" data="recording_follow_transfer=true"/>
           <action application="set" data="RECORD_MIN_SEC=0"/>
-          <action application="set" data="vox_call_id=${uuid}"/>
-          <action application="set" data="vox_direction=inbound"/>
+          <action application="set" data="tone_call_id=${uuid}"/>
+          <action application="set" data="tone_direction=inbound"/>
           <action application="answer"/>
-          <action application="set" data="vox_media_ws_url=ws://${vox_media_ws_host}/internal/media/ws?call_id=${uuid}&amp;tenant_id=${vox_tenant_id}&amp;direction=inbound&amp;caller=${caller_id_number}&amp;callee=${destination_number}&amp;media_token=${vox_media_token}"/>
-          <action application="uuid_audio_stream" data="${uuid} start ${vox_media_ws_url} mono 8k"/>
+          <action application="set" data="tone_media_ws_url=ws://${tone_media_ws_host}/internal/media/ws?call_id=${uuid}&amp;tenant_id=${tone_tenant_id}&amp;direction=inbound&amp;caller=${caller_id_number}&amp;callee=${destination_number}&amp;media_token=${tone_media_token}"/>
+          <action application="uuid_audio_stream" data="${uuid} start ${tone_media_ws_url} mono 8k"/>
           <action application="park"/>
         </condition>
       </extension>

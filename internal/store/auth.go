@@ -97,7 +97,7 @@ func appendAuditTx(ctx context.Context, tx pgx.Tx, tid string, in AuditEntry) er
 	var id string
 	if strings.TrimSpace(in.ID) != "" {
 		id = strings.TrimSpace(in.ID)
-	} else if idErr := tx.QueryRow(ctx, "SELECT public.vox_id7()").Scan(&id); idErr != nil {
+	} else if idErr := tx.QueryRow(ctx, "SELECT public.tone_id7()").Scan(&id); idErr != nil {
 		return fmt.Errorf("generate audit id: %w", idErr)
 	}
 
@@ -139,7 +139,7 @@ func appendAuditTx(ctx context.Context, tx pgx.Tx, tid string, in AuditEntry) er
 	return nil
 }
 
-// AuthLookup locates an authentication candidate via vox_sys.sys_auth_lookup before RLS scoping.
+// AuthLookup locates an authentication candidate via tone_sys.sys_auth_lookup before RLS scoping.
 func (s *Store) AuthLookup(ctx context.Context, tenantCodeOrID, login string) (AuthCandidate, error) {
 	if s == nil || s.pool == nil {
 		return AuthCandidate{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -155,7 +155,7 @@ func (s *Store) AuthLookup(ctx context.Context, tenantCodeOrID, login string) (A
 		SELECT tenant_id, user_id, pwd_hash, role, status, auth_ver,
 		       must_change_pwd, totp_enc, locked_until, edition,
 		       tenant_status, allowed_rooms, user_name
-		FROM vox_sys.sys_auth_lookup($1, $2)
+		FROM tone_sys.sys_auth_lookup($1, $2)
 	`, tc, lg).Scan(
 		&out.TenantID, &out.UserID, &out.PwdHash, &out.Role, &out.Status,
 		&out.AuthVer, &out.MustChangePwd, &out.TOTPEnc, &out.LockedUntil,
@@ -189,7 +189,7 @@ func (s *Store) RecordAuthFailure(ctx context.Context, tenantID, userID string, 
 	}
 	var cnt int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT vox_sys.sys_auth_record_failure($1, $2, $3)`,
+		`SELECT tone_sys.sys_auth_record_failure($1, $2, $3)`,
 		tid, uid, sec,
 	).Scan(&cnt); err != nil {
 		return 0, fmt.Errorf("record auth failure: %w", err)
@@ -561,7 +561,7 @@ func (s *Store) ListUsers(ctx context.Context, tenantID string, filter UserFilte
 	return list, err
 }
 
-// VerifyDevice inspects device status and public key via vox_sys.sys_device_verify.
+// VerifyDevice inspects device status and public key via tone_sys.sys_device_verify.
 func (s *Store) VerifyDevice(ctx context.Context, tenantID, deviceID string) (Device, error) {
 	if s == nil || s.pool == nil {
 		return Device{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -575,7 +575,7 @@ func (s *Store) VerifyDevice(ctx context.Context, tenantID, deviceID string) (De
 	out := Device{TenantID: tid, ID: did}
 	err := s.pool.QueryRow(ctx, `
 		SELECT kind, slot_key, active_user_id, pub_key, rt_sha256, sess_ver, status, fp_sha256, last_ip
-		FROM vox_sys.sys_device_verify($1, $2)
+		FROM tone_sys.sys_device_verify($1, $2)
 	`, tid, did).Scan(
 		&out.Kind, &out.SlotKey, &out.ActiveUserID, &out.PubKey,
 		&out.RTSHA256, &out.SessVer, &out.Status, &out.FPSHA256, &out.LastIP,
@@ -705,7 +705,7 @@ func (s *Store) EnrollPhysicalDevice(ctx context.Context, tenantID string, in De
 	return out, err
 }
 
-// RebindVDISlot rebinds an ephemeral VDI slot via vox_sys.sys_vdi_rebind_slot, rejecting live slots with ErrVDISlotBusy.
+// RebindVDISlot rebinds an ephemeral VDI slot via tone_sys.sys_vdi_rebind_slot, rejecting live slots with ErrVDISlotBusy.
 func (s *Store) RebindVDISlot(ctx context.Context, tenantID string, in VDIRebind, isSlotLive bool) (Device, error) {
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
@@ -721,7 +721,7 @@ func (s *Store) RebindVDISlot(ctx context.Context, tenantID string, in VDIRebind
 	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT device_id, sess_ver, status
-			FROM vox_sys.sys_vdi_rebind_slot($1, $2, $3, $4, $5, $6)
+			FROM tone_sys.sys_vdi_rebind_slot($1, $2, $3, $4, $5, $6)
 		`, tid, strings.TrimSpace(in.SlotKey), in.NewPub, in.FPSHA256, in.IP, isSlotLive).Scan(
 			&devID, &sessVer, &status,
 		)
@@ -986,7 +986,7 @@ func (s *Store) UpsertLicense(ctx context.Context, tenantID string, in License) 
 	return out, err
 }
 
-// SyncLicenseClock runs ClampClock monotonic validation via vox_sys.sys_sync_license.
+// SyncLicenseClock runs ClampClock monotonic validation via tone_sys.sys_sync_license.
 func (s *Store) SyncLicenseClock(ctx context.Context, tenantID string, wallNow time.Time, monoDeltaMS int64) (ClockSyncResult, error) {
 	tid := strings.TrimSpace(tenantID)
 	if tid == "" {
@@ -996,7 +996,7 @@ func (s *Store) SyncLicenseClock(ctx context.Context, tenantID string, wallNow t
 	err := s.WithTx(ctx, tid, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `
 			SELECT status, clock_skew, clock_poison_rejected, grace_until, expires_at, max_seen_at
-			FROM vox_sys.sys_sync_license($1, $2, $3)
+			FROM tone_sys.sys_sync_license($1, $2, $3)
 		`, tid, wallNow.UTC(), monoDeltaMS).Scan(
 			&out.Status, &out.ClockSkew, &out.ClockPoisonRejected,
 			&out.GraceUntil, &out.ExpiresAt, &out.MaxSeenAt,
@@ -1211,7 +1211,7 @@ func (s *Store) EnsureMonthlyPartitions(ctx context.Context, monthsAhead int) er
 	}
 	var created int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT vox_sys.sys_ensure_monthly_partitions($1)`,
+		`SELECT tone_sys.sys_ensure_monthly_partitions($1)`,
 		monthsAhead,
 	).Scan(&created); err != nil {
 		return fmt.Errorf("ensure monthly partitions: %w", err)
@@ -1284,7 +1284,7 @@ func (s *Store) TopupTenant(ctx context.Context, tenantID string, addMicros int6
 	return s.GetTenant(ctx, tenantID)
 }
 
-// ProvisionTenant creates a tenant and initial org_admin via vox_sys.sys_provision_tenant.
+// ProvisionTenant creates a tenant and initial org_admin via tone_sys.sys_provision_tenant.
 func (s *Store) ProvisionTenant(ctx context.Context, actorID string, in Tenant, adminLogin, adminName, adminPwdHash string) (string, error) {
 	if s == nil || s.pool == nil {
 		return "", fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -1303,7 +1303,7 @@ func (s *Store) ProvisionTenant(ctx context.Context, actorID string, in Tenant, 
 	}
 	var outTID string
 	if err := s.pool.QueryRow(ctx, `
-		SELECT vox_sys.sys_provision_tenant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+		SELECT tone_sys.sys_provision_tenant($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 	`, actorID, tid, strings.TrimSpace(in.Code), strings.TrimSpace(in.Name),
 		edition, tier, in.KBSpaceID, in.DEKWrap, adminLogin, adminName, adminPwdHash,
 	).Scan(&outTID); err != nil {
@@ -1312,13 +1312,13 @@ func (s *Store) ProvisionTenant(ctx context.Context, actorID string, in Tenant, 
 	return outTID, nil
 }
 
-// SuspendTenant suspends targetTID and increments auth_ver/sess_ver via vox_sys.sys_ops_suspend_tenant.
+// SuspendTenant suspends targetTID and increments auth_ver/sess_ver via tone_sys.sys_ops_suspend_tenant.
 func (s *Store) SuspendTenant(ctx context.Context, actorID, targetTID, reason string) error {
 	if s == nil || s.pool == nil {
 		return fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
 	}
 	if _, err := s.pool.Exec(ctx,
-		`SELECT vox_sys.sys_ops_suspend_tenant($1, $2, $3)`,
+		`SELECT tone_sys.sys_ops_suspend_tenant($1, $2, $3)`,
 		actorID, strings.TrimSpace(targetTID), reason,
 	); err != nil {
 		return fmt.Errorf("suspend tenant: %w", err)
@@ -1832,7 +1832,7 @@ func (s *Store) ListResources(ctx context.Context, tenantID string) ([]Resource,
 	return list, err
 }
 
-// LeaseOutboxBatch claims pending/expired outbox items across active tenants via vox_sys.sys_lease_outbox_batch.
+// LeaseOutboxBatch claims pending/expired outbox items across active tenants via tone_sys.sys_lease_outbox_batch.
 func (s *Store) LeaseOutboxBatch(ctx context.Context, limit int, leaseDur time.Duration) ([]OutboxItem, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -1846,7 +1846,7 @@ func (s *Store) LeaseOutboxBatch(ctx context.Context, limit int, leaseDur time.D
 	rows, err := s.pool.Query(ctx, `
 		SELECT tenant_id, id, topic, group_id, dedup_key, payload::text,
 		       status, attempts, next_at, last_err, created_at, updated_at
-		FROM vox_sys.sys_lease_outbox_batch($1, $2)
+		FROM tone_sys.sys_lease_outbox_batch($1, $2)
 	`, limit, leaseDur.Milliseconds())
 	if err != nil {
 		return nil, fmt.Errorf("lease outbox batch: %w", err)
@@ -1870,14 +1870,14 @@ func (s *Store) LeaseOutboxBatch(ctx context.Context, limit int, leaseDur time.D
 	return out, rows.Err()
 }
 
-// ReapExpiredLeases releases stale frozen micros via vox_sys.sys_billing_reap_expired_leases.
+// ReapExpiredLeases releases stale frozen micros via tone_sys.sys_billing_reap_expired_leases.
 func (s *Store) ReapExpiredLeases(ctx context.Context, staleSec int) (int, error) {
 	if s == nil || s.pool == nil {
 		return 0, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
 	}
 	var reaped int
 	if err := s.pool.QueryRow(ctx,
-		`SELECT vox_sys.sys_billing_reap_expired_leases($1)`,
+		`SELECT tone_sys.sys_billing_reap_expired_leases($1)`,
 		staleSec,
 	).Scan(&reaped); err != nil {
 		return 0, fmt.Errorf("reap expired leases: %w", err)
@@ -1979,7 +1979,7 @@ func (s *Store) SignSchemaReview(ctx context.Context, tenantID, schemaID, sig st
 	})
 }
 
-// ResolveInboundDID resolves an inbound DID across tenants via vox_sys.sys_resolve_inbound_did.
+// ResolveInboundDID resolves an inbound DID across tenants via tone_sys.sys_resolve_inbound_did.
 func (s *Store) ResolveInboundDID(ctx context.Context, did string) (Route, error) {
 	if s == nil || s.pool == nil {
 		return Route{}, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -1987,7 +1987,7 @@ func (s *Store) ResolveInboundDID(ctx context.Context, did string) (Route, error
 	var out Route
 	err := s.pool.QueryRow(ctx, `
 		SELECT tenant_id, route_id, trunk_id, speech_id, schema_id, voice_id, kb_id, group_id, greeting
-		FROM vox_sys.sys_resolve_inbound_did($1)
+		FROM tone_sys.sys_resolve_inbound_did($1)
 	`, strings.TrimSpace(did)).Scan(
 		&out.TenantID, &out.ID, &out.TrunkID, &out.SpeechID, &out.SchemaID,
 		&out.VoiceID, &out.KBID, &out.GroupID, &out.Greeting,

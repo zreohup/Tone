@@ -687,7 +687,7 @@ export function LiveWall({ onTakeover, onJumpCall, pollMs = 5000 }: LiveWallProp
         if (off) cleanups.push(off)
       }
       const handleDom = (e: Event) => onCallTagged((e as CustomEvent).detail)
-      for (const evtName of ['call.tagged', 'vox:call.tagged']) {
+      for (const evtName of ['call.tagged', 'tone:call.tagged']) {
         window.addEventListener(evtName, handleDom)
         cleanups.push(() => window.removeEventListener(evtName, handleDom))
       }

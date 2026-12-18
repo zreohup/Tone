@@ -24,14 +24,14 @@ import (
 )
 
 const (
-	KEKSaltV1             = "vox-kek-salt-v1"
-	KEKInfoV1             = "vox:envelope:kek:v1"
-	SubkeySaltV1          = "vox-subkey-salt-v1"
-	PurposeTOTPAES256     = "vox:subkey:totp-aes256:v1"
-	PurposeJWTEd25519     = "vox:subkey:jwt-ed25519:v1"
-	PurposeLicEd25519     = "vox:subkey:license-ed25519:v1"
-	DEKAADPrefixV1        = "vox:dek:v1|"
-	DefaultSealSecretPath = "/var/lib/vox/secrets/seal_secret"
+	KEKSaltV1             = "tone-kek-salt-v1"
+	KEKInfoV1             = "tone:envelope:kek:v1"
+	SubkeySaltV1          = "tone-subkey-salt-v1"
+	PurposeTOTPAES256     = "tone:subkey:totp-aes256:v1"
+	PurposeJWTEd25519     = "tone:subkey:jwt-ed25519:v1"
+	PurposeLicEd25519     = "tone:subkey:license-ed25519:v1"
+	DEKAADPrefixV1        = "tone:dek:v1|"
+	DefaultSealSecretPath = "/var/lib/tone/secrets/seal_secret"
 
 	// WrappedDEKSize is 2B version (0x00,0x01) + 12B GCM nonce + 32B DEK + 16B GCM tag.
 	WrappedDEKSize = 62
@@ -97,15 +97,15 @@ type Vault struct {
 	hasPrev bool
 }
 
-// LoadVault reads raw key entropy from VOX_SEAL_KEY (or a 0400/0600 file at secretFilePath / VOX_SEAL_KEY_FILE)
-// plus optional VOX_SEAL_KEY_PREV for smooth key rotation, derives 32B KEK(s), and zeroes raw IKM.
+// LoadVault reads raw key entropy from TONE_SEAL_KEY (or a 0400/0600 file at secretFilePath / TONE_SEAL_KEY_FILE)
+// plus optional TONE_SEAL_KEY_PREV for smooth key rotation, derives 32B KEK(s), and zeroes raw IKM.
 func LoadVault(secretFilePath string) (*Vault, error) {
 	var primaryIKM []byte
 	var err error
-	if envKey := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY")); envKey != "" {
+	if envKey := strings.TrimSpace(os.Getenv("TONE_SEAL_KEY")); envKey != "" {
 		primaryIKM, err = decodeKeyMaterial([]byte(envKey))
 		if err != nil {
-			return nil, fmt.Errorf("seal: decode VOX_SEAL_KEY: %w", err)
+			return nil, fmt.Errorf("seal: decode TONE_SEAL_KEY: %w", err)
 		}
 	} else {
 		path := resolveSecretFilePath(secretFilePath)
@@ -133,12 +133,12 @@ func LoadVault(secretFilePath string) (*Vault, error) {
 	return NewVault(primaryIKM, prevIKM)
 }
 
-// EnsureOrLoadVault loads the master vault from VOX_SEAL_KEY or secretFilePath (falling back to
-// VOX_SEAL_KEY_FILE then DefaultSealSecretPath). If no env key is set and the secret file does not
+// EnsureOrLoadVault loads the master vault from TONE_SEAL_KEY or secretFilePath (falling back to
+// TONE_SEAL_KEY_FILE then DefaultSealSecretPath). If no env key is set and the secret file does not
 // exist, it creates parent directories (0700), generates 32 cryptographic random bytes, persists them
 // atomically with 0600 permissions, and loads the vault. It never falls back to an ephemeral key.
 func EnsureOrLoadVault(secretFilePath string) (*Vault, error) {
-	if envKey := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY")); envKey != "" {
+	if envKey := strings.TrimSpace(os.Getenv("TONE_SEAL_KEY")); envKey != "" {
 		return LoadVault(secretFilePath)
 	}
 
@@ -179,20 +179,20 @@ func resolveSecretFilePath(secretFilePath string) string {
 	if path := strings.TrimSpace(secretFilePath); path != "" {
 		return path
 	}
-	if envPath := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_FILE")); envPath != "" {
+	if envPath := strings.TrimSpace(os.Getenv("TONE_SEAL_KEY_FILE")); envPath != "" {
 		return envPath
 	}
 	return DefaultSealSecretPath
 }
 
 func loadPrevIKM() ([]byte, error) {
-	prevEnv := strings.TrimSpace(os.Getenv("VOX_SEAL_KEY_PREV"))
+	prevEnv := strings.TrimSpace(os.Getenv("TONE_SEAL_KEY_PREV"))
 	if prevEnv == "" {
 		return nil, nil
 	}
 	prevIKM, err := decodeKeyMaterial([]byte(prevEnv))
 	if err != nil {
-		return nil, fmt.Errorf("seal: decode VOX_SEAL_KEY_PREV: %w", err)
+		return nil, fmt.Errorf("seal: decode TONE_SEAL_KEY_PREV: %w", err)
 	}
 	return prevIKM, nil
 }

@@ -13,7 +13,7 @@ import (
 
 	"golang.org/x/crypto/argon2"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 // Canonical five RBAC roles across PG17, Go, and UI.

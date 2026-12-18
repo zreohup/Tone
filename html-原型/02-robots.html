@@ -1,0 +1,1604 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>机器人 · 双态管理与九要素编辑器 — Tone 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    /* Page-specific DS-Bot flat styles for 02-robots */
+    .rb-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 14px;
+      padding: 12px 14px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 12px;
+    }
+    .rb-filters {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+      flex: 1;
+      min-width: 240px;
+    }
+    .rb-filter-group {
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+    }
+    .rb-toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+
+    /* Card grid */
+    .rb-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 1020px) {
+      .rb-grid { grid-template-columns: 1fr; }
+    }
+    .rb-card {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 14px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transition: border-color 0.16s ease;
+    }
+    .rb-card:hover {
+      border-color: var(--bt-line-2, rgba(20,20,20,0.16));
+    }
+    .rb-card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .rb-card-title-wrap {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .rb-card-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rb-ver {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: var(--bt-tag-bg, rgba(20,20,20,0.06));
+      color: var(--bt-ink-2, rgba(20,20,20,0.65));
+    }
+    .rb-card-id {
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20,20,20,0.42));
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .rb-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+    }
+    .rb-meta-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px 14px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      font-size: 12px;
+    }
+    .rb-meta-item {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+    .rb-meta-k {
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20,20,20,0.45));
+    }
+    .rb-meta-v {
+      color: var(--bt-ink, #141414);
+      font-weight: 500;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .rb-actions {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+    }
+
+    /* List table container */
+    .rb-list-wrap {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 14px;
+      overflow-x: auto;
+      margin-bottom: 18px;
+    }
+    .rb-list-actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    /* Slide-over Editor Drawer */
+    .rb-drawer-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 12, 18, 0.36);
+      z-index: 900;
+      display: none;
+      justify-content: flex-end;
+    }
+    .rb-drawer-bg.open { display: flex; }
+    .rb-drawer {
+      width: min(760px, 96vw);
+      height: 100%;
+      background: var(--bt-main, #fcfcfc);
+      border-left: 1px solid var(--bt-line-2, rgba(20,20,20,0.14));
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .rb-drawer-head {
+      padding: 14px 20px;
+      background: var(--bt-card, #ffffff);
+      border-bottom: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .rb-drawer-tabs {
+      padding: 8px 20px;
+      background: var(--bt-card, #ffffff);
+      border-bottom: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      gap: 6px;
+      overflow-x: auto;
+      flex-shrink: 0;
+    }
+    .rb-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px 20px 28px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .rb-drawer-foot {
+      padding: 12px 20px;
+      background: var(--bt-card, #ffffff);
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-shrink: 0;
+    }
+    .rb-sec {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .rb-sec-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .rb-form-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 640px) {
+      .rb-form-grid { grid-template-columns: 1fr; }
+    }
+    .rb-field {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .rb-field.full { grid-column: 1 / -1; }
+    .rb-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bt-ink-2, rgba(20,20,20,0.72));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+    .rb-slider-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .rb-slider-row input[type="range"] {
+      flex: 1;
+      accent-color: var(--bt-accent, #4d6bfe);
+    }
+    .rb-slider-val {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-weight: 600;
+      min-width: 48px;
+      text-align: right;
+      color: var(--bt-ink, #141414);
+    }
+    .rb-radio-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .rb-radio-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.1));
+      font-size: 12px;
+      cursor: pointer;
+      background: var(--bt-main, #fcfcfc);
+      color: var(--bt-ink, #141414);
+    }
+    .rb-radio-pill.active {
+      border-color: var(--bt-accent, #4d6bfe);
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 10%, var(--bt-card, #ffffff));
+      color: var(--bt-accent, #4d6bfe);
+      font-weight: 600;
+    }
+    .rb-guard-row {
+      display: grid;
+      grid-template-columns: 110px 1fr;
+      gap: 10px;
+      align-items: start;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      font-size: 12px;
+    }
+    .rb-kb-list {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    @media (max-width: 640px) {
+      .rb-kb-list { grid-template-columns: 1fr; }
+    }
+    .rb-kb-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      padding: 9px 10px;
+      border-radius: 10px;
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      background: var(--bt-main, #fcfcfc);
+      cursor: pointer;
+      font-size: 12px;
+    }
+    .rb-kb-item input { margin-top: 2px; accent-color: var(--bt-accent, #4d6bfe); }
+
+    /* Nine-factor cards */
+    .rb-nine-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 680px) {
+      .rb-nine-grid { grid-template-columns: 1fr; }
+    }
+    .rb-factor-card {
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--bt-main, #fcfcfc);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .rb-factor-card.full { grid-column: 1 / -1; }
+    .rb-factor-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .rb-factor-num {
+      font-size: 11px;
+      color: var(--bt-accent, #4d6bfe);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .rb-chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .rb-field-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 10%, var(--bt-card, #ffffff));
+      color: var(--bt-accent, #4d6bfe);
+      border: 1px solid color-mix(in srgb, var(--bt-accent, #4d6bfe) 25%, transparent);
+    }
+    .rb-field-chip button {
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 0;
+      font-size: 13px;
+      line-height: 1;
+    }
+
+    /* Centered Modal (Probe / History / Import-Export) */
+    .rb-modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(10, 12, 18, 0.36);
+      z-index: 950;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .rb-modal-bg.open { display: flex; }
+    .rb-modal {
+      width: min(580px, 95vw);
+      max-height: 85vh;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line-2, rgba(20,20,20,0.14));
+      border-radius: 16px;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .rb-modal-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .rb-modal-body {
+      padding: 16px 18px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 13px;
+    }
+    .rb-modal-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .rb-probe-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      font-size: 12px;
+    }
+    .rb-code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 17px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      max-height: 200px;
+      overflow: auto;
+      white-space: pre;
+    }
+
+    /* PRD Spec toggle */
+    .rb-prd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .rb-prd-body { margin-top: 12px; }
+    .rb-prd-body.collapsed { display: none; }
+    .rb-cross-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+    }
+  </style>
+</head>
+<body data-page-name="机器人 · 双态管理与九要素编辑器">
+  <div class="page-wrap">
+    <!-- Page Header -->
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">机器人 · 双态管理与九要素编辑器</h1>
+        <p class="page-sub">统一管理外呼与呼入语音机器人，支持测试/正式双态隔离、首字延迟探活、版本回滚与大模型九要素对话设定。</p>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <button class="bt-btn sm" id="btn-import-global" type="button">导入配置包</button>
+        <button class="bt-btn pri" id="btn-new-robot" type="button">+ 新建机器人</button>
+      </div>
+    </div>
+
+    <!-- 1. Filter Bar & View Switch -->
+    <section class="rb-toolbar anno-target" data-anno-id="bot-filter" data-anno-title="机器人环境/类型/状态筛选条与视图切换">
+      <div class="rb-filters">
+        <div class="rb-filter-group">
+          <span>环境：</span>
+          <div class="bt-tabs" id="f-env">
+            <button class="bt-tab on" data-val="all" type="button">全部</button>
+            <button class="bt-tab" data-val="prod" type="button">正式</button>
+            <button class="bt-tab" data-val="test" type="button">测试</button>
+          </div>
+        </div>
+        <div class="rb-filter-group">
+          <span>类型：</span>
+          <div class="bt-tabs" id="f-type">
+            <button class="bt-tab on" data-val="all" type="button">全部</button>
+            <button class="bt-tab" data-val="outbound" type="button">外呼</button>
+            <button class="bt-tab" data-val="inbound" type="button">呼入</button>
+          </div>
+        </div>
+        <div class="rb-filter-group">
+          <span>状态：</span>
+          <div class="bt-tabs" id="f-status">
+            <button class="bt-tab on" data-val="all" type="button">全部</button>
+            <button class="bt-tab" data-val="published" type="button">已发布</button>
+            <button class="bt-tab" data-val="testing" type="button">测试中</button>
+          </div>
+        </div>
+        <input class="bt-input" id="f-search" type="search" aria-label="搜索机器人名称或编号" style="width:190px;" />
+      </div>
+      <div class="rb-toolbar-right">
+        <div class="bt-tabs" id="view-switch">
+          <button class="bt-tab on" data-view="card" type="button">卡片视图</button>
+          <button class="bt-tab" data-view="list" type="button">列表视图</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. Robot Cards / Table Container -->
+    <section class="anno-target" id="robot-stage" data-anno-id="bot-list" data-anno-title="双态机器人卡片网格 / 列表及 7 项行级操作"></section>
+
+    <!-- 3. Collapsible Bottom PRD Spec Card -->
+    <section class="prd-spec-box anno-target" data-anno-id="bot-prd-spec" data-anno-title="机器人页 PRD 功能拆解与操作逻辑卡">
+      <div class="rb-prd-head" id="rb-prd-toggle">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="bt-tag accent">PRD 拆解卡</span>
+          <strong style="font-size:14px;">机器人 · L2 → L3 → L4 功能拆解、双态约束与九要素替代方案</strong>
+        </div>
+        <button class="bt-btn sm" id="rb-prd-toggle-btn" type="button">收起拆解卡</button>
+      </div>
+      <div class="rb-prd-body" id="rb-prd-body">
+        <div style="overflow-x:auto;margin-top:8px;">
+          <table class="bt-table">
+            <thead>
+              <tr>
+                <th>L2 模块</th>
+                <th>L3 功能项</th>
+                <th>L4 字段与校验规则</th>
+                <th>联动与防孤岛约束</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>双态网格与列表</strong></td>
+                <td>环境/类型/状态筛选与双视图</td>
+                <td><code>正式 env=prod</code>（绿色）/ <code>测试 env=test</code>（橙色）、版本号 <code>vX.Y</code>、音色/语速/音量、开场模式与打断、绑定知识库数</td>
+                <td>新建外呼任务下拉<strong>仅列出 <code>env=prod</code> 已发布正式机器人</strong>；未发布测试态禁止直接用于正式外呼</td>
+              </tr>
+              <tr>
+                <td><strong>7 项行级操作</strong></td>
+                <td>编辑/复制/探活/导入导出/发布/记录/切态</td>
+                <td>复制强制生成 <code>env=test</code> 副本；探活校验首字延迟 <code>&lt;=400ms</code>；发布递增版本号并写审计；发布记录支持一键回滚</td>
+                <td>导入导出统一进入顶栏<code>导入导出中心</code>；发布/回滚实时同步至<code>外呼任务</code>、<code>呼入调度</code>与<code>操作审计日志</code></td>
+              </tr>
+              <tr>
+                <td><strong>开场、打断与音色</strong></td>
+                <td>播报参数与试听</td>
+                <td>固定开场白 / AI 动态开场白、允许客户打断 + <code>2500ms</code> 保护窗口、音色下拉、语速 <code>0.8x–1.3x</code>、音量 <code>50%–100%</code>、试听当前音色</td>
+                <td>实时通话链路固定关闭深度思考推理并注入流式擦除，确保首包低延迟</td>
+              </tr>
+              <tr>
+                <td><strong>分档护栏与知识库</strong></td>
+                <td>兜底策略 + 知识库绑定</td>
+                <td>静默提醒/挂断档位、重述上限/转人工档位、敏感词拦截/升级档位；勾选绑定<code>知识库</code>文档/FAQ/商品库</td>
+                <td>命中敏感词或重述达上限自动写入<code>事件与线索</code>；通话中召回切片写入<code>记录与质检</code>调试追踪</td>
+              </tr>
+              <tr>
+                <td><strong>九要素对话设定</strong></td>
+                <td>替代旧式流程画布与 NLU 训练</td>
+                <td>角色定位、目标任务、说话风格、开场方式、核心话术、异议处理、结束礼仪、禁忌红线、结构化采集字段</td>
+                <td><strong>明确砍掉</strong>前大模型冗余（独立意图/槽位词典训练、FAQ 同义句标注台、多层级拖拽画布）；采集字段自动同步至号单预检与质检抽屉</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="rb-cross-links">
+          <span style="font-size:12px;color:var(--bt-ink-2);align-self:center;">跨页联动：</span>
+          <button class="bt-btn sm" type="button" onclick="navTo('03-outbound.html')">外呼任务（仅下拉正式态机器人）</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('04-inbound.html')">呼入调度（接入号绑定正式版本）</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('06-kb.html')">知识库（文档/FAQ/商品库）</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('05-records.html')">记录与质检（采集字段与示例库回流）</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('08-settings.html', '#audit')">统一设置 · 操作审计日志</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Slide-Over Editor Drawer -->
+  <div class="rb-drawer-bg" id="editor-drawer-bg">
+    <div class="rb-drawer anno-target" data-anno-id="bot-editor" data-anno-title="机器人配置与九要素滑出抽屉">
+      <div class="rb-drawer-head">
+        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+          <strong style="font-size:15px;" id="ed-title">配置机器人</strong>
+          <span class="bt-tag" id="ed-env-badge">测试 env=test</span>
+          <span class="rb-ver" id="ed-ver-badge">v0.1</span>
+        </div>
+        <button class="bt-btn sm" id="ed-close" type="button">关闭</button>
+      </div>
+      <div class="rb-drawer-tabs" id="ed-section-nav">
+        <button class="bt-tab on" data-sec="sec-basic" type="button">基础与开场</button>
+        <button class="bt-tab" data-sec="sec-voice" type="button">音色与试听</button>
+        <button class="bt-tab" data-sec="sec-guard" type="button">分档护栏</button>
+        <button class="bt-tab" data-sec="sec-kb" type="button">绑定知识库</button>
+        <button class="bt-tab" data-sec="sec-nine" type="button">九要素设定</button>
+      </div>
+      <div class="rb-drawer-body" id="ed-body">
+        <!-- Basic + Opening -->
+        <div class="rb-sec" id="sec-basic">
+          <div class="rb-sec-title">
+            <span>1. 基础信息与开场打断</span>
+            <span class="bt-tag">L2/L3 核心参数</span>
+          </div>
+          <div class="rb-form-grid">
+            <div class="rb-field">
+              <label class="rb-label" for="ed-name">
+                <span>机器人名称 *</span>
+                <span id="ed-name-count" style="font-size:11px;color:var(--bt-ink-3);">0/20</span>
+              </label>
+              <input class="bt-input" id="ed-name" type="text" maxlength="20" aria-label="机器人名称" />
+            </div>
+            <div class="rb-field">
+              <label class="rb-label" for="ed-type">业务类型 *</label>
+              <select class="bt-select" id="ed-type" aria-label="业务类型">
+                <option value="outbound">外呼机器人</option>
+                <option value="inbound">呼入机器人</option>
+              </select>
+            </div>
+            <div class="rb-field full">
+              <span class="rb-label">开场模式</span>
+              <div class="rb-radio-row" id="ed-open-mode">
+                <label class="rb-radio-pill active" data-mode="fixed"><input type="radio" name="openMode" value="fixed" checked style="display:none;" />固定开场白（首句零抖动播报）</label>
+                <label class="rb-radio-pill" data-mode="dynamic"><input type="radio" name="openMode" value="dynamic" style="display:none;" />AI 动态开场白（结合号单变量生成）</label>
+              </div>
+            </div>
+            <div class="rb-field full">
+              <label class="rb-label" for="ed-opening">
+                <span>开场白正文（支持 {{客户姓名}}、{{到期日期}} 等变量）</span>
+              </label>
+              <textarea class="bt-textarea" id="ed-opening" rows="3" aria-label="开场白正文"></textarea>
+            </div>
+            <div class="rb-field">
+              <label class="rb-label">
+                <span>允许客户打断（Barge-in）</span>
+                <button type="button" role="switch" id="ed-bargein" class="bt-switch on" aria-checked="true" aria-label="允许客户打断"></button>
+              </label>
+              <span style="font-size:11px;color:var(--bt-ink-2);">开启后客户说话将立即停止当前 TTS 播报并进入识别。</span>
+            </div>
+            <div class="rb-field" id="ed-bargein-win-wrap">
+              <label class="rb-label" for="ed-bargein-ms">
+                <span>打断保护窗口</span>
+                <span id="ed-bargein-ms-val" style="font-family:monospace;font-weight:600;">2500ms</span>
+              </label>
+              <div class="rb-slider-row">
+                <input type="range" id="ed-bargein-ms" min="0" max="5000" step="250" value="2500" aria-label="打断保护窗口毫秒" />
+              </div>
+              <span style="font-size:11px;color:var(--bt-ink-2);">开场白播报前 N 毫秒内防环境噪音误打断（默认 2500ms）。</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Voice Params -->
+        <div class="rb-sec" id="sec-voice">
+          <div class="rb-sec-title">
+            <span>2. 音色参数与实时试听</span>
+            <span class="bt-tag accent">TTS 链路</span>
+          </div>
+          <div class="rb-form-grid">
+            <div class="rb-field full">
+              <label class="rb-label" for="ed-voice">发音人音色 *</label>
+              <select class="bt-select" id="ed-voice" aria-label="发音人音色">
+                <option value="度紫蓝（标准女声）">度紫蓝（标准女声 · 推荐）</option>
+                <option value="知性女声（客服）">知性女声（客服专线）</option>
+                <option value="阳光男声（营销）">阳光男声（外呼邀约）</option>
+                <option value="温润女声（回访）">温润女声（客户关怀）</option>
+                <option value="沉稳男声（专线）">沉稳男声（企业顾问）</option>
+              </select>
+            </div>
+            <div class="rb-field">
+              <label class="rb-label" for="ed-speed">
+                <span>语速（0.8x – 1.3x · 1.0x 推荐）</span>
+              </label>
+              <div class="rb-slider-row">
+                <input type="range" id="ed-speed" min="0.8" max="1.3" step="0.05" value="1.0" aria-label="语速" />
+                <span class="rb-slider-val" id="ed-speed-val">1.00x</span>
+              </div>
+            </div>
+            <div class="rb-field">
+              <label class="rb-label" for="ed-volume">
+                <span>音量（50% – 100%）</span>
+              </label>
+              <div class="rb-slider-row">
+                <input type="range" id="ed-volume" min="50" max="100" step="5" value="85" aria-label="音量" />
+                <span class="rb-slider-val" id="ed-volume-val">85%</span>
+              </div>
+            </div>
+            <div class="rb-field full">
+              <label class="rb-label" for="ed-audition-text">试听文本</label>
+              <div style="display:flex;gap:8px;align-items:center;">
+                <input class="bt-input" id="ed-audition-text" type="text" style="flex:1;" aria-label="试听文本" value="您好，这里是星瀚云企业服务专线，请问您现在方便沟通两分钟吗？" />
+                <button class="bt-btn pri sm" id="btn-audition" type="button">试听当前音色</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Tiered Guardrails -->
+        <div class="rb-sec" id="sec-guard">
+          <div class="rb-sec-title">
+            <span>3. 分档护栏（兜底策略）</span>
+            <span class="bt-tag warn">运行时优先拦截</span>
+          </div>
+          <div class="rb-guard-row">
+            <strong>静默提醒与挂断</strong>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span>客户静默超过</span>
+              <input class="bt-input" id="ed-silence-sec" type="number" min="3" max="30" value="10" style="width:64px;" aria-label="静默超时秒数" />
+              <span>秒播报提醒；累计达</span>
+              <input class="bt-input" id="ed-silence-max" type="number" min="1" max="5" value="2" style="width:58px;" aria-label="静默最大次数" />
+              <span>次自动礼貌挂断</span>
+            </div>
+          </div>
+          <div class="rb-guard-row">
+            <strong>重述上限与转人工</strong>
+            <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;">
+              <span>单通重述达</span>
+              <input class="bt-input" id="ed-repeat-warn" type="number" min="1" max="5" value="2" style="width:58px;" aria-label="重述安抚档位" />
+              <span>次安抚确认；累计达</span>
+              <input class="bt-input" id="ed-repeat-xfer" type="number" min="2" max="6" value="3" style="width:58px;" aria-label="重述转人工档位" />
+              <span>次自动转人工技能组</span>
+            </div>
+          </div>
+          <div class="rb-guard-row">
+            <strong>敏感词拦截升级</strong>
+            <div style="display:flex;flex-direction:column;gap:6px;">
+              <select class="bt-select" id="ed-sensitive-act" aria-label="敏感词处置档位">
+                <option value="block_escalate">立即拦截并致歉 + 自动升级写入「事件与线索」</option>
+                <option value="direct_transfer">立即静默标记并转接人工主管</option>
+                <option value="hangup_alert">播报标准合规结束语后挂断并推送负责人</option>
+              </select>
+              <span style="font-size:11px;color:var(--bt-ink-2);">默认挂载租户级红线词库（监管投诉、欺诈、违规承诺等），命中实时触发告警。</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Bound Knowledge Bases -->
+        <div class="rb-sec" id="sec-kb">
+          <div class="rb-sec-title">
+            <span>4. 绑定知识库（自动切片召回）</span>
+            <button class="bt-btn sm" type="button" onclick="navTo('06-kb.html')">前往知识库管理 →</button>
+          </div>
+          <div class="rb-kb-list" id="ed-kb-list"></div>
+        </div>
+
+        <!-- Nine-Factor Prompting -->
+        <div class="rb-sec anno-target" id="sec-nine" data-anno-id="bot-nine-factors" data-anno-title="九要素大模型对话设定">
+          <div class="rb-sec-title">
+            <span>5. 九要素对话设定（替代传统 NLU 与拖拽画布）</span>
+            <span class="bt-tag accent">大模型原生编排</span>
+          </div>
+          <div class="rb-nine-grid">
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>角色定位</span><span class="rb-factor-num">01</span></div>
+              <textarea class="bt-textarea" id="nf-role" rows="2" aria-label="角色定位"></textarea>
+            </div>
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>目标任务</span><span class="rb-factor-num">02</span></div>
+              <textarea class="bt-textarea" id="nf-goal" rows="2" aria-label="目标任务"></textarea>
+            </div>
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>说话风格</span><span class="rb-factor-num">03</span></div>
+              <textarea class="bt-textarea" id="nf-style" rows="2" aria-label="说话风格"></textarea>
+            </div>
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>开场方式</span><span class="rb-factor-num">04</span></div>
+              <textarea class="bt-textarea" id="nf-openway" rows="2" aria-label="开场方式"></textarea>
+            </div>
+            <div class="rb-factor-card full">
+              <div class="rb-factor-head"><span>核心话术</span><span class="rb-factor-num">05</span></div>
+              <textarea class="bt-textarea" id="nf-script" rows="3" aria-label="核心话术"></textarea>
+            </div>
+            <div class="rb-factor-card full">
+              <div class="rb-factor-head"><span>异议处理</span><span class="rb-factor-num">06</span></div>
+              <textarea class="bt-textarea" id="nf-objection" rows="2" aria-label="异议处理"></textarea>
+            </div>
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>结束礼仪</span><span class="rb-factor-num">07</span></div>
+              <textarea class="bt-textarea" id="nf-closing" rows="2" aria-label="结束礼仪"></textarea>
+            </div>
+            <div class="rb-factor-card">
+              <div class="rb-factor-head"><span>禁忌红线</span><span class="rb-factor-num">08</span></div>
+              <textarea class="bt-textarea" id="nf-redline" rows="2" aria-label="禁忌红线"></textarea>
+            </div>
+            <div class="rb-factor-card full">
+              <div class="rb-factor-head">
+                <span>结构化采集字段（同步至号单预检与记录质检）</span>
+                <span class="rb-factor-num">09</span>
+              </div>
+              <div class="rb-chip-list" id="nf-fields-chips"></div>
+              <div style="display:flex;gap:6px;margin-top:4px;">
+                <input class="bt-input" id="nf-field-input" type="text" style="flex:1;" aria-label="新增结构化采集字段" />
+                <button class="bt-btn sm" id="nf-field-add" type="button">+ 添加字段</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="rb-drawer-foot">
+        <span style="font-size:12px;color:var(--bt-ink-2);" id="ed-foot-hint">保存草稿仅影响测试态，发布后同步至外呼任务与呼入调度。</span>
+        <div style="display:flex;gap:8px;">
+          <button class="bt-btn" id="ed-cancel" type="button">取消</button>
+          <button class="bt-btn" id="ed-save-test" type="button">保存为测试版</button>
+          <button class="bt-btn pri" id="ed-save-publish" type="button">保存并发布正式版</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Centered Action Modal (Probe / Publish History / Import-Export) -->
+  <div class="rb-modal-bg" id="rb-modal-bg">
+    <div class="rb-modal">
+      <div class="rb-modal-head">
+        <span id="rb-modal-title">弹窗标题</span>
+        <button class="bt-btn sm" id="rb-modal-close" type="button">关闭</button>
+      </div>
+      <div class="rb-modal-body" id="rb-modal-body"></div>
+      <div class="rb-modal-foot" id="rb-modal-foot"></div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      function navTo(page, hash) {
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          window.ToneProto.navigate(page, hash || '');
+        } else {
+          toast('预览跳转：' + page + (hash || ''));
+        }
+      }
+      function toast(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          console.log('[ToneProto]', msg);
+        }
+      }
+      window.navTo = navTo;
+
+      var allKBs = [
+        { id: 'kb-1', name: '产品与报价手册', type: '文档', chunks: 128 },
+        { id: 'kb-2', name: '续费与账单常见 FAQ', type: 'FAQ', chunks: 64 },
+        { id: 'kb-3', name: '售后服务与退换政策', type: '文档', chunks: 92 },
+        { id: 'kb-4', name: '企业版套餐商品库', type: '商品库', chunks: 45 }
+      ];
+
+      var robots = [
+        {
+          id: 'bot_hd_renew',
+          name: '华东区续费提醒助手',
+          version: 'v2.3',
+          env: 'prod',
+          type: 'outbound',
+          status: 'published',
+          voice: '度紫蓝（标准女声）',
+          speed: 1.05,
+          volume: 85,
+          openMode: 'fixed',
+          opening: '您好{{客户姓名}}，这里是星瀚云客户服务专线，提醒您企业版服务将于{{到期日期}}到期，现在续费可享年度阶梯优惠，请问方便了解下吗？',
+          bargeIn: true,
+          bargeInMs: 2500,
+          silenceSec: 10,
+          silenceMax: 2,
+          repeatWarn: 2,
+          repeatXfer: 3,
+          sensitiveAct: 'block_escalate',
+          kbs: ['kb-1', 'kb-2', 'kb-4'],
+          updatedAt: '今天 09:42',
+          nine: {
+            role: '星瀚云华东区续费顾问，专业、礼貌、不压迫。',
+            goal: '确认客户续费意向、说明年度阶梯折扣，并预约客户经理回访时间。',
+            style: '语速自然明快，每轮回复控制在 40 字以内，先共情再给方案。',
+            openway: '固定开场白直接表明身份、到期时间与优惠价值。',
+            script: '1) 核实账号到期日；2) 介绍年付 85 折与赠并发包；3) 确认是否需要发报价单至邮箱或微信。',
+            objection: '客户说“先不续”时询问原因（预算/功能/暂不用），礼貌留下联系方式不强推。',
+            closing: '感谢接听，稍后短信发送优惠摘要，祝工作顺利再见。',
+            redline: '严禁承诺未授权折扣、严禁贬低竞品、严禁提及底层模型品牌词。',
+            fields: ['续费意向(A/B/C/D)', '预约回访时间', '报价单接收邮箱']
+          },
+          history: [
+            { ver: 'v2.3', env: 'prod', by: '陈运营', time: '今天 09:42', note: '优化异议处理话术，缩短开场白至 38 字' },
+            { ver: 'v2.2', env: 'prod', by: '陈运营', time: '昨天 16:15', note: '新增绑定「企业版套餐商品库」，调整语速至 1.05x' },
+            { ver: 'v2.1', env: 'prod', by: '王主管', time: '12-14 11:20', note: '开启 2500ms 打断保护窗口与敏感词升级策略' }
+          ]
+        },
+        {
+          id: 'bot_cs_inbound',
+          name: '企业售后呼入接待',
+          version: 'v1.8',
+          env: 'prod',
+          type: 'inbound',
+          status: 'published',
+          voice: '知性女声（客服）',
+          speed: 1.00,
+          volume: 80,
+          openMode: 'dynamic',
+          opening: '您好，欢迎致电星瀚云企业售后专线，请问有什么可以帮您？',
+          bargeIn: true,
+          bargeInMs: 2500,
+          silenceSec: 12,
+          silenceMax: 2,
+          repeatWarn: 2,
+          repeatXfer: 3,
+          sensitiveAct: 'direct_transfer',
+          kbs: ['kb-1', 'kb-2', 'kb-3', 'kb-4'],
+          updatedAt: '昨天 18:05',
+          nine: {
+            role: '星瀚云 7×24 售后接待专员，冷静安抚并快速定位问题。',
+            goal: '解答常见账单/工单问题；遇到 VIP 或复杂故障第一时间转人工技能组。',
+            style: '温和克制，先复述确认问题，再给出明确处理路径。',
+            openway: '结合回头客标记动态问候，直奔主题。',
+            script: '1) 询问故障现象或账单号；2) 检索售后政策知识库解答；3) 需人工时告知排队预计时长。',
+            objection: '客户情绪激动或要求人工时，不反复挽留，立即执行转人工。',
+            closing: '问题已为您登记，稍后将收到工单短信提醒，祝您生活愉快。',
+            redline: '严禁推诿责任、严禁泄露其他客户信息。',
+            fields: ['问题分类', '工单优先级', '是否需人工回拨']
+          },
+          history: [
+            { ver: 'v1.8', env: 'prod', by: '林质检', time: '昨天 18:05', note: '回收 12 条高分售后示例，敏感词直接转接主管' },
+            { ver: 'v1.7', env: 'prod', by: '王主管', time: '12-12 14:30', note: '接入回头客黏性坐席上下文提示' }
+          ]
+        },
+        {
+          id: 'bot_new_visit',
+          name: '新客预约回访专员',
+          version: 'v0.4',
+          env: 'test',
+          type: 'outbound',
+          status: 'testing',
+          voice: '阳光男声（营销）',
+          speed: 1.10,
+          volume: 90,
+          openMode: 'fixed',
+          opening: '您好{{客户姓名}}，感谢您昨天预约星瀚云产品演示，请问明天上午还是下午方便为您安排顾问一对一讲解？',
+          bargeIn: true,
+          bargeInMs: 2500,
+          silenceSec: 10,
+          silenceMax: 2,
+          repeatWarn: 2,
+          repeatXfer: 3,
+          sensitiveAct: 'block_escalate',
+          kbs: ['kb-1', 'kb-4'],
+          updatedAt: '今天 10:12',
+          nine: {
+            role: '星瀚云售前预约专员，亲和高效。',
+            goal: '确认演示时间、团队规模与核心诉求，写入预约确认事件。',
+            style: '简短直接，给出二选一时间选项，降低客户思考成本。',
+            openway: '固定开场白唤起昨日预约记忆。',
+            script: '1) 确认演示时间段；2) 了解当前使用场景；3) 确认参会方式（会议链接/电话）。',
+            objection: '客户说“暂时没空”时询问下周方便时段并记录待回访。',
+            closing: '好的，已为您锁定演示档期，会议链接稍后发送至手机。',
+            redline: '严禁夸大产品未上线功能。',
+            fields: ['预约时段', '团队规模', '核心关注点']
+          },
+          history: [
+            { ver: 'v0.4', env: 'test', by: '陈运营', time: '今天 10:12', note: '测试态调优语速 1.10x 与二选一邀约话术' }
+          ]
+        },
+        {
+          id: 'bot_nps_survey',
+          name: '大客户满意度调研',
+          version: 'v3.1',
+          env: 'prod',
+          type: 'outbound',
+          status: 'published',
+          voice: '温润女声（回访）',
+          speed: 0.95,
+          volume: 85,
+          openMode: 'dynamic',
+          opening: '您好{{客户姓名}}，这里是星瀚云客户体验中心，想占用您一分钟对近期服务打个分，方便吗？',
+          bargeIn: false,
+          bargeInMs: 2500,
+          silenceSec: 10,
+          silenceMax: 2,
+          repeatWarn: 2,
+          repeatXfer: 3,
+          sensitiveAct: 'hangup_alert',
+          kbs: ['kb-3'],
+          updatedAt: '12-15 15:20',
+          nine: {
+            role: '客户体验调研专员，真诚客观。',
+            goal: '收集 1–5 分满意度评分及改进建议，低分（<=3 分）自动触发事件升级。',
+            style: '语速偏缓清晰，完整播报评分维度，不打断客户吐槽。',
+            openway: '动态结合近期工单完成情况致谢并引入调研。',
+            script: '1) 邀请给出总体评分；2) 若<=3 分追问具体不满点；3) 感谢反馈。',
+            objection: '客户表示不方便打分时礼貌致歉并立即结束通话。',
+            closing: '非常感谢您的宝贵意见，我们会持续改进，祝您一切顺利。',
+            redline: '严禁引导客户给高分。',
+            fields: ['总体评分(1-5)', '改进建议摘要', '是否低分预警']
+          },
+          history: [
+            { ver: 'v3.1', env: 'prod', by: '林质检', time: '12-15 15:20', note: '关闭开场打断确保完整播报调研说明' },
+            { ver: 'v3.0', env: 'prod', by: '林质检', time: '12-10 09:00', note: '新增低分预警结构化采集字段' }
+          ]
+        },
+        {
+          id: 'bot_vip_draft',
+          name: 'VIP 专属客服路由（草稿）',
+          version: 'v0.2',
+          env: 'test',
+          type: 'inbound',
+          status: 'testing',
+          voice: '沉稳男声（专线）',
+          speed: 1.00,
+          volume: 80,
+          openMode: 'dynamic',
+          opening: '尊敬的 VIP 客户您好，专属服务通道已接通，正在为您匹配原对接顾问。',
+          bargeIn: true,
+          bargeInMs: 2500,
+          silenceSec: 12,
+          silenceMax: 2,
+          repeatWarn: 1,
+          repeatXfer: 2,
+          sensitiveAct: 'direct_transfer',
+          kbs: ['kb-2', 'kb-3'],
+          updatedAt: '今天 08:50',
+          nine: {
+            role: 'VIP 专线礼宾顾问，尊享高效。',
+            goal: '快速识别来电诉求，优先衔接回头客原坐席或主管。',
+            style: '简洁沉稳，减少客套。',
+            openway: '动态读取 VIP 等级与历史坐席姓名。',
+            script: '1) 确认来电诉求；2) 直接发起黏性坐席转接或紧急工单。',
+            objection: '若原坐席繁忙，主动询问转同组主管或约定回拨。',
+            closing: '已为您优先接通专属顾问，请稍候。',
+            redline: '严禁让 VIP 客户重复报手机号或重复描述问题。',
+            fields: ['VIP诉求类型', '是否优先转原坐席']
+          },
+          history: [
+            { ver: 'v0.2', env: 'test', by: '王主管', time: '今天 08:50', note: '下调重述转人工阈值至 2 次' }
+          ]
+        }
+      ];
+
+      var state = { env: 'all', type: 'all', status: 'all', q: '', view: 'card' };
+      var editingId = null;
+      var editingFields = [];
+
+      function bumpVersion(ver, toProd) {
+        var m = String(ver || 'v0.1').match(/v(\d+)\.(\d+)/);
+        if (!m) return toProd ? 'v1.0' : 'v0.2';
+        var maj = Number(m[1]);
+        var min = Number(m[2]);
+        if (toProd && maj === 0) return 'v1.0';
+        return 'v' + maj + '.' + (min + 1);
+      }
+
+      function getFiltered() {
+        var q = state.q.trim().toLowerCase();
+        return robots.filter(function (r) {
+          if (state.env !== 'all' && r.env !== state.env) return false;
+          if (state.type !== 'all' && r.type !== state.type) return false;
+          if (state.status !== 'all' && r.status !== state.status) return false;
+          if (q && r.name.toLowerCase().indexOf(q) === -1 && r.id.toLowerCase().indexOf(q) === -1) return false;
+          return true;
+        });
+      }
+
+      function renderRobots() {
+        var stage = document.getElementById('robot-stage');
+        var list = getFiltered();
+        if (!list.length) {
+          stage.innerHTML = '<div class="bt-card" style="text-align:center;padding:36px;color:var(--bt-ink-2);">当前筛选条件下暂无机器人，可切换筛选或点击右上角「+ 新建机器人」。</div>';
+          return;
+        }
+
+        if (state.view === 'card') {
+          stage.innerHTML = '<div class="rb-grid">' + list.map(function (r) {
+            var envBadge = r.env === 'prod'
+              ? '<span class="bt-tag ok">正式 env=prod</span>'
+              : '<span class="bt-tag warn">测试 env=test</span>';
+            var typeBadge = r.type === 'outbound'
+              ? '<span class="bt-tag accent">外呼</span>'
+              : '<span class="bt-tag">呼入</span>';
+            var statusBadge = r.status === 'published'
+              ? '<span class="bt-tag ok">已发布</span>'
+              : '<span class="bt-tag warn">测试中</span>';
+            var switchLabel = r.env === 'prod' ? '切至测试' : '切至正式';
+            var openDesc = (r.openMode === 'fixed' ? '固定开场白' : 'AI 动态开场白') + ' · ' + (r.bargeIn ? '允许打断 (' + r.bargeInMs + 'ms)' : '关闭打断');
+
+            return '<article class="rb-card" data-id="' + r.id + '">' +
+              '<div class="rb-card-head">' +
+                '<div class="rb-card-title-wrap">' +
+                  '<div class="rb-card-title"><span>' + r.name + '</span><span class="rb-ver">' + r.version + '</span></div>' +
+                  '<div class="rb-card-id">ID: ' + r.id + ' · 更新于 ' + r.updatedAt + '</div>' +
+                '</div>' +
+                '<div class="rb-badges">' + envBadge + typeBadge + statusBadge + '</div>' +
+              '</div>' +
+              '<div class="rb-meta-grid">' +
+                '<div class="rb-meta-item"><span class="rb-meta-k">音色 / 语速 / 音量</span><span class="rb-meta-v">' + r.voice.split('（')[0] + ' · ' + r.speed.toFixed(2) + 'x · ' + r.volume + '%</span></div>' +
+                '<div class="rb-meta-item"><span class="rb-meta-k">开场模式与打断</span><span class="rb-meta-v">' + openDesc + '</span></div>' +
+                '<div class="rb-meta-item"><span class="rb-meta-k">绑定知识库</span><span class="rb-meta-v">' + r.kbs.length + ' 个知识源（自动切片召回）</span></div>' +
+                '<div class="rb-meta-item"><span class="rb-meta-k">采集字段</span><span class="rb-meta-v">' + r.nine.fields.join('、') + '</span></div>' +
+              '</div>' +
+              '<div class="rb-actions">' +
+                '<button class="bt-btn pri sm" data-act="edit" data-id="' + r.id + '" type="button">配置与编辑</button>' +
+                '<button class="bt-btn sm" data-act="clone" data-id="' + r.id + '" type="button">复制</button>' +
+                '<button class="bt-btn sm" data-act="probe" data-id="' + r.id + '" type="button">快速探测</button>' +
+                '<button class="bt-btn sm" data-act="io" data-id="' + r.id + '" type="button">导入导出</button>' +
+                '<button class="bt-btn sm" data-act="publish" data-id="' + r.id + '" type="button">发布</button>' +
+                '<button class="bt-btn sm" data-act="history" data-id="' + r.id + '" type="button">发布记录</button>' +
+                '<button class="bt-btn sm" data-act="toggle-env" data-id="' + r.id + '" type="button">' + switchLabel + '</button>' +
+              '</div>' +
+            '</article>';
+          }).join('') + '</div>';
+        } else {
+          stage.innerHTML = '<div class="rb-list-wrap"><table class="bt-table"><thead><tr>' +
+            '<th>机器人名称 / 版本</th><th>环境与状态</th><th>类型</th><th>音色 / 语速 / 音量</th><th>开场与打断</th><th>知识库</th><th>操作（7 项）</th>' +
+            '</tr></thead><tbody>' +
+            list.map(function (r) {
+              var envBadge = r.env === 'prod' ? '<span class="bt-tag ok">正式 prod</span>' : '<span class="bt-tag warn">测试 test</span>';
+              var stBadge = r.status === 'published' ? '<span class="bt-tag ok">已发布</span>' : '<span class="bt-tag warn">测试中</span>';
+              var switchLabel = r.env === 'prod' ? '切至测试' : '切至正式';
+              return '<tr>' +
+                '<td><strong>' + r.name + '</strong> <span class="rb-ver">' + r.version + '</span></td>' +
+                '<td>' + envBadge + ' ' + stBadge + '</td>' +
+                '<td>' + (r.type === 'outbound' ? '外呼' : '呼入') + '</td>' +
+                '<td>' + r.voice.split('（')[0] + ' · ' + r.speed.toFixed(2) + 'x · ' + r.volume + '%</td>' +
+                '<td>' + (r.openMode === 'fixed' ? '固定' : 'AI 动态') + ' / ' + (r.bargeIn ? '可打断 ' + r.bargeInMs + 'ms' : '禁打断') + '</td>' +
+                '<td>' + r.kbs.length + ' 个</td>' +
+                '<td><div class="rb-list-actions">' +
+                  '<button class="bt-btn pri sm" data-act="edit" data-id="' + r.id + '" type="button">编辑</button>' +
+                  '<button class="bt-btn sm" data-act="clone" data-id="' + r.id + '" type="button">复制</button>' +
+                  '<button class="bt-btn sm" data-act="probe" data-id="' + r.id + '" type="button">探测</button>' +
+                  '<button class="bt-btn sm" data-act="io" data-id="' + r.id + '" type="button">导入导出</button>' +
+                  '<button class="bt-btn sm" data-act="publish" data-id="' + r.id + '" type="button">发布</button>' +
+                  '<button class="bt-btn sm" data-act="history" data-id="' + r.id + '" type="button">记录</button>' +
+                  '<button class="bt-btn sm" data-act="toggle-env" data-id="' + r.id + '" type="button">' + switchLabel + '</button>' +
+                '</div></td>' +
+              '</tr>';
+            }).join('') + '</tbody></table></div>';
+        }
+      }
+
+      // Filter bindings
+      function bindTabFilter(elId, key) {
+        document.getElementById(elId).addEventListener('click', function (e) {
+          var btn = e.target.closest('.bt-tab');
+          if (!btn) return;
+          Array.prototype.forEach.call(this.querySelectorAll('.bt-tab'), function (b) { b.classList.remove('on'); });
+          btn.classList.add('on');
+          state[key] = btn.getAttribute('data-val') || btn.getAttribute('data-view');
+          renderRobots();
+        });
+      }
+      bindTabFilter('f-env', 'env');
+      bindTabFilter('f-type', 'type');
+      bindTabFilter('f-status', 'status');
+      bindTabFilter('view-switch', 'view');
+      document.getElementById('f-search').addEventListener('input', function () {
+        state.q = this.value;
+        renderRobots();
+      });
+
+      // Row actions delegation
+      document.getElementById('robot-stage').addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-act]');
+        if (!btn) return;
+        var act = btn.getAttribute('data-act');
+        var id = btn.getAttribute('data-id');
+        var r = robots.find(function (x) { return x.id === id; });
+        if (!r) return;
+
+        if (act === 'edit') openEditor(r);
+        else if (act === 'clone') cloneRobot(r);
+        else if (act === 'probe') openProbeModal(r);
+        else if (act === 'io') openIOModal(r);
+        else if (act === 'publish') publishRobot(r);
+        else if (act === 'history') openHistoryModal(r);
+        else if (act === 'toggle-env') toggleEnv(r);
+      });
+
+      function cloneRobot(r) {
+        var copy = JSON.parse(JSON.stringify(r));
+        copy.id = r.id + '_copy_' + String(Date.now()).slice(-3);
+        copy.name = (r.name + '（测试副本）').slice(0, 20);
+        copy.version = 'v0.1';
+        copy.env = 'test';
+        copy.status = 'testing';
+        copy.updatedAt = '刚刚';
+        copy.history = [{ ver: 'v0.1', env: 'test', by: '当前用户', time: '刚刚', note: '由 ' + r.name + ' ' + r.version + ' 复制生成测试副本' }];
+        robots.unshift(copy);
+        renderRobots();
+        toast('已生成测试态副本：「' + copy.name + '」（env=test）');
+      }
+
+      function publishRobot(r) {
+        var nextVer = bumpVersion(r.version, true);
+        r.version = nextVer;
+        r.env = 'prod';
+        r.status = 'published';
+        r.updatedAt = '刚刚';
+        r.history.unshift({ ver: nextVer, env: 'prod', by: '当前用户', time: '刚刚', note: '发布正式版本并同步至外呼任务与呼入调度' });
+        renderRobots();
+        toast('发布成功：「' + r.name + '」已升级至 ' + nextVer + '（env=prod），外呼任务下拉已实时可见');
+      }
+
+      function toggleEnv(r) {
+        if (r.env === 'prod') {
+          r.env = 'test';
+          r.status = 'testing';
+          r.updatedAt = '刚刚';
+          toast('已切至测试态（env=test）：新建外呼任务将不再下拉此机器人');
+        } else {
+          r.env = 'prod';
+          r.status = 'published';
+          r.version = bumpVersion(r.version, true);
+          r.updatedAt = '刚刚';
+          r.history.unshift({ ver: r.version, env: 'prod', by: '当前用户', time: '刚刚', note: '由测试态切换至正式环境生效' });
+          toast('已切至正式态（env=prod · ' + r.version + '）：可用于正式外呼与呼入路由');
+        }
+        renderRobots();
+      }
+
+      // Centered modal controls
+      function openModal(title, bodyHtml, footHtml) {
+        document.getElementById('rb-modal-title').textContent = title;
+        document.getElementById('rb-modal-body').innerHTML = bodyHtml;
+        document.getElementById('rb-modal-foot').innerHTML = footHtml;
+        document.getElementById('rb-modal-bg').classList.add('open');
+      }
+      function closeModal() {
+        document.getElementById('rb-modal-bg').classList.remove('open');
+      }
+      document.getElementById('rb-modal-close').addEventListener('click', closeModal);
+      document.getElementById('rb-modal-bg').addEventListener('click', function (e) {
+        if (e.target === this) closeModal();
+      });
+
+      function openProbeModal(r) {
+        var firstToken = 240 + Math.floor(Math.random() * 90);
+        var ttsMs = 95 + Math.floor(Math.random() * 45);
+        var kbMs = 32 + Math.floor(Math.random() * 22);
+        var body = '<div style="font-size:12px;color:var(--bt-ink-2);">对 <strong>' + r.name + '（' + r.version + '）</strong> 执行全链路首字延迟与音色合成探活：</div>' +
+          '<div class="rb-probe-row"><span>LLM 首字推理（零思考模式）</span><span class="bt-tag ok">' + firstToken + 'ms（&lt;= 400ms 门禁通过）</span></div>' +
+          '<div class="rb-probe-row"><span>TTS 音色首包合成（' + r.voice.split('（')[0] + '）</span><span class="bt-tag ok">' + ttsMs + 'ms · 正常</span></div>' +
+          '<div class="rb-probe-row"><span>绑定知识库向量召回（' + r.kbs.length + ' 库）</span><span class="bt-tag ok">' + kbMs + 'ms · 正常</span></div>' +
+          '<div class="rb-probe-row"><span>开场打断保护与敏感词护栏</span><span class="bt-tag accent">' + (r.bargeIn ? '已启用 ' + r.bargeInMs + 'ms 保护窗' : '关闭打断') + '</span></div>';
+        openModal('快速探测 · 首字延迟探活', body,
+          '<button class="bt-btn sm" type="button" id="m-reprobe">重新探活</button>' +
+          '<button class="bt-btn pri sm" type="button" id="m-ok">完成</button>');
+        document.getElementById('m-ok').onclick = closeModal;
+        document.getElementById('m-reprobe').onclick = function () { openProbeModal(r); };
+      }
+
+      function openHistoryModal(r) {
+        var rows = r.history.map(function (h, idx) {
+          var isCur = idx === 0;
+          return '<tr>' +
+            '<td><span class="rb-ver">' + h.ver + '</span></td>' +
+            '<td>' + (h.env === 'prod' ? '<span class="bt-tag ok">正式</span>' : '<span class="bt-tag warn">测试</span>') + '</td>' +
+            '<td>' + h.by + '</td>' +
+            '<td>' + h.time + '</td>' +
+            '<td>' + h.note + '</td>' +
+            '<td style="text-align:right;">' + (isCur
+              ? '<span class="bt-tag accent">当前版本</span>'
+              : '<button class="bt-btn sm" data-rollback="' + h.ver + '" type="button">一键回滚</button>') + '</td>' +
+            '</tr>';
+        }).join('');
+        var body = '<div style="font-size:12px;color:var(--bt-ink-2);">回滚后将生成新版本记录并写入全局操作审计日志，同时刷新外呼与呼入引用。</div>' +
+          '<div style="overflow-x:auto;"><table class="bt-table"><thead><tr><th>版本</th><th>环境</th><th>操作人</th><th>时间</th><th>变更说明</th><th style="text-align:right;">操作</th></tr></thead><tbody>' + rows + '</tbody></table></div>';
+        openModal('发布记录与版本回滚 · ' + r.name, body, '<button class="bt-btn pri sm" type="button" id="m-ok">关闭</button>');
+        document.getElementById('m-ok').onclick = closeModal;
+        Array.prototype.forEach.call(document.querySelectorAll('[data-rollback]'), function (btn) {
+          btn.addEventListener('click', function () {
+            var targetVer = this.getAttribute('data-rollback');
+            var nextVer = bumpVersion(r.version, true);
+            r.version = nextVer;
+            r.env = 'prod';
+            r.status = 'published';
+            r.updatedAt = '刚刚';
+            r.history.unshift({ ver: nextVer, env: 'prod', by: '当前用户', time: '刚刚', note: '一键回滚至历史版本 ' + targetVer });
+            renderRobots();
+            closeModal();
+            toast('已回滚至 ' + targetVer + ' 并发布为 ' + nextVer + '（已记入审计日志）');
+          });
+        });
+      }
+
+      function openIOModal(r) {
+        var payload = r ? JSON.stringify({
+          id: r.id, name: r.name, version: r.version, type: r.type,
+          voice: r.voice, speed: r.speed, volume: r.volume,
+          openMode: r.openMode, bargeIn: r.bargeIn, bargeInMs: r.bargeInMs,
+          kbs: r.kbs, nineFactors: r.nine
+        }, null, 2) : '{\n  "name": "新导入机器人",\n  "type": "outbound"\n}';
+        var body = '<div style="font-size:12px;color:var(--bt-ink-2);">支持导出标准 JSON 配置包至顶栏「导入导出中心」，或导入配置包自动创建测试态机器人。</div>' +
+          '<div class="rb-code-box">' + payload.replace(/</g, '&lt;') + '</div>';
+        var foot = (r ? '<button class="bt-btn pri sm" type="button" id="m-export">导出至导入导出中心</button>' : '') +
+          '<button class="bt-btn sm" type="button" id="m-import">模拟导入为测试机器人</button>' +
+          '<button class="bt-btn sm" type="button" id="m-ok">关闭</button>';
+        openModal(r ? '导入导出 · ' + r.name : '导入机器人配置包', body, foot);
+        document.getElementById('m-ok').onclick = closeModal;
+        var expBtn = document.getElementById('m-export');
+        if (expBtn) {
+          expBtn.onclick = function () {
+            closeModal();
+            toast('已提交导出任务「' + r.name + '_' + r.version + '.json」至顶栏导入导出中心');
+          };
+        }
+        document.getElementById('m-import').onclick = function () {
+          var base = r || robots[0];
+          var imp = JSON.parse(JSON.stringify(base));
+          imp.id = 'bot_imp_' + String(Date.now()).slice(-3);
+          imp.name = '导入配置包机器人';
+          imp.version = 'v0.1';
+          imp.env = 'test';
+          imp.status = 'testing';
+          imp.updatedAt = '刚刚';
+          imp.history = [{ ver: 'v0.1', env: 'test', by: '当前用户', time: '刚刚', note: '通过 JSON 配置包导入创建' }];
+          robots.unshift(imp);
+          renderRobots();
+          closeModal();
+          toast('配置包导入成功：已新建测试态机器人「' + imp.name + '」');
+        };
+      }
+      document.getElementById('btn-import-global').addEventListener('click', function () { openIOModal(null); });
+
+      // Slide-over Editor Drawer
+      function renderEditorKBs(selectedIds) {
+        var wrap = document.getElementById('ed-kb-list');
+        wrap.innerHTML = allKBs.map(function (kb) {
+          var checked = selectedIds.indexOf(kb.id) !== -1 ? 'checked' : '';
+          return '<label class="rb-kb-item">' +
+            '<input type="checkbox" value="' + kb.id + '" ' + checked + ' />' +
+            '<div><div style="font-weight:600;color:var(--bt-ink);">' + kb.name + '</div>' +
+            '<div style="font-size:11px;color:var(--bt-ink-2);">' + kb.type + ' · ' + kb.chunks + ' 切片 · 已切片</div></div>' +
+            '</label>';
+        }).join('');
+      }
+
+      function renderFieldChips() {
+        var wrap = document.getElementById('nf-fields-chips');
+        wrap.innerHTML = editingFields.map(function (f, i) {
+          return '<span class="rb-field-chip">' + f + '<button type="button" data-rm-field="' + i + '" aria-label="删除字段">×</button></span>';
+        }).join('');
+      }
+      document.getElementById('nf-fields-chips').addEventListener('click', function (e) {
+        var btn = e.target.closest('[data-rm-field]');
+        if (!btn) return;
+        editingFields.splice(Number(btn.getAttribute('data-rm-field')), 1);
+        renderFieldChips();
+      });
+      document.getElementById('nf-field-add').addEventListener('click', function () {
+        var inp = document.getElementById('nf-field-input');
+        var v = inp.value.trim();
+        if (!v) return;
+        editingFields.push(v);
+        inp.value = '';
+        renderFieldChips();
+      });
+
+      function setOpenModeUI(mode) {
+        Array.prototype.forEach.call(document.querySelectorAll('#ed-open-mode .rb-radio-pill'), function (el) {
+          var isMatch = el.getAttribute('data-mode') === mode;
+          el.classList.toggle('active', isMatch);
+          el.querySelector('input').checked = isMatch;
+        });
+      }
+      document.getElementById('ed-open-mode').addEventListener('click', function (e) {
+        var pill = e.target.closest('.rb-radio-pill');
+        if (!pill) return;
+        setOpenModeUI(pill.getAttribute('data-mode'));
+      });
+
+      function openEditor(r) {
+        editingId = r ? r.id : null;
+        var data = r || {
+          name: '', version: 'v0.1', env: 'test', type: 'outbound',
+          voice: '度紫蓝（标准女声）', speed: 1.0, volume: 85,
+          openMode: 'fixed', opening: '您好{{客户姓名}}，这里是星瀚云企业服务专线，请问现在方便沟通吗？',
+          bargeIn: true, bargeInMs: 2500, silenceSec: 10, silenceMax: 2,
+          repeatWarn: 2, repeatXfer: 3, sensitiveAct: 'block_escalate',
+          kbs: ['kb-1'],
+          nine: {
+            role: '星瀚云业务专员，礼貌清晰。',
+            goal: '完成客户需求确认与意向分级。',
+            style: '口语化、简洁，每轮不超过 40 字。',
+            openway: '开门见山说明身份与来电目的。',
+            script: '1) 核实身份；2) 说明核心权益；3) 确认后续跟进方式。',
+            objection: '遇拒绝先致谢，询问是否方便改期。',
+            closing: '感谢接听，祝您工作顺利再见。',
+            redline: '严禁虚假承诺、严禁泄露模型品牌词。',
+            fields: ['意向等级(A/B/C/D)', '预约时间']
+          }
+        };
+
+        document.getElementById('ed-title').textContent = r ? '配置与编辑 · ' + r.name : '新建语音机器人';
+        var envBadge = document.getElementById('ed-env-badge');
+        envBadge.textContent = data.env === 'prod' ? '正式 env=prod' : '测试 env=test';
+        envBadge.className = 'bt-tag ' + (data.env === 'prod' ? 'ok' : 'warn');
+        document.getElementById('ed-ver-badge').textContent = data.version;
+
+        document.getElementById('ed-name').value = data.name;
+        document.getElementById('ed-name-count').textContent = data.name.length + '/20';
+        document.getElementById('ed-type').value = data.type;
+        setOpenModeUI(data.openMode);
+        document.getElementById('ed-opening').value = data.opening;
+        var bargeBtn = document.getElementById('ed-bargein');
+        bargeBtn.classList.toggle('on', !!data.bargeIn);
+        bargeBtn.setAttribute('aria-checked', data.bargeIn ? 'true' : 'false');
+        document.getElementById('ed-bargein-ms').value = data.bargeInMs;
+        document.getElementById('ed-bargein-ms-val').textContent = data.bargeInMs + 'ms';
+        document.getElementById('ed-bargein-win-wrap').style.opacity = data.bargeIn ? '1' : '0.45';
+
+        document.getElementById('ed-voice').value = data.voice;
+        document.getElementById('ed-speed').value = data.speed;
+        document.getElementById('ed-speed-val').textContent = Number(data.speed).toFixed(2) + 'x';
+        document.getElementById('ed-volume').value = data.volume;
+        document.getElementById('ed-volume-val').textContent = data.volume + '%';
+
+        document.getElementById('ed-silence-sec').value = data.silenceSec;
+        document.getElementById('ed-silence-max').value = data.silenceMax;
+        document.getElementById('ed-repeat-warn').value = data.repeatWarn;
+        document.getElementById('ed-repeat-xfer').value = data.repeatXfer;
+        document.getElementById('ed-sensitive-act').value = data.sensitiveAct;
+
+        renderEditorKBs(data.kbs);
+
+        document.getElementById('nf-role').value = data.nine.role;
+        document.getElementById('nf-goal').value = data.nine.goal;
+        document.getElementById('nf-style').value = data.nine.style;
+        document.getElementById('nf-openway').value = data.nine.openway;
+        document.getElementById('nf-script').value = data.nine.script;
+        document.getElementById('nf-objection').value = data.nine.objection;
+        document.getElementById('nf-closing').value = data.nine.closing;
+        document.getElementById('nf-redline').value = data.nine.redline;
+        editingFields = data.nine.fields.slice();
+        renderFieldChips();
+
+        document.getElementById('editor-drawer-bg').classList.add('open');
+      }
+
+      function closeEditor() {
+        document.getElementById('editor-drawer-bg').classList.remove('open');
+      }
+
+      function saveEditor(publishNow) {
+        var name = document.getElementById('ed-name').value.trim();
+        if (!name) {
+          toast('请先填写机器人名称');
+          document.getElementById('ed-name').focus();
+          return;
+        }
+        var openModeEl = document.querySelector('#ed-open-mode input:checked');
+        var checkedKBs = Array.prototype.slice.call(document.querySelectorAll('#ed-kb-list input:checked')).map(function (c) { return c.value; });
+        var payload = {
+          name: name,
+          type: document.getElementById('ed-type').value,
+          openMode: openModeEl ? openModeEl.value : 'fixed',
+          opening: document.getElementById('ed-opening').value.trim(),
+          bargeIn: document.getElementById('ed-bargein').getAttribute('aria-checked') === 'true',
+          bargeInMs: Number(document.getElementById('ed-bargein-ms').value),
+          voice: document.getElementById('ed-voice').value,
+          speed: Number(document.getElementById('ed-speed').value),
+          volume: Number(document.getElementById('ed-volume').value),
+          silenceSec: Number(document.getElementById('ed-silence-sec').value),
+          silenceMax: Number(document.getElementById('ed-silence-max').value),
+          repeatWarn: Number(document.getElementById('ed-repeat-warn').value),
+          repeatXfer: Number(document.getElementById('ed-repeat-xfer').value),
+          sensitiveAct: document.getElementById('ed-sensitive-act').value,
+          kbs: checkedKBs,
+          updatedAt: '刚刚',
+          nine: {
+            role: document.getElementById('nf-role').value.trim(),
+            goal: document.getElementById('nf-goal').value.trim(),
+            style: document.getElementById('nf-style').value.trim(),
+            openway: document.getElementById('nf-openway').value.trim(),
+            script: document.getElementById('nf-script').value.trim(),
+            objection: document.getElementById('nf-objection').value.trim(),
+            closing: document.getElementById('nf-closing').value.trim(),
+            redline: document.getElementById('nf-redline').value.trim(),
+            fields: editingFields.slice()
+          }
+        };
+
+        var existing = editingId ? robots.find(function (x) { return x.id === editingId; }) : null;
+        if (existing) {
+          Object.assign(existing, payload);
+          if (publishNow) {
+            existing.version = bumpVersion(existing.version, true);
+            existing.env = 'prod';
+            existing.status = 'published';
+            existing.history.unshift({ ver: existing.version, env: 'prod', by: '当前用户', time: '刚刚', note: '编辑九要素与音色参数并发布正式版' });
+          } else {
+            existing.env = 'test';
+            existing.status = 'testing';
+          }
+        } else {
+          var newVer = publishNow ? 'v1.0' : 'v0.1';
+          robots.unshift(Object.assign({
+            id: 'bot_' + String(Date.now()).slice(-5),
+            version: newVer,
+            env: publishNow ? 'prod' : 'test',
+            status: publishNow ? 'published' : 'testing',
+            history: [{ ver: newVer, env: publishNow ? 'prod' : 'test', by: '当前用户', time: '刚刚', note: publishNow ? '新建并发布正式版本' : '新建测试草稿' }]
+          }, payload));
+        }
+        renderRobots();
+        closeEditor();
+        toast(publishNow ? '已保存并发布正式版（env=prod），外呼与呼入已同步' : '已保存为测试版（env=test）');
+      }
+
+      document.getElementById('btn-new-robot').addEventListener('click', function () { openEditor(null); });
+      document.getElementById('ed-close').addEventListener('click', closeEditor);
+      document.getElementById('ed-cancel').addEventListener('click', closeEditor);
+      document.getElementById('ed-save-test').addEventListener('click', function () { saveEditor(false); });
+      document.getElementById('ed-save-publish').addEventListener('click', function () { saveEditor(true); });
+      document.getElementById('editor-drawer-bg').addEventListener('click', function (e) {
+        if (e.target === this) closeEditor();
+      });
+
+      // Drawer section quick jump
+      document.getElementById('ed-section-nav').addEventListener('click', function (e) {
+        var btn = e.target.closest('.bt-tab');
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll('.bt-tab'), function (b) { b.classList.remove('on'); });
+        btn.classList.add('on');
+        var sec = document.getElementById(btn.getAttribute('data-sec'));
+        if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+
+      // Live controls inside drawer
+      document.getElementById('ed-name').addEventListener('input', function () {
+        document.getElementById('ed-name-count').textContent = this.value.length + '/20';
+      });
+      document.getElementById('ed-bargein').addEventListener('click', function () {
+        var next = this.getAttribute('aria-checked') !== 'true';
+        this.classList.toggle('on', next);
+        this.setAttribute('aria-checked', next ? 'true' : 'false');
+        document.getElementById('ed-bargein-win-wrap').style.opacity = next ? '1' : '0.45';
+      });
+      document.getElementById('ed-bargein-ms').addEventListener('input', function () {
+        document.getElementById('ed-bargein-ms-val').textContent = this.value + 'ms';
+      });
+      document.getElementById('ed-speed').addEventListener('input', function () {
+        document.getElementById('ed-speed-val').textContent = Number(this.value).toFixed(2) + 'x';
+      });
+      document.getElementById('ed-volume').addEventListener('input', function () {
+        document.getElementById('ed-volume-val').textContent = this.value + '%';
+      });
+
+      // Audition button with gentle Web Audio chime + state
+      var auditionTimer = null;
+      document.getElementById('btn-audition').addEventListener('click', function () {
+        var btn = this;
+        var voice = document.getElementById('ed-voice').value;
+        var speed = Number(document.getElementById('ed-speed').value).toFixed(2);
+        var vol = document.getElementById('ed-volume').value;
+        btn.textContent = '试听中...';
+        btn.disabled = true;
+        try {
+          var Ctx = window.AudioContext || window.webkitAudioContext;
+          if (Ctx) {
+            var ctx = new Ctx();
+            var osc = ctx.createOscillator();
+            var gain = ctx.createGain();
+            osc.type = 'sine';
+            osc.frequency.value = 520 * Number(speed);
+            gain.gain.value = (Number(vol) / 100) * 0.08;
+            osc.connect(gain);
+            gain.connect(ctx.destination);
+            osc.start();
+            osc.stop(ctx.currentTime + 0.18);
+          }
+        } catch (err) { /* ignore audio policy */ }
+        toast('正在试听：' + voice + '（语速 ' + speed + 'x · 音量 ' + vol + '%）');
+        clearTimeout(auditionTimer);
+        auditionTimer = setTimeout(function () {
+          btn.textContent = '试听当前音色';
+          btn.disabled = false;
+        }, 1200);
+      });
+
+      // PRD spec toggle
+      var prdOpen = true;
+      document.getElementById('rb-prd-toggle').addEventListener('click', function () {
+        prdOpen = !prdOpen;
+        document.getElementById('rb-prd-body').classList.toggle('collapsed', !prdOpen);
+        document.getElementById('rb-prd-toggle-btn').textContent = prdOpen ? '收起拆解卡' : '展开拆解卡';
+      });
+
+      renderRobots();
+    })();
+  </script>
+</body>
+</html>

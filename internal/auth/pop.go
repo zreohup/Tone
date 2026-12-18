@@ -18,7 +18,7 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 const (
@@ -30,7 +30,7 @@ const (
 	AuthFactorStepUp   = "web_emergency_mfa"
 )
 
-// PoPHeader holds parsed X-Vox-PoP header components.
+// PoPHeader holds parsed X-Tone-PoP header components.
 type PoPHeader struct {
 	Version  string
 	TSMS     int64
@@ -39,7 +39,7 @@ type PoPHeader struct {
 	SigDER   []byte
 }
 
-// CanonicalPoPString builds the exact 6-line UTF-8 signing payload for X-Vox-PoP.
+// CanonicalPoPString builds the exact 6-line UTF-8 signing payload for X-Tone-PoP.
 func CanonicalPoPString(method, pathWithQuery string, tsMS int64, nonceB64, connID string, body []byte) string {
 	bodySum := sha256.Sum256(body)
 	return strings.ToUpper(strings.TrimSpace(method)) + "\n" +
@@ -50,7 +50,7 @@ func CanonicalPoPString(method, pathWithQuery string, tsMS int64, nonceB64, conn
 		hex.EncodeToString(bodySum[:])
 }
 
-// SignPoP signs a request using an ECDSA P-256 private key and emits X-Vox-PoP header value.
+// SignPoP signs a request using an ECDSA P-256 private key and emits X-Tone-PoP header value.
 func SignPoP(priv *ecdsa.PrivateKey, method, pathWithQuery string, tsMS int64, nonceB64, connID string, body []byte) (string, error) {
 	if priv == nil {
 		return "", fmt.Errorf("nil ecdsa private key")
@@ -68,28 +68,28 @@ func SignPoP(priv *ecdsa.PrivateKey, method, pathWithQuery string, tsMS int64, n
 		tsMS, nonceB64, connID, base64.RawURLEncoding.EncodeToString(sig)), nil
 }
 
-// ParsePoPHeader parses X-Vox-PoP: v1;ts=<ms>;nonce=<b64url>;cid=<conn_id>;sig=<b64url_asn1_der_ecdsa>.
+// ParsePoPHeader parses X-Tone-PoP: v1;ts=<ms>;nonce=<b64url>;cid=<conn_id>;sig=<b64url_asn1_der_ecdsa>.
 func ParsePoPHeader(hdr string) (PoPHeader, error) {
 	raw := strings.TrimSpace(hdr)
 	if raw == "" {
-		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "missing X-Vox-PoP header")
+		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "missing X-Tone-PoP header")
 	}
 	parts := strings.Split(raw, ";")
 	if len(parts) < 5 || strings.TrimSpace(parts[0]) != "v1" {
-		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Vox-PoP header version")
+		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Tone-PoP header version")
 	}
 	out := PoPHeader{Version: "v1"}
 	var sigB64 string
 	for _, p := range parts[1:] {
 		k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
 		if !ok {
-			return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "malformed X-Vox-PoP field")
+			return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "malformed X-Tone-PoP field")
 		}
 		switch k {
 		case "ts":
 			ts, err := strconv.ParseInt(v, 10, 64)
 			if err != nil {
-				return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Vox-PoP timestamp")
+				return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Tone-PoP timestamp")
 			}
 			out.TSMS = ts
 		case "nonce":
@@ -102,20 +102,20 @@ func ParsePoPHeader(hdr string) (PoPHeader, error) {
 	}
 	nonceBytes, err := base64.RawURLEncoding.DecodeString(out.NonceB64)
 	if err != nil || len(nonceBytes) != 16 {
-		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Vox-PoP 16B nonce")
+		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Tone-PoP 16B nonce")
 	}
 	if out.ConnID == "" || sigB64 == "" || out.TSMS <= 0 {
-		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "incomplete X-Vox-PoP fields")
+		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "incomplete X-Tone-PoP fields")
 	}
 	sig, err := base64.RawURLEncoding.DecodeString(sigB64)
 	if err != nil || len(sig) == 0 {
-		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Vox-PoP signature encoding")
+		return PoPHeader{}, NewDomainError(CodePoPSignatureInvalid, "invalid X-Tone-PoP signature encoding")
 	}
 	out.SigDER = sig
 	return out, nil
 }
 
-// PoPVerifyInput carries request metadata for 5-layer X-Vox-PoP verification.
+// PoPVerifyInput carries request metadata for 5-layer X-Tone-PoP verification.
 type PoPVerifyInput struct {
 	Header         string
 	Method         string
@@ -127,7 +127,7 @@ type PoPVerifyInput struct {
 	DevicePubSPKI  []byte
 }
 
-// PoPGuard verifies X-Vox-PoP signatures, nonces, and WSS conn_id binding with 5s jitter grace.
+// PoPGuard verifies X-Tone-PoP signatures, nonces, and WSS conn_id binding with 5s jitter grace.
 type PoPGuard struct {
 	KV    KV
 	NowFn func() time.Time
@@ -138,11 +138,11 @@ func NewPoPGuard(kv KV) *PoPGuard {
 	return &PoPGuard{KV: kv, NowFn: time.Now}
 }
 
-func wssActiveKey(tid, uid, did string) string  { return "vox:wss:" + tid + ":" + uid + ":" + did }
-func wssGraceKey(tid, uid, did string) string   { return "vox:wss_grace:" + tid + ":" + uid + ":" + did }
-func wssRevokedKey(connID string) string        { return "vox:wss_revoked:" + connID }
-func popNonceKey(did, nonce string) string      { return "vox:nonce:" + did + ":" + nonce }
-func vdiHeartbeatKey(tid, slotKey string) string { return "vox:vdi_hb:" + tid + ":" + slotKey }
+func wssActiveKey(tid, uid, did string) string  { return "tone:wss:" + tid + ":" + uid + ":" + did }
+func wssGraceKey(tid, uid, did string) string   { return "tone:wss_grace:" + tid + ":" + uid + ":" + did }
+func wssRevokedKey(connID string) string        { return "tone:wss_revoked:" + connID }
+func popNonceKey(did, nonce string) string      { return "tone:nonce:" + did + ":" + nonce }
+func vdiHeartbeatKey(tid, slotKey string) string { return "tone:vdi_hb:" + tid + ":" + slotKey }
 
 // RegisterWSSConn binds the active control WSS conn_id for (uid, did).
 func (g *PoPGuard) RegisterWSSConn(ctx context.Context, tid, uid, did, connID string) error {
@@ -258,12 +258,12 @@ func (g *PoPGuard) VerifyPoP(ctx context.Context, in PoPVerifyInput) error {
 // WebAuthnVerifier validates a WebAuthn assertion payload for :8081 emergency step-up.
 type WebAuthnVerifier func(ctx context.Context, assertionB64 string) (bool, error)
 
-// VerifyEmergencyStepUp validates X-Vox-StepUp ("totp;<6digit>" or "webauthn;<b64url>") for :8081 writes.
+// VerifyEmergencyStepUp validates X-Tone-StepUp ("totp;<6digit>" or "webauthn;<b64url>") for :8081 writes.
 func VerifyEmergencyStepUp(ctx context.Context, hdr, totpSecret string, webAuthn WebAuthnVerifier, now time.Time) (string, error) {
 	raw := strings.TrimSpace(hdr)
 	kind, proof, ok := strings.Cut(raw, ";")
 	if !ok || strings.TrimSpace(proof) == "" {
-		return "", NewDomainError(CodeInvalidCredentials, "missing or malformed X-Vox-StepUp header")
+		return "", NewDomainError(CodeInvalidCredentials, "missing or malformed X-Tone-StepUp header")
 	}
 	switch strings.ToLower(strings.TrimSpace(kind)) {
 	case "totp":
@@ -282,7 +282,7 @@ func VerifyEmergencyStepUp(ctx context.Context, hdr, totpSecret string, webAuthn
 		}
 		return AuthFactorStepUp, nil
 	default:
-		return "", NewDomainError(CodeInvalidCredentials, "unsupported X-Vox-StepUp factor")
+		return "", NewDomainError(CodeInvalidCredentials, "unsupported X-Tone-StepUp factor")
 	}
 }
 

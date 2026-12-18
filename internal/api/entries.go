@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type flexTags struct {

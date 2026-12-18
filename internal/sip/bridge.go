@@ -447,7 +447,7 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 		return OverflowResult{}, ErrOverflowExhausted
 	}
 	if req.PromptMedia == "" {
-		req.PromptMedia = "/var/lib/vox/prompts/emergency_confirm.wav"
+		req.PromptMedia = "/var/lib/tone/prompts/emergency_confirm.wav"
 	}
 	if req.PromptDuration <= 0 {
 		req.PromptDuration = DefaultPromptDuration
@@ -481,11 +481,11 @@ func (ob *OverflowBridge) BridgeToDutyPhone(ctx context.Context, req OverflowReq
 		vars := map[string]string{
 			"origination_uuid":           legBUUID,
 			"emergency_redline_overflow": "true",
-			"vox_call_id":                req.CallID,
+			"tone_call_id":                req.CallID,
 			"ignore_early_media":         "true",
 		}
 		if req.TenantID != "" && isSafeToken(req.TenantID) {
-			vars["vox_tenant_id"] = req.TenantID
+			vars["tone_tenant_id"] = req.TenantID
 		}
 
 		origUUID, oErr := esl.Originate(ctx, vars, target, "&park()")

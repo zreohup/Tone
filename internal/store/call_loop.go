@@ -695,12 +695,12 @@ func (s *Store) ClaimCallForDial(ctx context.Context, tenantID, callID string) (
 	return claimed, err
 }
 
-// QueuedCallTenants returns active tenant IDs with queued outbound calls via vox_sys.sys_queued_call_tenants().
+// QueuedCallTenants returns active tenant IDs with queued outbound calls via tone_sys.sys_queued_call_tenants().
 func (s *Store) QueuedCallTenants(ctx context.Context) ([]string, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
 	}
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id FROM vox_sys.sys_queued_call_tenants()`)
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id FROM tone_sys.sys_queued_call_tenants()`)
 	if err != nil {
 		return nil, fmt.Errorf("queued call tenants: %w", err)
 	}

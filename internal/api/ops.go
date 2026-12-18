@@ -70,9 +70,9 @@ func (p *Portal) requireOpsAuth(writeOp bool, allowPwdReset bool, fn func(http.R
 
 		authFactor := "web_emergency_read"
 		if isMutating || writeOp {
-			factor, ok := p.auth.VerifyStepUp(r.Context(), claims.TID, claims.UID, r.Header.Get("X-Vox-StepUp"))
+			factor, ok := p.auth.VerifyStepUp(r.Context(), claims.TID, claims.UID, r.Header.Get("X-Tone-StepUp"))
 			if !ok {
-				writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "X-Vox-StepUp MFA required for ops write")
+				writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "X-Tone-StepUp MFA required for ops write")
 				return
 			}
 			authFactor = factor

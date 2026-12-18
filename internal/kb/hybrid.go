@@ -7,7 +7,7 @@ import (
 	"strings"
 	"sync"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 const defaultRRFK = 60.0

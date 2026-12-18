@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type stubLeaseStore struct {
@@ -155,9 +155,9 @@ func TestBillingMicrosModesAndExemptions(t *testing.T) {
 }
 
 func TestPG17BillingThreeStepAnd200ConcurrentZeroOverdraft(t *testing.T) {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN not set")
+		t.Skip("TONE_TEST_PG_DSN not set")
 	}
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, dsn)
@@ -169,8 +169,8 @@ func TestPG17BillingThreeStepAnd200ConcurrentZeroOverdraft(t *testing.T) {
 	if err := store.Migrate(ctx, adminPool); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	const appRole = "vox_rls_app"
-	const appPass = "vox_rls_secret_2026"
+	const appRole = "tone_rls_app"
+	const appPass = "tone_rls_secret_2026"
 	if err := store.EnsureAppRole(ctx, adminPool, appRole, appPass); err != nil {
 		t.Fatalf("ensure app role: %v", err)
 	}

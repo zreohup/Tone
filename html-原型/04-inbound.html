@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>呼入调度 · 技能组排队溢出与回头客黏性</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    :root {
+      --bt-ink: #141414;
+      --bt-ink-2: rgba(20, 20, 20, 0.6);
+      --bt-ink-3: rgba(20, 20, 20, 0.36);
+      --bt-main: #fcfcfc;
+      --bt-sidebar: #eef3f4;
+      --bt-card: #ffffff;
+      --bt-bubble: #f4f6f8;
+      --bt-line: rgba(20, 20, 20, 0.08);
+      --bt-line-2: rgba(20, 20, 20, 0.15);
+      --bt-hover: rgba(119, 119, 119, 0.09);
+      --bt-active: rgba(119, 119, 119, 0.17);
+      --bt-accent: #4d6bfe;
+      --bt-accent-ink: #ffffff;
+      --bt-user: #e9f0ff;
+      --bt-user-ink: #141414;
+      --bt-tag-bg: rgba(20, 20, 20, 0.06);
+      --bt-tag-ink: rgba(20, 20, 20, 0.58);
+      --bt-green: #00c972;
+      --bt-star: #ff9800;
+      --bt-danger: #e02135;
+      --bt-warn: #8a5a00;
+      --bt-font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    }
+    body[data-ds-dark-theme] {
+      --bt-ink: #f2f2f2;
+      --bt-ink-2: rgba(242, 242, 242, 0.6);
+      --bt-ink-3: rgba(242, 242, 242, 0.36);
+      --bt-main: #141414;
+      --bt-sidebar: #1a1b1e;
+      --bt-card: #1d1f23;
+      --bt-bubble: #23262c;
+      --bt-line: rgba(242, 242, 242, 0.09);
+      --bt-line-2: rgba(242, 242, 242, 0.16);
+      --bt-hover: rgba(160, 160, 160, 0.12);
+      --bt-active: rgba(160, 160, 160, 0.2);
+      --bt-accent: #5b7bff;
+      --bt-accent-ink: #ffffff;
+      --bt-user: #232938;
+      --bt-user-ink: #f2f2f2;
+      --bt-tag-bg: rgba(242, 242, 242, 0.09);
+      --bt-tag-ink: rgba(242, 242, 242, 0.65);
+      --bt-warn: #f0b84a;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bt-main);
+      color: var(--bt-ink);
+      font-family: var(--bt-font);
+      font-size: 13px;
+      line-height: 18px;
+      -webkit-font-smoothing: antialiased;
+    }
+    .in-wrap {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 20px 24px 48px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .in-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+    .in-title {
+      margin: 0;
+      font-size: 20px;
+      line-height: 26px;
+      font-weight: 600;
+    }
+    .in-sub {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+    }
+    .in-head-right {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Controls */
+    .in-btn {
+      height: 32px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--bt-line-2);
+      background: var(--bt-card);
+      color: var(--bt-ink);
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      white-space: nowrap;
+      transition: background 0.15s ease, opacity 0.15s ease;
+    }
+    .in-btn:hover { background: var(--bt-hover); }
+    .in-btn.pri {
+      background: var(--bt-accent);
+      border-color: var(--bt-accent);
+      color: var(--bt-accent-ink);
+    }
+    .in-btn.pri:hover { opacity: 0.92; }
+    .in-btn.ok {
+      background: #009252;
+      border-color: #009252;
+      color: #ffffff;
+    }
+    .in-btn.ok:hover { opacity: 0.92; }
+    .in-btn.sm { height: 26px; padding: 0 9px; font-size: 11px; }
+    .in-select, .in-input, .in-textarea {
+      font-family: inherit;
+      font-size: 12.5px;
+      color: var(--bt-ink);
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line-2);
+      border-radius: 8px;
+      padding: 6px 10px;
+      outline: none;
+    }
+    .in-select:focus, .in-input:focus, .in-textarea:focus {
+      border-color: var(--bt-accent);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent) 16%, transparent);
+    }
+    .in-select { height: 32px; cursor: pointer; }
+    .in-textarea { width: 100%; min-height: 64px; resize: vertical; }
+
+    /* Badges */
+    .in-tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bt-tag-bg);
+      color: var(--bt-tag-ink);
+      white-space: nowrap;
+    }
+    .in-tag.ok {
+      background: color-mix(in srgb, var(--bt-green) 14%, transparent);
+      color: #009252;
+    }
+    body[data-ds-dark-theme] .in-tag.ok { color: #36e295; }
+    .in-tag.accent {
+      background: color-mix(in srgb, var(--bt-accent) 13%, transparent);
+      color: var(--bt-accent);
+    }
+    .in-tag.warn {
+      background: color-mix(in srgb, var(--bt-star) 16%, transparent);
+      color: var(--bt-warn);
+    }
+    .in-tag.danger {
+      background: color-mix(in srgb, var(--bt-danger) 13%, transparent);
+      color: var(--bt-danger);
+    }
+    .in-tag.vip {
+      background: linear-gradient(135deg, #f59e0b, #d97706);
+      color: #ffffff;
+    }
+    .in-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: currentColor;
+      display: inline-block;
+    }
+    .in-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Two-column split workbench */
+    .in-split {
+      display: grid;
+      grid-template-columns: minmax(0, 46fr) minmax(0, 54fr);
+      gap: 16px;
+      align-items: start;
+    }
+    .in-col {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      min-width: 0;
+    }
+    .in-card {
+      position: relative;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      padding: 14px 16px;
+    }
+    .in-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+      flex-wrap: wrap;
+    }
+    .in-card-title {
+      margin: 0;
+      font-size: 14.5px;
+      font-weight: 600;
+      display: flex;
+      align-items: center;
+      gap: 7px;
+    }
+
+    /* Queue filter pills */
+    .in-pills {
+      display: flex;
+      gap: 4px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+    .in-pill {
+      border: 1px solid var(--bt-line);
+      background: var(--bt-sidebar);
+      color: var(--bt-ink-2);
+      font-family: inherit;
+      font-size: 11.5px;
+      padding: 4px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+    .in-pill.on {
+      background: color-mix(in srgb, var(--bt-accent) 13%, transparent);
+      border-color: var(--bt-accent);
+      color: var(--bt-accent);
+      font-weight: 600;
+    }
+
+    /* Waiting Queue Items */
+    .in-queue-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .in-q-item {
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: var(--bt-main);
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .in-q-item:hover { background: var(--bt-hover); }
+    .in-q-item.active {
+      border-color: var(--bt-accent);
+      background: color-mix(in srgb, var(--bt-accent) 6%, var(--bt-card));
+      box-shadow: inset 3px 0 0 var(--bt-accent);
+    }
+    .in-q-main {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .in-q-name-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .in-q-wait {
+      text-align: right;
+      flex-shrink: 0;
+    }
+    .in-q-time {
+      font-size: 15px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+    }
+    .in-q-time.warn { color: var(--bt-warn); }
+    .in-q-time.danger { color: var(--bt-danger); }
+
+    /* Skill group cards & ACD overflow strip */
+    .in-did-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      padding: 8px 10px;
+      background: var(--bt-sidebar);
+      border-radius: 8px;
+      font-size: 12px;
+      margin-bottom: 10px;
+    }
+    .in-sg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .in-sg-row {
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      padding: 10px 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .in-sg-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .in-acd-grid {
+      margin-top: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--bt-line);
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .in-acd-chip {
+      padding: 7px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--bt-line);
+      background: var(--bt-main);
+      font-size: 11.5px;
+    }
+    .in-acd-chip.break-box {
+      grid-column: 1 / -1;
+      border-color: color-mix(in srgb, var(--bt-star) 45%, transparent);
+      background: color-mix(in srgb, var(--bt-star) 10%, transparent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* Funnel */
+    .in-funnel {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .in-funnel-step {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .in-funnel-step.pre-drop {
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--bt-star) 10%, transparent);
+      border: 1px dashed color-mix(in srgb, var(--bt-star) 45%, transparent);
+    }
+    .in-funnel-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+    }
+    .in-funnel-bar {
+      height: 8px;
+      border-radius: 999px;
+      background: var(--bt-tag-bg);
+      overflow: hidden;
+    }
+    .in-funnel-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--bt-accent);
+      transition: width 0.25s ease;
+    }
+    .in-funnel-fill.warn { background: var(--bt-star); }
+    .in-funnel-fill.ok { background: var(--bt-green); }
+
+    /* Right Screen-Pop Workbench */
+    .in-sticky-banner {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--bt-accent) 28%, transparent);
+      background: color-mix(in srgb, var(--bt-accent) 8%, transparent);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      flex-wrap: wrap;
+      margin-bottom: 12px;
+    }
+    .in-sticky-banner.cold {
+      border-color: var(--bt-line);
+      background: var(--bt-sidebar);
+    }
+
+    .in-tabs-bar {
+      display: flex;
+      gap: 4px;
+      border-bottom: 1px solid var(--bt-line);
+      margin-bottom: 10px;
+    }
+    .in-tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2);
+      font-family: inherit;
+      font-size: 12.5px;
+      font-weight: 500;
+      padding: 7px 10px;
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+    }
+    .in-tab-btn.on {
+      color: var(--bt-accent);
+      border-bottom-color: var(--bt-accent);
+    }
+
+    /* Transcript bubbles */
+    .in-chat {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      max-height: 290px;
+      overflow-y: auto;
+      padding: 10px;
+      background: var(--bt-main);
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+    }
+    .in-msg {
+      display: flex;
+      flex-direction: column;
+      max-width: 86%;
+      gap: 3px;
+    }
+    .in-msg.bot { align-self: flex-start; }
+    .in-msg.user { align-self: flex-end; align-items: flex-end; }
+    .in-msg.sys { align-self: center; align-items: center; max-width: 100%; }
+    .in-msg-meta {
+      font-size: 11px;
+      color: var(--bt-ink-3);
+      display: flex;
+      gap: 6px;
+    }
+    .in-bubble {
+      padding: 8px 11px;
+      border-radius: 12px;
+      font-size: 12.5px;
+      line-height: 19px;
+    }
+    .in-msg.bot .in-bubble { background: var(--bt-bubble); color: var(--bt-ink); }
+    .in-msg.user .in-bubble { background: var(--bt-user); color: var(--bt-user-ink); }
+    .in-msg.sys .in-bubble {
+      background: color-mix(in srgb, var(--bt-star) 12%, transparent);
+      color: var(--bt-warn);
+      font-size: 11px;
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+
+    .in-action-bar {
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--bt-line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Transfer Modal */
+    .in-modal-mask {
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, 0.32);
+      z-index: 60;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .in-modal-mask.open { display: flex; }
+    .in-modal {
+      width: min(460px, 100%);
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line-2);
+      border-radius: 16px;
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.24);
+      overflow: hidden;
+    }
+    .in-modal-head {
+      padding: 14px 16px;
+      border-bottom: 1px solid var(--bt-line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .in-modal-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .in-modal-foot {
+      padding: 12px 16px;
+      border-top: 1px solid var(--bt-line);
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+    }
+    .in-agent-opt {
+      padding: 9px 11px;
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .in-agent-opt:hover { background: var(--bt-hover); }
+    .in-agent-opt.on {
+      border-color: var(--bt-accent);
+      background: color-mix(in srgb, var(--bt-accent) 8%, transparent);
+    }
+
+    /* Collapsible PRD spec box */
+    .in-prd-details {
+      position: relative;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .in-prd-details summary {
+      padding: 12px 16px;
+      font-size: 13.5px;
+      font-weight: 600;
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bt-sidebar);
+    }
+    .in-prd-details summary::-webkit-details-marker { display: none; }
+    .in-prd-grid {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .in-prd-card {
+      background: var(--bt-main);
+      border: 1px solid var(--bt-line);
+      border-radius: 10px;
+      padding: 10px 12px;
+    }
+    .in-prd-card h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 600; }
+    .in-prd-card ul {
+      margin: 0;
+      padding-left: 16px;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+
+    @media (max-width: 1024px) {
+      .in-split { grid-template-columns: 1fr; }
+      .in-prd-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="in-wrap">
+    <!-- Top Header -->
+    <header class="in-head anno-target" data-anno-id="inbound-header" data-anno-title="呼入调度页头与坐席状态互锁">
+      <div>
+        <h1 class="in-title">呼入调度</h1>
+        <p class="in-sub">实时排队监控（Top 100） · 4 种 ACD 排队溢出 + BREAK 防死循环 · 7 日回头客黏性路由 · 转人工漏斗</p>
+      </div>
+      <div class="in-head-right">
+        <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--bt-ink-2)">
+          <span>当前坐席态</span>
+          <select id="agent-status-select" class="in-select" aria-label="切换坐席实时状态">
+            <option value="FREE" selected>FREE · 空闲接听中</option>
+            <option value="TALKING">TALKING · 呼入通话中</option>
+            <option value="ACW">ACW · 话后处理 (30s)</option>
+            <option value="REST">REST · 小休（受上限互锁）</option>
+            <option value="MANUALCALLS_FREE">MANUALCALLS_FREE · 示忙</option>
+          </select>
+        </label>
+        <button type="button" class="in-btn pri" id="btn-sim-inbound">+ 模拟新来电进线</button>
+      </div>
+    </header>
+
+    <!-- Two-Column Split Workbench -->
+    <div class="in-split">
+      <!-- LEFT COLUMN -->
+      <div class="in-col">
+        <!-- 1. Live Waiting Queue -->
+        <section class="in-card anno-target" data-anno-id="inbound-queue" data-anno-title="左栏：实时等待队列（VIP/回头客/溢出标记）">
+          <div class="in-card-head">
+            <h2 class="in-card-title">
+              实时等待队列
+              <span class="in-tag accent" id="queue-count-badge">4 位等待</span>
+            </h2>
+            <span style="font-size:11.5px;color:var(--bt-ink-2)">点击任意来电刷新右侧随路工作台</span>
+          </div>
+          <div class="in-pills" id="sg-filter-pills">
+            <button type="button" class="in-pill on" data-sg="all">全部技能组</button>
+            <button type="button" class="in-pill" data-sg="VIP 专属组">VIP 专属组</button>
+            <button type="button" class="in-pill" data-sg="售后技术组">售后技术组</button>
+            <button type="button" class="in-pill" data-sg="续费顾问组">续费顾问组</button>
+          </div>
+          <div class="in-queue-list" id="waiting-queue-list"></div>
+        </section>
+
+        <!-- 2. Online Skill Groups & DID Routing Overview + 4+BREAK ACD Overflow -->
+        <section class="in-card anno-target" data-anno-id="inbound-skillgroups" data-anno-title="左栏：在线技能组、DID路由与4+BREAK溢出策略">
+          <div class="in-card-head">
+            <h2 class="in-card-title">在线技能组与接入号路由</h2>
+            <span class="in-tag ok">顺振溢出 ON · 跳过未接 ON</span>
+          </div>
+
+          <div class="in-did-strip">
+            <span>接入号 <strong class="in-mono">400-820-9918</strong>（华东主线）</span>
+            <span>工作时间 <strong class="in-mono">09:00 - 21:00</strong></span>
+            <span class="in-tag">小休上限互锁 2/2</span>
+          </div>
+
+          <div class="in-sg-list">
+            <div class="in-sg-row">
+              <div class="in-sg-top">
+                <strong>VIP 专属组</strong>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <span class="in-tag ok">在线 6（空闲 2）</span>
+                  <span class="in-tag warn">等待 2</span>
+                  <span class="in-tag">最大空闲优先</span>
+                </div>
+              </div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2)">
+                溢出目标：续费顾问组 · 触发策略：<code class="in-mono">CONTACT_MAX_WAITING_TIME (45s)</code> · SLA 20s 接起率 <strong>94.6%</strong>
+              </div>
+            </div>
+
+            <div class="in-sg-row">
+              <div class="in-sg-top">
+                <strong>售后技术组</strong>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <span class="in-tag ok">在线 11（空闲 1）</span>
+                  <span class="in-tag danger">等待 5</span>
+                  <span class="in-tag">最小次数优先 + 技能加权</span>
+                </div>
+              </div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2)">
+                溢出目标：VIP 专属组 · 触发策略：<code class="in-mono">CONTACT_QUEUE_SIZE (≥4人)</code> · SLA 20s 接起率 <strong>86.2%</strong>
+              </div>
+            </div>
+
+            <div class="in-sg-row">
+              <div class="in-sg-top">
+                <strong>续费顾问组</strong>
+                <div style="display:flex;gap:5px;flex-wrap:wrap">
+                  <span class="in-tag ok">在线 8（空闲 3）</span>
+                  <span class="in-tag">等待 1</span>
+                  <span class="in-tag">轮询分配</span>
+                </div>
+              </div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2)">
+                溢出目标：售后技术组 · 触发策略：<code class="in-mono">NEXT_SKILLSET_EXIST_FREE_AGENT</code> · SLA 20s 接起率 <strong>96.1%</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- 4 ACD Overflow Strategies + BREAK Anti-Loop Indicator -->
+          <div class="in-acd-grid">
+            <div class="in-acd-chip">
+              <div style="font-weight:600">1. 平均等待最短</div>
+              <div class="in-mono" style="color:var(--bt-ink-2)">SKILLSET_AVG_QUEUE_TIME</div>
+            </div>
+            <div class="in-acd-chip">
+              <div style="font-weight:600">2. 排队人数超阈</div>
+              <div class="in-mono" style="color:var(--bt-ink-2)">CONTACT_QUEUE_SIZE</div>
+            </div>
+            <div class="in-acd-chip">
+              <div style="font-weight:600">3. 排队超 N 分钟</div>
+              <div class="in-mono" style="color:var(--bt-ink-2)">CONTACT_MAX_WAITING_TIME</div>
+            </div>
+            <div class="in-acd-chip">
+              <div style="font-weight:600">4. 目标组有空闲则溢出</div>
+              <div class="in-mono" style="color:var(--bt-ink-2)">NEXT_SKILLSET_EXIST_FREE_AGENT</div>
+            </div>
+            <div class="in-acd-chip break-box">
+              <div>
+                <div style="font-weight:600;color:var(--bt-warn)">第 5 态防死循环保护：BREAK</div>
+                <div style="font-size:11px;color:var(--bt-ink-2)">超出最大溢出跳数（2 跳）自动强制回退至原排队技能组，彻底避免环形互溢</div>
+              </div>
+              <span class="in-tag warn">今日触发 3 次</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- 3. 转人工漏斗（今日） -->
+        <section class="in-card anno-target" data-anno-id="inbound-funnel" data-anno-title="左栏：转人工漏斗（今日，含进队列前挂机独立统计）">
+          <div class="in-card-head">
+            <h2 class="in-card-title">转人工漏斗（今日）</h2>
+            <span class="in-tag warn">进队列前挂机独立核算</span>
+          </div>
+          <div class="in-funnel" id="transfer-funnel"></div>
+        </section>
+      </div>
+
+      <!-- RIGHT COLUMN: Active Incoming Call Screen-Pop Workbench -->
+      <div class="in-col">
+        <section class="in-card anno-target" data-anno-id="inbound-screenpop" data-anno-title="右栏：当前来电随路工作台与回头客黏性坐席">
+          <div class="in-card-head">
+            <div>
+              <h2 class="in-card-title" id="sp-title">
+                <span>沈知行</span>
+                <span class="in-tag vip">VIP</span>
+                <span class="in-tag warn">回头客</span>
+              </h2>
+              <div class="in-sub" id="sp-meta">139****8821 · 接入号 400-820-9918 · VIP 专属组</div>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px">
+              <span class="in-tag accent" id="sp-status-badge">等待接听</span>
+              <span class="in-mono" style="font-weight:600" id="sp-wait-timer">00:46</span>
+            </div>
+          </div>
+
+          <!-- Repeat-Customer Sticky Agent Highlight -->
+          <div class="in-sticky-banner" id="sp-sticky-banner"></div>
+
+          <!-- Notes & Call History Tabs -->
+          <div class="in-tabs-bar">
+            <button type="button" class="in-tab-btn on" data-sp-tab="notes">随路备注与客户画像</button>
+            <button type="button" class="in-tab-btn" data-sp-tab="history">历史通话记录 (<span id="sp-hist-count">2</span>)</button>
+          </div>
+
+          <div id="sp-panel-notes" style="display:flex;flex-direction:column;gap:8px;margin-bottom:14px">
+            <div style="display:flex;gap:6px;flex-wrap:wrap" id="sp-tags"></div>
+            <label for="sp-note-input" style="font-size:12px;color:var(--bt-ink-2)">坐席随路备注（保存后写入业务小结并支持同步 DS Bot）</label>
+            <textarea id="sp-note-input" class="in-textarea" aria-label="坐席随路备注"></textarea>
+            <div style="display:flex;justify-content:flex-end">
+              <button type="button" class="in-btn sm" id="btn-save-note">保存随路备注</button>
+            </div>
+          </div>
+
+          <div id="sp-panel-history" style="display:none;flex-direction:column;gap:8px;margin-bottom:14px"></div>
+
+          <!-- Live Transcript Bubbles (IVR -> Human Seamless Context) -->
+          <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
+            <span style="font-size:13px;font-weight:600">IVR 与实时通话转写（无损随路带入）</span>
+            <span style="font-size:11.5px;color:var(--bt-ink-2)" id="sp-ivr-note">已自动带入转人工前 AI 对话上下文</span>
+          </div>
+          <div class="in-chat" id="sp-transcript"></div>
+
+          <!-- Live Reply Input (shown after answering) -->
+          <div id="sp-reply-row" style="display:none;gap:8px;margin-top:10px">
+            <input type="text" id="sp-reply-input" class="in-input" style="flex:1" aria-label="输入人工回复模拟" />
+            <button type="button" class="in-btn pri sm" id="btn-send-reply">发送语音转写</button>
+          </div>
+
+          <!-- Action Bar -->
+          <div class="in-action-bar anno-target" data-anno-id="inbound-actions" data-anno-title="来电随路操作栏（接听/优先转接原坐席/同步DS Bot）">
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="in-btn ok" id="btn-answer-call">接听来电</button>
+              <button type="button" class="in-btn" id="btn-open-transfer">转接（优先原坐席 / 主管）</button>
+            </div>
+            <button type="button" class="in-btn pri" id="btn-sync-dsbot">同步 DS Bot</button>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Collapsible PRD Feature Breakdown Card -->
+    <details class="in-prd-details anno-target" data-anno-id="inbound-prd-spec" data-anno-title="呼入调度PRD功能拆解与操作逻辑卡">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡 · 呼入调度（点击展开/收起）</span>
+        <span class="in-tag accent">对齐 spec §2.4 &amp; API §2.2</span>
+      </summary>
+      <div class="in-prd-grid">
+        <div class="in-prd-card">
+          <h4>1. ACD 4 种溢出策略 + BREAK 防环</h4>
+          <ul>
+            <li>显式建模 4 种排队溢出算法：<code>SKILLSET_AVG_QUEUE_TIME</code>、<code>CONTACT_QUEUE_SIZE</code>、<code>CONTACT_MAX_WAITING_TIME</code>、<code>NEXT_SKILLSET_EXIST_FREE_AGENT</code>。</li>
+            <li>运行时监控暴露第 5 态 <code>BREAK</code>：超出最大溢出跳数自动回退原技能组，避免多组互溢死循环。</li>
+            <li>派单支持 4 种算法，其中 <code>随机(2)</code> 与 <code>skillPriorityStrategyEnable</code> 强互斥校验。</li>
+          </ul>
+        </div>
+        <div class="in-prd-card">
+          <h4>2. 回头客黏性路由与随路工作台</h4>
+          <ul>
+            <li>呼入 IVR 实时调用 <code>repeat/customer/staff</code> 查询 7 日内最近服务坐席（返回 <code>agentId</code>、<code>agentName</code>、<code>callType</code>、<code>isConnect</code>）。</li>
+            <li>命中老客后在队列打 <code>回头客</code> 标，右侧随路工作台高亮上次服务坐席，点击 <code>转接</code> 自动将原坐席与同技能组主管置顶推荐。</li>
+            <li>坐席状态支持小休人数上限互锁（<code>speechRestNumber</code>），高话务时段禁止违规切小休。</li>
+          </ul>
+        </div>
+        <div class="in-prd-card">
+          <h4>3. 转人工漏斗独立统计与跨页闭环</h4>
+          <ul>
+            <li>漏斗将 <code>进队列前挂机</code>（IVR 播报或客户速挂）独立核算，与真正进入 ACD 队列的排队放弃清晰解耦，避免误伤人工 SLA 指标。</li>
+            <li>点击 <code>同步 DS Bot</code> 将随路备注、历史记录与 IVR 转写一并带入协同会话；通话结束自动落盘至 <code>记录与质检</code>。</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- Transfer Modal (Prioritizing Previous Sticky Agent or Supervisor) -->
+  <div class="in-modal-mask" id="transfer-modal-mask" role="dialog" aria-modal="true" aria-label="转接来电">
+    <div class="in-modal">
+      <div class="in-modal-head">
+        <strong style="font-size:14.5px">转接当前来电</strong>
+        <button type="button" class="in-btn sm" id="btn-close-transfer">关闭</button>
+      </div>
+      <div class="in-modal-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px">
+          <span style="color:var(--bt-ink-2)">转接模式 (transferType)</span>
+          <select id="transfer-type-select" class="in-select" style="height:28px;font-size:12px" aria-label="选择转接模式">
+            <option value="CONSULT_AGENT_AUTO" selected>自动咨询转坐席（先通坐席再接入）</option>
+            <option value="BLIND_AGENT">盲转指定坐席</option>
+            <option value="CONSULT_AGENT_THREE_WAY_AUTO">自动三方会议</option>
+          </select>
+        </div>
+        <div style="font-size:12px;color:var(--bt-ink-2)">优先推荐目标（回头客原坐席与同技能组主管置顶）</div>
+        <div id="transfer-targets-list" style="display:flex;flex-direction:column;gap:8px"></div>
+      </div>
+      <div class="in-modal-foot">
+        <button type="button" class="in-btn" id="btn-cancel-transfer">取消</button>
+        <button type="button" class="in-btn pri" id="btn-confirm-transfer">确认转接</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      const toast = (msg) => {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          let el = document.getElementById('in-fallback-toast');
+          if (!el) {
+            el = document.createElement('div');
+            el.id = 'in-fallback-toast';
+            el.style.cssText = 'position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:#141414;color:#fff;padding:8px 16px;border-radius:10px;font-size:12.5px;z-index:1000;box-shadow:0 8px 28px rgba(0,0,0,.22)';
+            document.body.appendChild(el);
+          }
+          el.textContent = msg;
+          el.style.display = 'block';
+          clearTimeout(el._t);
+          el._t = setTimeout(() => { el.style.display = 'none'; }, 2400);
+        }
+      };
+
+      const funnel = {
+        initiated: 420,
+        preQueueDrop: 38,
+        enteredQueue: 382,
+        answered: 356
+      };
+
+      const callers = [
+        {
+          id: 'IN-101',
+          name: '沈知行',
+          phone: '139****8821',
+          did: '400-820-9918',
+          vip: true,
+          repeat: true,
+          skillGroup: 'VIP 专属组',
+          waitSec: 46,
+          status: '等待接听',
+          overflowNote: null,
+          stickyAgent: {
+            agentId: 'AG-1024',
+            agentName: '林晓晴',
+            agentState: 'FREE 空闲',
+            lastCallTime: '3 天前 14:20',
+            callTypeLabel: '呼入 (callType=1)',
+            isConnect: true
+          },
+          supervisor: { agentId: 'SUP-01', agentName: '陈明宇（VIP 组主管）', agentState: 'FREE 空闲' },
+          tags: ['企业年度版 VIP', 'Q4 续费高意向', '7日回头客'],
+          note: '上次沟通确认了对公先票后款流程，本次进线大概率咨询 10 席并发扩容报价。',
+          history: [
+            { date: '2026-12-15 14:20', dir: '呼入', agent: '林晓晴', dur: '04:12', summary: '确认年度版续费发票开具周期与合同盖章邮寄地址。' },
+            { date: '2026-12-08 10:05', dir: '外呼', agent: '续费提醒机器人 v2.4', dur: '01:36', summary: 'AI 提醒套餐到期，客户要求人工顾问回电对接扩容。' }
+          ],
+          transcript: [
+            { role: 'bot', time: '10:21:04', text: '您好沈先生，欢迎致电星瀚云 VIP 专线。系统识别您 3 天前曾与专属顾问林晓晴沟通，请问今天还是咨询年度版续费与并发扩容吗？' },
+            { role: 'user', time: '10:21:14', text: '对的，我们审批刚过，帮我转一下林晓晴或者你们主管，我要加急确认下合同里的增购条款。' },
+            { role: 'sys', time: '10:21:18', text: 'IVR 触发转人工：命中回头客黏性路由（优先林晓晴 AG-1024），已带入完整随路上下文。' }
+          ]
+        },
+        {
+          id: 'IN-102',
+          name: '方若琳',
+          phone: '185****3309',
+          did: '400-820-9918',
+          vip: false,
+          repeat: true,
+          skillGroup: '售后技术组',
+          waitSec: 68,
+          status: '等待接听',
+          overflowNote: '溢出自 售后技术组 · CONTACT_MAX_WAITING_TIME',
+          stickyAgent: {
+            agentId: 'AG-2019',
+            agentName: '周子轩',
+            agentState: 'TALKING 通话中',
+            lastCallTime: '2 天前 16:45',
+            callTypeLabel: '呼入 (callType=1)',
+            isConnect: true
+          },
+          supervisor: { agentId: 'SUP-02', agentName: '陆思远（技术组主管）', agentState: 'FREE 空闲' },
+          tags: ['SIP 中继对接', '7日回头客'],
+          note: '周二已协助配置过 SIP 鉴权 IP 白名单，本次可能排查回调超时问题。',
+          history: [
+            { date: '2026-12-16 16:45', dir: '呼入', agent: '周子轩', dur: '07:45', summary: '完成企业自有 SIP 中继注册与主叫 DID 拨测。' }
+          ],
+          transcript: [
+            { role: 'bot', time: '10:20:10', text: '您好方女士，这里是技术支持智能前台，请问您今天遇到什么问题？' },
+            { role: 'user', time: '10:20:22', text: '我们配置的 Webhook 延时回调刚才收到了两次 502，帮我转技术人工看下死信队列怎么补推。' },
+            { role: 'sys', time: '10:20:26', text: '售后技术组排队超过 45s，按 CONTACT_MAX_WAITING_TIME 策略溢出至跨组协助。' }
+          ]
+        },
+        {
+          id: 'IN-103',
+          name: '许嘉诚',
+          phone: '137****6422',
+          did: '400-820-9918',
+          vip: false,
+          repeat: false,
+          skillGroup: '续费顾问组',
+          waitSec: 23,
+          status: '等待接听',
+          overflowNote: 'BREAK · 超出最大溢出跳数已回退原组',
+          stickyAgent: null,
+          supervisor: { agentId: 'SUP-03', agentName: '顾明珠（续费组主管）', agentState: 'FREE 空闲' },
+          tags: ['新客咨询', '多门店部署'],
+          note: '首次呼入，咨询华东与华南多门店统一号池计费方案。',
+          history: [],
+          transcript: [
+            { role: 'bot', time: '10:21:40', text: '您好，欢迎致电星瀚云，请问需要了解产品方案还是售后支持？' },
+            { role: 'user', time: '10:21:49', text: '我想问下你们多租户隔离和私有化部署怎么收费，直接帮我转人工顾问吧。' },
+            { role: 'sys', time: '10:21:52', text: '跨组溢出达 2 跳上限，触发 BREAK 防死循环保护，已回退至原排队技能组「续费顾问组」。' }
+          ]
+        },
+        {
+          id: 'IN-104',
+          name: '叶星辰',
+          phone: '158****9017',
+          did: '400-820-9918',
+          vip: true,
+          repeat: false,
+          skillGroup: 'VIP 专属组',
+          waitSec: 15,
+          status: '等待接听',
+          overflowNote: null,
+          stickyAgent: null,
+          supervisor: { agentId: 'SUP-01', agentName: '陈明宇（VIP 组主管）', agentState: 'FREE 空闲' },
+          tags: ['VIP 权益客户', '外显预警咨询'],
+          note: '首次进线，关注近期外呼号码接通率预警报告。',
+          history: [],
+          transcript: [
+            { role: 'bot', time: '10:22:02', text: '您好叶先生，欢迎致电 VIP 专属服务线，请问有什么可以帮您？' },
+            { role: 'user', time: '10:22:10', text: '我看到系统推送了一条外显号码接通率预警，想让人工帮我看下具体是哪个归属地号池受影响。' }
+          ]
+        }
+      ];
+
+      let activeSkillFilter = 'all';
+      let selectedCallerId = callers[0].id;
+      let selectedTransferTarget = null;
+
+      function fmtSec(s) {
+        const m = String(Math.floor(s / 60)).padStart(2, '0');
+        const sec = String(s % 60).padStart(2, '0');
+        return m + ':' + sec;
+      }
+
+      function renderQueue() {
+        const list = callers.filter((c) => activeSkillFilter === 'all' || c.skillGroup === activeSkillFilter);
+        const waitingCount = callers.filter((c) => c.status === '等待接听').length;
+        document.getElementById('queue-count-badge').textContent = `${waitingCount} 位等待`;
+
+        const host = document.getElementById('waiting-queue-list');
+        if (!list.length) {
+          host.innerHTML = `<div style="text-align:center;color:var(--bt-ink-3);padding:18px">当前技能组暂无排队客户</div>`;
+          return;
+        }
+
+        host.innerHTML = list.map((c) => {
+          const waitCls = c.waitSec >= 60 ? 'danger' : c.waitSec >= 30 ? 'warn' : '';
+          const statusBadge = c.status === '通话中'
+            ? '<span class="in-tag ok">通话中</span>'
+            : c.status === '已转接'
+              ? '<span class="in-tag accent">已转接</span>'
+              : '';
+          return `<div class="in-q-item ${c.id === selectedCallerId ? 'active' : ''}" data-caller-id="${c.id}">
+            <div class="in-q-main">
+              <div class="in-q-name-row">
+                <strong style="font-size:13.5px">${c.name}</strong>
+                <span class="in-mono" style="color:var(--bt-ink-2)">${c.phone}</span>
+                ${c.vip ? '<span class="in-tag vip">VIP</span>' : ''}
+                ${c.repeat ? `<span class="in-tag warn">回头客 · ${c.stickyAgent.agentName}</span>` : ''}
+                ${statusBadge}
+              </div>
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;color:var(--bt-ink-2)">
+                <span class="in-tag">${c.skillGroup}</span>
+                ${c.overflowNote ? `<span class="in-tag ${c.overflowNote.startsWith('BREAK') ? 'warn' : 'accent'}">${c.overflowNote}</span>` : ''}
+              </div>
+            </div>
+            <div class="in-q-wait">
+              <div class="in-q-time ${waitCls}" data-wait-id="${c.id}">${fmtSec(c.waitSec)}</div>
+              <div style="font-size:11px;color:var(--bt-ink-3)">${c.status === '等待接听' ? '已等待' : c.status}</div>
+            </div>
+          </div>`;
+        }).join('');
+
+        host.querySelectorAll('.in-q-item').forEach((el) => {
+          el.addEventListener('click', () => {
+            selectedCallerId = el.dataset.callerId;
+            renderQueue();
+            renderScreenPop();
+          });
+        });
+      }
+
+      function renderFunnel() {
+        const prePct = ((funnel.preQueueDrop / funnel.initiated) * 100).toFixed(1);
+        const enterPct = ((funnel.enteredQueue / funnel.initiated) * 100).toFixed(1);
+        const ansPct = ((funnel.answered / funnel.initiated) * 100).toFixed(1);
+        const queueAnsPct = ((funnel.answered / funnel.enteredQueue) * 100).toFixed(1);
+
+        document.getElementById('transfer-funnel').innerHTML = `
+          <div class="in-funnel-step">
+            <div class="in-funnel-row">
+              <strong>1. 发起转人工</strong>
+              <span class="in-mono"><strong>${funnel.initiated}</strong> 通 · 100%</span>
+            </div>
+            <div class="in-funnel-bar"><div class="in-funnel-fill" style="width:100%"></div></div>
+          </div>
+
+          <div class="in-funnel-step pre-drop">
+            <div class="in-funnel-row">
+              <strong style="color:var(--bt-warn)">2. 进队列前挂机（独立统计 · 不计入排队放弃）</strong>
+              <span class="in-mono" style="color:var(--bt-warn)"><strong>${funnel.preQueueDrop}</strong> 通 · ${prePct}%</span>
+            </div>
+            <div class="in-funnel-bar"><div class="in-funnel-fill warn" style="width:${prePct}%"></div></div>
+            <div style="font-size:11px;color:var(--bt-ink-2)">IVR 转接提示音播报阶段客户速挂，与 ACD 队列等待流失彻底解耦</div>
+          </div>
+
+          <div class="in-funnel-step">
+            <div class="in-funnel-row">
+              <strong>3. 进入排队队列</strong>
+              <span class="in-mono"><strong>${funnel.enteredQueue}</strong> 通 · ${enterPct}%</span>
+            </div>
+            <div class="in-funnel-bar"><div class="in-funnel-fill" style="width:${enterPct}%"></div></div>
+          </div>
+
+          <div class="in-funnel-step">
+            <div class="in-funnel-row">
+              <strong style="color:#009252">4. 人工成功接起</strong>
+              <span class="in-mono" style="color:#009252"><strong>${funnel.answered}</strong> 通 · 总 ${ansPct}%（进队接起 ${queueAnsPct}%）</span>
+            </div>
+            <div class="in-funnel-bar"><div class="in-funnel-fill ok" style="width:${ansPct}%"></div></div>
+          </div>
+        `;
+      }
+
+      function renderScreenPop() {
+        const c = callers.find((x) => x.id === selectedCallerId) || callers[0];
+        document.getElementById('sp-title').innerHTML = `
+          <span>${c.name}</span>
+          ${c.vip ? '<span class="in-tag vip">VIP</span>' : ''}
+          ${c.repeat ? '<span class="in-tag warn">回头客</span>' : ''}
+        `;
+        document.getElementById('sp-meta').textContent = `${c.phone} · 接入号 ${c.did} · ${c.skillGroup}`;
+        document.getElementById('sp-wait-timer').textContent = fmtSec(c.waitSec);
+
+        const stBadge = document.getElementById('sp-status-badge');
+        stBadge.textContent = c.status;
+        stBadge.className = 'in-tag ' + (c.status === '通话中' ? 'ok' : c.status === '已转接' ? 'warn' : 'accent');
+
+        const stickyBox = document.getElementById('sp-sticky-banner');
+        if (c.repeat && c.stickyAgent) {
+          stickyBox.className = 'in-sticky-banner';
+          stickyBox.innerHTML = `
+            <div>
+              <div style="font-weight:600;color:var(--bt-accent)">命中 7 日回头客黏性坐席 · 上次服务：${c.stickyAgent.agentName} (${c.stickyAgent.agentId})</div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2);margin-top:2px">
+                上次联系：${c.stickyAgent.lastCallTime} · ${c.stickyAgent.callTypeLabel} · ${c.stickyAgent.isConnect ? '已接通' : '未接通'}
+              </div>
+            </div>
+            <span class="in-tag ${c.stickyAgent.agentState.startsWith('FREE') ? 'ok' : 'warn'}">${c.stickyAgent.agentState}</span>
+          `;
+        } else {
+          stickyBox.className = 'in-sticky-banner cold';
+          stickyBox.innerHTML = `
+            <div>
+              <div style="font-weight:600">未命中 7 日回头客记录 · 标准 ACD 路由分配</div>
+              <div style="font-size:11.5px;color:var(--bt-ink-2);margin-top:2px">按「${c.skillGroup}」当前默认派单策略分配空闲坐席</div>
+            </div>
+            <span class="in-tag">首次进线</span>
+          `;
+        }
+
+        document.getElementById('sp-tags').innerHTML = c.tags.map((t) => `<span class="in-tag accent">${t}</span>`).join('');
+        document.getElementById('sp-note-input').value = c.note;
+        document.getElementById('sp-hist-count').textContent = c.history.length;
+
+        const histPanel = document.getElementById('sp-panel-history');
+        histPanel.innerHTML = c.history.length
+          ? c.history.map((h) => `
+              <div style="padding:9px 11px;border:1px solid var(--bt-line);border-radius:9px;background:var(--bt-main)">
+                <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:3px">
+                  <strong>${h.dir} · ${h.agent}</strong>
+                  <span class="in-mono" style="color:var(--bt-ink-2)">${h.date} · ${h.dur}</span>
+                </div>
+                <div style="font-size:12px;color:var(--bt-ink-2)">${h.summary}</div>
+              </div>
+            `).join('')
+          : `<div style="padding:14px;text-align:center;color:var(--bt-ink-3);font-size:12px">近 90 天暂无历史通话记录</div>`;
+
+        document.getElementById('sp-transcript').innerHTML = c.transcript.map((m) => `
+          <div class="in-msg ${m.role}">
+            ${m.role !== 'sys' ? `<div class="in-msg-meta"><span>${m.role === 'bot' ? 'IVR / 坐席' : c.name}</span><span>${m.time}</span></div>` : ''}
+            <div class="in-bubble">${m.text}</div>
+          </div>
+        `).join('');
+
+        const btnAns = document.getElementById('btn-answer-call');
+        const replyRow = document.getElementById('sp-reply-row');
+        if (c.status === '通话中') {
+          btnAns.textContent = '结束通话并归档';
+          replyRow.style.display = 'flex';
+        } else if (c.status === '已转接') {
+          btnAns.textContent = '已转接完成';
+          replyRow.style.display = 'none';
+        } else {
+          btnAns.textContent = '接听来电';
+          replyRow.style.display = 'none';
+        }
+      }
+
+      // Skill group filter pills
+      document.querySelectorAll('#sg-filter-pills .in-pill').forEach((p) => {
+        p.addEventListener('click', () => {
+          activeSkillFilter = p.dataset.sg;
+          document.querySelectorAll('#sg-filter-pills .in-pill').forEach((x) => x.classList.toggle('on', x === p));
+          renderQueue();
+        });
+      });
+
+      // Notes vs History tabs
+      document.querySelectorAll('[data-sp-tab]').forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const tab = btn.dataset.spTab;
+          document.querySelectorAll('[data-sp-tab]').forEach((x) => x.classList.toggle('on', x === btn));
+          document.getElementById('sp-panel-notes').style.display = tab === 'notes' ? 'flex' : 'none';
+          document.getElementById('sp-panel-history').style.display = tab === 'history' ? 'flex' : 'none';
+        });
+      });
+
+      // Save note
+      document.getElementById('btn-save-note').addEventListener('click', () => {
+        const c = callers.find((x) => x.id === selectedCallerId);
+        if (!c) return;
+        c.note = document.getElementById('sp-note-input').value.trim();
+        toast(`已保存「${c.name}」的随路备注`);
+      });
+
+      // Answer / Hangup toggle
+      document.getElementById('btn-answer-call').addEventListener('click', () => {
+        const c = callers.find((x) => x.id === selectedCallerId);
+        if (!c) return;
+        if (c.status === '等待接听') {
+          c.status = '通话中';
+          funnel.answered += 1;
+          c.transcript.push({ role: 'sys', time: '刚刚', text: '当前坐席已接听来电，IVR 上下文无损交接完成。' });
+          document.getElementById('agent-status-select').value = 'TALKING';
+          renderQueue();
+          renderFunnel();
+          renderScreenPop();
+          toast(`已接听 ${c.name} (${c.phone})，转人工漏斗已实时更新`);
+        } else if (c.status === '通话中') {
+          c.status = '已结束';
+          c.transcript.push({ role: 'sys', time: '刚刚', text: '通话已结束，进入 ACW 话后处理，录音与转写自动落盘至「记录与质检」。' });
+          document.getElementById('agent-status-select').value = 'ACW';
+          renderQueue();
+          renderScreenPop();
+          toast('通话已归档至记录与质检，坐席进入话后处理 (ACW)');
+        }
+      });
+
+      // Send live reply
+      document.getElementById('btn-send-reply').addEventListener('click', () => {
+        const inp = document.getElementById('sp-reply-input');
+        const txt = inp.value.trim();
+        const c = callers.find((x) => x.id === selectedCallerId);
+        if (!txt || !c) return;
+        c.transcript.push({ role: 'bot', time: '刚刚', text: `【人工坐席】${txt}` });
+        inp.value = '';
+        renderScreenPop();
+      });
+
+      // Transfer Modal
+      const transferMask = document.getElementById('transfer-modal-mask');
+      document.getElementById('btn-open-transfer').addEventListener('click', () => {
+        const c = callers.find((x) => x.id === selectedCallerId);
+        if (!c) return;
+        const targets = [];
+        if (c.repeat && c.stickyAgent) {
+          targets.push({
+            id: c.stickyAgent.agentId,
+            label: `${c.stickyAgent.agentName} (${c.stickyAgent.agentId})`,
+            badge: '优先推荐 · 回头客原坐席',
+            badgeTone: 'warn',
+            state: c.stickyAgent.agentState
+          });
+        }
+        targets.push({
+          id: c.supervisor.agentId,
+          label: c.supervisor.agentName,
+          badge: '优先推荐 · 同技能组主管',
+          badgeTone: 'accent',
+          state: c.supervisor.agentState
+        });
+        targets.push({
+          id: 'SG-NEXT',
+          label: '技能组空闲坐席池（自动顺振）',
+          badge: '标准 ACD 分配',
+          badgeTone: '',
+          state: '6 席在线'
+        });
+
+        selectedTransferTarget = targets[0].label;
+        const box = document.getElementById('transfer-targets-list');
+        box.innerHTML = targets.map((t, idx) => `
+          <div class="in-agent-opt ${idx === 0 ? 'on' : ''}" data-target-label="${t.label}">
+            <div>
+              <div style="font-weight:600;font-size:13px">${t.label}</div>
+              <div style="margin-top:3px"><span class="in-tag ${t.badgeTone}">${t.badge}</span></div>
+            </div>
+            <span class="in-tag ok">${t.state}</span>
+          </div>
+        `).join('');
+
+        box.querySelectorAll('.in-agent-opt').forEach((opt) => {
+          opt.addEventListener('click', () => {
+            selectedTransferTarget = opt.dataset.targetLabel;
+            box.querySelectorAll('.in-agent-opt').forEach((x) => x.classList.toggle('on', x === opt));
+          });
+        });
+
+        transferMask.classList.add('open');
+      });
+
+      document.getElementById('btn-close-transfer').addEventListener('click', () => transferMask.classList.remove('open'));
+      document.getElementById('btn-cancel-transfer').addEventListener('click', () => transferMask.classList.remove('open'));
+      document.getElementById('btn-confirm-transfer').addEventListener('click', () => {
+        const c = callers.find((x) => x.id === selectedCallerId);
+        const mode = document.getElementById('transfer-type-select').value;
+        if (c) {
+          c.status = '已转接';
+          c.transcript.push({ role: 'sys', time: '刚刚', text: `已通过 ${mode} 转接至：${selectedTransferTarget}，随路备注已同步。` });
+          renderQueue();
+          renderScreenPop();
+        }
+        transferMask.classList.remove('open');
+        toast(`已将 ${c ? c.name : ''} 转接至 ${selectedTransferTarget}`);
+      });
+
+      // Sync to DS Bot
+      document.getElementById('btn-sync-dsbot').addEventListener('click', () => {
+        const c = callers.find((x) => x.id === selectedCallerId);
+        if (!c) return;
+        toast(`已将「${c.name}」随路备注、回头客记录与 IVR 转写同步至 DS Bot`);
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          setTimeout(() => window.ToneProto.navigate('07-events.html'), 650);
+        }
+      });
+
+      // Agent state interlock check
+      document.getElementById('agent-status-select').addEventListener('change', (e) => {
+        if (e.target.value === 'REST') {
+          e.target.value = 'FREE';
+          toast('状态互锁拦截：当前技能组小休人数已达上限 (speechRestNumber=2/2)，高话务时段暂不可切小休');
+        } else {
+          toast(`坐席状态已切换为 ${e.target.value}`);
+        }
+      });
+
+      // Simulate new incoming call
+      document.getElementById('btn-sim-inbound').addEventListener('click', () => {
+        const id = 'IN-' + (100 + callers.length + 1);
+        const phone = '138****' + String(Math.floor(1000 + Math.random() * 9000));
+        callers.unshift({
+          id,
+          name: '唐若溪',
+          phone,
+          did: '400-820-9918',
+          vip: true,
+          repeat: true,
+          skillGroup: 'VIP 专属组',
+          waitSec: 1,
+          status: '等待接听',
+          overflowNote: null,
+          stickyAgent: {
+            agentId: 'AG-1024',
+            agentName: '林晓晴',
+            agentState: 'FREE 空闲',
+            lastCallTime: '1 天前 11:05',
+            callTypeLabel: '呼入 (callType=1)',
+            isConnect: true
+          },
+          supervisor: { agentId: 'SUP-01', agentName: '陈明宇（VIP 组主管）', agentState: 'FREE 空闲' },
+          tags: ['VIP 回头客', '紧急扩容'],
+          note: '昨日沟通已提交采购单，今日进线催办开通。',
+          history: [
+            { date: '2026-12-17 11:05', dir: '呼入', agent: '林晓晴', dur: '03:18', summary: '确认新增 15 路并发线路开通时间。' }
+          ],
+          transcript: [
+            { role: 'bot', time: '刚刚', text: '您好唐女士，系统识别您昨日曾联系顾问林晓晴，正在为您优先接通。' },
+            { role: 'user', time: '刚刚', text: '你好，帮我查下昨天那笔扩容单今天中午能生效吗？' }
+          ]
+        });
+        funnel.initiated += 1;
+        funnel.enteredQueue += 1;
+        selectedCallerId = id;
+        renderQueue();
+        renderFunnel();
+        renderScreenPop();
+        toast(`新来电进线：唐若溪 (${phone}) · 命中回头客黏性路由`);
+      });
+
+      // Live wait ticker
+      setInterval(() => {
+        callers.forEach((c) => {
+          if (c.status === '等待接听' || c.status === '通话中') {
+            c.waitSec += 1;
+            const el = document.querySelector(`[data-wait-id="${c.id}"]`);
+            if (el) {
+              el.textContent = fmtSec(c.waitSec);
+              if (c.waitSec >= 60) el.className = 'in-q-time danger';
+              else if (c.waitSec >= 30) el.className = 'in-q-time warn';
+            }
+            if (c.id === selectedCallerId) {
+              document.getElementById('sp-wait-timer').textContent = fmtSec(c.waitSec);
+            }
+          }
+        });
+      }, 1000);
+
+      renderQueue();
+      renderFunnel();
+      renderScreenPop();
+    })();
+  </script>
+</body>
+</html>

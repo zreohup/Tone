@@ -742,7 +742,7 @@ export function CallsPage() {
       const ext = format === 'csv' ? 'csv' : 'json'
       await downloadWithPoP(
         `/api/v1/records/export?format=${format}`,
-        `vox-records-${new Date().toISOString().slice(0, 10)}.${ext}`,
+        `tone-records-${new Date().toISOString().slice(0, 10)}.${ext}`,
       )
       notify('线索导出已完成', `已下载 ${format.toUpperCase()} 业务台账文件`, 'success')
     } catch (err) {
@@ -1546,7 +1546,7 @@ export function CallsPage() {
                       try {
                         await downloadWithPoP(
                           `/api/v1/calls/${encodeURIComponent(selectedCall.id)}/export-evidence`,
-                          `vox-evidence-${selectedCall.id}.zip`,
+                          `tone-evidence-${selectedCall.id}.zip`,
                         )
                         notify('存证包已导出', '已记入高敏审计台账', 'success')
                       } catch (err) {

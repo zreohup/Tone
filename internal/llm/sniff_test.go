@@ -224,7 +224,7 @@ func TestSniffLocal_SixSpeechPortsMingVoxCPMVoicebox(t *testing.T) {
 	}))
 	defer mingSrv.Close()
 
-	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	toneSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/voices":
 			w.Header().Set("Content-Type", "application/json")
@@ -235,7 +235,7 @@ func TestSniffLocal_SixSpeechPortsMingVoxCPMVoicebox(t *testing.T) {
 			http.NotFound(w, r)
 		}
 	}))
-	defer voxSrv.Close()
+	defer toneSrv.Close()
 
 	voiceboxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -253,7 +253,7 @@ func TestSniffLocal_SixSpeechPortsMingVoxCPMVoicebox(t *testing.T) {
 		Timeout: 2 * time.Second,
 		Ports: []SniffPortSpec{
 			{Port: portFromServer(t, mingSrv), Category: CategoryTTS, Protocol: "local_ming", Name: "Ming-3.0"},
-			{Port: portFromServer(t, voxSrv), Category: CategoryTTS, Protocol: "local_voxcpm", Name: "VoxCPM2"},
+			{Port: portFromServer(t, toneSrv), Category: CategoryTTS, Protocol: "local_voxcpm", Name: "VoxCPM2"},
 			{Port: portFromServer(t, voiceboxSrv), Category: CategoryTTS, Protocol: "openai_tts", Name: "Voicebox"},
 		},
 	})

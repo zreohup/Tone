@@ -44,7 +44,7 @@ export function normalizeMeta(raw: Record<string, unknown>, fallbackUrl: string)
     tenantCode: String(raw.tenant_code ?? raw.tenantCode ?? 'local'),
     edition,
     opsEnabled: Boolean(raw.ops_enabled ?? raw.opsEnabled ?? false),
-    brandName: String(brand.name ?? raw.brandName ?? 'Vox 企业协同平台'),
+    brandName: String(brand.name ?? raw.brandName ?? 'Tone 企业协同平台'),
     minClientMajor: Number.isFinite(parsedMajor) ? parsedMajor : 1,
     clientMajor: 1,
     certPinned: typeof raw.pinned_ca === 'boolean' ? raw.pinned_ca : Boolean(raw.certPinned ?? true),
@@ -281,7 +281,7 @@ export async function probeLanNodesImpl(): Promise<LanNodeInfo[]> {
   if (!Array.isArray(list)) return []
   return list.map((item) => ({
     endpoint: String(item.endpoint ?? item.server_url ?? ''),
-    brandName: String(item.brand_name ?? item.brandName ?? 'Vox 企业协同平台'),
+    brandName: String(item.brand_name ?? item.brandName ?? 'Tone 企业协同平台'),
     tenantCode: String(item.tenant_code ?? item.tenantCode ?? 'local'),
     edition: item.edition === 'cloud' ? 'cloud' : 'onprem',
     tlsCertSha256: String(item.tls_cert_sha256 ?? item.tlsCertSha256 ?? ''),
@@ -315,7 +315,7 @@ export async function apiFetchImpl<T>(
 
   if (bridge) {
     const mergedHeaders: Record<string, string> = { ...(extraHeaders ?? {}) }
-    if (stepUpToken) mergedHeaders['X-Vox-StepUp'] = stepUpToken
+    if (stepUpToken) mergedHeaders['X-Tone-StepUp'] = stepUpToken
     const hasExtra = Object.keys(mergedHeaders).length > 0
     const resp =
       hasExtra && bridge.CallAPIWithHeaders
@@ -345,13 +345,13 @@ export async function apiFetchImpl<T>(
 
   const headers: Record<string, string> = { ...(extraHeaders ?? {}) }
   if (body !== undefined) headers['content-type'] = 'application/json'
-  if (stepUpToken) headers['X-Vox-StepUp'] = stepUpToken
+  if (stepUpToken) headers['X-Tone-StepUp'] = stepUpToken
   try {
     const pop = await import('./web-pop')
     const tok = pop.getWebAccessToken()
     if (tok) headers.Authorization = `Bearer ${tok}`
     if (needPoP && pop.isWebCryptoAvailable()) {
-      headers['X-Vox-PoP'] = await pop.signWebPoPHeader(method, path, bodyJSON)
+      headers['X-Tone-PoP'] = await pop.signWebPoPHeader(method, path, bodyJSON)
     }
   } catch {
     // fallback without web PoP if crypto.subtle unavailable
@@ -460,7 +460,7 @@ export async function fetchBlobWithPoPImpl(
     const tok = pop.getWebAccessToken()
     if (tok) headers.Authorization = `Bearer ${tok}`
     if (pop.isWebCryptoAvailable()) {
-      headers['X-Vox-PoP'] = await pop.signWebPoPHeader(method, path, bodyJSON)
+      headers['X-Tone-PoP'] = await pop.signWebPoPHeader(method, path, bodyJSON)
     }
   } catch {
     // fallback if crypto.subtle unavailable
@@ -525,7 +525,7 @@ export async function fetchDecryptedAudioChunkImpl(callId: string, chunkIdx: num
   const res = await fetch(`/api/v1/calls/${encodeURIComponent(callId)}/stream?chunk=${chunkIdx}`, {
     credentials: 'same-origin',
     headers: {
-      'X-Vox-Focused': isFocused ? '1' : '0',
+      'X-Tone-Focused': isFocused ? '1' : '0',
     },
   })
   if (!res.ok) {

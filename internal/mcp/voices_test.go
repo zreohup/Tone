@@ -16,8 +16,8 @@ import (
 	"sync"
 	"testing"
 
-	"vox/internal/seal"
-	"vox/internal/speech"
+	"tone/internal/seal"
+	"tone/internal/speech"
 )
 
 type memVoiceHub struct {
@@ -32,7 +32,7 @@ type memVoiceHub struct {
 }
 
 func newMemVoiceHub() *memVoiceHub {
-	sum := sha256.Sum256([]byte("vox-test-voice-hub-qim-key"))
+	sum := sha256.Sum256([]byte("tone-test-voice-hub-qim-key"))
 	return &memVoiceHub{
 		qimKey: sum[:],
 		voices: make(map[string][]VoiceItem),
@@ -370,7 +370,7 @@ func TestVoiceToolsSecurityRedlines(t *testing.T) {
 		t.Fatalf("untrusted turn must never reach VoiceHub: createCalls=%d previewCalls=%d", hub.createCalls, hub.previewCalls)
 	}
 
-	// HARD REDLINE 1 (HTTP transport): X-Vox-Turn-Source: untrusted_voice blocks create_voice and preview_voice.
+	// HARD REDLINE 1 (HTTP transport): X-Tone-Turn-Source: untrusted_voice blocks create_voice and preview_voice.
 	srv := httptest.NewServer(gw.Handler())
 	defer srv.Close()
 	untrustedSession := connectTestClient(context.Background(), t, srv.URL+MountPath, map[string]string{

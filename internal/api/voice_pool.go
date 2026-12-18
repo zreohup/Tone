@@ -175,10 +175,10 @@ func NewVoiceVault() *VoiceVault {
 	}
 }
 
-// LoadVoiceVaultFromEnv populates a VoiceVault from VOX_VOICE_VAULT_JSON and VOX_TENANT_SCOPED_KEYS.
+// LoadVoiceVaultFromEnv populates a VoiceVault from TONE_VOICE_VAULT_JSON and TONE_TENANT_SCOPED_KEYS.
 func LoadVoiceVaultFromEnv() *VoiceVault {
 	vv := NewVoiceVault()
-	if raw := strings.TrimSpace(os.Getenv("VOX_VOICE_VAULT_JSON")); raw != "" {
+	if raw := strings.TrimSpace(os.Getenv("TONE_VOICE_VAULT_JSON")); raw != "" {
 		type envProv struct {
 			Kind           string            `json:"kind"`
 			UpstreamURL    string            `json:"upstream_url"`
@@ -220,7 +220,7 @@ func LoadVoiceVaultFromEnv() *VoiceVault {
 			}
 		}
 	}
-	if rawKeys := strings.TrimSpace(os.Getenv("VOX_TENANT_SCOPED_KEYS")); rawKeys != "" {
+	if rawKeys := strings.TrimSpace(os.Getenv("TONE_TENANT_SCOPED_KEYS")); rawKeys != "" {
 		var m map[string]string
 		if err := json.Unmarshal([]byte(rawKeys), &m); err == nil {
 			for tid, key := range m {
@@ -463,7 +463,7 @@ func (vp *VoicePool) AcquireSlot(ctx context.Context, tenantID, callID string, t
 				ExpiresAt:  exp,
 			}, nil
 		}
-		poolKey := "vox:vpool:" + tier.Kind
+		poolKey := "tone:vpool:" + tier.Kind
 		ok, err := vp.tryAcquireTier(ctx, poolKey, member, nowMS, expMS, tier.Capacity)
 		if err != nil {
 			return SlotLease{}, err
@@ -527,7 +527,7 @@ func (vp *VoicePool) RenewSlot(ctx context.Context, lease SlotLease, ttl time.Du
 	}
 	now := vp.nowFn().UTC()
 	exp := now.Add(ttl)
-	poolKey := "vox:vpool:" + lease.Provider
+	poolKey := "tone:vpool:" + lease.Provider
 	member := lease.TenantID + ":" + lease.CallID
 	if err := vp.kv.ZAdd(ctx, poolKey, member, float64(exp.UnixMilli())); err != nil {
 		return SlotLease{}, err
@@ -541,7 +541,7 @@ func (vp *VoicePool) ReleaseSlot(ctx context.Context, lease SlotLease) error {
 	if strings.TrimSpace(lease.Provider) == "" || strings.TrimSpace(lease.TenantID) == "" || strings.TrimSpace(lease.CallID) == "" {
 		return nil
 	}
-	poolKey := "vox:vpool:" + lease.Provider
+	poolKey := "tone:vpool:" + lease.Provider
 	member := lease.TenantID + ":" + lease.CallID
 	return vp.kv.ZRem(ctx, poolKey, member)
 }
@@ -590,7 +590,7 @@ func (vp *VoicePool) IssueCallTicket(ctx context.Context, tenantID, callID, user
 		return CallTicket{}, err
 	}
 	sum := sha256.Sum256([]byte(rawTicket))
-	key := "vox:vticket:" + hex.EncodeToString(sum[:])
+	key := "tone:vticket:" + hex.EncodeToString(sum[:])
 	ok, err := vp.kv.SetNX(ctx, key, string(payload), ttl)
 	if err != nil {
 		return CallTicket{}, err
@@ -617,7 +617,7 @@ func (vp *VoicePool) ConsumeCallTicket(ctx context.Context, tenantID, callID, ra
 		return CallTicket{}, ErrVoiceTicketInvalid
 	}
 	sum := sha256.Sum256([]byte(tok))
-	key := "vox:vticket:" + hex.EncodeToString(sum[:])
+	key := "tone:vticket:" + hex.EncodeToString(sum[:])
 
 	var rawVal string
 	if vp.useRedisLua() {

@@ -1,0 +1,854 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>事件与线索 · Tone 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    .ev-kpi-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+      margin-bottom: 14px;
+    }
+    .ev-kpi {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+    }
+    .ev-kpi-label {
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+    }
+    .ev-kpi-val {
+      font-size: 22px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--bt-ink, #141414);
+    }
+
+    .ev-control-bar {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      padding: 12px 14px;
+      margin-bottom: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .ev-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .ev-pill {
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-main, #fcfcfc);
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.68));
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .ev-pill.active {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 12%, var(--bt-card, #ffffff));
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+    }
+    .ev-bulk-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding-top: 10px;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .ev-table-wrap {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow-x: auto;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .ev-row.checked {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 6%, transparent);
+    }
+    .call-ref-link {
+      color: var(--bt-accent, #4d6bfe);
+      font-size: 11px;
+      cursor: pointer;
+      text-decoration: underline;
+      margin-left: 6px;
+    }
+
+    /* DS Bot 确认审批卡片预览弹窗 */
+    .dsb-modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 18, 26, 0.36);
+      backdrop-filter: blur(2px);
+      z-index: 950;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .dsb-modal-bg.open { display: flex; }
+    .dsb-modal {
+      width: min(680px, 96vw);
+      max-height: 90vh;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      border-radius: 18px;
+      box-shadow: 0 22px 64px rgba(0, 0, 0, 0.22);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .dsb-modal-head {
+      padding: 14px 18px;
+      background: var(--bt-sidebar, #eef3f4);
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .dsb-stage {
+      flex: 1;
+      overflow-y: auto;
+      padding: 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .dsb-bot-msg {
+      display: flex;
+      gap: 10px;
+      align-items: flex-start;
+    }
+    .dsb-avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 10px;
+      background: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent-ink, #ffffff);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      font-weight: 700;
+      flex-shrink: 0;
+    }
+    .dsb-approval-card {
+      flex: 1;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line-2, rgba(20, 20, 20, 0.14));
+      border-radius: 16px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.05);
+    }
+    .dsb-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .dsb-list-mini {
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 10px;
+      padding: 8px 10px;
+      max-height: 150px;
+      overflow-y: auto;
+      font-size: 12px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .dsb-list-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .dsb-plan-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+      font-size: 12px;
+    }
+    .dsb-card-actions {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .dsb-result-box {
+      display: none;
+      padding: 12px 14px;
+      border-radius: 12px;
+      font-size: 12px;
+      line-height: 1.65;
+    }
+    .dsb-result-box.ok {
+      display: block;
+      background: color-mix(in srgb, var(--bt-green, #00c972) 10%, var(--bt-card, #ffffff));
+      border: 1px solid color-mix(in srgb, var(--bt-green, #00c972) 30%, transparent);
+      color: var(--bt-ink, #141414);
+    }
+    .dsb-result-box.rej {
+      display: block;
+      background: color-mix(in srgb, var(--bt-danger, #e02135) 8%, var(--bt-card, #ffffff));
+      border: 1px solid color-mix(in srgb, var(--bt-danger, #e02135) 25%, transparent);
+      color: var(--bt-ink, #141414);
+    }
+
+    /* 底部 PRD 拆解卡 */
+    .prd-details {
+      margin-top: 18px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .prd-details summary {
+      padding: 12px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bt-sidebar, #eef3f4);
+    }
+    .prd-details-body {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.75));
+    }
+    .prd-details-body h4 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .prd-details-body ul {
+      margin: 0;
+      padding-left: 16px;
+    }
+    @media (max-width: 720px) {
+      .ev-kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .dsb-plan-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body data-page-name="事件与线索">
+  <div class="page-wrap">
+    <!-- 页头 -->
+    <div class="page-head anno-target" data-anno-id="ev-header" data-anno-title="事件与线索页头">
+      <div>
+        <h1 class="page-title">事件与线索</h1>
+        <p class="page-sub">通话规则自动命中归集 · 异常告警分派负责人 · 同步 DS Bot 审批并回写外呼重呼队列</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="bt-btn" id="btn-select-pending" type="button">勾选全部待处理</button>
+      </div>
+    </div>
+
+    <!-- 顶部 4 项紧凑指标 -->
+    <div class="ev-kpi-strip anno-target" data-anno-id="ev-kpis" data-anno-title="事件与线索今日概览指标">
+      <div class="ev-kpi">
+        <span class="ev-kpi-label">今日命中事件总数</span>
+        <span class="ev-kpi-val" id="kpi-total">10</span>
+      </div>
+      <div class="ev-kpi">
+        <span class="ev-kpi-label">待处理高意向与预约</span>
+        <span class="ev-kpi-val" id="kpi-hot" style="color:var(--bt-green);">4</span>
+      </div>
+      <div class="ev-kpi">
+        <span class="ev-kpi-label">敏感词 / 投诉 / 黑名单</span>
+        <span class="ev-kpi-val" id="kpi-risk" style="color:var(--bt-danger);">3</span>
+      </div>
+      <div class="ev-kpi">
+        <span class="ev-kpi-label">已同步 DS Bot 闭环</span>
+        <span class="ev-kpi-val" id="kpi-synced" style="color:var(--bt-accent);">1</span>
+      </div>
+    </div>
+
+    <!-- 分类筛选与批量操作栏 -->
+    <div class="ev-control-bar anno-target" data-anno-id="ev-filters" data-anno-title="事件分类筛选与 DS Bot 批量同步栏">
+      <div class="ev-pills" id="ev-type-pills"></div>
+      <div class="ev-bulk-row">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <input class="bt-input" id="ev-search" type="search" style="width:210px;" aria-label="搜索客户、号码或事件详情" title="搜索客户、号码或事件详情">
+          <select class="bt-select" id="ev-status-filter" aria-label="事件状态">
+            <option value="">全部状态</option>
+            <option value="待处理">待处理</option>
+            <option value="已推送负责人">已推送负责人</option>
+            <option value="已建重呼队列">已建重呼队列</option>
+            <option value="已拦截归档">已拦截归档</option>
+          </select>
+        </div>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span style="font-size:12px;color:var(--bt-ink-2);" id="sel-count-label">已选 0 项</span>
+          <button class="bt-btn sm" id="btn-clear-sel" type="button" style="display:none;">清空</button>
+          <button class="bt-btn pri" id="btn-sync-dsbot" type="button" disabled>同步 DS Bot 批量跟进 (0)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 多选事件与线索列表 -->
+    <div class="ev-table-wrap anno-target" data-anno-id="ev-table" data-anno-title="事件与线索多选列表">
+      <table class="bt-table" style="width:100%;">
+        <thead>
+          <tr>
+            <th style="width:36px;"><input type="checkbox" id="chk-all" aria-label="全选当前列表"></th>
+            <th>类型</th>
+            <th>客户</th>
+            <th>号码</th>
+            <th>命中详情与来源</th>
+            <th>负责人</th>
+            <th>状态</th>
+            <th style="text-align:right;">操作</th>
+          </tr>
+        </thead>
+        <tbody id="ev-tbody"></tbody>
+      </table>
+    </div>
+
+    <!-- 底部可折叠 PRD 拆解卡 -->
+    <details class="prd-details prd-spec-box anno-target" data-anno-id="ev-prd-spec" data-anno-title="事件与线索 PRD 功能拆解与操作逻辑卡">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡 · 事件与线索（2.7 节 &amp; 3.2 审批闭环）</span>
+        <span class="bt-tag">点击展开 / 收起</span>
+      </summary>
+      <div class="prd-details-body">
+        <div>
+          <h4>1. 五大规则自动写入通道</h4>
+          <ul>
+            <li><strong>高意向线索</strong>：通话意向判定 A/B 类或命中主动询价规则自动入池。</li>
+            <li><strong>预约确认</strong>：客户明确给出回访时间或上门时段，结构化抽取并建提醒。</li>
+            <li><strong>敏感词与投诉</strong>：命中投诉/拒访护栏词实时告警并支持一键推送主管。</li>
+            <li><strong>黑名单触发</strong>：外呼预检或呼入命中 5 类作用域黑名单组自动拦截留痕。</li>
+            <li><strong>异常挂断</strong>：含早期媒体语音信箱（217）、无人接听（210）、线路故障（216）。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>2. DS Bot 批量跟进审批闭环</h4>
+          <ul>
+            <li>勾选多条线索或异常未接通记录，点击 <code>同步 DS Bot 批量跟进 (N)</code> 弹出 DS Bot 协同审批卡片。</li>
+            <li>点击 <strong>批准执行</strong> 后自动回写 <code>外呼任务</code> 生成待拨重呼队列，并写入 <code>设置 → 成员权限与日志</code> 不可篡改审计流。</li>
+            <li>点击 <strong>驳回</strong> 则保持原事件状态不变，防止误触批量外呼。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>3. 跨页与外部推送联动</h4>
+          <ul>
+            <li>每条事件支持一键溯源 <code>记录与质检</code> 试听双轨录音。</li>
+            <li>行内 <code>推送负责人</code> 同步触发即时 Webhook 或协同群提醒，状态流转为 <code>已推送负责人</code>。</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- DS Bot 确认审批卡片预览弹窗 -->
+  <div class="dsb-modal-bg" id="dsb-modal-bg" aria-hidden="true">
+    <div class="dsb-modal anno-target" data-anno-id="ev-dsbot-modal" data-anno-title="DS Bot 批量跟进确认审批卡片闭环">
+      <div class="dsb-modal-head">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="bt-tag accent">DS Bot 协同模式预览</span>
+          <strong style="font-size:14px;">批量跟进与重呼审批卡片</strong>
+        </div>
+        <button class="bt-btn sm" id="btn-close-dsb" type="button">关闭</button>
+      </div>
+      <div class="dsb-stage">
+        <div class="dsb-bot-msg">
+          <div class="dsb-avatar">B</div>
+          <div class="dsb-approval-card">
+            <div class="dsb-card-head">
+              <div>
+                <strong style="font-size:14px;">业务执行确认 · 创建批量跟进重呼队列</strong>
+                <div style="font-size:12px;color:var(--bt-ink-2);margin-top:2px;" id="dsb-summary-line">已汇总 0 条选中事件，等待您的最终确认后执行回写</div>
+              </div>
+              <span class="bt-tag warn" id="dsb-card-status">待审批</span>
+            </div>
+
+            <div class="dsb-list-mini" id="dsb-selected-list"></div>
+
+            <div class="dsb-plan-grid">
+              <div>
+                <label style="display:block;color:var(--bt-ink-2);margin-bottom:4px;">目标重呼任务名称</label>
+                <input class="bt-input" id="dsb-task-name" type="text" value="DSBot-批量跟进队列-1218" aria-label="目标重呼任务名称">
+              </div>
+              <div>
+                <label style="display:block;color:var(--bt-ink-2);margin-bottom:4px;">执行机器人（仅正式态 env=prod）</label>
+                <select class="bt-select" id="dsb-robot-sel" style="width:100%;">
+                  <option value="企业续费回访助手 v2.4">企业续费回访助手 v2.4（正式态）</option>
+                  <option value="智能售后呼入专员 v1.8">智能售后呼入专员 v1.8（正式态）</option>
+                  <option value="渠道活动邀约助手 v1.3">渠道活动邀约助手 v1.3（正式态）</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block;color:var(--bt-ink-2);margin-bottom:4px;">重呼策略</label>
+                <select class="bt-select" id="dsb-recall-sel" style="width:100%;">
+                  <option value="15 分钟后首呼，未接次日 10:00 定时重呼">15 分钟后首呼 · 未接次日 10:00 重呼</option>
+                  <option value="立即加入待拨队列（启用弹性 AI 坐席）">立即加入待拨队列（弹性 AI 坐席）</option>
+                </select>
+              </div>
+              <div>
+                <label style="display:block;color:var(--bt-ink-2);margin-bottom:4px;">通知协同群</label>
+                <input class="bt-input" id="dsb-group-inp" type="text" value="大客户回访专班群" aria-label="通知协同群">
+              </div>
+            </div>
+
+            <div class="dsb-card-actions" id="dsb-action-btns">
+              <button class="bt-btn danger" id="btn-dsb-reject" type="button">驳回</button>
+              <button class="bt-btn pri" id="btn-dsb-approve" type="button">批准执行</button>
+            </div>
+
+            <div class="dsb-result-box" id="dsb-result-box"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      function notify(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          var t = document.createElement('div');
+          t.textContent = msg;
+          t.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2000;background:#141414;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,0.22);';
+          document.body.appendChild(t);
+          setTimeout(function () { t.remove(); }, 2800);
+        }
+      }
+
+      function goPage(file, hash) {
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          window.ToneProto.navigate(file, hash || '');
+        } else {
+          window.location.href = file + (hash || '');
+        }
+      }
+
+      var EVENT_TYPES = ['全部', '高意向线索', '预约确认', '敏感词与投诉', '黑名单触发', '异常挂断'];
+
+      var EVENTS = [
+        {
+          id: 'ev_101',
+          type: '高意向线索',
+          customer: '周明远（云启科技）',
+          phone: '138-6712-8821',
+          detail: '明确续费并增购 10 坐席，询问 85 折政策与增值税专票',
+          callId: 'call_20261218_001',
+          time: '10:18',
+          owner: '陈晓蕾',
+          status: '待处理'
+        },
+        {
+          id: 'ev_102',
+          type: '预约确认',
+          customer: '周明远（云启科技）',
+          phone: '138-6712-8821',
+          detail: '预约明天 14:30 发送正式报价单并致电核对合同条款',
+          callId: 'call_20261218_001',
+          time: '10:19',
+          owner: '陈晓蕾',
+          status: '待处理'
+        },
+        {
+          id: 'ev_103',
+          type: '敏感词与投诉',
+          customer: '赵建国（宏远商贸）',
+          phone: '135-8841-9023',
+          detail: '命中敏感词「工信部投诉 / 不要再打」，已致歉挂机并建议加黑',
+          callId: 'call_20261218_004',
+          time: '09:52',
+          owner: '王志超（质检主管）',
+          status: '待处理'
+        },
+        {
+          id: 'ev_104',
+          type: '异常挂断',
+          customer: '林嘉琪（智联物流）',
+          phone: '139-1024-5510',
+          detail: '早期媒体识别 NSD 217 语音信箱提前挂机，建议次日 10:30 定时重呼',
+          callId: 'call_20261218_002',
+          time: '09:44',
+          owner: '运营调度组',
+          status: '待处理'
+        },
+        {
+          id: 'ev_105',
+          type: '预约确认',
+          customer: '陈思远（星途制造）',
+          phone: '186-2190-3347',
+          detail: 'VIP 边缘网关 G400 双机热备告警，已转接原对接坐席李工跟进上门',
+          callId: 'call_20261218_003',
+          time: '09:31',
+          owner: '李工（华东硬件组）',
+          status: '已推送负责人'
+        },
+        {
+          id: 'ev_106',
+          type: '黑名单触发',
+          customer: '高建平（外部拒访号）',
+          phone: '137-0019-8842',
+          detail: '命中全局黑名单组「永久免打扰（作用域：智能任务+呼入限制）」，外呼前已自动拦截',
+          callId: 'call_20261218_009',
+          time: '09:15',
+          owner: '风控合规组',
+          status: '已拦截归档'
+        },
+        {
+          id: 'ev_107',
+          type: '异常挂断',
+          customer: '孙雅文（辰星教育）',
+          phone: '150-3321-7764',
+          detail: '企业彩铃播报 21s 后振铃超时（NSD 210 无人接听），待二次重呼',
+          callId: 'call_20261218_005',
+          time: '08:57',
+          owner: '运营调度组',
+          status: '待处理'
+        },
+        {
+          id: 'ev_108',
+          type: '高意向线索',
+          customer: '吴志强（锐科精密）',
+          phone: '177-9901-2209',
+          detail: '对杭州站渠道体验会有明确兴趣，已发送议程短信，需明日复核参会席位',
+          callId: 'call_20261218_006',
+          time: '08:40',
+          owner: '张婷',
+          status: '待处理'
+        },
+        {
+          id: 'ev_109',
+          type: '敏感词与投诉',
+          customer: '陆先生（未知企业）',
+          phone: '136-5520-1190',
+          detail: '通话中出现情绪激动词「骗子 / 举报」，机器人已触发柔和致歉结束语',
+          callId: 'call_20261218_010',
+          time: '08:22',
+          owner: '王志超（质检主管）',
+          status: '已推送负责人'
+        },
+        {
+          id: 'ev_110',
+          type: '高意向线索',
+          customer: '何明哲（蓝海数科）',
+          phone: '188-1209-6631',
+          detail: '咨询私有化一体机 64 路并发方案，已通过 DS Bot 建重呼与方案跟进队列',
+          callId: 'call_20261218_011',
+          time: '昨天 17:45',
+          owner: '陈晓蕾',
+          status: '已建重呼队列'
+        }
+      ];
+
+      var activeType = '全部';
+      var selectedIds = new Set(['ev_101', 'ev_104']); // 预选 2 项方便直接体验批量审批
+
+      var els = {
+        pills: document.getElementById('ev-type-pills'),
+        search: document.getElementById('ev-search'),
+        statusFilter: document.getElementById('ev-status-filter'),
+        tbody: document.getElementById('ev-tbody'),
+        chkAll: document.getElementById('chk-all'),
+        selLabel: document.getElementById('sel-count-label'),
+        btnClearSel: document.getElementById('btn-clear-sel'),
+        btnSync: document.getElementById('btn-sync-dsbot'),
+        kpiTotal: document.getElementById('kpi-total'),
+        kpiHot: document.getElementById('kpi-hot'),
+        kpiRisk: document.getElementById('kpi-risk'),
+        kpiSynced: document.getElementById('kpi-synced'),
+        dsbBg: document.getElementById('dsb-modal-bg'),
+        dsbSummary: document.getElementById('dsb-summary-line'),
+        dsbStatus: document.getElementById('dsb-card-status'),
+        dsbList: document.getElementById('dsb-selected-list'),
+        dsbTaskName: document.getElementById('dsb-task-name'),
+        dsbRobot: document.getElementById('dsb-robot-sel'),
+        dsbRecall: document.getElementById('dsb-recall-sel'),
+        dsbGroup: document.getElementById('dsb-group-inp'),
+        dsbBtns: document.getElementById('dsb-action-btns'),
+        dsbResult: document.getElementById('dsb-result-box')
+      };
+
+      function typeTagCls(t) {
+        if (t === '高意向线索') return 'ok';
+        if (t === '预约确认') return 'accent';
+        if (t === '敏感词与投诉' || t === '黑名单触发') return 'danger';
+        return 'warn';
+      }
+
+      function statusTagCls(s) {
+        if (s === '已建重呼队列') return 'accent';
+        if (s === '已推送负责人') return 'ok';
+        if (s === '已拦截归档') return '';
+        return 'warn';
+      }
+
+      function getFiltered() {
+        var q = (els.search.value || '').trim().toLowerCase();
+        var st = els.statusFilter.value;
+        return EVENTS.filter(function (ev) {
+          if (activeType !== '全部' && ev.type !== activeType) return false;
+          if (st && ev.status !== st) return false;
+          if (q && !(ev.customer.toLowerCase().includes(q) || ev.phone.includes(q) || ev.detail.toLowerCase().includes(q) || ev.owner.toLowerCase().includes(q))) return false;
+          return true;
+        });
+      }
+
+      function updateKPIs() {
+        els.kpiTotal.textContent = String(EVENTS.length);
+        els.kpiHot.textContent = String(EVENTS.filter(function (e) {
+          return (e.type === '高意向线索' || e.type === '预约确认') && e.status === '待处理';
+        }).length);
+        els.kpiRisk.textContent = String(EVENTS.filter(function (e) {
+          return e.type === '敏感词与投诉' || e.type === '黑名单触发';
+        }).length);
+        els.kpiSynced.textContent = String(EVENTS.filter(function (e) {
+          return e.status === '已建重呼队列';
+        }).length);
+      }
+
+      function renderPills() {
+        els.pills.innerHTML = EVENT_TYPES.map(function (t) {
+          var cnt = t === '全部' ? EVENTS.length : EVENTS.filter(function (e) { return e.type === t; }).length;
+          return '<button type="button" class="ev-pill' + (activeType === t ? ' active' : '') + '" data-etype="' + t + '">' +
+            '<span>' + t + '</span>' +
+            '<span class="mono" style="opacity:0.75;">' + cnt + '</span>' +
+          '</button>';
+        }).join('');
+      }
+
+      function updateBulkBar() {
+        var n = selectedIds.size;
+        els.selLabel.textContent = '已选 ' + n + ' 项';
+        els.btnClearSel.style.display = n > 0 ? 'inline-flex' : 'none';
+        els.btnSync.disabled = n === 0;
+        els.btnSync.textContent = '同步 DS Bot 批量跟进 (' + n + ')';
+      }
+
+      function renderTable() {
+        var list = getFiltered();
+        updateKPIs();
+        renderPills();
+        updateBulkBar();
+
+        if (!list.length) {
+          els.tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;padding:28px;color:var(--bt-ink-3);">当前筛选条件下暂无事件记录</td></tr>';
+          els.chkAll.checked = false;
+          return;
+        }
+
+        var allVisibleChecked = list.every(function (ev) { return selectedIds.has(ev.id); });
+        els.chkAll.checked = allVisibleChecked;
+
+        els.tbody.innerHTML = list.map(function (ev) {
+          var checked = selectedIds.has(ev.id);
+          return '<tr class="ev-row' + (checked ? ' checked' : '') + '" data-ev-id="' + ev.id + '">' +
+            '<td><input type="checkbox" class="row-chk" data-id="' + ev.id + '"' + (checked ? ' checked' : '') + ' aria-label="选择' + ev.customer + '"></td>' +
+            '<td><span class="bt-tag ' + typeTagCls(ev.type) + '">' + ev.type + '</span></td>' +
+            '<td><strong>' + ev.customer + '</strong></td>' +
+            '<td class="mono">' + ev.phone + '</td>' +
+            '<td>' +
+              '<span>' + ev.detail + '</span>' +
+              '<div style="margin-top:3px;font-size:11px;color:var(--bt-ink-3);">' +
+                '<span class="mono">' + ev.time + ' · ' + ev.callId + '</span>' +
+                '<span class="call-ref-link" data-open-rec="' + ev.callId + '">查看录音</span>' +
+              '</div>' +
+            '</td>' +
+            '<td>' + ev.owner + '</td>' +
+            '<td><span class="bt-tag ' + statusTagCls(ev.status) + '">' + ev.status + '</span></td>' +
+            '<td style="text-align:right;white-space:nowrap;">' +
+              '<button class="bt-btn sm" type="button" data-push-owner="' + ev.id + '">推送负责人</button>' +
+            '</td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      function openDSBotModal() {
+        var chosen = EVENTS.filter(function (e) { return selectedIds.has(e.id); });
+        if (!chosen.length) {
+          notify('请先勾选至少 1 条事件或线索');
+          return;
+        }
+        var typeCounts = {};
+        chosen.forEach(function (c) { typeCounts[c.type] = (typeCounts[c.type] || 0) + 1; });
+        var summaryParts = Object.keys(typeCounts).map(function (k) { return k + ' ' + typeCounts[k] + ' 条'; });
+
+        els.dsbSummary.textContent = '已汇总 ' + chosen.length + ' 条选中记录（' + summaryParts.join('、') + '），建议在「外呼任务」生成重呼队列并同步至协同群。';
+        els.dsbStatus.textContent = '待审批';
+        els.dsbStatus.className = 'bt-tag warn';
+        els.dsbBtns.style.display = 'flex';
+        els.dsbResult.className = 'dsb-result-box';
+        els.dsbResult.innerHTML = '';
+
+        els.dsbList.innerHTML = chosen.map(function (c) {
+          return '<div class="dsb-list-item">' +
+            '<span><span class="bt-tag ' + typeTagCls(c.type) + '" style="margin-right:6px;">' + c.type + '</span><strong>' + c.customer + '</strong></span>' +
+            '<span class="mono" style="color:var(--bt-ink-2);">' + c.phone + ' · 负责人：' + c.owner + '</span>' +
+          '</div>';
+        }).join('');
+
+        els.dsbBg.classList.add('open');
+        els.dsbBg.setAttribute('aria-hidden', 'false');
+      }
+
+      function closeDSBotModal() {
+        els.dsbBg.classList.remove('open');
+        els.dsbBg.setAttribute('aria-hidden', 'true');
+      }
+
+      // 事件监听
+      els.pills.addEventListener('click', function (e) {
+        var btn = e.target.closest('.ev-pill');
+        if (!btn) return;
+        activeType = btn.dataset.etype;
+        renderTable();
+      });
+      els.search.addEventListener('input', renderTable);
+      els.statusFilter.addEventListener('change', renderTable);
+
+      els.chkAll.addEventListener('change', function () {
+        var list = getFiltered();
+        if (els.chkAll.checked) {
+          list.forEach(function (ev) { selectedIds.add(ev.id); });
+        } else {
+          list.forEach(function (ev) { selectedIds.delete(ev.id); });
+        }
+        renderTable();
+      });
+
+      els.tbody.addEventListener('change', function (e) {
+        var chk = e.target.closest('.row-chk');
+        if (!chk) return;
+        if (chk.checked) selectedIds.add(chk.dataset.id);
+        else selectedIds.delete(chk.dataset.id);
+        renderTable();
+      });
+
+      els.tbody.addEventListener('click', function (e) {
+        var pushBtn = e.target.closest('button[data-push-owner]');
+        if (pushBtn) {
+          var ev = EVENTS.find(function (x) { return x.id === pushBtn.dataset.pushOwner; });
+          if (ev) {
+            ev.status = '已推送负责人';
+            renderTable();
+            notify('已向负责人「' + ev.owner + '」推送事件通知（客户：' + ev.customer + '）');
+          }
+          return;
+        }
+        var recLink = e.target.closest('.call-ref-link');
+        if (recLink) {
+          notify('正在跳转至「记录与质检」查看通话 ' + recLink.dataset.openRec);
+          goPage('05-records.html', '#' + recLink.dataset.openRec);
+        }
+      });
+
+      document.getElementById('btn-select-pending').addEventListener('click', function () {
+        EVENTS.forEach(function (e) {
+          if (e.status === '待处理') selectedIds.add(e.id);
+        });
+        renderTable();
+        notify('已勾选全部待处理事件（共 ' + selectedIds.size + ' 项）');
+      });
+
+      els.btnClearSel.addEventListener('click', function () {
+        selectedIds.clear();
+        renderTable();
+      });
+
+      els.btnSync.addEventListener('click', openDSBotModal);
+      document.getElementById('btn-close-dsb').addEventListener('click', closeDSBotModal);
+      els.dsbBg.addEventListener('click', function (e) { if (e.target === els.dsbBg) closeDSBotModal(); });
+
+      // DS Bot 审批卡片：批准执行 / 驳回
+      document.getElementById('btn-dsb-approve').addEventListener('click', function () {
+        var chosen = EVENTS.filter(function (e) { return selectedIds.has(e.id); });
+        var taskName = (els.dsbTaskName.value || 'DSBot-批量跟进队列-1218').trim();
+        var robot = els.dsbRobot.value;
+        var recallPlan = els.dsbRecall.value;
+        var groupName = (els.dsbGroup.value || '大客户回访专班群').trim();
+        var auditId = 'aud_' + Math.random().toString(16).slice(2, 10);
+
+        chosen.forEach(function (ev) { ev.status = '已建重呼队列'; });
+        selectedIds.clear();
+        renderTable();
+
+        els.dsbStatus.textContent = '已批准执行';
+        els.dsbStatus.className = 'bt-tag ok';
+        els.dsbBtns.style.display = 'none';
+        els.dsbResult.className = 'dsb-result-box ok';
+        els.dsbResult.innerHTML =
+          '<div><strong>✅ 已完成 DS Bot 审批闭环回写：</strong></div>' +
+          '<div>1. 已在「外呼任务」新建重呼队列 <strong>' + taskName + '</strong>（状态：<code>待拨</code> · 共 ' + chosen.length + ' 条号码 · 机器人：' + robot + ' · 策略：' + recallPlan + '）。</div>' +
+          '<div>2. 已向协同群 <strong>' + groupName + '</strong> 投递执行回执，并更新 ' + chosen.length + ' 条事件状态为 <code>已建重呼队列</code>。</div>' +
+          '<div>3. 已写入全局不可篡改操作审计日志（<code>设置 → 成员权限与日志</code> · <span class="mono">' + auditId + '</span>）。</div>' +
+          '<div style="margin-top:10px;display:flex;gap:8px;">' +
+            '<button class="bt-btn sm pri" type="button" id="btn-jump-outbound">前往外呼任务查看队列</button>' +
+            '<button class="bt-btn sm" type="button" id="btn-done-close">返回事件列表</button>' +
+          '</div>';
+
+        document.getElementById('btn-jump-outbound').addEventListener('click', function () {
+          closeDSBotModal();
+          goPage('03-outbound.html', '#new-queue');
+        });
+        document.getElementById('btn-done-close').addEventListener('click', closeDSBotModal);
+        notify('审批已通过：已回写外呼任务重呼队列并记录审计日志 ' + auditId);
+      });
+
+      document.getElementById('btn-dsb-reject').addEventListener('click', function () {
+        els.dsbStatus.textContent = '已驳回';
+        els.dsbStatus.className = 'bt-tag danger';
+        els.dsbBtns.style.display = 'none';
+        els.dsbResult.className = 'dsb-result-box rej';
+        els.dsbResult.innerHTML =
+          '<div><strong>已驳回本次批量跟进建议</strong>：未创建任何外呼重呼队列，原事件与线索状态保持不变，已登记审批驳回记录。</div>' +
+          '<div style="margin-top:8px;"><button class="bt-btn sm" type="button" id="btn-rej-close">关闭窗口</button></div>';
+        document.getElementById('btn-rej-close').addEventListener('click', closeDSBotModal);
+        notify('已驳回 DS Bot 批量跟进卡片');
+      });
+
+      renderTable();
+    })();
+  </script>
+</body>
+</html>

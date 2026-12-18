@@ -18,9 +18,9 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/mcp"
-	"vox/internal/speech"
-	"vox/internal/store"
+	"tone/internal/mcp"
+	"tone/internal/speech"
+	"tone/internal/store"
 )
 
 func (p *Portal) handleUsers(w http.ResponseWriter, r *http.Request, ac *authCtx) {
@@ -74,7 +74,7 @@ func (p *Portal) handleUsers(w http.ResponseWriter, r *http.Request, ac *authCtx
 		if strings.TrimSpace(req.Password) == "" {
 			var b [12]byte
 			_, _ = rand.Read(b[:])
-			tempPwd = "VoxTmp-" + hex.EncodeToString(b[:])
+			tempPwd = "ToneTmp-" + hex.EncodeToString(b[:])
 			var hErr error
 			pwdHash, hErr = p.auth.HashPassword(tempPwd)
 			if hErr != nil {
@@ -107,8 +107,8 @@ func (p *Portal) handleUsers(w http.ResponseWriter, r *http.Request, ac *authCtx
 			return
 		}
 		if p.kv != nil && u.Login != "" {
-			_ = p.kv.Set(r.Context(), "vox:ulogin:"+ac.Claims.TID+":"+u.ID, u.Login, 24*time.Hour)
-			_ = p.kv.Set(r.Context(), "vox:uver:"+ac.Claims.TID+":"+u.ID, fmt.Sprintf("%d:%s", u.AuthVer, u.Status), 30*time.Second)
+			_ = p.kv.Set(r.Context(), "tone:ulogin:"+ac.Claims.TID+":"+u.ID, u.Login, 24*time.Hour)
+			_ = p.kv.Set(r.Context(), "tone:uver:"+ac.Claims.TID+":"+u.ID, fmt.Sprintf("%d:%s", u.AuthVer, u.Status), 30*time.Second)
 		}
 		type createUserResp struct {
 			store.User
@@ -186,8 +186,8 @@ func (p *Portal) applyUserPatch(w http.ResponseWriter, r *http.Request, ac *auth
 		p.revokeSessionImmediate(r.Context(), ac.Claims.TID, updated.ID, "", "user_updated")
 	}
 	if p.kv != nil && updated.Login != "" {
-		_ = p.kv.Set(r.Context(), "vox:ulogin:"+ac.Claims.TID+":"+updated.ID, updated.Login, 24*time.Hour)
-		_ = p.kv.Set(r.Context(), "vox:uver:"+ac.Claims.TID+":"+updated.ID, fmt.Sprintf("%d:%s", updated.AuthVer, updated.Status), 30*time.Second)
+		_ = p.kv.Set(r.Context(), "tone:ulogin:"+ac.Claims.TID+":"+updated.ID, updated.Login, 24*time.Hour)
+		_ = p.kv.Set(r.Context(), "tone:uver:"+ac.Claims.TID+":"+updated.ID, fmt.Sprintf("%d:%s", updated.AuthVer, updated.Status), 30*time.Second)
 	}
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -268,7 +268,7 @@ func (p *Portal) handleUsersSubroute(w http.ResponseWriter, r *http.Request, ac 
 		if tempPwd == "" {
 			var b [12]byte
 			_, _ = rand.Read(b[:])
-			tempPwd = "VoxTmp-" + hex.EncodeToString(b[:])
+			tempPwd = "ToneTmp-" + hex.EncodeToString(b[:])
 		}
 		pwdHash, hErr := p.auth.HashPassword(tempPwd)
 		if hErr != nil {
@@ -467,7 +467,7 @@ func (p *Portal) handleVoices(w http.ResponseWriter, r *http.Request, ac *authCt
 		}
 		in.Phrase = strings.TrimSpace(in.Phrase)
 		if in.Phrase == "" && p.kv != nil {
-			if ch, ok, gErr := p.kv.Get(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID); gErr == nil && ok && strings.TrimSpace(ch) != "" {
+			if ch, ok, gErr := p.kv.Get(r.Context(), "tone:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID); gErr == nil && ok && strings.TrimSpace(ch) != "" {
 				in.Phrase = strings.TrimSpace(ch)
 			}
 		}
@@ -563,9 +563,9 @@ func (p *Portal) handleVoicesSubroute(w http.ResponseWriter, r *http.Request, ac
 		if r.Method == http.MethodPost {
 			var b [4]byte
 			_, _ = rand.Read(b[:])
-			phrase := fmt.Sprintf("VOX-%s", strings.ToUpper(hex.EncodeToString(b[:])))
+			phrase := fmt.Sprintf("TONE-%s", strings.ToUpper(hex.EncodeToString(b[:])))
 			if p.kv != nil {
-				_ = p.kv.Set(r.Context(), "vox:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID, phrase, 120*time.Second)
+				_ = p.kv.Set(r.Context(), "tone:voice_ch:"+ac.Claims.TID+":"+ac.Claims.UID, phrase, 120*time.Second)
 			}
 			writeJSON(w, http.StatusOK, map[string]any{"challenge": phrase, "phrase": phrase, "expires_in": 120})
 			return
@@ -1092,7 +1092,7 @@ func (p *Portal) handleBatchesSubroute(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 	if p.kv != nil {
-		if kvErr := p.kv.Set(r.Context(), "vox:batch_abort:"+ac.Claims.TID+":"+batchID, "1", 24*time.Hour); kvErr != nil {
+		if kvErr := p.kv.Set(r.Context(), "tone:batch_abort:"+ac.Claims.TID+":"+batchID, "1", 24*time.Hour); kvErr != nil {
 			slog.Warn("batch abort kv flag set failed", "tenant_id", ac.Claims.TID, "batch_id", batchID, "err", kvErr)
 		}
 	}
@@ -1683,7 +1683,7 @@ func (p *Portal) handleLicenseFingerprint(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
 		return
 	}
-	fpSrc := strings.TrimSpace(os.Getenv("VOX_HW_FINGERPRINT"))
+	fpSrc := strings.TrimSpace(os.Getenv("TONE_HW_FINGERPRINT"))
 	if fpSrc == "" {
 		host, _ := os.Hostname()
 		mid, _ := os.ReadFile("/etc/machine-id")
@@ -2069,7 +2069,7 @@ func (p *Portal) handleCloudOpsSubroute(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		if p.kv != nil {
-			_ = p.kv.Set(r.Context(), "vox:tstatus:"+targetTID, "suspended", 60*time.Second)
+			_ = p.kv.Set(r.Context(), "tone:tstatus:"+targetTID, "suspended", 60*time.Second)
 		}
 		p.hub.EvictDevice(r.Context(), targetTID, "", "", "tenant_suspended")
 		writeJSON(w, http.StatusOK, map[string]any{"suspended": true, "tenant_id": targetTID})
@@ -2194,7 +2194,7 @@ func (p *Portal) handleInternalProvision(w http.ResponseWriter, r *http.Request)
 	}
 	raw := readLimitedBody(r)
 	if len(p.cfg.ProvisionHMACKey) > 0 {
-		sig := strings.TrimSpace(r.Header.Get("X-Vox-Provision-Sig"))
+		sig := strings.TrimSpace(r.Header.Get("X-Tone-Provision-Sig"))
 		mac := hmac.New(sha256.New, p.cfg.ProvisionHMACKey)
 		mac.Write(raw)
 		want := hex.EncodeToString(mac.Sum(nil))

@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 func TestGuardEngineDoubleArrayNegationAliasesAndHotReload(t *testing.T) {

@@ -8,17 +8,17 @@
 
 ## 一、PG17 四角色最小权限分离与连接池防串租户铁律
 
-单实例 `paradedb/paradedb:v0.25.11-pg17` 承载 `vox` 与 `weknora` 两个逻辑隔离数据库。在 `vox` 库内通过四角色分权彻底根治“连接池带 `BYPASSRLS` 串库”与“全表 `FORCE RLS` 登录前自锁死”两大悖论：
+单实例 `paradedb/paradedb:v0.25.11-pg17` 承载 `tone` 与 `weknora` 两个逻辑隔离数据库。在 `tone` 库内通过四角色分权彻底根治“连接池带 `BYPASSRLS` 串库”与“全表 `FORCE RLS` 登录前自锁死”两大悖论：
 
 | 数据库角色 | 登录与 RLS 属性 | 权限边界与强制约束 |
 | :--- | :--- | :--- |
-| `vox_migrator` | `NOLOGIN NOSUPERUSER NOBYPASSRLS` | `public` 下全部 19 张表与分区 Schema `vox_parts` 下全部月度/默认子表的唯一 DDL 属主（配 `FORCE ROW LEVEL SECURITY` 连属主亦受 RLS 约束） |
-| `vox_definer` | `NOLOGIN NOSUPERUSER NOBYPASSRLS` | 受 RLS 约束的普通辅助存储过程属主 |
-| `vox_sys` | **`NOLOGIN NOSUPERUSER BYPASSRLS`** | **严禁 `LOGIN`（外部 TCP 物理不可登录）**！仅作为第 四 节定义的 **9 个窄口 `SECURITY DEFINER` 受控函数**属主（全部锁定 `SET search_path = pg_catalog, public`），仅向 `vox_app` 授予 `EXECUTE` 权限 |
-| `vox_app` | **`LOGIN NOSUPERUSER NOBYPASSRLS`** | `voxd` 运行时业务连接池唯一登录角色：拥有 `public` 19 张表 `SELECT, INSERT, UPDATE, DELETE`（`audits` 表由内核触发器物理封死 `UPDATE/DELETE`）与 `outbox_id_seq` 权限；**显式执行 `REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC, vox_app`**，物理阻断绕过分区父表直查子分区的越权通道 |
+| `tone_migrator` | `NOLOGIN NOSUPERUSER NOBYPASSRLS` | `public` 下全部 19 张表与分区 Schema `tone_parts` 下全部月度/默认子表的唯一 DDL 属主（配 `FORCE ROW LEVEL SECURITY` 连属主亦受 RLS 约束） |
+| `tone_definer` | `NOLOGIN NOSUPERUSER NOBYPASSRLS` | 受 RLS 约束的普通辅助存储过程属主 |
+| `tone_sys` | **`NOLOGIN NOSUPERUSER BYPASSRLS`** | **严禁 `LOGIN`（外部 TCP 物理不可登录）**！仅作为第 四 节定义的 **9 个窄口 `SECURITY DEFINER` 受控函数**属主（全部锁定 `SET search_path = pg_catalog, public`），仅向 `tone_app` 授予 `EXECUTE` 权限 |
+| `tone_app` | **`LOGIN NOSUPERUSER NOBYPASSRLS`** | `toned` 运行时业务连接池唯一登录角色：拥有 `public` 19 张表 `SELECT, INSERT, UPDATE, DELETE`（`audits` 表由内核触发器物理封死 `UPDATE/DELETE`）与 `outbox_id_seq` 权限；**显式执行 `REVOKE ALL ON SCHEMA tone_parts FROM PUBLIC, tone_app`**，物理阻断绕过分区父表直查子分区的越权通道 |
 
 ### `internal/store/db.go` 连接池强制生命周期钩子
-1. **`AfterConnect` 自检硬断言**：每条物理连接建立后立即查询 `pg_catalog.pg_roles WHERE rolname = current_user`，若 `rolsuper == true` 或 `rolbypassrls == true`，立即关闭连接并返回致命配置错误拒绝启动 `voxd`！
+1. **`AfterConnect` 自检硬断言**：每条物理连接建立后立即查询 `pg_catalog.pg_roles WHERE rolname = current_user`，若 `rolsuper == true` 或 `rolbypassrls == true`，立即关闭连接并返回致命配置错误拒绝启动 `toned`！
 2. **`AfterRelease` 租户上下文擦除**：连接归还 `pgxpool.Pool` 前强制执行 `RESET app.tenant_id`，确保任何未走 `WithTx` 的裸读看到的行数恒为 `0`（已被 `store_test.go:171-177` 断言覆盖）。
 3. **`WithTx(ctx, tenantID, fn)` 唯一事务入口**：首句执行 `SELECT set_config('app.tenant_id', $1, true)`（事务本地作用域 `is_local = true`）。
 
@@ -28,10 +28,10 @@
 
 由于 `internal/store/db.go:108-138` 的 `Migrate()` 在同一事务内依次执行 `001_init.sql` 与 `002_auth.sql`，而 `001_init.sql` 已建出普通堆表 `calls` 与 `utterances` 并挂载了 `utterances(:219)`、`records(:232)`、`briefs(:247)` 三条双列复合外键，`002_auth.sql` 必须严格按以下 **7 步单事务无损影子置换序** 执行：
 
-1. **创建分区 Schema 与纯 SQL `vox_id7()` 函数**：
-   - `CREATE SCHEMA IF NOT EXISTS vox_parts AUTHORIZATION vox_migrator;`
-   - `REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC;`（并在 `EnsureAppRole` 中显式 `REVOKE ALL ON SCHEMA vox_parts FROM <app_role>`）。
-   - `vox_id7() RETURNS TEXT`：纯 SQL/PLpgSQL 生成**标准 36 位小写 RFC 9562 UUIDv7 文本**（格式 `'xxxxxxxx-xxxx-7xxx-yxxx-xxxxxxxxxxxx'`，前 48 bit 为大端 Unix 毫秒时间戳，使用 `pg_catalog.gen_random_bytes` 或 `gen_random_uuid` 随机熵源）。其 ASCII 字典序在 `[ '00000000-...', 'ffffffff-...' )` 区间内严格等价于毫秒时间先后序；而 `store_test.go:230,267` 写入的 `'call_iso_01'`、`'call_ev_01'` 首字符 `'c' > '0'`，与近百年 UUIDv7 前缀 `'01...'` 物理不相交，自动落入 `*_default` 兜底分区！
+1. **创建分区 Schema 与纯 SQL `tone_id7()` 函数**：
+   - `CREATE SCHEMA IF NOT EXISTS tone_parts AUTHORIZATION tone_migrator;`
+   - `REVOKE ALL ON SCHEMA tone_parts FROM PUBLIC;`（并在 `EnsureAppRole` 中显式 `REVOKE ALL ON SCHEMA tone_parts FROM <app_role>`）。
+   - `tone_id7() RETURNS TEXT`：纯 SQL/PLpgSQL 生成**标准 36 位小写 RFC 9562 UUIDv7 文本**（格式 `'xxxxxxxx-xxxx-7xxx-yxxx-xxxxxxxxxxxx'`，前 48 bit 为大端 Unix 毫秒时间戳，使用 `pg_catalog.gen_random_bytes` 或 `gen_random_uuid` 随机熵源）。其 ASCII 字典序在 `[ '00000000-...', 'ffffffff-...' )` 区间内严格等价于毫秒时间先后序；而 `store_test.go:230,267` 写入的 `'call_iso_01'`、`'call_ev_01'` 首字符 `'c' > '0'`，与近百年 UUIDv7 前缀 `'01...'` 物理不相交，自动落入 `*_default` 兜底分区！
 2. **原地扩展存量非分区表增量列（`ADD COLUMN IF NOT EXISTS`，100% 保持原默认值兼容性）**：
    - `tenants`：新增 `code TEXT UNIQUE`、`balance_micros BIGINT NOT NULL DEFAULT 0`、`frozen_micros BIGINT NOT NULL DEFAULT 0`、`credit_micros BIGINT NOT NULL DEFAULT 0`、`monthly_used_micros BIGINT NOT NULL DEFAULT 0`、`monthly_cap_micros BIGINT NOT NULL DEFAULT 0`、`kb_space_id BIGINT NOT NULL DEFAULT 0`、`dek_wrap BYTEA`、`auth_ver INT NOT NULL DEFAULT 1`、`auth_cfg JSONB NOT NULL DEFAULT '{}'::jsonb`，加约束 `CHECK (frozen_micros >= 0 AND balance_micros + credit_micros >= frozen_micros)`；
    - `trunks`：新增 `auth_user TEXT UNIQUE`、`secret_enc BYTEA`；
@@ -67,7 +67,7 @@
 ```sql
 CREATE TABLE IF NOT EXISTS users (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('usr_' || vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('usr_' || tone_id7()),
     login           TEXT NOT NULL,
     email           TEXT NOT NULL DEFAULT '',
     name            TEXT NOT NULL,
@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS users (
 ```sql
 CREATE TABLE IF NOT EXISTS devices (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('dev_' || vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('dev_' || tone_id7()),
     kind            TEXT NOT NULL DEFAULT 'physical' CHECK (kind IN ('physical', 'vdi_ephemeral')),
     slot_key        TEXT NOT NULL,            -- 物理机为 hex(pub_key_sha256)；VDI 为 hex(sha256(pool_id||client_hw_id))
     active_user_id  TEXT,                     -- 可空！支持多班倒在同台受信主机交接班切号，无 1:1 绑死约束
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS devices (
 ```sql
 CREATE TABLE IF NOT EXISTS licenses (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('lic_' || vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('lic_' || tone_id7()),
     serial_no       TEXT NOT NULL UNIQUE,
     profile         TEXT NOT NULL DEFAULT 'baremetal' CHECK (profile IN ('baremetal', 'virtualized', 'cloud')),
     tag16           INT NOT NULL DEFAULT 0 CHECK (tag16 BETWEEN 0 AND 65535),
@@ -149,7 +149,7 @@ CREATE TABLE IF NOT EXISTS licenses (
 ```sql
 CREATE TABLE IF NOT EXISTS audits (
     tenant_id       TEXT NOT NULL DEFAULT 'local',
-    id              TEXT NOT NULL DEFAULT vox_id7(), -- 36 位小写 UUIDv7 TEXT，直接支持月度范围分区
+    id              TEXT NOT NULL DEFAULT tone_id7(), -- 36 位小写 UUIDv7 TEXT，直接支持月度范围分区
     actor_id        TEXT NOT NULL,
     actor_role      TEXT NOT NULL,
     device_id       TEXT NOT NULL DEFAULT '',
@@ -178,12 +178,12 @@ CREATE TRIGGER trg_audits_immutable
 
 ---
 
-## 四、`vox_sys` 九大受控 `SECURITY DEFINER` 窄函数精确契约
+## 四、`tone_sys` 九大受控 `SECURITY DEFINER` 窄函数精确契约
 
-全部 9 个函数均由 `vox_sys`（`NOLOGIN BYPASSRLS`）拥有，强制声明 `SECURITY DEFINER SET search_path = pg_catalog, public`，且凡涉及跨租户状态变更者必须在函数体同一 SQL 事务内强制 `INSERT INTO public.audits`，使“无审计特权操作”在物理上不可达：
+全部 9 个函数均由 `tone_sys`（`NOLOGIN BYPASSRLS`）拥有，强制声明 `SECURITY DEFINER SET search_path = pg_catalog, public`，且凡涉及跨租户状态变更者必须在函数体同一 SQL 事务内强制 `INSERT INTO public.audits`，使“无审计特权操作”在物理上不可达：
 
 1. **`sys_auth_lookup(p_tenant_code TEXT, p_login TEXT)`**：登录前置根据租户 `tenant_id` 或短码 `code` + 工号 `login` 单行定位 `(tenant_id, user_id, pwd_hash, role, status, auth_ver, must_change_pwd, totp_enc, locked_until, edition, tenant_status)`；若输错口令由配套 `sys_auth_record_failure(p_tenant_id, p_user_id)` 递增 `failed_cnt`（满 5 次仅锁该 `user_id` `15m`，严禁封锁医院共享 NAT IP）。
-2. **`sys_device_verify(p_tenant_id TEXT, p_device_id TEXT)`**：握手、刷新与 `X-Vox-PoP` 验签前置核查 `(kind, slot_key, active_user_id, pub_key, rt_sha256, sess_ver, status)`。
+2. **`sys_device_verify(p_tenant_id TEXT, p_device_id TEXT)`**：握手、刷新与 `X-Tone-PoP` 验签前置核查 `(kind, slot_key, active_user_id, pub_key, rt_sha256, sess_ver, status)`。
 3. **`sys_vdi_rebind_slot(p_tenant_id TEXT, p_slot_key TEXT, p_new_pub BYTEA, p_fp BYTEA, p_ip TEXT, p_is_slot_live BOOLEAN)`**：还原型 VDI 原子换绑函数——加 `FOR UPDATE` 行锁检查：① 该租户当前 `COUNT(*) WHERE kind='vdi_ephemeral' AND status='active'` 未超 `licenses.vdi_slots` 且总 `active` 设备未超 `max_devices`；② **若 `p_is_slot_live == true`（Go 层核实 Redis/WSS 该槽仍有存活会话或 `<90s` 心跳），函数立即写入高危越权 `audits` 并抛错 `vdi_slot_busy`（HTTP `409`）**；③ 仅当槽位确已离线超时，原地更新 `pub_key = p_new_pub, rt_sha256 = NULL, active_user_id = NULL, sess_ver = sess_ver + 1, last_ip = p_ip` 并记 `audits`。
 4. **`sys_sync_license(p_tenant_id TEXT, p_wall_now TIMESTAMPTZ, p_mono_delta_ms BIGINT)`**：执行 `ClampClock`——若 `p_wall_now > max_seen_at + (p_mono_delta_ms || ' milliseconds')::interval + INTERVAL '10 minutes'`，拒更 `max_seen_at` 并返回 `clock_poison_rejected = true`；若 `p_wall_now + INTERVAL '10 minutes' < max_seen_at`，置 `clock_skew = true` 进入 `L3` 仅限呼出保护态；否则平滑推进 `max_seen_at`。
 5. **`sys_provision_tenant(...)` & `sys_ops_suspend_tenant(p_actor_id TEXT, p_target_tid TEXT, p_reason TEXT)`**：M2 平台超管实名开户与涉诈秒级封停（同事务置 `tenants.status='suspended', auth_ver = auth_ver + 1` 并内联写平台与目标租户双份 `audits`）。
@@ -192,11 +192,11 @@ CREATE TRIGGER trg_audits_immutable
 8. **`sys_billing_reap_expired_leases(p_stale_sec INT)`**：每 `30s` 扫描超过 `90s` 未续租的崩溃节点孤儿通话预冻结款，原子退回 `tenants.frozen_micros` 并记 `audits`。
 9. **`sys_ensure_monthly_partitions(p_months_ahead INT DEFAULT 3)`（复议 A 防死锁核心函数）**：
    - 计算 `[date_trunc('month', NOW()) - 1 month .. + p_months_ahead months]` 每个自然月起止毫秒时间戳对应的 36 位最小/最大小写 UUIDv7 边界 `[$low, $high)`（例如 `2026-12-01T00:00:00Z` -> `'01938076-8000-7000-8000-000000000000'`）；
-   - 对 `calls`、`utterances`、`audits` 每个缺失的月份子表 `vox_parts.<tbl>_YYYY_MM`，在同一事务内依次执行：
+   - 对 `calls`、`utterances`、`audits` 每个缺失的月份子表 `tone_parts.<tbl>_YYYY_MM`，在同一事务内依次执行：
      1. `SET CONSTRAINTS ALL DEFERRED;`（使 `utterances/records/briefs` 指向 `calls` 的外键推迟到事务末尾校验）；
-     2. `CREATE TEMP TABLE _moved_<tbl> ON COMMIT DROP AS WITH d AS (DELETE FROM vox_parts.<tbl>_default WHERE <part_key> >= $low AND <part_key> < $high RETURNING *) SELECT * FROM d;`（先清空默认分区内任何可能冲突的滞留行）；
-     3. `CREATE TABLE vox_parts.<tbl>_YYYY_MM PARTITION OF public.<tbl> FOR VALUES FROM ($low) TO ($high);`
-     4. **`ALTER TABLE vox_parts.<tbl>_YYYY_MM OWNER TO vox_migrator; ALTER TABLE vox_parts.<tbl>_YYYY_MM ENABLE ROW LEVEL SECURITY; ALTER TABLE vox_parts.<tbl>_YYYY_MM FORCE ROW LEVEL SECURITY; CREATE POLICY <tbl>_YYYY_MM_rls ON vox_parts.<tbl>_YYYY_MM USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));`**
+     2. `CREATE TEMP TABLE _moved_<tbl> ON COMMIT DROP AS WITH d AS (DELETE FROM tone_parts.<tbl>_default WHERE <part_key> >= $low AND <part_key> < $high RETURNING *) SELECT * FROM d;`（先清空默认分区内任何可能冲突的滞留行）；
+     3. `CREATE TABLE tone_parts.<tbl>_YYYY_MM PARTITION OF public.<tbl> FOR VALUES FROM ($low) TO ($high);`
+     4. **`ALTER TABLE tone_parts.<tbl>_YYYY_MM OWNER TO tone_migrator; ALTER TABLE tone_parts.<tbl>_YYYY_MM ENABLE ROW LEVEL SECURITY; ALTER TABLE tone_parts.<tbl>_YYYY_MM FORCE ROW LEVEL SECURITY; CREATE POLICY <tbl>_YYYY_MM_rls ON tone_parts.<tbl>_YYYY_MM USING (tenant_id = current_setting('app.tenant_id', true)) WITH CHECK (tenant_id = current_setting('app.tenant_id', true));`**
      5. `INSERT INTO public.<tbl> SELECT * FROM _moved_<tbl>;`（自动路由回新建月度子表，提交时延迟外键校验 100% 闭合！）。
 
 ---
@@ -208,7 +208,7 @@ CREATE TRIGGER trg_audits_immutable
    - `UpsertTenant`, `UpsertTrunk`, `UpsertSpeechCfg`, `UpsertVoice`, `PutSchema`, `PutGuard`, `BindRoute`, `UpsertEntry`, `FindEntries`, `UpsertResource`, `GetSchedules`, `PutSchedule`, `CreateCall`（当 `in.ID` 为非空 UUIDv7 时自动计算填充 `wm_tag32 = int32(binary.BigEndian.Uint32(sha256(tid+"|"+id)[:4]))`）, `ListCalls`, `AppendUtterance`, `SaveRecord`, `SaveBrief`, `EnqueueOutbox`, `ClaimOutbox`, `MarkOutboxSent`, `MarkOutboxFailed`。
 2. **Wave 0 在 `internal/store/auth.go` 新增并冻结的方法签名（供 Lane A/B/C 直接调用）**：
    - **认证与用户管理**：
-     - `AuthLookup(ctx context.Context, tenantCodeOrID, login string) (AuthCandidate, error)`（底层调 `vox_sys.sys_auth_lookup`）
+     - `AuthLookup(ctx context.Context, tenantCodeOrID, login string) (AuthCandidate, error)`（底层调 `tone_sys.sys_auth_lookup`）
      - `RecordAuthFailure(ctx context.Context, tenantID, userID string, lockDur time.Duration) (int, error)`
      - `BootstrapFirstAdmin(ctx context.Context, tenantID string, admin User, lic License) error`（单事务创建首任 `org_admin` + 写入 `licenses` + 写 `audits`）
      - `CreateUser(ctx context.Context, tenantID string, in User) (User, error)`
@@ -217,7 +217,7 @@ CREATE TRIGGER trg_audits_immutable
    - **硬件设备、还原型 VDI 槽位与会话旋转**：
      - `VerifyDevice(ctx context.Context, tenantID, deviceID string) (Device, error)`
      - `EnrollPhysicalDevice(ctx context.Context, tenantID string, in DeviceEnroll) (Device, error)`（受 `max_devices` 总额度约束，支持可选 `replace_device_id` 单事务原子置换闲置旧机）
-     - `RebindVDISlot(ctx context.Context, tenantID string, in VDIRebind, isSlotLive bool) (Device, error)`（底层调 `vox_sys.sys_vdi_rebind_slot`，活态冲突返 `ErrVDISlotBusy`）
+     - `RebindVDISlot(ctx context.Context, tenantID string, in VDIRebind, isSlotLive bool) (Device, error)`（底层调 `tone_sys.sys_vdi_rebind_slot`，活态冲突返 `ErrVDISlotBusy`）
      - `BindDeviceSession(ctx context.Context, tenantID, deviceID, userID string, rtSHA256 []byte, ip string) (int, error)`（登录、轮换 RT 或同机接班切号原子覆写 `active_user_id, rt_sha256, sess_ver`）
      - `ClearDeviceSession(ctx context.Context, tenantID, deviceID string) error`（登出、异机抢登驱逐或吊销清零 `active_user_id, rt_sha256`）
      - `RevokeDevice(ctx context.Context, tenantID, deviceID, actorID string) error`

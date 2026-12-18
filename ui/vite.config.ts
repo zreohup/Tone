@@ -7,8 +7,8 @@ import { defineConfig, type Plugin } from 'vite'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const target = process.env.VITE_TARGET === 'web' ? 'web' : 'desktop'
 
-function voxTargetAndBridgePlugin(): Plugin {
-  const emptyRtcId = '\0vox-empty-rtc'
+function toneTargetAndBridgePlugin(): Plugin {
+  const emptyRtcId = '\0tone-empty-rtc'
 
   const resolveBridge = (source: string): string | null => {
     const clean = source.replace(/\\/g, '/')
@@ -31,7 +31,7 @@ function voxTargetAndBridgePlugin(): Plugin {
   }
 
   return {
-    name: 'vox-target-and-dsbot-bridge',
+    name: 'tone-target-and-dsbot-bridge',
     enforce: 'pre',
     resolveId(source, importer) {
       const bridgeHit = resolveBridge(source)
@@ -85,12 +85,12 @@ export default null;
 
 export default defineConfig({
   define: {
-    __VOX_TARGET__: JSON.stringify(target),
+    __TONE_TARGET__: JSON.stringify(target),
   },
   server: {
     proxy: {
       '/api': {
-        target: process.env.VOX_DEV_API_ORIGIN || 'http://127.0.0.1:8080',
+        target: process.env.TONE_DEV_API_ORIGIN || 'http://127.0.0.1:8080',
         changeOrigin: true,
         ws: true,
       },
@@ -120,5 +120,5 @@ export default defineConfig({
       },
     },
   },
-  plugins: [voxTargetAndBridgePlugin(), tailwindcss(), react()],
+  plugins: [toneTargetAndBridgePlugin(), tailwindcss(), react()],
 })

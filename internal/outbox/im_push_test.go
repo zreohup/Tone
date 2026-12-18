@@ -10,7 +10,7 @@ import (
 	"sync"
 	"testing"
 
-	"vox/packs"
+	"tone/packs"
 )
 
 func TestShouldEscalateToIM(t *testing.T) {
@@ -592,8 +592,8 @@ func TestCallEscalateHandlerIngestEvent(t *testing.T) {
 		if origins[i] != "" {
 			t.Fatalf("req[%d] Origin header must be empty, got %q", i, origins[i])
 		}
-		if reqs[i].Source != "vox.call" || reqs[i].Type != "call.escalation" {
-			t.Fatalf("req[%d] source=%q type=%q, want vox.call / call.escalation", i, reqs[i].Source, reqs[i].Type)
+		if reqs[i].Source != "tone.call" || reqs[i].Type != "call.escalation" {
+			t.Fatalf("req[%d] source=%q type=%q, want tone.call / call.escalation", i, reqs[i].Source, reqs[i].Type)
 		}
 		if !callSaltTagRE.MatchString(reqs[i].Body) {
 			t.Fatalf("req[%d] body missing salted untrusted_transcript envelope:\n%s", i, reqs[i].Body)

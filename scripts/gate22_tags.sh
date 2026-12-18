@@ -7,10 +7,10 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ -z "${VOX_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
-  VOX_PG_USER="${USER:-$(whoami)}"
-  VOX_TEST_PG_DSN="postgres://${VOX_PG_USER}@127.0.0.1:5432/vox_test?sslmode=disable"
-  export VOX_TEST_PG_DSN
+if [ -z "${TONE_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+  TONE_PG_USER="${USER:-$(whoami)}"
+  TONE_TEST_PG_DSN="postgres://${TONE_PG_USER}@127.0.0.1:5432/tone_test?sslmode=disable"
+  export TONE_TEST_PG_DSN
 fi
 
 step() {
@@ -37,7 +37,7 @@ run_required_tests() {
   fi
   printf '%s\n' "$out"
   if printf '%s\n' "$out" | grep -q -- '--- SKIP:'; then
-    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 VOX_TEST_PG_DSN is active"
+    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 TONE_TEST_PG_DSN is active"
   fi
   if ! printf '%s\n' "$out" | grep -q -- '--- PASS:'; then
     fail "$label: no matching tests ran ($pkg / $pattern)"
@@ -101,8 +101,8 @@ pass "Check 1/10: lint.sh (5/5), ds-bot clean at 9f5c1ee, and official Tone 11-p
 
 # Check 2/10: PG17 migrations 001..013, 26/26/26 forced RLS, and cross-tenant tag isolation
 step "Check 2/10: PG17 migrations 001..013, 26/26/26 forced RLS, and cross-tenant tag isolation"
-if [ -z "${VOX_TEST_PG_DSN:-}" ]; then
-  fail "Check 2/10: VOX_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
+if [ -z "${TONE_TEST_PG_DSN:-}" ]; then
+  fail "Check 2/10: TONE_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
 fi
 if [ ! -f migrations/013_auto_tags.sql ]; then
   fail "Check 2/10: migrations/013_auto_tags.sql missing"
@@ -124,7 +124,7 @@ pass "Check 4/10: ExtractCallTags and ExtractSignalTags passed"
 
 # Check 5/10: Real PG17 post-call auto-tagging + unknown caller entry + Turn-0 memory
 step "Check 5/10: Live PG17 post-call auto-tagging, unknown caller entry creation, and Turn-0 memory"
-run_required_tests "Check 5/10" "./cmd/voxd/..." '^TestFinalizeCallAutoTaggingSecondCallMemoryAndEscalationPG$'
+run_required_tests "Check 5/10" "./cmd/toned/..." '^TestFinalizeCallAutoTaggingSecondCallMemoryAndEscalationPG$'
 pass "Check 5/10: Live PG17 post-call auto-tagging, unknown caller entry, and Turn-0 memory passed"
 
 # Check 6/10: Outbox CallCompletedEvent & EscalationEvent tag summaries and TagEscalated -> tag_escalated
@@ -133,20 +133,20 @@ run_required_tests "Check 6/10" "./internal/outbox/..." '^(TestFormatCallComplet
 go test -race -count=1 ./internal/outbox/...
 pass "Check 6/10: Outbox tag summaries, TagEscalated, and salted envelope passed"
 
-# Check 7/10: MCP SetTagHub (23 tools + UntrustedTurnFromContext block) + voxTagHub PG17
-step "Check 7/10: MCP SetTagHub (23 tools + UntrustedTurnFromContext block) and voxTagHub PG17"
+# Check 7/10: MCP SetTagHub (23 tools + UntrustedTurnFromContext block) + toneTagHub PG17
+step "Check 7/10: MCP SetTagHub (23 tools + UntrustedTurnFromContext block) and toneTagHub PG17"
 run_required_tests "Check 7/10" "./internal/mcp/..." '^(TestTagToolsZeroTenantIDOnInputs|TestTagHubOrthogonalCountsAndSecurityLock)$'
 go test -race -count=1 ./internal/mcp/...
-run_required_tests "Check 7/10" "./cmd/voxd/..." '^TestVoxTagHubListPromoteMergeAndQueueByTagsPG$'
-pass "Check 7/10: MCP SetTagHub (23 tools + untrusted block) and voxTagHub PG17 passed"
+run_required_tests "Check 7/10" "./cmd/toned/..." '^TestToneTagHubListPromoteMergeAndQueueByTagsPG$'
+pass "Check 7/10: MCP SetTagHub (23 tools + untrusted block) and toneTagHub PG17 passed"
 
-# Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/voxapp official Tone brand assets
-step "Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/voxapp official Tone brand assets"
+# Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/toneapp official Tone brand assets
+step "Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/toneapp official Tone brand assets"
 run_required_tests "Check 8/10" "./internal/api/..." '^(TestTagsRESTAPICrudPromoteMergeTimelineAndBatch|TestWSHubEmitCallTagged)$'
 go test -race -count=1 ./internal/api/...
-run_required_tests "Check 8/10" "./cmd/voxapp/..." '^TestOfficialToneBrandAssets$'
-go test -race -count=1 ./cmd/voxapp/...
-pass "Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/voxapp official brand assets passed"
+run_required_tests "Check 8/10" "./cmd/toneapp/..." '^TestOfficialToneBrandAssets$'
+go test -race -count=1 ./cmd/toneapp/...
+pass "Check 8/10: Tags REST API, WSHub EmitCallTagged, and cmd/toneapp official brand assets passed"
 
 # Check 9/10: UI typecheck, 85+ Vitest (incl. auto-tags.test.tsx), and 5D De-AI scan on Wave 16 UI
 step "Check 9/10: UI typecheck, 85+ Vitest (incl. auto-tags.test.tsx), and 5D De-AI scan"

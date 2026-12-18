@@ -3,15 +3,15 @@ services:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: vox
-      POSTGRES_USER: vox_migrator
-      POSTGRES_PASSWORD: ${VOX_PG_PASSWORD}
+      POSTGRES_DB: tone
+      POSTGRES_USER: tone_migrator
+      POSTGRES_PASSWORD: ${TONE_PG_PASSWORD}
     volumes:
       - pg_data:/var/lib/postgresql/data
     networks:
       - core_net
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U vox_migrator -d vox"]
+      test: ["CMD-SHELL", "pg_isready -U tone_migrator -d tone"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -22,25 +22,25 @@ services:
     networks:
       - core_net
 
-  vox-runner:
-    image: vox/voxd:latest
+  tone-runner:
+    image: tone/toned:latest
     restart: unless-stopped
     environment:
       EDITION: cloud
-      VOX_ROLE: runner
-      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_SANDBOX_IMAGE: vox/dsbot:latest
-      VOX_SANDBOX_NETWORK: sandbox_net
-      VOX_SANDBOX_PROXY_URL: http://voxd:18080
-      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
+      TONE_ROLE: runner
+      TONE_RUNNER_SOCK: /run/tone-runner/runner.sock
+      TONE_SANDBOX_IMAGE: tone/dsbot:latest
+      TONE_SANDBOX_NETWORK: sandbox_net
+      TONE_SANDBOX_PROXY_URL: http://toned:18080
+      TONE_RUNNER_SECRET: ${TONE_RUNNER_SECRET:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
-      - runner_sock:/run/vox-runner
+      - runner_sock:/run/tone-runner
     networks:
       - core_net
 
-  voxd:
-    image: vox/voxd:latest
+  toned:
+    image: tone/toned:latest
     restart: unless-stopped
     depends_on:
       postgres:
@@ -49,23 +49,23 @@ services:
         condition: service_started
     environment:
       EDITION: cloud
-      VOX_ROLE: daemon
-      DATABASE_URL: postgres://vox_app:${VOX_PG_APP_PASSWORD:-vox_app}@postgres:5432/vox?sslmode=disable
+      TONE_ROLE: daemon
+      DATABASE_URL: postgres://tone_app:${TONE_PG_APP_PASSWORD:-tone_app}@postgres:5432/tone?sslmode=disable
       REDIS_ADDR: redis:6379
-      VOX_PORTAL_ADDR: 0.0.0.0:8080
-      VOX_OPS_ADDR: 127.0.0.1:8081
+      TONE_PORTAL_ADDR: 0.0.0.0:8080
+      TONE_OPS_ADDR: 127.0.0.1:8081
       MCP_ADDR: 0.0.0.0:8090
-      VOX_PROXY_ADDR: 0.0.0.0:18080
-      VOX_RUNNER_SOCK: /run/vox-runner/runner.sock
-      VOX_RUNNER_SECRET: ${VOX_RUNNER_SECRET:-}
-      VOX_SEAL_KEY: ${VOX_SEAL_KEY:-}
-      VOX_SEAL_KEY_PREV: ${VOX_SEAL_KEY_PREV:-}
-      VOX_BOOTSTRAP_TOKEN_PATH: /var/lib/vox/bootstrap.token
+      TONE_PROXY_ADDR: 0.0.0.0:18080
+      TONE_RUNNER_SOCK: /run/tone-runner/runner.sock
+      TONE_RUNNER_SECRET: ${TONE_RUNNER_SECRET:-}
+      TONE_SEAL_KEY: ${TONE_SEAL_KEY:-}
+      TONE_SEAL_KEY_PREV: ${TONE_SEAL_KEY_PREV:-}
+      TONE_BOOTSTRAP_TOKEN_PATH: /var/lib/tone/bootstrap.token
       PLATFORM_GATEWAY_URL: ${PLATFORM_GATEWAY_URL}
-      VOX_KAMAILIO_RPC: http://kamailio:5062/RPC
+      TONE_KAMAILIO_RPC: http://kamailio:5062/RPC
     volumes:
-      - vox_state:/var/lib/vox
-      - runner_sock:/run/vox-runner
+      - tone_state:/var/lib/tone
+      - runner_sock:/run/tone-runner
     networks:
       - core_net
       - sandbox_net
@@ -81,7 +81,7 @@ services:
       - "7443:7443/tcp"
     volumes:
       - ./kamailio.cfg:/etc/kamailio/kamailio.cfg:ro
-      - /etc/vox/sip-tls:/etc/kamailio/tls:ro
+      - /etc/tone/sip-tls:/etc/kamailio/tls:ro
     networks:
       - core_net
       - public_edge
@@ -101,21 +101,21 @@ services:
       - "5349:5349/tcp"
     volumes:
       - ./turnserver.conf:/etc/coturn/turnserver.conf:ro
-      - /etc/vox/turn-tls:/etc/coturn/tls:ro
+      - /etc/tone/turn-tls:/etc/coturn/tls:ro
     networks:
       - public_edge
 
   caddy:
     build:
       context: ../..
-      dockerfile: deploy/voxd.Dockerfile
+      dockerfile: deploy/toned.Dockerfile
       target: web
-    image: vox/caddy-web:latest
+    image: tone/caddy-web:latest
     restart: unless-stopped
     depends_on:
-      - voxd
+      - toned
     environment:
-      VOX_PUBLIC_DOMAIN: ${VOX_PUBLIC_DOMAIN:-localhost}
+      TONE_PUBLIC_DOMAIN: ${TONE_PUBLIC_DOMAIN:-localhost}
     ports:
       - "80:80"
       - "443:443"
@@ -129,7 +129,7 @@ services:
 
 volumes:
   pg_data:
-  vox_state:
+  tone_state:
   runner_sock:
   caddy_data:
   caddy_config:

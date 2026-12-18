@@ -11,12 +11,12 @@
 ### 1.1 `EDITION=onprem` vs `EDITION=cloud` 信令媒体接入矩阵
 1. **`onprem` 内网直连架构**：FreeSWITCH 采用 `network_mode: host` 运行三套隔离 Profile：
    - `trunk_lan`（`:5060` UDP/TCP）：对接机构内网 IP-PBX SIP Trunk 或 FXO/E1 物理语音网关；
-   - `agent_wss`（仅绑 `127.0.0.1:7443`，由前置 Nginx `:443/wss` 同源 TLS 反代）：承载 `cmd/voxapp` WebRTC 坐席软电话注册与 DTLS-SRTP 媒体；
-   - `voxd_loop`（`127.0.0.1` 本地 RTP/ESL 媒体桥）：与 `voxd` 交换 `8kHz` 20ms 线性 PCM / G.711 帧。
+   - `agent_wss`（仅绑 `127.0.0.1:7443`，由前置 Nginx `:443/wss` 同源 TLS 反代）：承载 `cmd/toneapp` WebRTC 坐席软电话注册与 DTLS-SRTP 媒体；
+   - `toned_loop`（`127.0.0.1` 本地 RTP/ESL 媒体桥）：与 `toned` 交换 `8kHz` 20ms 线性 PCM / G.711 帧。
 2. **`cloud` 公网零信任 SBC 边缘架构（`Kamailio + rtpengine + coturn`）**：
    - **`:5060` 运营商专线口**：Kamailio `permissions` 模块强校验持牌运营商 SBC 白名单源 IP，主叫 DID 号池按行业信誉等级物理分池（公共服务通知池与商业营销池 100% 物理隔离防投诉连坐），`dispatcher` 每 `10s` 发送 `OPTIONS` 探针，连续 3 次超时 `<3s` 自动摘除切备；
    - **`:5061` 企业 BYOC 语音网关口**：强制 `SIP-TLS 1.3 + SDES/DTLS-SRTP`，鉴权用户名格式 `byoc_<short_tid>_<ext>`；Kamailio 路由脚本硬校验 **`$au == $fU`（认证 ID 必须严格等于 From 用户部）** 并绑定租户域写入 `location`，物理封死租户 A 伪造 `From` 头劫持租户 B 网关来电；同一账号 `60s` 内跨 2 个不同 ASN 公网 IP 交替高频 `REGISTER` 立即冻结告警（`F-010`）；
-   - **坐席 WebRTC 动态凭证**：`cmd/voxapp` 零静态分机密码，示闲时凭 `X-Vox-PoP` 换取 `90s` TTL Kamailio `auth_ephemeral` HMAC 临时凭证（每 `60s` 静默续期）与 `1h` `coturn` TURN REST HMAC 凭证。
+   - **坐席 WebRTC 动态凭证**：`cmd/toneapp` 零静态分机密码，示闲时凭 `X-Tone-PoP` 换取 `90s` TTL Kamailio `auth_ephemeral` HMAC 临时凭证（每 `60s` 静默续期）与 `1h` `coturn` TURN REST HMAC 凭证。
 
 ### 1.2 客户腿（Customer-Leg）双轨立体声证据锁（`internal/sip/esl.go`）
 任何呼入 A-leg 或外呼接通的客户侧呼叫腿，在应答瞬间由 `internal/sip` 通过 ESL 下发 **8 项不可篡改通道变量** 再启动 `record_session` 写入双声道 `8kHz 16-bit PCM` `.wav`：
@@ -28,7 +28,7 @@ RECORD_WRITE_ONLY=false
 media_bug_answer_req=true
 recording_follow_transfer=true
 RECORD_MIN_SEC=0
-vox_call_id=<36-char-uuidv7>
+tone_call_id=<36-char-uuidv7>
 ```
 - **声道物理铁律（全栈唯一权威定义，严禁搞反！）**：
   - **左声道（`Channel 0` / `Ch0`）**：系统下行输出轨——在 AI 对话期承载嵌入了 51-bit `BCH(63,51)` 扩频水印的 TTS 合成音（`ModeAISynth`）或静音帧（`ModeAISilence`）；在人工接管后承载人类坐席麦克风上行语音（`ModeHumanAgent`）。
@@ -55,7 +55,7 @@ vox_call_id=<36-char-uuidv7>
 
 1. **零落盘加密模型内存直载**：
    - 磁盘仅存放经 `XChaCha20-Poly1305` 加密的 `silero_vad_v5.onnx.enc` 与 `eres2netv2_8k.onnx.enc`；
-   - `voxd` 启动期由 `internal/auth` 用 `.lic` 耦合派生的 `K_onnx` 在 `mlock` 缓冲内解密字节流，直接通过 CGO 调用 ONNX Runtime C API `OrtApi->CreateSessionFromArray(env, decrypted_ptr, len, session_options, &session)` 构建原生 C++ 推理图，建图完成立即 `clear(decrypted_buf)` 物理清零——全生命周期 `/tmp` 与磁盘 **0 字节明文 `.onnx`**！
+   - `toned` 启动期由 `internal/auth` 用 `.lic` 耦合派生的 `K_onnx` 在 `mlock` 缓冲内解密字节流，直接通过 CGO 调用 ONNX Runtime C API `OrtApi->CreateSessionFromArray(env, decrypted_ptr, len, session_options, &session)` 构建原生 C++ 推理图，建图完成立即 `clear(decrypted_buf)` 物理清零——全生命周期 `/tmp` 与磁盘 **0 字节明文 `.onnx`**！
 2. **4 线程 `LockOSThread` 微批推理池**：
    - 固定启动 4 个调用 `runtime.LockOSThread()` 的常驻 CGO Worker：
      - **Silero-VAD v5**：`16kHz` 输入采用 `32` 采样历史上下文拼接 `256` 新采样 = `288` 采样微帧，语音结束挂起窗 `320ms`（用户开口 `>= 160ms` 立即触发 `barge-in` 打断 AI 播音）；
@@ -65,7 +65,7 @@ vox_call_id=<36-char-uuidv7>
 
 ---
 
-## 四、`600-2600Hz` 抗 G.711 扩频水印与 `vox.seal.v2` 增量存证链（`internal/seal`）
+## 四、`600-2600Hz` 抗 G.711 扩频水印与 `tone.seal.v2` 增量存证链（`internal/seal`）
 
 ### 4.1 51-bit `BCH(63,51,t=2)` 大端位序冻结契约（QA-04 跨泳道铁律）
 为确保 `Lane B` 在线水印嵌入器与 `Lane C / D` 离线司法验真器（`F-027`）100% 比特级对齐，全栈锁死本原多项式 $x^6 + x + 1$ 下的 **`BCH(63, 51, t=2)`** 63-bit 码字结构（每 `1.0s` = `8000` 个左声道 `Ch0` 采样嵌入 1 个完整 63-bit 帧，支持纠正任意 2 bit 突发误码）：
@@ -78,7 +78,7 @@ vox_call_id=<36-char-uuidv7>
 | **Bit `51 .. 62`** | `12 bits` | `bch_parity12` | `BCH(63,51)` 系统码校验位（覆盖前 51 bits 信息位） |
 
 - **频带与 QIM 调制参数**：每帧取 `1s` 左声道 `8000` 采样做分块 DCT，严格仅在 **ITU-T G.711 通带核心区 `600 Hz ~ 2600 Hz`** 内由 `K_qim` 与私有相角 $\theta_k(\text{tag}_{16})$ 选定 63 对正交中频子带执行抖动量化索引调制（QIM，量化步长自适应局部掩蔽阈值，信噪比劣化 `< 0.4 dB`，人耳不可闻，经 G.711 A-law/$\mu$-law 压缩解压后盲提取帧正确率 `>= 99.6%`）。
-- **与存量 `internal/seal/chain.go` 无缝衔接**：保留 `chain.go:1-338` 全部既有签名（`EnvelopeVersion = "vox.seal.v2"`, `ModeAISynth / ModeAISilence / ModeHumanAgent`, `NewChain`, `AppendFrame`, `Finalize`, `VerifyWAV`）；新增 `internal/seal/tailer.go` 以 `1s`（`32000` 字节立体声 PCM）步进增量尾随 FreeSWITCH 正在写入的 `.wav` 文件实时推进 `AppendFrame`，通话挂机 `Finalize()` 生成 `.seal.json` 并写入 `calls.seal_hash / seal_manifest`。离线验真器同时校验 `VerifyWAV`（精确定位任意 `1s` 右声道客户原声篡改或剪辑）与左声道 `HUMAN_AGENT` 段零 AI 水印断言（检出 `SYNTHETIC_IN_HUMAN_EPOCH` 伪造混音）。
+- **与存量 `internal/seal/chain.go` 无缝衔接**：保留 `chain.go:1-338` 全部既有签名（`EnvelopeVersion = "tone.seal.v2"`, `ModeAISynth / ModeAISilence / ModeHumanAgent`, `NewChain`, `AppendFrame`, `Finalize`, `VerifyWAV`）；新增 `internal/seal/tailer.go` 以 `1s`（`32000` 字节立体声 PCM）步进增量尾随 FreeSWITCH 正在写入的 `.wav` 文件实时推进 `AppendFrame`，通话挂机 `Finalize()` 生成 `.seal.json` 并写入 `calls.seal_hash / seal_manifest`。离线验真器同时校验 `VerifyWAV`（精确定位任意 `1s` 右声道客户原声篡改或剪辑）与左声道 `HUMAN_AGENT` 段零 AI 水印断言（检出 `SYNTHETIC_IN_HUMAN_EPOCH` 伪造混音）。
 
 ---
 
@@ -89,8 +89,8 @@ vox_call_id=<36-char-uuidv7>
 - **防误杀否定前缀窗**：扫描命中关键词前 `4` 个汉字窗口，若紧邻明确否定前缀（如 `没有 / 并无 / 不 / 未出现`）且非双重否定，则豁免 `flush_transfer` 仅记低优观察标签，杜绝“没有不舒服”误触发急单弹屏。
 
 ### 5.2 `< 0.1s` 硬冲刷 + B2BUA 桥接 + 值班手机 `DTMF 1` 防假摘机（`F-030` & QA-03 终裁）
-1. **阶段一（`0 ~ 15ms` 媒体硬截断）**：右声道 Partial-ASR 命中 `action == 'flush_transfer'` 瞬间，`voxd` 原子清空下行 TTS 发送环、下发 ESL `uuid_break <call_uuid> all` 立即切断 AI 合成音并切入本地预载安抚提示音（终结 AI 抢话）。
-2. **阶段二（`15 ~ 50ms` 桌面强置顶扇出）**：`voxd` 通过内存分片 Hub 向目标技能组所有 `ActiveReady` 坐席的主控 WSS `/api/v1/ws` 广播 `guard.alert` 急单帧（含命中红线词、`briefs` 摘要与最近 `30s` `channel=1` 客户原话字幕）；`cmd/voxapp` Go 宿主收到帧立即执行 `WindowUnminimise` + **`WindowSetAlwaysOnTop(true)`** 跨桌面破窗置顶（端到端 `< 80ms`）；首位拉满 `<GlassSlideToConfirm>` 的坐席调用 `POST /api/v1/calls/:id/claim` 获原子锁，FreeSWITCH 执行 `uuid_bridge` 无缝接管通话，`seal` 纪元由 `ModeAISynth` 切为 `ModeHumanAgent`。
+1. **阶段一（`0 ~ 15ms` 媒体硬截断）**：右声道 Partial-ASR 命中 `action == 'flush_transfer'` 瞬间，`toned` 原子清空下行 TTS 发送环、下发 ESL `uuid_break <call_uuid> all` 立即切断 AI 合成音并切入本地预载安抚提示音（终结 AI 抢话）。
+2. **阶段二（`15 ~ 50ms` 桌面强置顶扇出）**：`toned` 通过内存分片 Hub 向目标技能组所有 `ActiveReady` 坐席的主控 WSS `/api/v1/ws` 广播 `guard.alert` 急单帧（含命中红线词、`briefs` 摘要与最近 `30s` `channel=1` 客户原话字幕）；`cmd/toneapp` Go 宿主收到帧立即执行 `WindowUnminimise` + **`WindowSetAlwaysOnTop(true)`** 跨桌面破窗置顶（端到端 `< 80ms`）；首位拉满 `<GlassSlideToConfirm>` 的坐席调用 `POST /api/v1/calls/:id/claim` 获原子锁，FreeSWITCH 执行 `uuid_bridge` 无缝接管通话，`seal` 纪元由 `ModeAISynth` 切为 `ModeHumanAgent`。
 3. **阶段三（`10s` 无人接管或全员满线 -> 外部值班固话/手机防吞单溢出）**：
    - 若首选坐席组 `10s` 未接或全员离线/满线，自动升级扇出至主管兜底席位并发起外部值班应急号码 B-leg 外呼；
    - **零余额免死金牌**：该应急溢出 B-leg 强制携带内核标记 `emergency_redline_overflow = true`，`AcquireCallLease` 豁免零余额与月度硬顶拦截（计入应急授信待补缴）；

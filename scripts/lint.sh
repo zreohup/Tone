@@ -15,7 +15,7 @@ elif locale -a 2>/dev/null | grep -qi '^en_US\.UTF-8$'; then
   export LC_ALL
 fi
 
-TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vox-lint.XXXXXX")"
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/tone-lint.XXXXXX")"
 trap 'rm -rf "$TMP_DIR"' EXIT INT TERM
 
 FAIL=0
@@ -33,8 +33,8 @@ find . \
   -o -path './bin' \
   -o -path './web/dist' \
   -o -path './ui/dist' \
-  -o -path './cmd/voxapp/build' \
-  -o -path './cmd/voxapp/assets' \
+  -o -path './cmd/toneapp/build' \
+  -o -path './cmd/toneapp/assets' \
   -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
@@ -48,8 +48,8 @@ find . \
   -o -path './bin' \
   -o -path './web/dist' \
   -o -path './ui/dist' \
-  -o -path './cmd/voxapp/build' \
-  -o -path './cmd/voxapp/assets' \
+  -o -path './cmd/toneapp/build' \
+  -o -path './cmd/toneapp/assets' \
   -o -path './deploy/.work' \
   -o -path './deploy/dsbot-dist' \
   -o -path '*/node_modules' \
@@ -102,8 +102,8 @@ if [ -d "./cmd" ]; then
   while IFS= read -r d; do
     [ -n "$d" ] || continue
     pkg="$(basename -- "$d")"
-    if [ "$pkg" != "voxd" ] && [ "$pkg" != "voxapp" ]; then
-      report_fail "Gate-1(CmdTopology)" "unauthorized cmd subpackage '$d' (only cmd/voxd and cmd/voxapp allowed)"
+    if [ "$pkg" != "toned" ] && [ "$pkg" != "toneapp" ]; then
+      report_fail "Gate-1(CmdTopology)" "unauthorized cmd subpackage '$d' (only cmd/toned and cmd/toneapp allowed)"
     fi
   done < "$TMP_DIR/cmd_dirs"
 fi

@@ -17,10 +17,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vox/internal/kb"
-	"vox/internal/speech"
-	"vox/internal/store"
-	"vox/internal/tenant"
+	"tone/internal/kb"
+	"tone/internal/speech"
+	"tone/internal/store"
+	"tone/internal/tenant"
 )
 
 func maskTextRunes(raw string, keep int) string {
@@ -258,12 +258,12 @@ func (p *Portal) handleOpsTenantVoicePreview(w http.ResponseWriter, r *http.Requ
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, "store unavailable")
 		return
 	}
-	grantCode := strings.TrimSpace(r.Header.Get("X-Vox-Support-Grant"))
+	grantCode := strings.TrimSpace(r.Header.Get("X-Tone-Support-Grant"))
 	if grantCode == "" {
 		grantCode = strings.TrimSpace(r.URL.Query().Get("support_grant"))
 	}
 	if !p.checkTenantSupportGrant(r.Context(), targetTID, grantCode) {
-		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "valid 4h X-Vox-Support-Grant required for ops voice preview")
+		writeError(w, r, http.StatusForbidden, ErrCodeForbidden, "valid 4h X-Tone-Support-Grant required for ops voice preview")
 		return
 	}
 
@@ -344,7 +344,7 @@ func (p *Portal) handleOpsTenantVoicePreview(w http.ResponseWriter, r *http.Requ
 
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Vox-Watermark", "bch51")
+	w.Header().Set("X-Tone-Watermark", "bch51")
 	w.WriteHeader(http.StatusOK)
 	if _, wErr := w.Write(wmWAV); wErr != nil {
 		return
@@ -367,7 +367,7 @@ func (p *Portal) checkTenantSupportGrant(ctx context.Context, tenantID, code str
 	if c == "" || p.kv == nil {
 		return false
 	}
-	if _, ok, err := p.kv.Get(ctx, "vox:support_grant:"+tenantID+":tenant:"+c); err == nil && ok {
+	if _, ok, err := p.kv.Get(ctx, "tone:support_grant:"+tenantID+":tenant:"+c); err == nil && ok {
 		return true
 	}
 	return false
@@ -398,9 +398,9 @@ func (p *Portal) handleSupportGrants(w http.ResponseWriter, r *http.Request, ac 
 	_, _ = rand.Read(rnd[:])
 	code := "SG-" + strings.ToUpper(hex.EncodeToString(rnd[:]))
 	if p.kv != nil {
-		_ = p.kv.Set(r.Context(), "vox:support_grant:"+ac.Claims.TID+":tenant:"+code, ac.Claims.UID, ttl)
+		_ = p.kv.Set(r.Context(), "tone:support_grant:"+ac.Claims.TID+":tenant:"+code, ac.Claims.UID, ttl)
 		if cid := strings.TrimSpace(req.CallID); cid != "" {
-			_ = p.kv.Set(r.Context(), "vox:support_grant:"+ac.Claims.TID+":"+cid+":"+code, ac.Claims.UID, ttl)
+			_ = p.kv.Set(r.Context(), "tone:support_grant:"+ac.Claims.TID+":"+cid+":"+code, ac.Claims.UID, ttl)
 		}
 	}
 	if p.store != nil {
@@ -438,7 +438,7 @@ func (p *Portal) handleSupportGrantsSubroute(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if p.kv != nil {
-		_ = p.kv.Del(r.Context(), "vox:support_grant:"+ac.Claims.TID+":tenant:"+code)
+		_ = p.kv.Del(r.Context(), "tone:support_grant:"+ac.Claims.TID+":tenant:"+code)
 	}
 	if p.store != nil {
 		_ = p.store.AppendAudit(r.Context(), ac.Claims.TID, store.AuditEntry{
@@ -481,7 +481,7 @@ func (p *Portal) handleOpsTenantDrilldown(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusMethodNotAllowed, ErrCodeBadRequest, "GET required")
 		return
 	}
-	grantCode := strings.TrimSpace(r.Header.Get("X-Vox-Support-Grant"))
+	grantCode := strings.TrimSpace(r.Header.Get("X-Tone-Support-Grant"))
 	if grantCode == "" {
 		grantCode = strings.TrimSpace(r.URL.Query().Get("support_grant"))
 	}
@@ -903,7 +903,7 @@ func (p *Portal) handleRecordsExport(w http.ResponseWriter, r *http.Request, ac 
 	}
 	cw.Flush()
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", `attachment; filename="vox-records.csv"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="tone-records.csv"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(buf.Bytes())
 }

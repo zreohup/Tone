@@ -10,7 +10,7 @@ export function markClaimedRedlineCall(callId: string): void {
 
 export function consumeClaimedRedlineCall(
   sipCallId: string,
-  xVoxCallId?: string,
+  xToneCallId?: string,
   fromHeader?: string,
 ): boolean {
   const now = Date.now()
@@ -24,7 +24,7 @@ export function consumeClaimedRedlineCall(
   for (const [id] of claimedRedlineCalls.entries()) {
     if (
       id === sipCallId ||
-      (xVoxCallId && id === xVoxCallId) ||
+      (xToneCallId && id === xToneCallId) ||
       (fromHeader && fromHeader.includes(id))
     ) {
       claimedRedlineCalls.delete(id)

@@ -1,8 +1,8 @@
 # 13-omni-tone：本地大参数原生音频直入全模态引擎与 Tone 工业声学界面规格书（Wave 15）
 
 > **所属总纲**：根目录 `SPEC.md` · `specs/00-index.md` · 前序基线 `specs/12-dept-queues.md`（`main @ 3f07f38`）  
-> **适用范围**：Wave 15 `1 + 12` 自治研发与审计车队（`migrations/012_omni_tone.sql`、`internal/{seal,store,llm,speech,api}`、`cmd/{voxd,voxapp}`、`deploy/onprem`、`ui/**`、`scripts/gate21_omni.sh`）  
-> **架构铁律**：只读锁定 `./ds-bot`（`f45bf59`）；严守 `24/24/24` 强制行级隔离表、`cmd/{voxd,voxapp}` 双二进制与 `internal/` 14 个单层包拓扑；所有新增目录名与去扩展名文件名 `<= 20` 字符；未登录首屏静态总 JS 硬顶 `<= 236,000 B`，单屏常驻 WebGL2 `<= 7`、峰值 `<= 10`。
+> **适用范围**：Wave 15 `1 + 12` 自治研发与审计车队（`migrations/012_omni_tone.sql`、`internal/{seal,store,llm,speech,api}`、`cmd/{toned,toneapp}`、`deploy/onprem`、`ui/**`、`scripts/gate21_omni.sh`）  
+> **架构铁律**：只读锁定 `./ds-bot`（`f45bf59`）；严守 `24/24/24` 强制行级隔离表、`cmd/{toned,toneapp}` 双二进制与 `internal/` 14 个单层包拓扑；所有新增目录名与去扩展名文件名 `<= 20` 字符；未登录首屏静态总 JS 硬顶 `<= 236,000 B`，单屏常驻 WebGL2 `<= 7`、峰值 `<= 10`。
 
 ## 一、根本目标与现存代码断层重述
 
@@ -12,13 +12,13 @@
    - `internal/speech/rt.go:158` 在 `LiveRouter.Open` 中写死 `forceCascade := r.edition == "onprem"`；
    - `internal/speech/router.go:196` 在 `TenantSpeechRouter.OpenLive` 中写死 `if r.isOnPrem() || base.StrictCascade { return r.openCascade(...) }`；
    - `migrations/009_voice_hub.sql:38` 的 `provider_creds_protocol_chk` 与 `internal/api/vault.go:35` 的 `isValidProviderProtocol` 尚未收录 `local_omni`，导致内网私有化租户无法注册或启用免独立语音识别（免 ASR）的本地原生全模态引擎。
-2. **`cmd/voxd/media_ws.go` 接通前置门禁强依赖独立 ASR 凭据**：
-   - `cmd/voxd/media_ws.go:1470-1495` 在 `isOnPrem && !strictCascade` 分支仅检查 `CategoryASR` 与 `CategoryTTS` 凭据链；当租户采用「PCM 原生音频直入、彻底砍掉前置独立 ASR」部署方案时，`asrBlocked` 判定会误阻断正常通话或错误落入缺凭据分支。
+2. **`cmd/toned/media_ws.go` 接通前置门禁强依赖独立 ASR 凭据**：
+   - `cmd/toned/media_ws.go:1470-1495` 在 `isOnPrem && !strictCascade` 分支仅检查 `CategoryASR` 与 `CategoryTTS` 凭据链；当租户采用「PCM 原生音频直入、彻底砍掉前置独立 ASR」部署方案时，`asrBlocked` 判定会误阻断正常通话或错误落入缺凭据分支。
 3. **免 ASR 直入下的「自定义克隆音色联动」与「右声道证据链触发器」必须同构闭环**：
    - 原生全模态引擎既要支持模型端到端音频直出（`native_audio`，零 ASR + 零外部 TTS），也必须支持政企客户最常用的混合输出（`hybrid_tts`：上行 PCM 原生音频直入大模型听辨情绪与方言口音，下行流式文本经 `IdentityScrubber` 零自曝净化后交由 `VoxCPM2`、`Ming-3.0`、`Qwen3` 等本地自定义音色引擎合成）；
    - 不论采用哪种传输与发声方式，客户每一轮原话都必须产出 `LiveEventTranscript{Channel: 1, Final: true}` 并写入 `public.utterances (channel = 1)`，否则 PostgreSQL `check_record_evidence()` 触发器将拒绝业务工单结构化落库。
 4. **`Tone` 工业声学品牌界面与 `236,000 B` 首屏静态包预算的紧耦合约束**：
-   - 当前 `ui/src/components/shell.tsx:136` 仍渲染旧版 `V` 字方块徽标，`internal/api/deps.go:388` 与 `cmd/voxapp` 窗口标题仍默认输出 `"Vox"`，连接页与诊断页缺少直观的声学硬件级自检反馈，通话态缺少柔和无干扰的边缘声学呼吸光晕；
+   - 当前 `ui/src/components/shell.tsx:136` 仍渲染旧版 `V` 字方块徽标，`internal/api/deps.go:388` 与 `cmd/toneapp` 窗口标题仍默认输出 `"Tone"`，连接页与诊断页缺少直观的声学硬件级自检反馈，通话态缺少柔和无干扰的边缘声学呼吸光晕；
    - 当前 `VITE_TARGET=web` 未登录首屏静态总 JS 为 `234,156 B`（硬上限 `<= 236,000 B`，仅剩 `1,844 B` 余量），且 `ui/src/tests/depts.test.tsx:651,717` 断言未登录态默认品牌文案包含 `'企业语音协同工作台'`。因此所有新增 `Tone` 视觉组件必须 100% 挂载在懒加载路由分包内（零打入 `App.tsx` / `store.tsx` 静态首屏链），且离线默认 `brandName` 设为 `'Tone 企业语音协同工作台'`（仅增 5 字节，同时满足品牌焕新与历史门禁零回归）。
 
 ## 二、全产品生命周期七环反孤岛闭环（Anti-Silo Lifecycle）
@@ -28,7 +28,7 @@
 3. **环 3 · 部门岗位与音色策略自动协同**：通话接通时 `LoadSessionSpec` 四层装载（租户底座 -> 部门岗位人设与方言策略 -> 路由覆盖 -> 单通外呼任务画像）原样注入 `CompileRolePrompt(spec)`；当部门或路由绑定了自定义音色（`vc_*`）且未显式强制 `native_audio` 时，`DriverLocalOmni` 自动启用 `hybrid_tts` 下行联动，确保岗位专属音色与方言回复策略无缝生效。
 4. **环 4 · 双传输协议原生音频直入与 `<15ms` 打断冲刷**：
    - `ws_realtime`（本地 OpenAI-Realtime 兼容双工流，如 `ws://10.x.x.x:8007/v1/realtime`）：上行实时推送 16kHz/24kHz PCM16 帧，客户插话 `<15ms` 触发 `response.cancel` + `conversation.item.truncate`（携带精确 `played_audio_ms`）并清空下行队列；
-   - `http_audio`（本地多模态 `POST /v1/chat/completions` 流式 SSE `input_audio` 直入）：由 `voxd` 本地 VAD 端点切分客户语音段并以内存 WAV 直喂大模型（彻底省去独立 ASR），维护 24 轮滑动上下文与 `run_task` / `task_status` 工具调用，打断时瞬时取消上下文并冲刷 `Pacer`。
+   - `http_audio`（本地多模态 `POST /v1/chat/completions` 流式 SSE `input_audio` 直入）：由 `toned` 本地 VAD 端点切分客户语音段并以内存 WAV 直喂大模型（彻底省去独立 ASR），维护 24 轮滑动上下文与 `run_task` / `task_status` 工具调用，打断时瞬时取消上下文并冲刷 `Pacer`。
 5. **环 5 · 右声道证据落库、零自曝净化与左声道水印混音**：上行输出客户原话 `Channel = 1` 转写落库，满足 `check_record_evidence()`；下行无论 `native_audio` 转写或 `hybrid_tts` 合成前文本均强制通过 `NewIdentityScrubber(seatName)` 跨分片清洗；8kHz 下行音频帧送入 `audio.Pacer` 完成 20ms 环境底噪连续混音与左声道 51-bit BCH 数字水印嵌入。
 6. **环 6 · 话中无感降级自愈（Failover）**：当 `local_omni` 引擎在建连或话中发生超时/断连，且租户允许降级并备有本地或受管 `ASR + TTS` 凭据时，会话自动切换至 `DriverLocalCascade` 并广播 `LiveEventFallback` 与审计事件，通话不断线。
 7. **环 7 · 总子后台可观测诊断与 `Tone` 工业声学体验**：`/admin/diag` 与 `connect.tsx` 通过 6 卡 3D 点阵自检阵列直观呈现证书、通道、密钥、全模态引擎、中继线路与席位状态；`/ops/tenants` 穿透展示各租户当前生效引擎模式；软电话与实况墙在活跃对话时呈现 `Tone` 边缘声学光晕，全站金额统一采用人民币 `¥` 显示。
@@ -62,7 +62,7 @@
 | :--- | :--- | :--- |
 | `transport` | `"auto"`（默认）、`"ws_realtime"`、`"http_audio"` | `"auto"` 按 `base_url` 自动判定：`ws://`、`wss://` 或路径含 `/v1/realtime` 走双工流；`http://`、`https://` 走多模态音频分段流式补全 |
 | `voice_out` | `"auto"`（默认）、`"native_audio"`、`"hybrid_tts"` | `"auto"` 下：若当前部门或路由显式绑定了自定义音色资产或租户启用了默认 TTS 引擎则走 `"hybrid_tts"`，否则走 `"native_audio"` |
-| `sample_rate` | `16000`（默认）或 `24000` | 上行送入本地全模态模型的 PCM 采样率（由 `voxd` 从 8kHz G.711 解码帧经多相上采样生成） |
+| `sample_rate` | `16000`（默认）或 `24000` | 上行送入本地全模态模型的 PCM 采样率（由 `toned` 从 8kHz G.711 解码帧经多相上采样生成） |
 | `omni_voice` | 字符串（默认 `"Chelsie"` 或模型默认说话人） | `native_audio` 模式下传给全模态 Talker 的原生说话人标识 |
 
 ### 3.3 双传输模式与右声道证据链保障（`internal/speech/rt_omni.go` & `tts_emit.go`）
@@ -86,14 +86,14 @@
    - **客户原话右声道转写双保险**：系统提示尾部注入结构化听辨锚点指令（要求首行输出 `【听辨】<客户原话逐字稿>\n【回复】` 或读取服务端扩展的 `x_input_transcript` / `audio.transcript` 字段）；解析器在首行剥离 `【听辨】` 内容立即发出 `LiveEventTranscript{Channel: 1, Final: true}`（绝不将 `【听辨】` 标签读出到语音流！），若模型未返回原话文本则以非空语音段保底标记 `[客户语音已原轨留存]` 写入右声道记录，确保多轮历史与 `check_record_evidence()` 100% 闭环；
    - `【回复】` 后的流式文本（或 `delta.audio` 数据块）按 `hybrid_tts` / `native_audio` 实时发声，客户插话时立即调用 `turnCancel()` 在 `<15ms` 内切断下行流。
 
-### 3.4 路由解锁与 `voxd` 媒体桥接契约（`router.go` & `cmd/voxd/media_ws.go`）
+### 3.4 路由解锁与 `toned` 媒体桥接契约（`router.go` & `cmd/toned/media_ws.go`）
 
 1. **`TenantSpeechRouter.OpenLive` 优先级与安全回退**：
    - 当 `base.StrictCascade == true` 时，仍强制走 `openCascade`；
    - 当 `r.isOnPrem() && !base.StrictCascade` 时：先查询租户 `CategoryRealtime` 凭据链，仅放行 `Protocol == ProtocolLocalOmni` 且通过 `CheckLocalOmniURL` 校验的凭据（遇到云端实时协议直接跳过并记录阻断原因）；
    - 若命中 `local_omni`：当解析出的 `voice_out == "hybrid_tts"` 时，同时加载租户 `CategoryTTS` 凭据（或部门/路由绑定的 `VoiceHub` 音色凭据）填入下行合成配置，**全程无需 `CategoryASR` 凭据**；若 `local_omni` 建连失败且租户 `allowFallback` 为真、同时具备可用 `ASR + TTS` 凭据，则无缝回退至 `openCascade` 并发出 `LiveEventFallback`；
    - 若租户未配置任何 `local_omni` 凭据，则与 Wave 14.1 完全一致，原样走 `openCascade`。
-2. **`cmd/voxd/media_ws.go` 接通前置校验修正**：
+2. **`cmd/toned/media_ws.go` 接通前置校验修正**：
    - 在 `openAndBind` 的 `isOnPrem && !strictCascade` 分支中，先解析 `CategoryRealtime` 是否存在可用 `local_omni` 凭据：
      - 存在 `local_omni` 且处于 `native_audio` 模式 -> 即使 `CategoryASR` 与 `CategoryTTS` 均为空，直接放行进入 `OpenLive`；
      - 存在 `local_omni` 且处于 `hybrid_tts` 模式 -> 仅校验 `CategoryTTS`（或部门/路由 `VoiceHub` 音色）可用即放行，彻底解除对 `CategoryASR` 的硬依赖。
@@ -107,8 +107,8 @@
 
 1. **命名与身份统一**：
    - 产品显示品牌升级为 **`Tone`**（寓意精准定音、克制工业声学与专业坐席协同）；
-   - `internal/api/deps.go` 默认 `cfg.BrandName` 设为 `"Tone"`；`cmd/voxd/main.go` 默认品牌名设为 `"Tone"`；`ui/index.html` `<title>` 设为 `Tone 企业语音协同工作台`；
-   - `cmd/voxapp/wails.json` 的 `info.productName` 设为 `"Tone Desktop"`、`companyName` 设为 `"Tone"`，`cmd/voxapp/shell_wails.go` 窗口标题与托盘菜单标题设为 `"Tone"`；**严格保持二进制名 `voxapp`、`voxd`、钥匙串标签 `com.vox.desktop.pop.p256`、环境变量 `VOX_*` 与 HTTP 头 `X-Vox-*` 一字不改**，确保本机硬件签名与历史集成 100% 兼容；
+   - `internal/api/deps.go` 默认 `cfg.BrandName` 设为 `"Tone"`；`cmd/toned/main.go` 默认品牌名设为 `"Tone"`；`ui/index.html` `<title>` 设为 `Tone 企业语音协同工作台`；
+   - `cmd/toneapp/wails.json` 的 `info.productName` 设为 `"Tone Desktop"`、`companyName` 设为 `"Tone"`，`cmd/toneapp/shell_wails.go` 窗口标题与托盘菜单标题设为 `"Tone"`；**严格保持二进制名 `toneapp`、`toned`、钥匙串标签 `com.tone.desktop.pop.p256`、环境变量 `TONE_*` 与 HTTP 头 `X-Tone-*` 一字不改**，确保本机硬件签名与历史集成 100% 兼容；
    - `ui/src/lib/store.tsx` 离线初始 `meta.brandName` 设为 **`'Tone 企业语音协同工作台'`**（UTF-8 仅增 5 字节，既展示 `Tone` 品牌，又使 `depts.test.tsx` 既有断言 `toContain('企业语音协同工作台')` 原生通过）。
 2. **`236,000 B` 首屏静态包与 `<= 10` WebGL2 硬防线**：
    - 严禁向 `ui/src/main.tsx`、`ui/src/App.tsx`、`ui/src/lib/store.tsx`、`ui/src/lib/bridge.ts` 增加任何新组件静态导入；
@@ -157,8 +157,8 @@
 | **Lane-03** `omni-tts-emit`<br>共享多引擎下行合成专家 | `internal/speech/{tts_emit.go,tts_emit_test.go,rt_cascade.go}` | 从 `rt_cascade.go` 提炼多引擎流式分句合成器（内置 `IdentityScrubber` + 6 类 TTS 引擎 + 8kHz 降采样），供级联与全模态 `hybrid_tts` 共用 |
 | **Lane-04** `omni-driver`<br>原生音频直入驱动专家 | `internal/speech/{rt_omni.go,rt_omni_test.go}` | 实现 `DriverLocalOmni`：`ws_realtime` 与 `http_audio` 双传输、`native_audio` 与 `hybrid_tts` 双发声、`<15ms` 打断截断、工具调用及 `Channel=1` 客户原话强制产出 |
 | **Lane-05** `omni-router`<br>语音路由解锁与探活专家 | `internal/speech/{rt.go,router.go,probe.go,router_test.go,probe_test.go}` | `NewLiveRouter` 注册 `DriverLocalOmni`；`onprem` 解锁 `local_omni`（仍封锁云端实时协议）并免除独立 ASR 依赖；失败平滑回退 `local_cascade`；补齐双传输 `ProbeSpeech` |
-| **Lane-06** `omni-media-voxd`<br>媒体桥接与编排总装专家 | `cmd/voxd/{media_ws.go,main.go,media_ws_test.go}`, `deploy/onprem/{docker-compose.yml,.env.example}` | 修复 `media_ws.go` `openAndBind` 在 `onprem` 免 ASR 下的放行与音色联动注入、话中回退 `local_cascade`；`main.go` 默认品牌 `"Tone"`；`deploy/onprem` 补充可选 `local-omni` 服务模板 |
-| **Lane-07** `omni-api-brand`<br>网关探活与桌面壳品牌专家 | `internal/api/{deps.go,vault.go,onboard.go,diag.go,admin.go,vault_test.go,diag_test.go}`, `cmd/voxapp/{wails.json,shell_wails.go}` | `vault.go` 准入 `local_omni`；`onboard.go` 免 ASR 就绪判定；`diag.go` 与 `admin.go` 暴露全模态链路状态；默认 `BrandName = "Tone"`；`voxapp` 窗口与托盘名升级 `Tone`（保留二进制与钥匙串标识） |
+| **Lane-06** `omni-media-toned`<br>媒体桥接与编排总装专家 | `cmd/toned/{media_ws.go,main.go,media_ws_test.go}`, `deploy/onprem/{docker-compose.yml,.env.example}` | 修复 `media_ws.go` `openAndBind` 在 `onprem` 免 ASR 下的放行与音色联动注入、话中回退 `local_cascade`；`main.go` 默认品牌 `"Tone"`；`deploy/onprem` 补充可选 `local-omni` 服务模板 |
+| **Lane-07** `omni-api-brand`<br>网关探活与桌面壳品牌专家 | `internal/api/{deps.go,vault.go,onboard.go,diag.go,admin.go,vault_test.go,diag_test.go}`, `cmd/toneapp/{wails.json,shell_wails.go}` | `vault.go` 准入 `local_omni`；`onboard.go` 免 ASR 就绪判定；`diag.go` 与 `admin.go` 暴露全模态链路状态；默认 `BrandName = "Tone"`；`toneapp` 窗口与托盘名升级 `Tone`（保留二进制与钥匙串标识） |
 | **Lane-08** `tone-primitives`<br>Tone 工业声学视觉原语专家 | `ui/index.html`, `ui/src/lib/store.tsx`, `ui/src/components/{tone-mark.tsx,dot-check.tsx,tone-aura.tsx}` | 更新 `index.html` 标题与 `store.tsx` `'Tone 企业语音协同工作台'`（首屏仅 +5B）；实现零 WebGL2 消耗的 `ToneMark` 音叉徽标、6 卡 3D `DotMatrixCheck` 与 `ToneAura` 边缘声学光晕 |
 | **Lane-09** `tone-auth-shell`<br>连接自检与主壳品牌焕新专家 | `ui/src/pages/auth/{connect.tsx,login.tsx,bootstrap.tsx}`, `ui/src/components/{shell.tsx,lock-screen.tsx}` | `connect.tsx` 接入真实探活驱动的 6 卡 `DotMatrixCheck`；`shell.tsx` 替换旧 `V` 标为 `ToneMark` 并挂载实时通话驱动的 `ToneAura`；`login/bootstrap/lock-screen` 统一 `Tone` 工业页头 |
 | **Lane-10** `tone-omni-admin`<br>语音配置向导与诊断页专家 | `ui/src/pages/admin/{speech.tsx,diag.tsx}`, `ui/src/guide/quick-init.tsx`, `ui/src/pages/ops/tenants.tsx` | `/settings/speech` 与 `quick-init.tsx` 支持免 ASR 本地全模态一键嗅探、传输/发声模式切换与探活；`/admin/diag` 接入 6 卡 `DotMatrixCheck`；`/ops/tenants` 展示引擎形态并核查 `¥` 金额 |

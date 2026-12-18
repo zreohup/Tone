@@ -1,11 +1,11 @@
--- 007_vault_close.sql: Wave 10 vox_sys narrow routines (#14 sys_resolve_cred_chain, #15 sys_resolve_sip_reg).
+-- 007_vault_close.sql: Wave 10 tone_sys narrow routines (#14 sys_resolve_cred_chain, #15 sys_resolve_sip_reg).
 -- Zero new public tables; keeps 23 forced-RLS tables intact.
 
--- 1. vox_sys narrow function #14: sys_resolve_cred_chain
+-- 1. tone_sys narrow function #14: sys_resolve_cred_chain
 --    LEFT JOIN from public.tenants ensures governance headers (model_mode,
 --    allow_global_fallback, cred_epoch, dek_wrap) are always returned even when
 --    zero provider_creds rows match, closing the empty-creds INNER JOIN bypass.
-CREATE OR REPLACE FUNCTION vox_sys.sys_resolve_cred_chain(
+CREATE OR REPLACE FUNCTION tone_sys.sys_resolve_cred_chain(
     p_tenant_id TEXT,
     p_category  TEXT,
     p_cred_id   TEXT DEFAULT NULL
@@ -78,15 +78,15 @@ AS $$
         c.updated_at DESC NULLS LAST,
         c.id ASC NULLS LAST;
 $$;
-ALTER FUNCTION vox_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) TO vox_app;
+ALTER FUNCTION tone_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_resolve_cred_chain(TEXT, TEXT, TEXT) TO tone_app;
 
--- 2. vox_sys narrow function #15: sys_resolve_sip_reg
+-- 2. tone_sys narrow function #15: sys_resolve_sip_reg
 --    Resolves reverse_reg SIP trunk envelope metadata (including managed_by and
 --    tenant dek_wrap) so sip.Registrar can build full seal.CredAAD for transient
 --    secret verification under tenant sip_mode governance.
-CREATE OR REPLACE FUNCTION vox_sys.sys_resolve_sip_reg(p_auth_user TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_resolve_sip_reg(p_auth_user TEXT)
 RETURNS TABLE (
     tenant_id  TEXT,
     trunk_id   TEXT,
@@ -121,6 +121,6 @@ AS $$
     ORDER BY tr.enabled DESC, tr.updated_at DESC
     LIMIT 1;
 $$;
-ALTER FUNCTION vox_sys.sys_resolve_sip_reg(TEXT) OWNER TO vox_sys;
-REVOKE ALL ON FUNCTION vox_sys.sys_resolve_sip_reg(TEXT) FROM PUBLIC;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_resolve_sip_reg(TEXT) TO vox_app;
+ALTER FUNCTION tone_sys.sys_resolve_sip_reg(TEXT) OWNER TO tone_sys;
+REVOKE ALL ON FUNCTION tone_sys.sys_resolve_sip_reg(TEXT) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_resolve_sip_reg(TEXT) TO tone_app;

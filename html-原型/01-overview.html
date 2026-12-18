@@ -1,0 +1,739 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>总览 · 监控台 — Tone 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    /* Page-specific DS-Bot flat styles for 01-overview */
+    .ov-alert {
+      display: flex;
+      flex-direction: column;
+      background: color-mix(in srgb, var(--bt-star, #ff9800) 9%, var(--bt-card, #ffffff));
+      border: 1px solid color-mix(in srgb, var(--bt-star, #ff9800) 32%, var(--bt-line, rgba(20,20,20,0.08)));
+      border-radius: 12px;
+      margin-bottom: 16px;
+      overflow: hidden;
+      transition: background 0.18s ease, border-color 0.18s ease;
+    }
+    .ov-alert.is-ok {
+      background: color-mix(in srgb, var(--bt-green, #00c972) 8%, var(--bt-card, #ffffff));
+      border-color: color-mix(in srgb, var(--bt-green, #00c972) 28%, var(--bt-line, rgba(20,20,20,0.08)));
+    }
+    .ov-alert-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 14px;
+      flex-wrap: wrap;
+    }
+    .ov-alert-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex: 1;
+    }
+    .ov-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      background: var(--bt-star, #ff9800);
+    }
+    .ov-dot.ok { background: var(--bt-green, #00c972); }
+    .ov-dot.danger { background: var(--bt-danger, #e02135); }
+    .ov-dot.accent { background: var(--bt-accent, #4d6bfe); }
+    .ov-dot.pulse {
+      box-shadow: 0 0 0 0 color-mix(in srgb, var(--bt-green, #00c972) 55%, transparent);
+      animation: ovPulse 2s infinite;
+    }
+    @keyframes ovPulse {
+      0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--bt-green, #00c972) 55%, transparent); }
+      70% { box-shadow: 0 0 0 6px transparent; }
+      100% { box-shadow: 0 0 0 0 transparent; }
+    }
+    .ov-alert-msg {
+      font-size: 13px;
+      line-height: 18px;
+      color: var(--bt-ink, #141414);
+      min-width: 0;
+    }
+    .ov-alert-msg strong { font-weight: 600; }
+    .ov-alert-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+      flex-wrap: wrap;
+    }
+    .ov-check-detail {
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      padding: 12px 14px;
+      background: var(--bt-card, #ffffff);
+      display: none;
+    }
+    .ov-check-detail.open { display: block; }
+    .ov-check-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 10px;
+    }
+    @media (max-width: 1100px) {
+      .ov-check-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .ov-check-item {
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 10px;
+      padding: 10px 12px;
+      background: var(--bt-main, #fcfcfc);
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+    .ov-check-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .ov-check-sub {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* Top 5 KPI cards */
+    .ov-kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(5, minmax(0, 1fr));
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    @media (max-width: 1180px) {
+      .ov-kpi-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    }
+    @media (max-width: 720px) {
+      .ov-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+    .ov-kpi-card {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+      transition: border-color 0.16s ease, background 0.16s ease;
+    }
+    .ov-kpi-card:hover {
+      border-color: var(--bt-line-2, rgba(20,20,20,0.16));
+      background: color-mix(in srgb, var(--bt-hover, rgba(119,119,119,0.06)) 35%, var(--bt-card, #ffffff));
+    }
+    .ov-kpi-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ov-kpi-label {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+    }
+    .ov-kpi-val {
+      font-size: 22px;
+      line-height: 30px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+      font-variant-numeric: tabular-nums;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+    .ov-kpi-val .unit {
+      font-size: 12px;
+      font-weight: 400;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+    }
+    .ov-kpi-sub {
+      font-size: 11px;
+      line-height: 16px;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+      font-variant-numeric: tabular-nums;
+    }
+    .ov-bar-track {
+      height: 4px;
+      border-radius: 999px;
+      background: var(--bt-line, rgba(20,20,20,0.08));
+      overflow: hidden;
+      margin-top: 2px;
+    }
+    .ov-bar-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--bt-accent, #4d6bfe);
+      transition: width 0.25s ease, background 0.25s ease;
+    }
+    .ov-bar-fill.warn { background: var(--bt-star, #ff9800); }
+    .ov-bar-fill.danger { background: var(--bt-danger, #e02135); }
+
+    /* Main 2-column content grid */
+    .ov-main-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.75fr) minmax(300px, 1fr);
+      gap: 16px;
+      align-items: start;
+      margin-bottom: 18px;
+    }
+    @media (max-width: 1080px) {
+      .ov-main-grid { grid-template-columns: 1fr; }
+    }
+    .ov-panel-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      flex-wrap: wrap;
+    }
+    .ov-panel-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .ov-table-wrap {
+      overflow-x: auto;
+    }
+    .ov-call-row {
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+    .ov-call-row:hover td {
+      background: var(--bt-hover, rgba(119,119,119,0.08));
+    }
+    .ov-mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 12px;
+      font-variant-numeric: tabular-nums;
+    }
+    .ov-row-link {
+      font-size: 12px;
+      color: var(--bt-accent, #4d6bfe);
+      white-space: nowrap;
+      font-weight: 500;
+    }
+
+    /* Anomaly alerts list */
+    .ov-event-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .ov-event-item {
+      padding: 12px 16px;
+      border-bottom: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      cursor: pointer;
+      transition: background 0.14s ease;
+    }
+    .ov-event-item:last-child { border-bottom: none; }
+    .ov-event-item:hover { background: var(--bt-hover, rgba(119,119,119,0.07)); }
+    .ov-event-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .ov-event-time {
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20,20,20,0.4));
+      font-variant-numeric: tabular-nums;
+    }
+    .ov-event-desc {
+      font-size: 13px;
+      line-height: 18px;
+      color: var(--bt-ink, #141414);
+    }
+    .ov-event-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 11px;
+      color: var(--bt-ink-2, rgba(20,20,20,0.6));
+    }
+
+    /* PRD Spec collapsible box */
+    .ov-prd-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      cursor: pointer;
+      user-select: none;
+    }
+    .ov-prd-body {
+      margin-top: 12px;
+      display: block;
+    }
+    .ov-prd-body.collapsed { display: none; }
+    .ov-cross-links {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 12px;
+      padding-top: 12px;
+      border-top: 1px solid var(--bt-line, rgba(20,20,20,0.08));
+    }
+    .ov-rules-list {
+      margin: 10px 0 0;
+      padding-left: 18px;
+      font-size: 12px;
+      line-height: 20px;
+      color: var(--bt-ink-2, rgba(20,20,20,0.65));
+    }
+  </style>
+</head>
+<body data-page-name="总览 · 监控台">
+  <div class="page-wrap">
+    <!-- Page Header -->
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">总览 · 监控台</h1>
+        <p class="page-sub">实时掌握并发水位、呼入排队、弹性 AI 坐席余量与异常事件，点击任意行直达实时转写或事件处置。</p>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <button class="bt-btn sm" id="btn-sim-peak" type="button">模拟并发触顶（忙碌降配）</button>
+        <button class="bt-btn sm" id="btn-recheck" type="button">重新执行启动自检</button>
+        <button class="bt-btn pri sm" type="button" onclick="navTo('03-outbound.html')">进入外呼任务</button>
+      </div>
+    </div>
+
+    <!-- 1. Startup Self-Check Single-Line Alert Bar -->
+    <section class="ov-alert anno-target" id="selfcheck-box" data-anno-id="ov-selfcheck" data-anno-title="启动自检单行告警条与 5 项链路探活">
+      <div class="ov-alert-bar">
+        <div class="ov-alert-left">
+          <span class="ov-dot" id="selfcheck-dot"></span>
+          <div class="ov-alert-msg" id="selfcheck-msg">
+            <strong>启动自检告警（2 项需关注）：</strong>SIP 备用中继（上海联通 #2）注册抖动，Webhook 回调队列存在 3 条死信待补推；<strong>不阻断只读历史记录查询</strong>。
+          </div>
+        </div>
+        <div class="ov-alert-actions">
+          <button class="bt-btn sm" id="btn-toggle-check" type="button">展开自检明细 (5项)</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('08-settings.html', '#trunks')">线路与号池</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('08-settings.html', '#webhook')">Webhook 与回调</button>
+          <button class="bt-btn sm" id="btn-dismiss-alert" type="button" aria-label="收起告警条">收起</button>
+        </div>
+      </div>
+      <div class="ov-check-detail" id="selfcheck-detail">
+        <div class="ov-check-grid" id="selfcheck-grid"></div>
+      </div>
+    </section>
+
+    <!-- 2. Top 5 Flat DS-Bot Metric Cards -->
+    <section class="ov-kpi-grid anno-target" data-anno-id="ov-kpi" data-anno-title="顶部 5 项扁平监控指标卡与弹性 AI 坐席">
+      <div class="ov-kpi-card" onclick="navTo('03-outbound.html')">
+        <div class="ov-kpi-top">
+          <span class="ov-kpi-label">今日外呼并发</span>
+          <span class="bt-tag accent" id="kpi-conc-pct">76%</span>
+        </div>
+        <div class="ov-kpi-val">
+          <span id="kpi-conc-cur">38</span>
+          <span class="unit">/ 50 路</span>
+        </div>
+        <div class="ov-bar-track"><div class="ov-bar-fill" id="kpi-conc-bar" style="width:76%;"></div></div>
+        <div class="ov-kpi-sub" id="kpi-conc-sub">华东电信主线 26 · 华南移动 12</div>
+      </div>
+
+      <div class="ov-kpi-card" onclick="navTo('04-inbound.html')">
+        <div class="ov-kpi-top">
+          <span class="ov-kpi-label">呼入实时等待数</span>
+          <span class="bt-tag warn">队列中</span>
+        </div>
+        <div class="ov-kpi-val">
+          <span id="kpi-inb-wait">4</span>
+          <span class="unit">通</span>
+        </div>
+        <div class="ov-kpi-sub">最长等待 00:48 · VIP 技能组 2 / 常规 2</div>
+      </div>
+
+      <div class="ov-kpi-card" onclick="navTo('05-records.html')">
+        <div class="ov-kpi-top">
+          <span class="ov-kpi-label">今日接通率</span>
+          <span class="bt-tag ok">+2.3%</span>
+        </div>
+        <div class="ov-kpi-val">
+          <span>64.8%</span>
+        </div>
+        <div class="ov-kpi-sub">已接通 1,284 / 已拨 1,982 · 剔除黑名单 19</div>
+      </div>
+
+      <div class="ov-kpi-card" onclick="navTo('03-outbound.html', '#call-drawer')">
+        <div class="ov-kpi-top">
+          <span class="ov-kpi-label">待人工接管数</span>
+          <span class="bt-tag danger">需立即处理</span>
+        </div>
+        <div class="ov-kpi-val">
+          <span id="kpi-takeover">3</span>
+          <span class="unit">通</span>
+        </div>
+        <div class="ov-kpi-sub">敏感词升级 1 · 客户要求人工 2</div>
+      </div>
+
+      <div class="ov-kpi-card" id="kpi-elastic-card" title="点击切换空闲超配/忙碌降配状态模拟">
+        <div class="ov-kpi-top">
+          <span class="ov-kpi-label">弹性 AI 坐席余量</span>
+          <span class="bt-tag ok" id="kpi-elastic-badge">空闲超配</span>
+        </div>
+        <div class="ov-kpi-val">
+          <span id="kpi-elastic-val">+12</span>
+          <span class="unit">路可用</span>
+        </div>
+        <div class="ov-kpi-sub" id="kpi-elastic-sub">当前可超配 20% 并发 · 触顶自动切弹性缓拨</div>
+      </div>
+    </section>
+
+    <!-- 3 & 4. Live Call Queue Preview + Anomaly Event Alerts -->
+    <div class="ov-main-grid">
+      <!-- Live Call Queue Preview Table -->
+      <section class="bt-card anno-target" style="padding:0;overflow:hidden;" data-anno-id="ov-live-calls" data-anno-title="实时通话队列预览表（点击行跳转外呼实时转写抽屉）">
+        <div class="ov-panel-head">
+          <div class="ov-panel-title">
+            <span class="ov-dot ok pulse"></span>
+            <span>实时通话队列预览</span>
+            <span class="bt-tag" id="live-count-tag">6 通进行中</span>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <div class="bt-tabs" id="live-filter-tabs">
+              <button class="bt-tab on" data-filter="all" type="button">全部</button>
+              <button class="bt-tab" data-filter="takeover" type="button">待接管</button>
+              <button class="bt-tab" data-filter="outbound" type="button">外呼</button>
+              <button class="bt-tab" data-filter="inbound" type="button">呼入</button>
+            </div>
+            <button class="bt-btn sm" type="button" onclick="navTo('03-outbound.html')">外呼任务 →</button>
+          </div>
+        </div>
+        <div class="ov-table-wrap">
+          <table class="bt-table">
+            <thead>
+              <tr>
+                <th>号码</th>
+                <th>客户</th>
+                <th>机器人</th>
+                <th>时长</th>
+                <th>状态</th>
+                <th>AI 判定</th>
+                <th style="text-align:right;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="live-calls-tbody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Anomaly Event Alerts List -->
+      <section class="bt-card anno-target" style="padding:0;overflow:hidden;" data-anno-id="ov-anomalies" data-anno-title="异常事件提醒列表（敏感词/投诉/SIP异常/黑名单）">
+        <div class="ov-panel-head">
+          <div class="ov-panel-title">
+            <span class="ov-dot danger"></span>
+            <span>异常事件提醒</span>
+            <span class="bt-tag danger">4 条未处置</span>
+          </div>
+          <button class="bt-btn sm" type="button" onclick="navTo('07-events.html')">查看全部事件 →</button>
+        </div>
+        <div class="ov-event-list" id="anomaly-list"></div>
+      </section>
+    </div>
+
+    <!-- 5. Collapsible Bottom PRD Spec Card -->
+    <section class="prd-spec-box anno-target" data-anno-id="ov-prd-spec" data-anno-title="总览页 PRD 功能拆解与操作逻辑卡">
+      <div class="ov-prd-head" id="prd-toggle">
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="bt-tag accent">PRD 拆解卡</span>
+          <strong style="font-size:14px;">总览（监控台）· L2 → L3 → L4 功能拆解与跨页联动逻辑</strong>
+        </div>
+        <button class="bt-btn sm" id="prd-toggle-btn" type="button">收起拆解卡</button>
+      </div>
+      <div class="ov-prd-body" id="prd-body">
+        <div class="ov-table-wrap" style="margin-top:8px;">
+          <table class="bt-table">
+            <thead>
+              <tr>
+                <th>L2 模块</th>
+                <th>L3 功能项</th>
+                <th>L4 字段与状态规则</th>
+                <th>交互与跨页联动</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>启动自检与降级</strong></td>
+                <td>5 项底座连通性探活</td>
+                <td><code>toned</code> 后端、SIP 中继注册、模型服务（本地 Omni / 云端实时通道）、知识库向量服务、Webhook 回调队列</td>
+                <td>异常时在顶部渲染单行告警条，支持直达 <code>08-settings.html</code> 线路与号池 / Webhook 与回调；<strong>绝不阻断只读历史查询</strong></td>
+              </tr>
+              <tr>
+                <td><strong>顶部 5 项指标卡</strong></td>
+                <td>实时并发与弹性余量</td>
+                <td>今日外呼并发（当前/上限）、呼入实时等待数、今日接通率、待人工接管数、弹性 AI 坐席余量（<code>空闲超配</code> / <code>忙碌降配</code>）</td>
+                <td>并发触顶时自动切 <code>忙碌降配</code> 并联动外呼任务进入 <code>弹性缓拨</code>；每张卡支持点击下钻对应业务页</td>
+              </tr>
+              <tr>
+                <td><strong>实时通话队列预览</strong></td>
+                <td>进行中通话快照表</td>
+                <td>号码、客户、执行机器人、动态计时时长、通话状态（待接管/通话中/排队中）、AI 实时判定</td>
+                <td>点击任意通话行调用 <code>ToneProto.navigate('03-outbound.html', '#call-drawer')</code> 自动展开右侧实时转写与人工接管抽屉</td>
+              </tr>
+              <tr>
+                <td><strong>异常事件提醒</strong></td>
+                <td>4 类高优异常流</td>
+                <td>敏感词升级、客户投诉、线路 SIP 异常、黑名单触发，展示发生时间与处置状态</td>
+                <td>点击「查看全部事件」跳转 <code>07-events.html</code> 并保留异常筛选；SIP 异常项支持直达线路设置</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+        <ul class="ov-rules-list">
+          <li><strong>防孤岛约束：</strong>总览页仅承载只读监控与快捷下钻，不重复堆砌外呼任务编辑表单或坐席接听面板，所有处置动作通过路由直达对应主工作台。</li>
+          <li><strong>刷新策略：</strong>实时通话时长按秒递增，并发水位与异常提醒通过 SSE / 轮询增量更新；断连时保留最近快照并提示只读降级。</li>
+        </ul>
+        <div class="ov-cross-links">
+          <span style="font-size:12px;color:var(--bt-ink-2);align-self:center;">跨页直达：</span>
+          <button class="bt-btn sm" type="button" onclick="navTo('03-outbound.html', '#call-drawer')">外呼任务 · 实时转写抽屉</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('04-inbound.html')">呼入调度 · 实时等待队列</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('05-records.html')">记录与质检 · 历史只读查询</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('07-events.html')">事件与线索 · 异常事件池</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('08-settings.html', '#trunks')">统一设置 · 线路与号池</button>
+          <button class="bt-btn sm" type="button" onclick="navTo('08-settings.html', '#webhook')">统一设置 · Webhook 与回调</button>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      function navTo(page, hash) {
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          window.ToneProto.navigate(page, hash || '');
+        } else {
+          var target = page + (hash || '');
+          toast('预览跳转：' + target);
+        }
+      }
+      function toast(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          console.log('[ToneProto]', msg);
+        }
+      }
+      window.navTo = navTo;
+
+      // 1. Startup self-check items
+      var selfChecks = [
+        { name: 'toned 语音后端', status: 'ok', label: '正常', detail: '127.0.0.1:8090 · 14ms' },
+        { name: 'SIP 中继注册', status: 'warn', label: '备线抖动', detail: '主线正常 · 上海联通 #2 503' },
+        { name: '模型服务探活', status: 'ok', label: '正常', detail: 'Omni 实时通道 · 首字 264ms' },
+        { name: '知识库向量服务', status: 'ok', label: '正常', detail: '4 库 329 切片 · 38ms' },
+        { name: 'Webhook 回调队列', status: 'warn', label: '3 条死信', detail: '目标超时 502 · 待补推' }
+      ];
+      var checkAllOk = false;
+
+      function renderSelfChecks() {
+        var grid = document.getElementById('selfcheck-grid');
+        grid.innerHTML = selfChecks.map(function (c) {
+          var tagCls = c.status === 'ok' ? 'ok' : 'warn';
+          return '<div class="ov-check-item">' +
+            '<div class="ov-check-head"><span>' + c.name + '</span><span class="bt-tag ' + tagCls + '">' + c.label + '</span></div>' +
+            '<div class="ov-check-sub">' + c.detail + '</div>' +
+            '</div>';
+        }).join('');
+
+        var box = document.getElementById('selfcheck-box');
+        var dot = document.getElementById('selfcheck-dot');
+        var msg = document.getElementById('selfcheck-msg');
+        if (checkAllOk) {
+          box.classList.add('is-ok');
+          dot.className = 'ov-dot ok';
+          msg.innerHTML = '<strong>启动自检全部通过（5/5）：</strong>语音后端、SIP 主备中继、实时模型通道、知识库向量与 Webhook 队列均运行正常。';
+        } else {
+          box.classList.remove('is-ok');
+          dot.className = 'ov-dot';
+          msg.innerHTML = '<strong>启动自检告警（2 项需关注）：</strong>SIP 备用中继（上海联通 #2）注册抖动，Webhook 回调队列存在 3 条死信待补推；<strong>不阻断只读历史记录查询</strong>。';
+        }
+      }
+
+      var detailOpen = false;
+      document.getElementById('btn-toggle-check').addEventListener('click', function () {
+        detailOpen = !detailOpen;
+        document.getElementById('selfcheck-detail').classList.toggle('open', detailOpen);
+        this.textContent = detailOpen ? '收起自检明细' : '展开自检明细 (5项)';
+      });
+
+      document.getElementById('btn-dismiss-alert').addEventListener('click', function () {
+        document.getElementById('selfcheck-box').style.display = 'none';
+        toast('已临时收起告警条，点击右上角「重新执行启动自检」可再次查看');
+      });
+
+      document.getElementById('btn-recheck').addEventListener('click', function () {
+        document.getElementById('selfcheck-box').style.display = 'flex';
+        checkAllOk = !checkAllOk;
+        selfChecks[1] = checkAllOk
+          ? { name: 'SIP 中继注册', status: 'ok', label: '已恢复', detail: '华东电信主线 + 上海联通 #2 正常' }
+          : { name: 'SIP 中继注册', status: 'warn', label: '备线抖动', detail: '主线正常 · 上海联通 #2 503' };
+        selfChecks[4] = checkAllOk
+          ? { name: 'Webhook 回调队列', status: 'ok', label: '队列清空', detail: '即时/延时回调成功率 100%' }
+          : { name: 'Webhook 回调队列', status: 'warn', label: '3 条死信', detail: '目标超时 502 · 待补推' };
+        renderSelfChecks();
+        toast(checkAllOk ? '启动自检完成：5/5 全部恢复正常' : '启动自检完成：发现 2 项链路告警');
+      });
+
+      // 2. Elastic AI seat simulator
+      var isBusyPeak = false;
+      function togglePeakSim() {
+        isBusyPeak = !isBusyPeak;
+        var cur = isBusyPeak ? 50 : 38;
+        var pct = isBusyPeak ? 100 : 76;
+        document.getElementById('kpi-conc-cur').textContent = String(cur);
+        document.getElementById('kpi-conc-pct').textContent = pct + '%';
+        document.getElementById('kpi-conc-pct').className = 'bt-tag ' + (isBusyPeak ? 'danger' : 'accent');
+        var bar = document.getElementById('kpi-conc-bar');
+        bar.style.width = pct + '%';
+        bar.className = 'ov-bar-fill' + (isBusyPeak ? ' danger' : '');
+        document.getElementById('kpi-conc-sub').textContent = isBusyPeak
+          ? '已触达租户并发上限 50 路 · 非高优外呼已切弹性缓拨'
+          : '华东电信主线 26 · 华南移动 12';
+
+        var eBadge = document.getElementById('kpi-elastic-badge');
+        eBadge.textContent = isBusyPeak ? '忙碌降配' : '空闲超配';
+        eBadge.className = 'bt-tag ' + (isBusyPeak ? 'warn' : 'ok');
+        document.getElementById('kpi-elastic-val').textContent = isBusyPeak ? '0' : '+12';
+        document.getElementById('kpi-elastic-sub').textContent = isBusyPeak
+          ? '高峰降配保护中 · 优先保障呼入与 VIP 回访通路'
+          : '当前可超配 20% 并发 · 触顶自动切弹性缓拨';
+        document.getElementById('btn-sim-peak').textContent = isBusyPeak
+          ? '恢复常规水位（空闲超配）'
+          : '模拟并发触顶（忙碌降配）';
+        toast(isBusyPeak ? '并发已触顶：弹性 AI 坐席切换为「忙碌降配」' : '并发恢复常规：弹性 AI 坐席切换为「空闲超配」');
+      }
+      document.getElementById('btn-sim-peak').addEventListener('click', togglePeakSim);
+      document.getElementById('kpi-elastic-card').addEventListener('click', togglePeakSim);
+
+      // 3. Live call queue preview data
+      var liveCalls = [
+        { id: 'c1', phone: '138****4921', name: '陈明远', dir: 'outbound', robot: '华东区续费提醒助手 v2.3', sec: 112, status: '待人工接管', statusCls: 'danger', verdict: '敏感词升级 · 情绪负向', takeover: true },
+        { id: 'c2', phone: '159****8830', name: '林晓雯', dir: 'outbound', robot: '华东区续费提醒助手 v2.3', sec: 68, status: '通话中', statusCls: 'ok', verdict: 'A 类高意向 · 询问年度折扣', takeover: false },
+        { id: 'c3', phone: '136****2047', name: '周志强', dir: 'inbound', robot: '企业售后呼入接待 v1.8', sec: 145, status: '待人工接管', statusCls: 'danger', verdict: 'VIP 回头客 · 要求人工处理', takeover: true },
+        { id: 'c4', phone: '186****7712', name: '赵雅楠', dir: 'outbound', robot: '大客户满意度调研 v3.1', sec: 41, status: '通话中', statusCls: 'ok', verdict: 'B 类常规反馈 · 评分 4.5', takeover: false },
+        { id: 'c5', phone: '139****6158', name: '孙建国', dir: 'inbound', robot: '企业售后呼入接待 v1.8', sec: 89, status: '待人工接管', statusCls: 'warn', verdict: '重述达 3 次 · 触发转人工', takeover: true },
+        { id: 'c6', phone: '177****3309', name: '吴静怡', dir: 'outbound', robot: '华东区续费提醒助手 v2.3', sec: 27, status: '通话中', statusCls: 'accent', verdict: '开场确认中 · 第 2 轮', takeover: false }
+      ];
+      var liveFilter = 'all';
+
+      function fmtSec(s) {
+        var m = Math.floor(s / 60);
+        var r = s % 60;
+        return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+      }
+
+      function renderLiveCalls() {
+        var rows = liveCalls.filter(function (c) {
+          if (liveFilter === 'takeover') return c.takeover;
+          if (liveFilter === 'outbound') return c.dir === 'outbound';
+          if (liveFilter === 'inbound') return c.dir === 'inbound';
+          return true;
+        });
+        document.getElementById('live-count-tag').textContent = rows.length + ' 通进行中';
+        var tbody = document.getElementById('live-calls-tbody');
+        tbody.innerHTML = rows.map(function (c) {
+          var dirTag = c.dir === 'inbound' ? '<span class="bt-tag accent">呼入</span>' : '<span class="bt-tag">外呼</span>';
+          return '<tr class="ov-call-row" data-call-id="' + c.id + '">' +
+            '<td class="ov-mono">' + c.phone + ' ' + dirTag + '</td>' +
+            '<td><strong>' + c.name + '</strong></td>' +
+            '<td>' + c.robot + '</td>' +
+            '<td class="ov-mono" data-timer="' + c.id + '">' + fmtSec(c.sec) + '</td>' +
+            '<td><span class="bt-tag ' + c.statusCls + '">' + c.status + '</span></td>' +
+            '<td>' + c.verdict + '</td>' +
+            '<td style="text-align:right;"><span class="ov-row-link">实时转写 →</span></td>' +
+            '</tr>';
+        }).join('');
+
+        Array.prototype.forEach.call(tbody.querySelectorAll('.ov-call-row'), function (tr) {
+          tr.addEventListener('click', function () {
+            navTo('03-outbound.html', '#call-drawer');
+          });
+        });
+      }
+
+      document.getElementById('live-filter-tabs').addEventListener('click', function (e) {
+        var btn = e.target.closest('.bt-tab');
+        if (!btn) return;
+        Array.prototype.forEach.call(this.querySelectorAll('.bt-tab'), function (b) { b.classList.remove('on'); });
+        btn.classList.add('on');
+        liveFilter = btn.getAttribute('data-filter');
+        renderLiveCalls();
+      });
+
+      // Live ticking durations
+      setInterval(function () {
+        liveCalls.forEach(function (c) {
+          c.sec += 1;
+          var cell = document.querySelector('[data-timer="' + c.id + '"]');
+          if (cell) cell.textContent = fmtSec(c.sec);
+        });
+      }, 1000);
+
+      // 4. Anomaly Event Alerts
+      var anomalies = [
+        { type: '敏感词升级', cls: 'danger', time: '10:28:14', desc: '客户 陈明远（138****4921）提及“投诉到监管部门”，已标记待人工接管并推送主管。', meta: '来源：华东区续费提醒任务', target: '07-events.html' },
+        { type: '客户投诉', cls: 'danger', time: '10:24:02', desc: 'VIP 呼入客户 周志强 反馈账单重复扣费，情绪负向置信度 92%，等待人工接听。', meta: '来源：企业售后呼入线', target: '07-events.html' },
+        { type: '线路 SIP 异常', cls: 'warn', time: '10:19:45', desc: '备用中继「上海联通 #2」连续 3 次返回 503，已自动将新外呼切至华东电信主线。', meta: '来源：线路与号池健康探针', target: '08-settings.html', hash: '#trunks' },
+        { type: '黑名单触发', cls: 'accent', time: '10:11:30', desc: '外呼任务「华东区 Q4 续费提醒」命中 2 个全局黑名单号码，已自动拦截并停止轮拨。', meta: '来源：全局黑名单策略', target: '07-events.html' }
+      ];
+
+      function renderAnomalies() {
+        var list = document.getElementById('anomaly-list');
+        list.innerHTML = anomalies.map(function (a, idx) {
+          return '<div class="ov-event-item" data-idx="' + idx + '">' +
+            '<div class="ov-event-top"><span class="bt-tag ' + a.cls + '">' + a.type + '</span><span class="ov-event-time">' + a.time + '</span></div>' +
+            '<div class="ov-event-desc">' + a.desc + '</div>' +
+            '<div class="ov-event-meta"><span>' + a.meta + '</span><span class="ov-row-link">查看处置 →</span></div>' +
+            '</div>';
+        }).join('');
+        Array.prototype.forEach.call(list.querySelectorAll('.ov-event-item'), function (el) {
+          el.addEventListener('click', function () {
+            var item = anomalies[Number(el.getAttribute('data-idx'))];
+            navTo(item.target, item.hash || '');
+          });
+        });
+      }
+
+      // 5. PRD Spec toggle
+      var prdOpen = true;
+      document.getElementById('prd-toggle').addEventListener('click', function () {
+        prdOpen = !prdOpen;
+        document.getElementById('prd-body').classList.toggle('collapsed', !prdOpen);
+        document.getElementById('prd-toggle-btn').textContent = prdOpen ? '收起拆解卡' : '展开拆解卡';
+      });
+
+      renderSelfChecks();
+      renderLiveCalls();
+      renderAnomalies();
+    })();
+  </script>
+</body>
+</html>

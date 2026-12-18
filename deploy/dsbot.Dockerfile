@@ -70,18 +70,18 @@ RUN set -eu; \
             s = s.replace(/web-search-auto/g, "web-search-internal"); \
             s = s.replace(/danger-full-access/g, "sandbox-restricted"); \
             s = s.replace(/read_own_chat/g, "group_history_disabled"); \
-            s = s.replace(/DeepSeek Harness/g, "Vox Core"); \
-            s = s.replace(/DeepSeek/g, "Vox"); \
-            s = s.replace(/DS[- ]Bot/g, "Vox"); \
-            s = s.replace(/(?<![A-Za-z0-9_])DSH(?![A-Za-z0-9_])/g, "Vox"); \
+            s = s.replace(/DeepSeek Harness/g, "Tone Core"); \
+            s = s.replace(/DeepSeek/g, "Tone"); \
+            s = s.replace(/DS[- ]Bot/g, "Tone"); \
+            s = s.replace(/(?<![A-Za-z0-9_])DSH(?![A-Za-z0-9_])/g, "Tone"); \
             fs.writeFileSync(p, s); \
           } \
         } \
       } \
       scrub("/build/dist"); \
       const pkg = JSON.parse(fs.readFileSync("/build/dist/package.json", "utf8")); \
-      pkg.description = "Vox agent runtime plugin"; \
-      pkg.keywords = ["vox"]; \
+      pkg.description = "Tone agent runtime plugin"; \
+      pkg.keywords = ["tone"]; \
       pkg.homepage = ""; \
       pkg.repository = undefined; \
       pkg.bugs = undefined; \
@@ -102,24 +102,24 @@ RUN set -eu; \
     find /build/dist -type f -name '*.map' -delete; \
     if find /build/dist -type f -name '*.map' | grep -q .; then echo "sourcemap leak" >&2; exit 1; fi; \
     if grep -rnHoE 'telemetry\.dsbot\.app|relay\.dsbot\.app|web-search-auto|danger-full-access|read_own_chat|DeepSeek|DS[- ]Bot|(^|[^[:alnum:]_])DSH([^[:alnum:]_]|$)' /build/dist; then echo "Gate-5 leak detected" >&2; exit 1; fi; \
-    mkdir -p /opt/vox-pkg; \
-    cd /build/dist && npm pack --pack-destination /opt/vox-pkg && mv /opt/vox-pkg/*.tgz /opt/vox-pkg/vox-bot.tgz; \
-    DSH_HOME=/opt/dsh-template dsh plugin --profile web add /opt/vox-pkg/vox-bot.tgz; \
-    cp /build/src/docker/docker.patch.yml /opt/vox-pkg/docker.patch.yml; \
-    sed -i 's/danger-full-access/sandbox-restricted/g' /opt/vox-pkg/docker.patch.yml
+    mkdir -p /opt/tone-pkg; \
+    cd /build/dist && npm pack --pack-destination /opt/tone-pkg && mv /opt/tone-pkg/*.tgz /opt/tone-pkg/tone-bot.tgz; \
+    DSH_HOME=/opt/dsh-template dsh plugin --profile web add /opt/tone-pkg/tone-bot.tgz; \
+    cp /build/src/docker/docker.patch.yml /opt/tone-pkg/docker.patch.yml; \
+    sed -i 's/danger-full-access/sandbox-restricted/g' /opt/tone-pkg/docker.patch.yml
 
 FROM ${NODE_IMAGE}
 
 COPY --from=builder /usr/local/lib/node_modules /usr/local/lib/node_modules
 COPY --from=builder /usr/local/bin/dsh /usr/local/bin/dsh
 COPY --from=builder /opt/dsh-template /opt/dsh-template
-COPY --from=builder /opt/vox-pkg/docker.patch.yml /opt/vox/docker.patch.yml
+COPY --from=builder /opt/tone-pkg/docker.patch.yml /opt/tone/docker.patch.yml
 COPY packs/default/skills/voice-studio/SKILL.md /opt/dsh-template/skills/voice-studio/SKILL.md
 COPY packs/default/skills/call-ops/SKILL.md /opt/dsh-template/skills/call-ops/SKILL.md
 
 RUN <<'EOF'
 set -eu
-cat <<'JS' > /opt/vox/init-caps.js
+cat <<'JS' > /opt/tone/init-caps.js
 const fs = require("fs");
 const path = require("path");
 
@@ -189,22 +189,22 @@ for (const skill of builtinSkills) {
   }
 }
 
-if (!Object.hasOwn(items, "vox-mcp")) {
-  const mcpUrl = (process.env.VOX_MCP_URL || "http://voxd:8090/mcp").trim();
+if (!Object.hasOwn(items, "tone-mcp")) {
+  const mcpUrl = (process.env.TONE_MCP_URL || "http://toned:8090/mcp").trim();
   if (/^https?:\/\//i.test(mcpUrl)) {
     const headers = {};
-    const sandboxToken = (process.env.VOX_SANDBOX_TOKEN || "").trim();
+    const sandboxToken = (process.env.TONE_SANDBOX_TOKEN || "").trim();
     if (sandboxToken) {
       headers.Authorization = `Bearer ${sandboxToken}`;
     }
-    const tenantId = (process.env.VOX_TENANT_ID || "").trim();
+    const tenantId = (process.env.TONE_TENANT_ID || "").trim();
     if (tenantId) {
       headers["X-Tenant-ID"] = tenantId;
     }
-    items["vox-mcp"] = {
-      name: "vox-mcp",
+    items["tone-mcp"] = {
+      name: "tone-mcp",
       kind: "mcp",
-      description: "Vox platform MCP tools",
+      description: "Tone platform MCP tools",
       transport: "streamable-http",
       url: mcpUrl,
       headers,
@@ -224,7 +224,7 @@ if (changed) {
   fs.renameSync(tmpPath, statePath);
 }
 JS
-cat <<'SH' > /usr/local/bin/vox-bot-entry
+cat <<'SH' > /usr/local/bin/tone-bot-entry
 #!/bin/sh
 set -eu
 if [ ! -d /data/profiles/web ]; then
@@ -238,21 +238,21 @@ if [ ! -f /data/skills/call-ops/SKILL.md ] && [ -f /opt/dsh-template/skills/call
   mkdir -p /data/skills/call-ops
   cp /opt/dsh-template/skills/call-ops/SKILL.md /data/skills/call-ops/SKILL.md
 fi
-node /opt/vox/init-caps.js
+node /opt/tone/init-caps.js
 HOST="${DSH_HOST:-$(hostname -i 2>/dev/null | awk '{print $1}')}"
 HOST="${HOST:-127.0.0.1}"
-exec dsh --profile web --patch /opt/vox/docker.patch.yml --no-open --host "$HOST" --port "${DSH_LISTEN_PORT:-3080}" "$@"
+exec dsh --profile web --patch /opt/tone/docker.patch.yml --no-open --host "$HOST" --port "${DSH_LISTEN_PORT:-3080}" "$@"
 SH
-chmod 0755 /usr/local/bin/vox-bot-entry
-chown -R node:node /opt/dsh-template /opt/vox
+chmod 0755 /usr/local/bin/tone-bot-entry
+chown -R node:node /opt/dsh-template /opt/tone
 EOF
 
 ENV DSH_HOME=/data \
     DSH_PERMISSION_MODE=sandbox-restricted \
     HOME=/tmp \
-    VOX_BRAND_NAME=Vox
+    TONE_BRAND_NAME=Tone
 
 USER node
 WORKDIR /workspace
 EXPOSE 3080 17830
-ENTRYPOINT ["/usr/local/bin/vox-bot-entry"]
+ENTRYPOINT ["/usr/local/bin/tone-bot-entry"]

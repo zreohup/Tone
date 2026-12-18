@@ -187,7 +187,7 @@ export function LicensesPage() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `vox-${targetTenantId || 'local'}.lic`
+    a.download = `tone-${targetTenantId || 'local'}.lic`
     document.body.appendChild(a)
     a.click()
     a.remove()

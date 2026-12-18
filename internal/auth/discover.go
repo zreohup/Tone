@@ -25,7 +25,7 @@ import (
 	"time"
 )
 
-// EndpointConfig represents a discovered voxd connection target and optional TLS pin.
+// EndpointConfig represents a discovered toned connection target and optional TLS pin.
 type EndpointConfig struct {
 	URL        string `json:"url"`
 	TenantCode string `json:"tenant_code"`
@@ -60,15 +60,15 @@ type DiscoverOpts struct {
 func DefaultEndpointPath() string {
 	switch runtime.GOOS {
 	case "darwin":
-		return "/Library/Application Support/Vox/endpoint.json"
+		return "/Library/Application Support/Tone/endpoint.json"
 	case "windows":
 		base := os.Getenv("ProgramData")
 		if base == "" {
 			base = `C:\ProgramData`
 		}
-		return filepath.Join(base, "Vox", "endpoint.json")
+		return filepath.Join(base, "Tone", "endpoint.json")
 	default:
-		return "/etc/vox/endpoint.json"
+		return "/etc/tone/endpoint.json"
 	}
 }
 
@@ -165,7 +165,7 @@ func PinnedTLSConfig(caSHA256Hex string, base *tls.Config) (*tls.Config, error) 
 	return cfg, nil
 }
 
-// DiscoverSRV queries _voxd._tcp.<domain> SRV + TXT records concurrently with 1200ms timeout.
+// DiscoverSRV queries _toned._tcp.<domain> SRV + TXT records concurrently with 1200ms timeout.
 func DiscoverSRV(ctx context.Context, resolver SRVResolver, domains []string) (EndpointConfig, error) {
 	if resolver == nil {
 		resolver = net.DefaultResolver
@@ -200,7 +200,7 @@ func DiscoverSRV(ctx context.Context, resolver SRVResolver, domains []string) (E
 		wg.Add(1)
 		go func(dom string) {
 			defer wg.Done()
-			_, srvs, err := resolver.LookupSRV(cctx, "voxd", "tcp", dom)
+			_, srvs, err := resolver.LookupSRV(cctx, "toned", "tcp", dom)
 			if err != nil || len(srvs) == 0 {
 				ch <- result{err: fmt.Errorf("srv lookup %s: %w", dom, err)}
 				return
@@ -216,7 +216,7 @@ func DiscoverSRV(ctx context.Context, resolver SRVResolver, domains []string) (E
 				URL:    fmt.Sprintf("https://%s:%d", host, best.Port),
 				Source: "p1_dns_srv",
 			}
-			if txts, tErr := resolver.LookupTXT(cctx, "_voxd._tcp."+dom); tErr == nil {
+			if txts, tErr := resolver.LookupTXT(cctx, "_toned._tcp."+dom); tErr == nil {
 				for _, txt := range txts {
 					for _, part := range strings.Split(txt, ";") {
 						kv := strings.SplitN(strings.TrimSpace(part), "=", 2)
@@ -243,7 +243,7 @@ func DiscoverSRV(ctx context.Context, resolver SRVResolver, domains []string) (E
 			return r.cfg, nil
 		}
 	}
-	return EndpointConfig{}, fmt.Errorf("no _voxd._tcp SRV record found")
+	return EndpointConfig{}, fmt.Errorf("no _toned._tcp SRV record found")
 }
 
 // ReadResolvSearchDomains reads DHCP search/domain suffixes from /etc/resolv.conf.
@@ -511,7 +511,7 @@ func ResolveCloudShortCode(ctx context.Context, portalURL, code string, hc *http
 
 type udpMDNSResolver struct{}
 
-// DiscoverLocal queries _voxd._tcp.local. over multicast UDP 224.0.0.251:5353 with 1500ms timeout.
+// DiscoverLocal queries _toned._tcp.local. over multicast UDP 224.0.0.251:5353 with 1500ms timeout.
 func (udpMDNSResolver) DiscoverLocal(ctx context.Context) (EndpointConfig, error) {
 	cctx, cancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 	defer cancel()
@@ -528,7 +528,7 @@ func (udpMDNSResolver) DiscoverLocal(ctx context.Context) (EndpointConfig, error
 		}
 	}
 
-	query := buildMDNSQuery("_voxd._tcp.local")
+	query := buildMDNSQuery("_toned._tcp.local")
 	dst := &net.UDPAddr{IP: net.IPv4(224, 0, 0, 251), Port: 5353}
 	if _, err := conn.WriteToUDP(query, dst); err != nil {
 		return EndpointConfig{}, fmt.Errorf("send mdns query: %w", err)
@@ -717,7 +717,7 @@ func DiscoverEndpoint(ctx context.Context, opts DiscoverOpts) (EndpointConfig, e
 		}
 	}
 
-	// P3: Local mDNS _voxd._tcp.local. fallback
+	// P3: Local mDNS _toned._tcp.local. fallback
 	mdns := opts.MDNS
 	if mdns == nil {
 		mdns = udpMDNSResolver{}

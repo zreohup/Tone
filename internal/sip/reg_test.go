@@ -38,8 +38,8 @@ func TestRegistrarDigestAuthSymmetricNATLockAndKeepalive(t *testing.T) {
 	const (
 		authUser = "gw_org1_a1b2c3d4"
 		secret   = "AbCdEfGh12345678IjKlMnOp90123456"
-		realm    = "vox"
-		uri      = "sip:vox.local"
+		realm    = "tone"
+		uri      = "sip:tone.local"
 	)
 
 	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
@@ -79,10 +79,10 @@ func TestRegistrarDigestAuthSymmetricNATLockAndKeepalive(t *testing.T) {
 	})
 
 	// 1. Unauthenticated REGISTER -> 401 challenge with nonce.
-	unauth := "REGISTER sip:vox.local SIP/2.0\r\n" +
+	unauth := "REGISTER sip:tone.local SIP/2.0\r\n" +
 		"Via: SIP/2.0/UDP 192.168.1.9:5060;branch=z9hG4bK111;rport\r\n" +
-		"From: <sip:" + authUser + "@vox.local>;tag=1a2b\r\n" +
-		"To: <sip:" + authUser + "@vox.local>\r\n" +
+		"From: <sip:" + authUser + "@tone.local>;tag=1a2b\r\n" +
+		"To: <sip:" + authUser + "@tone.local>\r\n" +
 		"Call-ID: reg-call-1@gw\r\n" +
 		"CSeq: 1 REGISTER\r\n" +
 		"Contact: <sip:" + authUser + "@192.168.1.9:5060>\r\n" +
@@ -114,8 +114,8 @@ func TestRegistrarDigestAuthSymmetricNATLockAndKeepalive(t *testing.T) {
 	authed := fmt.Sprintf(
 		"REGISTER %s SIP/2.0\r\n"+
 			"Via: SIP/2.0/UDP 192.168.1.9:5060;branch=z9hG4bK222;rport\r\n"+
-			"From: <sip:%s@vox.local>;tag=1a2b\r\n"+
-			"To: <sip:%s@vox.local>\r\n"+
+			"From: <sip:%s@tone.local>;tag=1a2b\r\n"+
+			"To: <sip:%s@tone.local>\r\n"+
 			"Call-ID: reg-call-1@gw\r\n"+
 			"CSeq: 2 REGISTER\r\n"+
 			"Contact: <sip:%s@192.168.1.9:5060>\r\n"+

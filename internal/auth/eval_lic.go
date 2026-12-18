@@ -22,7 +22,7 @@ func HostFingerprintSHA256(profile string, anchors HostAnchors) string {
 	var canonical string
 	if prof == "virtualized" {
 		canonical = strings.Join([]string{
-			"vox-fp-v1",
+			"tone-fp-v1",
 			prof,
 			strings.TrimSpace(anchors.SystemUUID),
 			strings.TrimSpace(anchors.DataFSUUID),
@@ -30,7 +30,7 @@ func HostFingerprintSHA256(profile string, anchors HostAnchors) string {
 		}, "|")
 	} else {
 		canonical = strings.Join([]string{
-			"vox-fp-v1",
+			"tone-fp-v1",
 			prof,
 			strings.TrimSpace(anchors.BoardID),
 			strings.TrimSpace(anchors.CPUID),
@@ -70,7 +70,7 @@ func IssueEvalLicense(priv ed25519.PrivateKey, tenantID, orgName, profile string
 	}
 	org := strings.TrimSpace(orgName)
 	if org == "" {
-		org = "Vox Evaluation"
+		org = "Tone Evaluation"
 	}
 
 	var idRand [8]byte

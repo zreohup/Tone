@@ -7,10 +7,10 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ -z "${VOX_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
-  VOX_PG_USER="${USER:-$(whoami)}"
-  VOX_TEST_PG_DSN="postgres://${VOX_PG_USER}@127.0.0.1:5432/vox_test?sslmode=disable"
-  export VOX_TEST_PG_DSN
+if [ -z "${TONE_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+  TONE_PG_USER="${USER:-$(whoami)}"
+  TONE_TEST_PG_DSN="postgres://${TONE_PG_USER}@127.0.0.1:5432/tone_test?sslmode=disable"
+  export TONE_TEST_PG_DSN
 fi
 
 step() {
@@ -37,7 +37,7 @@ run_required_tests() {
   fi
   printf '%s\n' "$out"
   if printf '%s\n' "$out" | grep -q -- '--- SKIP:'; then
-    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 VOX_TEST_PG_DSN is active"
+    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 TONE_TEST_PG_DSN is active"
   fi
   if ! printf '%s\n' "$out" | grep -q -- '--- PASS:'; then
     fail "$label: no matching tests ran ($pkg / $pattern)"
@@ -74,17 +74,17 @@ pass "Check 1/9: lint.sh, ds-bot clean at 9f5c1ee, and filename hygiene passed"
 
 # Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, EnqueueOutboundCall/ClaimCallForDial CAS, route retries, >1000-row SQL stats
 step "Check 2/9: PG17 migrations 001..010, 23/23/23 forced RLS, CAS dial claim, route retries, and SQL stats"
-if [ -z "${VOX_TEST_PG_DSN:-}" ]; then
-  fail "Check 2/9: VOX_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
+if [ -z "${TONE_TEST_PG_DSN:-}" ]; then
+  fail "Check 2/9: TONE_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
 fi
 if [ ! -f migrations/010_call_loop.sql ]; then
   fail "Check 2/9: migrations/010_call_loop.sql missing"
 fi
-if ! grep -q 'vox_sys\.sys_queued_call_tenants()' migrations/010_call_loop.sql; then
-  fail "Check 2/9: vox_sys.sys_queued_call_tenants() missing from migrations/010_call_loop.sql"
+if ! grep -q 'tone_sys\.sys_queued_call_tenants()' migrations/010_call_loop.sql; then
+  fail "Check 2/9: tone_sys.sys_queued_call_tenants() missing from migrations/010_call_loop.sql"
 fi
-if ! grep -q 'OWNER TO vox_sys' migrations/010_call_loop.sql; then
-  fail "Check 2/9: OWNER TO vox_sys missing from migrations/010_call_loop.sql"
+if ! grep -q 'OWNER TO tone_sys' migrations/010_call_loop.sql; then
+  fail "Check 2/9: OWNER TO tone_sys missing from migrations/010_call_loop.sql"
 fi
 run_required_tests "Check 2/9" "./internal/store/..." '^(TestCallLoopMigrationAndRLSInvariants|TestEnqueueOutboundCallAndConcurrentClaimCAS|TestRouteRetryPolicyRoundTripAndClamping|TestGetCallStatsSQLAggregationOver1000Rows)$'
 go test -race -count=1 ./internal/store/...
@@ -93,10 +93,10 @@ pass "Check 2/9: PG17 migrations 001..010, 23/23/23 RLS, CAS claim, route retrie
 # Check 3/9: DialPool 20/20 zero-drop, opt-out skip, batch abort, concurrent single-dial CAS, and unanswered auto-retry scheduling
 step "Check 3/9: DialPool 20/20 zero-drop, opt-out, batch abort, single-dial CAS, and unanswered auto-retry"
 go test -race -count=1 ./internal/trunk/...
-run_required_tests "Check 3/9" "./cmd/voxd/..." '^(TestConcurrentCallQueueAndRecoverQueuedCallsSingleDialPG|TestUnansweredOutboundAutoRetrySchedulingPG)$'
+run_required_tests "Check 3/9" "./cmd/toned/..." '^(TestConcurrentCallQueueAndRecoverQueuedCallsSingleDialPG|TestUnansweredOutboundAutoRetrySchedulingPG)$'
 pass "Check 3/9: DialPool 20/20 zero-drop, single-dial CAS, and unanswered auto-retry scheduling passed"
 
-# Check 4/9: SIP inbound answer+park+media_token, compose 127.0.0.1:8090+VOX_MEDIA_TOKEN, outbound reconnect, dynamic ESLProvider
+# Check 4/9: SIP inbound answer+park+media_token, compose 127.0.0.1:8090+TONE_MEDIA_TOKEN, outbound reconnect, dynamic ESLProvider
 step "Check 4/9: SIP inbound answer+park, compose media auth, outbound reconnect, and dynamic ESLProvider"
 if ! grep -q '<action application="answer"/>' deploy/onprem/freeswitch.xml; then
   fail "Check 4/9: deploy/onprem/freeswitch.xml missing <action application=\"answer\"/>"
@@ -104,8 +104,8 @@ fi
 if ! grep -q '<action application="park"/>' deploy/onprem/freeswitch.xml; then
   fail "Check 4/9: deploy/onprem/freeswitch.xml missing <action application=\"park\"/>"
 fi
-if ! grep -q 'vox_tenant_id=local' deploy/onprem/freeswitch.xml; then
-  fail "Check 4/9: deploy/onprem/freeswitch.xml missing vox_tenant_id=local fallback"
+if ! grep -q 'tone_tenant_id=local' deploy/onprem/freeswitch.xml; then
+  fail "Check 4/9: deploy/onprem/freeswitch.xml missing tone_tenant_id=local fallback"
 fi
 if ! grep -q 'direction=inbound' deploy/onprem/freeswitch.xml; then
   fail "Check 4/9: deploy/onprem/freeswitch.xml missing direction=inbound"
@@ -122,8 +122,8 @@ fi
 if ! grep -q '127\.0\.0\.1:8090:8090' deploy/onprem/compose.yaml; then
   fail "Check 4/9: deploy/onprem/compose.yaml missing 127.0.0.1:8090:8090 binding"
 fi
-if ! grep -q 'VOX_MEDIA_TOKEN' deploy/onprem/compose.yaml; then
-  fail "Check 4/9: deploy/onprem/compose.yaml missing VOX_MEDIA_TOKEN passthrough"
+if ! grep -q 'TONE_MEDIA_TOKEN' deploy/onprem/compose.yaml; then
+  fail "Check 4/9: deploy/onprem/compose.yaml missing TONE_MEDIA_TOKEN passthrough"
 fi
 if [ ! -f internal/sip/stream.go ] || ! grep -q 'api_on_answer' internal/sip/stream.go; then
   fail "Check 4/9: internal/sip/stream.go missing api_on_answer reconnect"
@@ -139,12 +139,12 @@ pass "Check 4/9: SIP inbound answer+park, compose media auth, outbound reconnect
 step "Check 5/9: CallContext, cascade multi-turn memory & steer directive, and dual-ID resolution"
 run_required_tests "Check 5/9" "./internal/speech/..." '^(TestCascadeDriverMultiTurnMemoryAndSteerDirective|TestCascadeHubWarmMemoryAndSteerDirective)$'
 go test -race -count=1 ./internal/speech/...
-run_required_tests "Check 5/9" "./cmd/voxd/..." '^(TestCascadeResponderMultiTurnAndSteerDirective|TestResolveSwitchUUIDDualIDAndTenantIsolation)$'
+run_required_tests "Check 5/9" "./cmd/toned/..." '^(TestCascadeResponderMultiTurnAndSteerDirective|TestResolveSwitchUUIDDualIDAndTenantIsolation)$'
 pass "Check 5/9: CallContext, cascade multi-turn memory & steer directive, and dual-ID resolution passed"
 
 # Check 6/9: Spoken callback patrol -> outbox.Relay -> DialPool -> ESL Originate E2E with real UUIDv7 call_id
 step "Check 6/9: RunDueBriefPatrolOnce -> outbox.Relay -> DialPool -> ESL Originate E2E (real PG17)"
-run_required_tests "Check 6/9" "./cmd/voxd/..." '^TestDueBriefPatrolToDialPoolOriginateE2EPG$'
+run_required_tests "Check 6/9" "./cmd/toned/..." '^TestDueBriefPatrolToDialPoolOriginateE2EPG$'
 pass "Check 6/9: RunDueBriefPatrolOnce to DialPool ESL Originate E2E passed"
 
 # Check 7/9: call.completed salted envelope outbox relay and call-ops skill provisioning
@@ -165,8 +165,8 @@ pass "Check 7/9: outbox call.completed salted envelope and call-ops skill provis
 step "Check 8/9: MCP 5-tool untrusted lock, ESLSupervisor dual-ID transfer, and API Wave 13.1 integration"
 run_required_tests "Check 8/9" "./internal/mcp/..." '^(TestAll10ToolsUnchangedAndCallHubAdds5Tools|TestCallToolsUntrustedTurnSecurityLocks)$'
 go test -race -count=1 ./internal/mcp/...
-run_required_tests "Check 8/9" "./cmd/voxd/..." '^TestTransferCallESLSupervisorDualIDSeatAndDutyPhonePG$'
-go test -race -count=1 ./cmd/voxd/...
+run_required_tests "Check 8/9" "./cmd/toned/..." '^TestTransferCallESLSupervisorDualIDSeatAndDutyPhonePG$'
+go test -race -count=1 ./cmd/toned/...
 run_required_tests "Check 8/9" "./internal/api/..." '^TestWave131BatchesRoutesStatsAndClaim$'
 go test -race -count=1 ./internal/api/...
 pass "Check 8/9: MCP 5-tool lock, ESLSupervisor dual-ID transfer, and API integration passed"

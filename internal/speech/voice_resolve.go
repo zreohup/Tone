@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 const (
@@ -200,7 +200,7 @@ func (r *VoiceResolver) resolveDirect(voice store.Voice, voiceEngine, target str
 			}
 		}
 		if res.TargetModel == "" {
-			res.TargetModel = voxCPMDefaultModel
+			res.TargetModel = toneCPMDefaultModel
 		}
 	case EngineLocalMing:
 		if len(promptWAV) > 0 {
@@ -439,7 +439,7 @@ func builtinLocalVoice(target, gender string, fallback bool, reason string) Reso
 			EngineKind:          EngineLocalVoxCPM,
 			TargetEngine:        EngineLocalVoxCPM,
 			SpeakerRef:          defaultVoxCPMSpeaker(g),
-			TargetModel:         voxCPMDefaultModel,
+			TargetModel:         toneCPMDefaultModel,
 			Gender:              g,
 			Mode:                "voxcpm_preset",
 			CrossEngineFallback: fallback,
@@ -541,7 +541,7 @@ func isCloudTTSEngine(engine string) bool {
 }
 
 func isVoiceNetModeOnPrem() bool {
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 }
 
 func isLocalVoiceEngine(engine string) bool {

@@ -19,7 +19,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
-	"vox/internal/kb"
+	"tone/internal/kb"
 )
 
 const (
@@ -36,8 +36,8 @@ const (
 	RightEvidenceChannel = 1
 
 	DefaultApprovalTTL = 30 * time.Minute
-	TurnHeader         = "X-Vox-Turn-Source"
-	TurnCallIDHeader   = "X-Vox-Call-ID"
+	TurnHeader         = "X-Tone-Turn-Source"
+	TurnCallIDHeader   = "X-Tone-Call-ID"
 	TurnUntrustedVoice = "untrusted_voice"
 )
 
@@ -858,7 +858,7 @@ func isBatchSMS(in SendSMSInput) bool {
 
 func (g *Gateway) buildMCPServer(boundTenant string, withVoiceHub, withCallHub, withQueueHub, withTagHub bool) *mcp.Server {
 	srv := mcp.NewServer(&mcp.Implementation{
-		Name:    "vox-mcp",
+		Name:    "tone-mcp",
 		Version: "3.0.0",
 	}, nil)
 

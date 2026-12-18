@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"vox/internal/tenant"
+	"tone/internal/tenant"
 )
 
 const (
@@ -87,7 +87,7 @@ type CredEntry struct {
 }
 
 // CredResolver resolves ordered encrypted credentials for a tenant and category
-// (typically backed by vox_sys.sys_resolve_provider_cred).
+// (typically backed by tone_sys.sys_resolve_provider_cred).
 type CredResolver interface {
 	ResolveProviderCreds(ctx context.Context, tenantID, category, explicitCredID string) ([]CredEntry, bool, error)
 }
@@ -122,7 +122,7 @@ type credCacheVal struct {
 }
 
 // TenantRouter implements Source with 4-tier governance-locked resolution,
-// vox_cred_epoch hot invalidation, transient secret borrowing, zero-thinking
+// tone_cred_epoch hot invalidation, transient secret borrowing, zero-thinking
 // enforcement, 400ms primary->backup failover, and streaming brand scrubbing.
 type TenantRouter struct {
 	edition       string
@@ -171,7 +171,7 @@ func NewTenantRouter(cfg TenantRouterConfig) *TenantRouter {
 }
 
 // InvalidateTenant evicts all cached encrypted credential envelopes for tenantID
-// (triggered by PG LISTEN vox_cred_epoch notifications).
+// (triggered by PG LISTEN tone_cred_epoch notifications).
 func (r *TenantRouter) InvalidateTenant(tenantID string) {
 	if r == nil {
 		return

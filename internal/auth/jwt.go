@@ -15,11 +15,11 @@ import (
 	"sync"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 const (
-	JWTIssuer         = "voxd"
+	JWTIssuer         = "toned"
 	AccessTokenTTL    = 15 * time.Minute
 	PwdResetTokenTTL  = 300 * time.Second
 	AuthHotCacheTTL   = 30 * time.Second
@@ -285,7 +285,7 @@ func (b *StoreStateBackend) GetUserAuthState(ctx context.Context, tenantID, user
 	return UserAuthState{}, store.ErrNotFound
 }
 
-// GetDeviceAuthState fetches device sess_ver, status, and pub_key via vox_sys.
+// GetDeviceAuthState fetches device sess_ver, status, and pub_key via tone_sys.
 func (b *StoreStateBackend) GetDeviceAuthState(ctx context.Context, tenantID, deviceID string) (DeviceAuthState, error) {
 	if b == nil || b.Store == nil {
 		return DeviceAuthState{}, fmt.Errorf("nil store backend")
@@ -327,9 +327,9 @@ func NewTokenGate(auth *TokenAuthority, kv KV, backend StateBackend) *TokenGate 
 	}
 }
 
-func userVerCacheKey(tid, uid string) string { return "vox:uver:" + tid + ":" + uid }
-func devVerCacheKey(tid, did string) string  { return "vox:dver:" + tid + ":" + did }
-func tenantStatKey(tid string) string        { return "vox:tstatus:" + tid }
+func userVerCacheKey(tid, uid string) string { return "tone:uver:" + tid + ":" + uid }
+func devVerCacheKey(tid, did string) string  { return "tone:dver:" + tid + ":" + did }
+func tenantStatKey(tid string) string        { return "tone:tstatus:" + tid }
 
 // VerifyAccessToken validates signature, scope gate, uver, dver, and tenant status.
 func (g *TokenGate) VerifyAccessToken(ctx context.Context, token, requestPath string) (Claims, error) {

@@ -22,9 +22,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/auth"
-	"vox/internal/seal"
-	"vox/internal/store"
+	"tone/internal/auth"
+	"tone/internal/seal"
+	"tone/internal/store"
 )
 
 func TestEncodeSignedLicenseBlobUnixSecondsAndVerify(t *testing.T) {
@@ -140,12 +140,12 @@ func TestParseFlexLicenseTime(t *testing.T) {
 }
 
 func TestWave10AdminAndLicenseContracts(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 
 	// Reset local users & licenses so we can test bootstrap cleanly.
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	adminPool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
@@ -180,7 +180,7 @@ func TestWave10AdminAndLicenseContracts(t *testing.T) {
 		BootstrapTokenPath: bootFile,
 		LicenseSignPriv:    licPriv,
 		LicensePubKey:      licPub,
-		BrandName:          "Vox Wave10",
+		BrandName:          "Tone Wave10",
 	})
 	if err != nil {
 		t.Fatalf("NewPortal: %v", err)
@@ -251,7 +251,7 @@ func TestWave10AdminAndLicenseContracts(t *testing.T) {
 	tok := loginResp.AccessToken
 	cid := "ws_w10_1"
 	if cl, cErr := p.auth.VerifyJWT(ctx, tok); cErr == nil {
-		_ = kv.Set(ctx, "vox:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, cid+"|", 60*time.Second)
+		_ = kv.Set(ctx, "tone:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, cid+"|", 60*time.Second)
 	}
 
 	// Mint a dedicated ops super_admin session for /api/v1/ops/* endpoints.
@@ -297,7 +297,7 @@ func TestWave10AdminAndLicenseContracts(t *testing.T) {
 	opsTok := opsLoginResp.AccessToken
 	opsCID := "ws_w10_ops"
 	if cl, cErr := p.auth.VerifyJWT(ctx, opsTok); cErr == nil {
-		_ = kv.Set(ctx, "vox:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, opsCID+"|", 60*time.Second)
+		_ = kv.Set(ctx, "tone:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, opsCID+"|", 60*time.Second)
 	}
 
 	// 3. POST /api/v1/ops/licenses/issue with req_hash + expires_at -> lic_base64 verifiable.
@@ -447,7 +447,7 @@ func TestWave10AdminAndLicenseContracts(t *testing.T) {
 	rawReq := httptest.NewRequest(http.MethodPost, "/api/v1/entries/import", bytes.NewReader(rawCSV))
 	rawReq.Header.Set("Content-Type", "text/csv")
 	rawReq.Header.Set("Authorization", "Bearer "+tok)
-	rawReq.Header.Set("X-Vox-PoP", signPoPRequest(t, priv, http.MethodPost, "/api/v1/entries/import", cid, rawCSV, time.Now().UTC()))
+	rawReq.Header.Set("X-Tone-PoP", signPoPRequest(t, priv, http.MethodPost, "/api/v1/entries/import", cid, rawCSV, time.Now().UTC()))
 	rrImp2 := httptest.NewRecorder()
 	p.Handler().ServeHTTP(rrImp2, rawReq)
 	if rrImp2.Code != http.StatusOK || !strings.Contains(rrImp2.Body.String(), `"imported":1`) {

@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/outbox"
-	"vox/internal/store"
+	"tone/internal/outbox"
+	"tone/internal/store"
 )
 
 type spyPubSubKV struct {
@@ -83,7 +83,7 @@ func loginWebSession(t *testing.T, p *Portal, kv KVStore, tenantCode, tenantID, 
 	if err := json.Unmarshal(rr.Body.Bytes(), &authResp); err != nil {
 		t.Fatalf("unmarshal login response: %v", err)
 	}
-	_ = kv.Set(context.Background(), "vox:wss_grace:"+tenantID+":"+authResp.User.ID+":"+authResp.Device.ID, connID+"|192.168.10.20", time.Minute)
+	_ = kv.Set(context.Background(), "tone:wss_grace:"+tenantID+":"+authResp.User.ID+":"+authResp.Device.ID, connID+"|192.168.10.20", time.Minute)
 	return authResp.AccessToken, priv
 }
 
@@ -101,7 +101,7 @@ func TestWSHubEmitCallSteeredAndTransfer(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:local:dev_ws_cl1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:local:dev_ws_cl1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "local",
@@ -131,7 +131,7 @@ func TestWSHubEmitCallSteeredAndTransfer(t *testing.T) {
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
 		"Authorization: Bearer " + toks.AccessToken + "\r\n" +
-		"X-Vox-PoP: " + popHdr + "\r\n\r\n"
+		"X-Tone-PoP: " + popHdr + "\r\n\r\n"
 	if _, wErr := conn.Write([]byte(hs)); wErr != nil {
 		t.Fatalf("write ws handshake: %v", wErr)
 	}
@@ -204,7 +204,7 @@ func TestWSHubEmitCallSteeredAndTransfer(t *testing.T) {
 }
 
 func TestCallLoopDialBatchesAbortAndStats(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)
@@ -473,7 +473,7 @@ func TestCallLoopDialBatchesAbortAndStats(t *testing.T) {
 	if !abortResp.Aborted || abortResp.Status != "aborted" || abortResp.CanceledCount != 2 {
 		t.Fatalf("unexpected abort response: %+v", abortResp)
 	}
-	if flagVal, ok, _ := kv.Get(ctx, "vox:batch_abort:"+tid+":"+batchResp.BatchID); !ok || flagVal != "1" {
+	if flagVal, ok, _ := kv.Get(ctx, "tone:batch_abort:"+tid+":"+batchResp.BatchID); !ok || flagVal != "1" {
 		t.Fatalf("expected Redis abort flag set, got ok=%v val=%q", ok, flagVal)
 	}
 
@@ -609,7 +609,7 @@ func (s *spyClaimMedia) IssueRTCCreds(context.Context, string, string, string, t
 }
 
 func TestWave131BatchesRoutesStatsAndClaim(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)

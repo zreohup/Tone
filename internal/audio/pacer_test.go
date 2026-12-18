@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/audio"
-	"vox/internal/seal"
+	"tone/internal/audio"
+	"tone/internal/seal"
 )
 
 func pcmBytesToInt16(b []byte) []int16 {
@@ -199,7 +199,7 @@ func TestPacerAmbientPreservesLeftChannelBCHWatermark(t *testing.T) {
 		left[i] = int16(math.Round(v))
 	}
 
-	kQIM := []byte("vox-gate20-ambient-watermark-key-32b!")
+	kQIM := []byte("tone-gate20-ambient-watermark-key-32b!")
 	const tenantTag16 uint16 = 0x5A3C
 	const wantWMTag32 int32 = 123456789
 

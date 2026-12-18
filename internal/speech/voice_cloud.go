@@ -92,7 +92,7 @@ func (c *CloudVoiceClient) isOnPrem() bool {
 	if c != nil && strings.EqualFold(strings.TrimSpace(c.edition), "onprem") {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 }
 
 // BailianBuiltinVoices returns the 9 official Bailian cloud preset voices.
@@ -1555,7 +1555,7 @@ func sanitizeBailianPrefix(prefix string) string {
 		}
 	}
 	if b.Len() == 0 {
-		return "vox"
+		return "tone"
 	}
 	return b.String()
 }

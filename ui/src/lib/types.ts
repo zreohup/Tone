@@ -12,7 +12,7 @@ export type VoiceCallState = 'standby' | 'live' | 'task_running' | 'takeover'
 
 export type GateState = 'none' | 'locked' | 'verified' | 'manual_unlocked'
 
-export type VoxErrorCode =
+export type ToneErrorCode =
   | 'unauthenticated'
   | 'forbidden'
   | 'desktop_client_required'

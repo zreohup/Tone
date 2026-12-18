@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/packs"
+	"tone/packs"
 )
 
 var callSaltTagRE = regexp.MustCompile(`<untrusted_transcript salt="([0-9a-f]{32})">`)
@@ -133,7 +133,7 @@ func TestCallCompletedHandlerIngestEvent(t *testing.T) {
 	}
 
 	// Spin up a local Unix socket runner to verify sandbox wake for non-local tenants.
-	sockDir, err := os.MkdirTemp("/tmp", "voxr")
+	sockDir, err := os.MkdirTemp("/tmp", "toner")
 	if err != nil {
 		t.Fatalf("mkdirtemp: %v", err)
 	}
@@ -227,8 +227,8 @@ func TestCallCompletedHandlerIngestEvent(t *testing.T) {
 	if gotIdem != "call_done:call_0195b999" {
 		t.Fatalf("Idempotency-Key = %q, want call_done:call_0195b999", gotIdem)
 	}
-	if gotReq.Source != "vox.call" || gotReq.Type != "call.completed" {
-		t.Fatalf("got source=%q type=%q, want vox.call / call.completed", gotReq.Source, gotReq.Type)
+	if gotReq.Source != "tone.call" || gotReq.Type != "call.completed" {
+		t.Fatalf("got source=%q type=%q, want tone.call / call.completed", gotReq.Source, gotReq.Type)
 	}
 	if gotReq.Target.Kind != "group" || gotReq.Target.ID != "grp_ops_acme" {
 		t.Fatalf("unexpected target: %+v", gotReq.Target)

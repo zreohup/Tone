@@ -13,8 +13,8 @@ import (
 	"sync"
 	"time"
 
-	"vox/internal/llm"
-	"vox/internal/seal"
+	"tone/internal/llm"
+	"tone/internal/seal"
 )
 
 const (
@@ -95,7 +95,7 @@ type speechCacheVal struct {
 }
 
 // TenantSpeechRouter resolves 4-tier governance-locked realtime, ASR, and TTS endpoints
-// with vox_cred_epoch hot invalidation and transient secret borrowing.
+// with tone_cred_epoch hot invalidation and transient secret borrowing.
 type TenantSpeechRouter struct {
 	edition     string
 	netPolicy   seal.NetPolicy
@@ -143,7 +143,7 @@ func (r *TenantSpeechRouter) LiveRouter() *LiveRouter {
 	return r.live
 }
 
-// InvalidateTenant evicts cached encrypted speech credentials for tenantID on vox_cred_epoch notify.
+// InvalidateTenant evicts cached encrypted speech credentials for tenantID on tone_cred_epoch notify.
 func (r *TenantSpeechRouter) InvalidateTenant(tenantID string) {
 	if r == nil {
 		return
@@ -216,7 +216,7 @@ func (r *TenantSpeechRouter) isOnPrem() bool {
 	if r != nil && r.edition == "onprem" {
 		return true
 	}
-	return strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+	return strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 }
 
 func (r *TenantSpeechRouter) policy() seal.NetPolicy {

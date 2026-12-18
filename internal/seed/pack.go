@@ -13,10 +13,10 @@ import (
 )
 
 var (
-	ErrPackUnsealFailed = errors.New("seed: failed to unseal encrypted voxpack")
+	ErrPackUnsealFailed = errors.New("seed: failed to unseal encrypted tonepack")
 )
 
-const voxPackMagic = "VOXPK3"
+const tonePackMagic = "TONEPK3"
 
 // Syntactic marker pairs used to encode 16-bit tenant_tag16 into prompt phrasing.
 var tagSyntaxPairs = [16][2]string{
@@ -72,8 +72,8 @@ func ExtractSyntacticTag16(prompt string) (uint16, bool) {
 	return tag, matched == 16
 }
 
-// CompileVoxPack compiles packDir into an authenticated XChaCha20-Poly1305 .voxpack bundle.
-func CompileVoxPack(packDir string, kPack [32]byte, tenantTag16 uint16) ([]byte, error) {
+// CompileTonePack compiles packDir into an authenticated XChaCha20-Poly1305 .tonepack bundle.
+func CompileTonePack(packDir string, kPack [32]byte, tenantTag16 uint16) ([]byte, error) {
 	pack, err := ReadPack(packDir)
 	if err != nil {
 		return nil, err
@@ -85,26 +85,26 @@ func CompileVoxPack(packDir string, kPack [32]byte, tenantTag16 uint16) ([]byte,
 
 	plain, err := json.Marshal(pack)
 	if err != nil {
-		return nil, fmt.Errorf("marshal voxpack: %w", err)
+		return nil, fmt.Errorf("marshal tonepack: %w", err)
 	}
 	defer clear(plain)
 
 	aead, err := chacha20poly1305.NewX(kPack[:])
 	if err != nil {
-		return nil, fmt.Errorf("init voxpack aead: %w", err)
+		return nil, fmt.Errorf("init tonepack aead: %w", err)
 	}
 	nonce := make([]byte, chacha20poly1305.NonceSizeX)
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, fmt.Errorf("nonce: %w", err)
 	}
-	aad := make([]byte, len(voxPackMagic)+2+len(pack.Code))
-	copy(aad, voxPackMagic)
-	binary.BigEndian.PutUint16(aad[len(voxPackMagic):], tenantTag16)
-	copy(aad[len(voxPackMagic)+2:], pack.Code)
+	aad := make([]byte, len(tonePackMagic)+2+len(pack.Code))
+	copy(aad, tonePackMagic)
+	binary.BigEndian.PutUint16(aad[len(tonePackMagic):], tenantTag16)
+	copy(aad[len(tonePackMagic)+2:], pack.Code)
 
 	ct := aead.Seal(nil, nonce, plain, aad)
-	out := make([]byte, 0, len(voxPackMagic)+2+2+len(pack.Code)+len(nonce)+len(ct))
-	out = append(out, voxPackMagic...)
+	out := make([]byte, 0, len(tonePackMagic)+2+2+len(pack.Code)+len(nonce)+len(ct))
+	out = append(out, tonePackMagic...)
 	var u16 [2]byte
 	binary.BigEndian.PutUint16(u16[:], tenantTag16)
 	out = append(out, u16[:]...)
@@ -116,13 +116,13 @@ func CompileVoxPack(packDir string, kPack [32]byte, tenantTag16 uint16) ([]byte,
 	return out, nil
 }
 
-// UnsealVoxPack decrypts and authenticates an encrypted .voxpack bundle in memory.
-func UnsealVoxPack(blob []byte, kPack [32]byte) (*Pack, uint16, error) {
-	headerMin := len(voxPackMagic) + 4 + chacha20poly1305.NonceSizeX + 16
-	if len(blob) < headerMin || string(blob[:len(voxPackMagic)]) != voxPackMagic {
+// UnsealTonePack decrypts and authenticates an encrypted .tonepack bundle in memory.
+func UnsealTonePack(blob []byte, kPack [32]byte) (*Pack, uint16, error) {
+	headerMin := len(tonePackMagic) + 4 + chacha20poly1305.NonceSizeX + 16
+	if len(blob) < headerMin || string(blob[:len(tonePackMagic)]) != tonePackMagic {
 		return nil, 0, ErrPackUnsealFailed
 	}
-	pos := len(voxPackMagic)
+	pos := len(tonePackMagic)
 	tag16 := binary.BigEndian.Uint16(blob[pos : pos+2])
 	pos += 2
 	codeLen := int(binary.BigEndian.Uint16(blob[pos : pos+2]))
@@ -140,10 +140,10 @@ func UnsealVoxPack(blob []byte, kPack [32]byte) (*Pack, uint16, error) {
 	if err != nil {
 		return nil, 0, ErrPackUnsealFailed
 	}
-	aad := make([]byte, len(voxPackMagic)+2+len(code))
-	copy(aad, voxPackMagic)
-	binary.BigEndian.PutUint16(aad[len(voxPackMagic):], tag16)
-	copy(aad[len(voxPackMagic)+2:], code)
+	aad := make([]byte, len(tonePackMagic)+2+len(code))
+	copy(aad, tonePackMagic)
+	binary.BigEndian.PutUint16(aad[len(tonePackMagic):], tag16)
+	copy(aad[len(tonePackMagic)+2:], code)
 
 	plain, err := aead.Open(nil, nonce, ct, aad)
 	if err != nil {
@@ -161,7 +161,7 @@ func UnsealVoxPack(blob []byte, kPack [32]byte) (*Pack, uint16, error) {
 // DecryptPackPrompt decrypts only the system prompt bytes for ephemeral :18080 injection.
 // Callers must invoke clear() on the returned slice immediately after writing to the upstream stream.
 func DecryptPackPrompt(blob []byte, kPack [32]byte) ([]byte, error) {
-	pack, _, err := UnsealVoxPack(blob, kPack)
+	pack, _, err := UnsealTonePack(blob, kPack)
 	if err != nil {
 		return nil, err
 	}

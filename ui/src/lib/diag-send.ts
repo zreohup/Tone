@@ -83,9 +83,9 @@ function allowReport(fp: string, nowMs: number): boolean {
 function getDiagBridge(): DiagBridge | null {
   if (typeof window === 'undefined') return null
   const g = window as unknown as {
-    go?: { main?: { Bridge?: DiagBridge }; voxapp?: { Bridge?: DiagBridge } }
+    go?: { main?: { Bridge?: DiagBridge }; toneapp?: { Bridge?: DiagBridge } }
   }
-  return g.go?.main?.Bridge ?? g.go?.voxapp?.Bridge ?? null
+  return g.go?.main?.Bridge ?? g.go?.toneapp?.Bridge ?? null
 }
 
 function scrubLogEntry(entry: DiagLogEntry): DiagLogEntry {

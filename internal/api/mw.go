@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type authCtxKey struct{}
@@ -95,14 +95,14 @@ func (p *Portal) rejectSandboxCIDR(next http.Handler) http.Handler {
 }
 
 func isWebClientRequest(r *http.Request) bool {
-	clientHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Vox-Client")))
+	clientHdr := strings.ToLower(strings.TrimSpace(r.Header.Get("X-Tone-Client")))
 	if clientHdr == "web" || clientHdr == "browser" {
 		return true
 	}
-	if clientHdr == "desktop" || clientHdr == "voxapp" {
+	if clientHdr == "desktop" || clientHdr == "toneapp" {
 		return false
 	}
-	if strings.TrimSpace(r.Header.Get("Origin")) != "" && strings.TrimSpace(r.Header.Get("X-Vox-PoP")) == "" {
+	if strings.TrimSpace(r.Header.Get("Origin")) != "" && strings.TrimSpace(r.Header.Get("X-Tone-PoP")) == "" {
 		return true
 	}
 	return false
@@ -129,7 +129,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 
 	// Fast Redis hot cache for revocations (<50ms propagation when invalidated).
 	if p.kv != nil {
-		if verStr, ok, err := p.kv.Get(ctx, "vox:uver:"+claims.TID+":"+claims.UID); err == nil && ok && verStr != "" {
+		if verStr, ok, err := p.kv.Get(ctx, "tone:uver:"+claims.TID+":"+claims.UID); err == nil && ok && verStr != "" {
 			parts := strings.SplitN(verStr, ":", 2)
 			if v, pErr := strconv.Atoi(parts[0]); pErr == nil && v != claims.UVer {
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
@@ -138,7 +138,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 			}
 		}
-		if dverStr, ok, err := p.kv.Get(ctx, "vox:dver:"+claims.TID+":"+claims.DID); err == nil && ok && dverStr != "" {
+		if dverStr, ok, err := p.kv.Get(ctx, "tone:dver:"+claims.TID+":"+claims.DID); err == nil && ok && dverStr != "" {
 			parts := strings.SplitN(dverStr, ":", 2)
 			if v, pErr := strconv.Atoi(parts[0]); pErr == nil && v != claims.DVer {
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
@@ -150,7 +150,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 				return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 			}
 		}
-		if st, ok, err := p.kv.Get(ctx, "vox:tstatus:"+claims.TID); err == nil && ok && st != "active" {
+		if st, ok, err := p.kv.Get(ctx, "tone:tstatus:"+claims.TID); err == nil && ok && st != "active" {
 			return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 		}
 	}
@@ -162,7 +162,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 				if p.kv == nil {
 					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 				}
-				pubB64, ok, kErr := p.kv.Get(ctx, "vox:websess:"+claims.TID+":"+claims.DID)
+				pubB64, ok, kErr := p.kv.Get(ctx, "tone:websess:"+claims.TID+":"+claims.DID)
 				if kErr != nil || !ok || strings.TrimSpace(pubB64) == "" {
 					return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
 				}
@@ -201,7 +201,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 
 		userFound := false
 		if p.kv != nil {
-			if login, ok, kErr := p.kv.Get(ctx, "vox:ulogin:"+claims.TID+":"+claims.UID); kErr == nil && ok && login != "" {
+			if login, ok, kErr := p.kv.Get(ctx, "tone:ulogin:"+claims.TID+":"+claims.UID); kErr == nil && ok && login != "" {
 				if cand, lErr := p.store.AuthLookup(ctx, claims.TID, login); lErr == nil && cand.UserID == claims.UID {
 					if cand.Status != "active" || cand.AuthVer != claims.UVer {
 						return dev, nil, "", "", http.StatusUnauthorized, ErrCodeSessionRevoked, false
@@ -228,7 +228,7 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 					userLogin = u.Login
 					userFound = true
 					if p.kv != nil && u.Login != "" {
-						_ = p.kv.Set(ctx, "vox:ulogin:"+claims.TID+":"+claims.UID, u.Login, 24*time.Hour)
+						_ = p.kv.Set(ctx, "tone:ulogin:"+claims.TID+":"+claims.UID, u.Login, 24*time.Hour)
 					}
 					break
 				}
@@ -240,17 +240,17 @@ func (p *Portal) loadDeviceAndCheckVersions(ctx context.Context, claims *Claims)
 	} else {
 		// When running without PG store in isolated unit tests, check in-memory KV for pubkey/rooms.
 		if p.kv != nil {
-			if pubB64, ok, err := p.kv.Get(ctx, "vox:devpub:"+claims.TID+":"+claims.DID); err == nil && ok {
+			if pubB64, ok, err := p.kv.Get(ctx, "tone:devpub:"+claims.TID+":"+claims.DID); err == nil && ok {
 				dev.ID = claims.DID
 				dev.TenantID = claims.TID
 				dev.Status = "active"
 				dev.SessVer = claims.DVer
 				dev.PubKey = decodeB64Any(pubB64)
 			}
-			if roomsRaw, ok, err := p.kv.Get(ctx, "vox:urooms:"+claims.TID+":"+claims.UID); err == nil && ok && roomsRaw != "" {
+			if roomsRaw, ok, err := p.kv.Get(ctx, "tone:urooms:"+claims.TID+":"+claims.UID); err == nil && ok && roomsRaw != "" {
 				allowedRooms = strings.Split(roomsRaw, ",")
 			}
-			if nameRaw, ok, err := p.kv.Get(ctx, "vox:uname:"+claims.TID+":"+claims.UID); err == nil && ok {
+			if nameRaw, ok, err := p.kv.Get(ctx, "tone:uname:"+claims.TID+":"+claims.UID); err == nil && ok {
 				parts := strings.SplitN(nameRaw, "|", 2)
 				userName = parts[0]
 				if len(parts) == 2 {
@@ -277,7 +277,7 @@ func (p *Portal) requireAuth(opts authOpts, fn func(http.ResponseWriter, *http.R
 		}
 
 		if isWebClientRequest(r) && (claims.Role == "agent" || claims.Role == "supervisor") {
-			writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "agent and supervisor must use voxapp desktop client")
+			writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "agent and supervisor must use toneapp desktop client")
 			return
 		}
 
@@ -344,13 +344,13 @@ func roleAllowed(role string, allowed []string) bool {
 func (p *Portal) revokeSessionImmediate(ctx context.Context, tenantID, userID, deviceID, reason string) {
 	if p.kv != nil {
 		if userID != "" {
-			_, _ = p.kv.IncrWithWindow(ctx, "vox:uver_bump:"+tenantID+":"+userID, 60*time.Second)
-			_ = p.kv.Del(ctx, "vox:uver:"+tenantID+":"+userID)
+			_, _ = p.kv.IncrWithWindow(ctx, "tone:uver_bump:"+tenantID+":"+userID, 60*time.Second)
+			_ = p.kv.Del(ctx, "tone:uver:"+tenantID+":"+userID)
 		}
 		if deviceID != "" {
-			_ = p.kv.Del(ctx, "vox:dver:"+tenantID+":"+deviceID)
+			_ = p.kv.Del(ctx, "tone:dver:"+tenantID+":"+deviceID)
 			if strings.HasPrefix(deviceID, "web_") {
-				_ = p.kv.Del(ctx, "vox:websess:"+tenantID+":"+deviceID)
+				_ = p.kv.Del(ctx, "tone:websess:"+tenantID+":"+deviceID)
 			}
 		}
 	}

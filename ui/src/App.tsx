@@ -18,7 +18,7 @@ function PageFallback() {
   )
 }
 
-function VoxRouter() {
+function ToneRouter() {
   const { route, session, locked, topModal } = useAppStore()
 
   const modalSlot = topModal ? (
@@ -69,7 +69,7 @@ export function App() {
   return (
     <GlassEnvProvider>
       <AppStoreProvider>
-        <VoxRouter />
+        <ToneRouter />
         <Suspense fallback={null}>
           <GlassToaster maxVisible={1} gather={false} />
         </Suspense>

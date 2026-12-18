@@ -71,10 +71,10 @@ func NewSeatHub(kv KV, sipSecret, turnSecret []byte, onEvict EvictHook) *SeatHub
 	}
 }
 
-func seatsZSetKey(tid string) string    { return "vox:seats:" + tid }
-func seatWaitKey(tid string) string     { return "vox:seat_wait:" + tid }
+func seatsZSetKey(tid string) string    { return "tone:seats:" + tid }
+func seatWaitKey(tid string) string     { return "tone:seat_wait:" + tid }
 func shiftUnlockKey(tid, did, uid string) string {
-	return "vox:unlock:" + tid + ":" + did + ":" + uid
+	return "tone:unlock:" + tid + ":" + did + ":" + uid
 }
 
 // AcquireOrRenew atomically prunes expired leases, evicts prior sessions of uid, and acquires/renews seat N.

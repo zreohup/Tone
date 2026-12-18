@@ -8,7 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type onboardTemplate struct {

@@ -7,10 +7,10 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ROOT_DIR="$(CDPATH='' cd -- "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-if [ -z "${VOX_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
-  VOX_PG_USER="${USER:-$(whoami)}"
-  VOX_TEST_PG_DSN="postgres://${VOX_PG_USER}@127.0.0.1:5432/vox_test?sslmode=disable"
-  export VOX_TEST_PG_DSN
+if [ -z "${TONE_TEST_PG_DSN:-}" ] && command -v nc >/dev/null 2>&1 && nc -z 127.0.0.1 5432 >/dev/null 2>&1; then
+  TONE_PG_USER="${USER:-$(whoami)}"
+  TONE_TEST_PG_DSN="postgres://${TONE_PG_USER}@127.0.0.1:5432/tone_test?sslmode=disable"
+  export TONE_TEST_PG_DSN
 fi
 
 step() {
@@ -37,7 +37,7 @@ run_required_tests() {
   fi
   printf '%s\n' "$out"
   if printf '%s\n' "$out" | grep -q -- '--- SKIP:'; then
-    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 VOX_TEST_PG_DSN is active"
+    fail "$label: required test was skipped ($pkg / $pattern); ensure live PG17 TONE_TEST_PG_DSN is active"
   fi
   if ! printf '%s\n' "$out" | grep -q -- '--- PASS:'; then
     fail "$label: no matching tests ran ($pkg / $pattern)"
@@ -74,8 +74,8 @@ pass "Check 1/10: lint.sh (5/5), ds-bot clean at 9f5c1ee, and zero patch filenam
 
 # Check 2/10: PG17 migrations 001..012, 24/24/24 forced RLS, local_omni cred round-trip, and CheckLocalOmniURL
 step "Check 2/10: PG17 migrations 001..012, 24/24/24 forced RLS, local_omni cred round-trip, and CheckLocalOmniURL"
-if [ -z "${VOX_TEST_PG_DSN:-}" ]; then
-  fail "Check 2/10: VOX_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
+if [ -z "${TONE_TEST_PG_DSN:-}" ]; then
+  fail "Check 2/10: TONE_TEST_PG_DSN not set and local PG17 (127.0.0.1:5432) not reachable"
 fi
 if [ ! -f migrations/012_omni_tone.sql ]; then
   fail "Check 2/10: migrations/012_omni_tone.sql missing"
@@ -109,20 +109,20 @@ pass "Check 5/10: DriverLocalOmni http_audio zero-ASR, hybrid_tts, and TTSEmitte
 
 # Check 6/10: Live PG17 media_ws zero-ASR local_omni ch1+ch0 utterances, check_record_evidence(), 51-bit BCH watermark
 step "Check 6/10: Live PG17 media_ws zero-ASR local_omni ch1/ch0 evidence lock and 51-bit BCH watermark"
-run_required_tests "Check 6/10" "./cmd/voxd/..." '^TestMediaWSOnPremLocalOmniZeroASREvidenceAndWatermarkPG$'
+run_required_tests "Check 6/10" "./cmd/toned/..." '^TestMediaWSOnPremLocalOmniZeroASREvidenceAndWatermarkPG$'
 pass "Check 6/10: Live PG17 media_ws zero-ASR local_omni evidence lock and 51-bit BCH watermark passed"
 
 # Check 7/10: Live PG17 media_ws mid-call local_omni -> local_cascade failover + audit
 step "Check 7/10: Live PG17 media_ws mid-call local_omni -> local_cascade failover and audit"
-run_required_tests "Check 7/10" "./cmd/voxd/..." '^TestMediaWSLocalOmniMidCallFallbackToCascadePG$'
+run_required_tests "Check 7/10" "./cmd/toned/..." '^TestMediaWSLocalOmniMidCallFallbackToCascadePG$'
 pass "Check 7/10: Live PG17 media_ws mid-call local_omni -> local_cascade failover and audit passed"
 
-# Check 8/10: Gateway zero-ASR readiness, diag/ops voice_engine_mode, Tone brand metadata, and voxapp
-step "Check 8/10: Gateway vault/readiness/diag/ops_tenants, Tone brand metadata, and cmd/voxapp -race"
+# Check 8/10: Gateway zero-ASR readiness, diag/ops voice_engine_mode, Tone brand metadata, and toneapp
+step "Check 8/10: Gateway vault/readiness/diag/ops_tenants, Tone brand metadata, and cmd/toneapp -race"
 run_required_tests "Check 8/10" "./internal/api/..." '^(TestWave15LocalOmniVaultPolicyAndProbePG|TestWave15ZeroASRReadinessDiagAndOpsTenantsPG|TestWave9MetaProvidersAndPublicCA)$'
 go test -race -count=1 ./internal/api/...
-go test -race -count=1 ./cmd/voxapp/...
-pass "Check 8/10: Gateway local_omni readiness/diag/ops_tenants, Tone brand metadata, and voxapp passed"
+go test -race -count=1 ./cmd/toneapp/...
+pass "Check 8/10: Gateway local_omni readiness/diag/ops_tenants, Tone brand metadata, and toneapp passed"
 
 # Check 9/10: UI typecheck, Vitest (75+ tests incl. omni-tone.test.tsx), and 5D De-AI scan on Wave 15 UI
 step "Check 9/10: UI typecheck, Vitest (75+ tests), and 5D De-AI scan on Wave 15 UI"

@@ -3,7 +3,7 @@ import { encodeQrMatrix, renderQrSvgData, renderQrSvgString } from './qr-svg'
 
 describe('Pure-TS ISO/IEC 18004 QR SVG encoder', () => {
   it('encodes short payloads into Version 1 (21x21) with valid finder patterns', () => {
-    const m = encodeQrMatrix('HELLO-VOX', 'M')
+    const m = encodeQrMatrix('HELLO-TONE', 'M')
     expect(m.length).toBe(21)
     expect(m[0].length).toBe(21)
     // Top-left 7x7 finder outer border dark, inner 5x5 ring light, center 3x3 dark
@@ -20,7 +20,7 @@ describe('Pure-TS ISO/IEC 18004 QR SVG encoder', () => {
   })
 
   it('encodes realistic otpauth://totp URI into scannable vector SVG path', () => {
-    const uri = 'otpauth://totp/Vox:admin@local?secret=MZXW6YTBOI234567ABCDEFGH&issuer=Vox&digits=6&period=30'
+    const uri = 'otpauth://totp/Tone:admin@local?secret=MZXW6YTBOI234567ABCDEFGH&issuer=Tone&digits=6&period=30'
     const data = renderQrSvgData(uri, { ecc: 'M', quietZone: 4 })
     expect(data.size).toBeGreaterThanOrEqual(45) // V5+ (37+8)
     expect(data.viewBox).toBe(`0 0 ${data.size} ${data.size}`)
@@ -35,7 +35,7 @@ describe('Pure-TS ISO/IEC 18004 QR SVG encoder', () => {
   })
 
   it('supports Version 7..10 with version info patterns for longer payloads', () => {
-    const longText = `otpauth://totp/VoxEnterprise:org-admin-01@tenant.example.com?secret=${'A'.repeat(64)}&issuer=VoxEnterprisePlatform`
+    const longText = `otpauth://totp/ToneEnterprise:org-admin-01@tenant.example.com?secret=${'A'.repeat(64)}&issuer=ToneEnterprisePlatform`
     const m = encodeQrMatrix(longText, 'M')
     expect(m.length).toBeGreaterThanOrEqual(45)
     expect((m.length - 17) % 4).toBe(0)

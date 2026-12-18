@@ -1,0 +1,2088 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>统一设置 · Tone × DS Bot</title>
+  <link rel="stylesheet" href="./shared.css" />
+  <style>
+    :root {
+      --set-nav-w: 212px;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      height: 100%;
+      background: var(--bt-main, #fcfcfc);
+      color: var(--bt-ink, #141414);
+      font-family: var(--bt-font, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif);
+      font-size: 13px;
+      line-height: 18px;
+      overflow: hidden;
+    }
+    .set-shell {
+      display: flex;
+      width: 100%;
+      height: 100vh;
+      max-width: 1100px;
+      max-height: 780px;
+      margin: 0 auto;
+      background: var(--bt-main, #fcfcfc);
+      border-radius: 20px;
+      overflow: hidden;
+    }
+    /* When embedded inside index.html 1100x780 modal iframe, fill 100% cleanly */
+    body.in-iframe .set-shell {
+      max-width: none;
+      max-height: none;
+      border-radius: 0;
+    }
+    body.in-iframe #btnCloseModal {
+      display: none;
+    }
+    body.in-iframe .set-topbar-actions {
+      padding-right: 76px;
+    }
+    /* Standalone centering polish */
+    body:not(.in-iframe) {
+      background: color-mix(in srgb, var(--bt-sidebar, #eef3f4) 70%, var(--bt-main, #fcfcfc));
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+      box-sizing: border-box;
+    }
+    body:not(.in-iframe) .set-shell {
+      height: min(780px, calc(100vh - 32px));
+      border: 0.5px solid var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      box-shadow: 0 24px 80px rgba(0, 0, 0, 0.14);
+    }
+
+    /* Left 212px Navigation Rail */
+    .set-nav {
+      width: var(--set-nav-w);
+      flex: 0 0 var(--set-nav-w);
+      background: var(--bt-sidebar, #eef3f4);
+      border-right: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+    }
+    .set-nav-top {
+      padding: 14px 12px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .set-nav-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 4px;
+    }
+    .set-nav-title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .set-search-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .set-search-wrap svg {
+      position: absolute;
+      left: 9px;
+      width: 14px;
+      height: 14px;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.36));
+      pointer-events: none;
+    }
+    .set-search {
+      width: 100%;
+      height: 32px;
+      padding: 0 28px 0 28px;
+      border-radius: 8px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-ink, #141414);
+      font-size: 12px;
+      outline: none;
+      box-sizing: border-box;
+    }
+    .set-search:focus {
+      border-color: var(--bt-accent, #4d6bfe);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent, #4d6bfe) 18%, transparent);
+    }
+    .set-search-kbd {
+      position: absolute;
+      right: 7px;
+      font-size: 10px;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.36));
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      pointer-events: none;
+    }
+    .set-nav-list {
+      flex: 1;
+      overflow-y: auto;
+      padding: 4px 10px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+    .set-nav-group {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 8px 4px;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.42));
+      letter-spacing: 0.02em;
+    }
+    .set-nav-group.voice-grp {
+      color: var(--bt-accent, #4d6bfe);
+      margin-top: 6px;
+      padding-top: 12px;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .set-nav-item {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      height: 34px;
+      padding: 0 10px;
+      border-radius: 10px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.68));
+      font-size: 13px;
+      font-weight: 400;
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      box-sizing: border-box;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+    .set-nav-item svg {
+      width: 15px;
+      height: 15px;
+      flex-shrink: 0;
+      stroke-width: 1.6;
+    }
+    .set-nav-item span.lbl {
+      flex: 1;
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .set-nav-item:hover {
+      background: var(--bt-hover, rgba(119, 119, 119, 0.09));
+      color: var(--bt-ink, #141414);
+    }
+    .set-nav-item.active {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 11%, var(--bt-card, #ffffff));
+      border-color: color-mix(in srgb, var(--bt-accent, #4d6bfe) 36%, transparent);
+      color: var(--bt-accent, #4d6bfe);
+      font-weight: 500;
+    }
+    .set-nav-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--bt-danger, #e02135);
+      flex-shrink: 0;
+    }
+    .set-nav-foot {
+      padding: 10px 14px;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.38));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    /* Right Scrollable Content Pane */
+    .set-main {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      background: var(--bt-main, #fcfcfc);
+    }
+    .set-topbar {
+      height: 52px;
+      flex: 0 0 52px;
+      padding: 0 24px;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .set-topbar-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+    }
+    .set-topbar-title {
+      font-size: 16px;
+      font-weight: 600;
+      margin: 0;
+    }
+    .set-topbar-sub {
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.58));
+    }
+    .set-topbar-actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .set-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 20px 24px 32px;
+      display: flex;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .set-panel {
+      display: none;
+      flex-direction: column;
+      gap: 18px;
+    }
+    .set-panel.active {
+      display: flex;
+    }
+
+    /* Section Cards & Grids */
+    .set-sec {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 12px;
+      padding: 16px;
+      position: relative;
+    }
+    .set-sec-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .set-sec-title {
+      font-size: 14px;
+      font-weight: 600;
+      margin: 0 0 2px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .set-sec-desc {
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.58));
+      margin: 0;
+    }
+    .set-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 11px 0;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .set-row:first-of-type {
+      border-top: none;
+      padding-top: 4px;
+    }
+    .set-row-info {
+      flex: 1;
+      min-width: 0;
+    }
+    .set-row-label {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--bt-ink, #141414);
+    }
+    .set-row-hint {
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.56));
+      margin-top: 2px;
+    }
+    .set-row-ctrl {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-shrink: 0;
+    }
+    .set-grid-2 {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    .set-grid-3 {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .set-metric {
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-main, #fcfcfc);
+    }
+    .set-metric-k {
+      font-size: 11px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.58));
+    }
+    .set-metric-v {
+      font-size: 20px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      margin-top: 4px;
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+    }
+
+    /* Native DS Bot Read-only Banner */
+    .native-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 14px 16px;
+      border-radius: 12px;
+      background: color-mix(in srgb, var(--bt-sidebar, #eef3f4) 75%, var(--bt-card, #ffffff));
+      border: 1px dashed var(--bt-line-2, rgba(20, 20, 20, 0.18));
+    }
+    .native-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 500;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.72));
+    }
+
+    /* Pills & Chips */
+    .pill-group {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .day-pill {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: 999px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.65));
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .day-pill.on {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 12%, var(--bt-card, #ffffff));
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+      font-weight: 500;
+    }
+    .region-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      height: 26px;
+      padding: 0 9px;
+      border-radius: 6px;
+      background: var(--bt-tag-bg, rgba(20, 20, 20, 0.06));
+      color: var(--bt-ink, #141414);
+      font-size: 12px;
+    }
+    .region-chip button {
+      border: none;
+      background: none;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.45));
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 13px;
+      line-height: 1;
+    }
+    .region-chip button:hover {
+      color: var(--bt-danger, #e02135);
+    }
+
+    /* Compact Table Overrides */
+    .set-tbl-wrap {
+      overflow-x: auto;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 10px;
+    }
+    .set-tbl {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+    .set-tbl th {
+      text-align: left;
+      padding: 8px 10px;
+      background: var(--bt-main, #fcfcfc);
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.58));
+      font-weight: 500;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      white-space: nowrap;
+    }
+    .set-tbl td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.06));
+      vertical-align: middle;
+    }
+    .set-tbl tr:last-child td {
+      border-bottom: none;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px;
+    }
+
+    /* Strategy Radio Cards */
+    .strat-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .strat-card {
+      padding: 10px 12px;
+      border-radius: 10px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      background: var(--bt-main, #fcfcfc);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+      transition: border-color 0.14s ease, background 0.14s ease;
+    }
+    .strat-card.on {
+      border-color: var(--bt-accent, #4d6bfe);
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 7%, var(--bt-card, #ffffff));
+    }
+    .strat-card .code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 11px;
+      color: var(--bt-accent, #4d6bfe);
+    }
+
+    /* RBAC Matrix */
+    .rbac-cell {
+      text-align: center;
+      cursor: pointer;
+      user-select: none;
+    }
+    .rbac-dot {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.12));
+      font-size: 12px;
+    }
+    .rbac-dot.on {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 14%, var(--bt-card, #ffffff));
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+      font-weight: 600;
+    }
+    .rbac-dot.locked {
+      opacity: 0.72;
+      cursor: not-allowed;
+    }
+
+    /* Inline Form Box */
+    .inline-form {
+      margin-top: 12px;
+      padding: 12px;
+      border-radius: 10px;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      display: none;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .inline-form.open {
+      display: flex;
+    }
+    .form-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+    .field-lbl {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      font-size: 11.5px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.65));
+      flex: 1;
+      min-width: 140px;
+    }
+
+    /* Switch fallback if shared.css differs slightly */
+    .s-toggle {
+      position: relative;
+      display: inline-flex;
+      align-items: center;
+      width: 36px;
+      height: 20px;
+      border-radius: 999px;
+      border: none;
+      padding: 2px;
+      background: var(--bt-line-2, rgba(20, 20, 20, 0.18));
+      cursor: pointer;
+      transition: background 0.16s ease;
+    }
+    .s-toggle::after {
+      content: "";
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      background: #ffffff;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.18);
+      transform: translateX(0);
+      transition: transform 0.16s ease;
+    }
+    .s-toggle.on {
+      background: var(--bt-accent, #4d6bfe);
+    }
+    .s-toggle.on::after {
+      transform: translateX(16px);
+    }
+    .s-toggle:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    /* Breaker Banner */
+    .breaker-box {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid color-mix(in srgb, var(--bt-green, #00c972) 35%, transparent);
+      background: color-mix(in srgb, var(--bt-green, #00c972) 8%, var(--bt-card, #ffffff));
+    }
+    .breaker-box.tripped {
+      border-color: color-mix(in srgb, var(--bt-danger, #e02135) 45%, transparent);
+      background: color-mix(in srgb, var(--bt-danger, #e02135) 8%, var(--bt-card, #ffffff));
+    }
+
+    /* Collapsible PRD Spec Box at bottom */
+    .prd-fold {
+      margin-top: 6px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      border-radius: 12px;
+      overflow: hidden;
+    }
+    .prd-fold summary {
+      padding: 12px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      list-style: none;
+      background: var(--bt-sidebar, #eef3f4);
+    }
+    .prd-fold summary::-webkit-details-marker { display: none; }
+    .prd-fold-body {
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      font-size: 12px;
+    }
+
+    @media (max-width: 820px) {
+      .set-grid-2, .set-grid-3, .strat-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+  </style>
+</head>
+<body data-page-name="统一设置">
+  <div class="set-shell" role="dialog" aria-label="Tone × DS Bot 统一设置控制台">
+    <!-- Left 212px Navigation -->
+    <aside class="set-nav" aria-label="设置导航">
+      <div class="set-nav-top">
+        <div class="set-nav-head">
+          <span class="set-nav-title">设置</span>
+          <span class="bt-tag">1100×780</span>
+        </div>
+        <div class="set-search-wrap">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><circle cx="9" cy="9" r="5.5"/><path d="M13.2 13.2L17 17" stroke-linecap="round"/></svg>
+          <input id="navSearch" class="set-search" type="text" aria-label="搜索设置项" autocomplete="off" />
+          <span class="set-search-kbd">⌘K</span>
+        </div>
+      </div>
+
+      <nav id="navList" class="set-nav-list">
+        <div class="set-nav-group">
+          <span>原厂 DS Bot（零修改）</span>
+          <span>11</span>
+        </div>
+        <button class="set-nav-item" data-tab="overview" data-kw="概览 状态 汇总 原厂">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
+          <span class="lbl">概览</span>
+        </button>
+        <button class="set-nav-item" data-tab="account" data-kw="账户 登录 身份 租户">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><circle cx="10" cy="7" r="3.2"/><path d="M4.2 16.5c.8-3 3-4.5 5.8-4.5s5 1.5 5.8 4.5" stroke-linecap="round"/></svg>
+          <span class="lbl">账户</span>
+        </button>
+        <button class="set-nav-item" data-tab="general" data-kw="通用 模式切换 语言 快捷键">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><circle cx="10" cy="10" r="2.8"/><path d="M10 3v2M10 15v2M3 10h2M15 10h2M5 5l1.4 1.4M13.6 13.6L15 15M15 5l-1.4 1.4M6.4 13.6L5 15" stroke-linecap="round"/></svg>
+          <span class="lbl">通用</span>
+        </button>
+        <button class="set-nav-item" data-tab="appearance" data-kw="外观 主题 浅色 深色 强调色">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M10 3a7 7 0 1 0 7 7c0-1.1-.8-1.8-1.8-1.8h-1.4a1.5 1.5 0 0 1-1.5-1.5V5.3C12.3 4 11.3 3 10 3z"/></svg>
+          <span class="lbl">外观</span>
+        </button>
+        <button class="set-nav-item" data-tab="models" data-kw="模型 端点 provider 密钥">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M10 3l6 3.5v7L10 17l-6-3.5v-7L10 3z"/><path d="M10 10l6-3.5M10 10v7M10 10L4 6.5"/></svg>
+          <span class="lbl">模型</span>
+        </button>
+        <button class="set-nav-item" data-tab="team" data-kw="团队 协同 群聊 bot">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><circle cx="7.5" cy="7.5" r="2.5"/><circle cx="13.5" cy="8.5" r="2"/><path d="M3.5 16c.6-2.4 2.2-3.6 4-3.6s3.4 1.2 4 3.6M12.5 12.8c1.6.2 2.8 1.2 3.3 3.2" stroke-linecap="round"/></svg>
+          <span class="lbl">团队</span>
+        </button>
+        <button class="set-nav-item" data-tab="connections" data-kw="连接 网关 通道 mcp">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M8 12l4-4M6.5 9.5L4.8 11.2a2.8 2.8 0 0 0 4 4l1.7-1.7M13.5 10.5l1.7-1.7a2.8 2.8 0 0 0-4-4L9.5 6.5" stroke-linecap="round"/></svg>
+          <span class="lbl">连接</span>
+        </button>
+        <button class="set-nav-item" data-tab="tools" data-kw="工具 mcp 权限 能力">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M12.5 4.5a3.5 3.5 0 0 0-4.4 4.4l-4 4a1.5 1.5 0 0 0 2.1 2.1l4-4a3.5 3.5 0 0 0 4.4-4.4l-1.9 1.9-2.1-2.1 1.9-1.9z"/></svg>
+          <span class="lbl">工具</span>
+        </button>
+        <button class="set-nav-item" data-tab="plugins" data-kw="插件 扩展 技能">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M7 3v3M13 3v3M5 6h10v3.5a5 5 0 0 1-10 0V6zM10 14.5V17" stroke-linecap="round"/></svg>
+          <span class="lbl">插件</span>
+        </button>
+        <button class="set-nav-item" data-tab="usage" data-kw="用量 配额 统计 token">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M4 15V9M8 15V5M12 15v-4M16 15V7" stroke-linecap="round"/></svg>
+          <span class="lbl">用量</span>
+        </button>
+        <button class="set-nav-item" data-tab="engine" data-kw="引擎 agent 预设 归档会话">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><rect x="4" y="4" width="12" height="12" rx="2"/><path d="M8 8h4v4H8zM7 2v2M13 2v2M7 16v2M13 16v2M2 7h2M2 13h2M16 7h2M16 13h2" stroke-linecap="round"/></svg>
+          <span class="lbl">引擎</span>
+        </button>
+
+        <div class="set-nav-group voice-grp">
+          <span>语音底座（新增）</span>
+          <span>4</span>
+        </div>
+        <button class="set-nav-item active" data-tab="trunks" data-kw="线路 号池 sip did 并发 禁呼 黑名单 接通率 预警">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M5.5 3.8h2.6l1.1 3.1-1.6 1.2a8.4 8.4 0 0 0 4.3 4.3l1.2-1.6 3.1 1.1v2.6a1.5 1.5 0 0 1-1.6 1.5A11.8 11.8 0 0 1 4 5.4 1.5 1.5 0 0 1 5.5 3.8z"/></svg>
+          <span class="lbl">线路与号池</span>
+        </button>
+        <button class="set-nav-item" data-tab="routing" data-kw="路由 默认值 工作时间 节假日 溢流 acd break 回头客 黏性坐席">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><circle cx="5" cy="5" r="2"/><circle cx="15" cy="5" r="2"/><circle cx="10" cy="15" r="2"/><path d="M7 5h6M6 6.8L9 13.2M14 6.8L11 13.2" stroke-linecap="round"/></svg>
+          <span class="lbl">路由默认值</span>
+        </button>
+        <button class="set-nav-item" data-tab="webhook" data-kw="webhook 回调 即时 延时 签名 密钥 熔断 死信 补推">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M4 10a6 6 0 1 1 12 0M7 10a3 3 0 1 1 6 0M10 10v6" stroke-linecap="round"/></svg>
+          <span class="lbl">Webhook 与回调</span>
+          <span id="dlqNavDot" class="set-nav-dot" title="存在待补推死信事件"></span>
+        </button>
+        <button class="set-nav-item" data-tab="audit" data-kw="成员 权限 角色 矩阵 部门 坐席 审计 日志">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor"><path d="M10 3l6 2.5v4.8c0 3.4-2.4 5.9-6 6.7-3.6-.8-6-3.3-6-6.7V5.5L10 3z"/><path d="M7.5 10l1.7 1.7 3.5-3.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          <span class="lbl">成员权限与日志</span>
+        </button>
+      </nav>
+
+      <div class="set-nav-foot">
+        <span>浙江星瀚云科技</span>
+        <span class="mono">v1.0</span>
+      </div>
+    </aside>
+
+    <!-- Right Main Content Area -->
+    <main class="set-main">
+      <header class="set-topbar">
+        <div class="set-topbar-left">
+          <h1 id="topTitle" class="set-topbar-title">线路与号池</h1>
+          <span id="topSub" class="set-topbar-sub">SIP 中继、DID 主叫号池、并发上限、禁呼地域与全局黑名单组</span>
+        </div>
+        <div class="set-topbar-actions">
+          <button id="btnTheme" class="bt-btn sm" type="button" title="切换深浅色预览">深浅色</button>
+          <button id="btnCloseModal" class="bt-btn sm" type="button" title="Esc 关闭设置">关闭 (Esc)</button>
+        </div>
+      </header>
+
+      <div id="setBody" class="set-body">
+        <!-- ============================================================
+             NATIVE DS BOT TABS (11 tabs, read-only visual preview)
+             ============================================================ -->
+        <section id="panel-native" class="set-panel" data-anno-id="set-native-preserved" data-anno-title="原厂 DS Bot 11 项设置零修改保留">
+          <div class="native-banner">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+                <span class="native-badge">原厂 DS Bot 原生设置，零修改保留</span>
+                <span id="nativeTabTag" class="bt-tag accent">概览</span>
+              </div>
+              <div id="nativeDesc" style="font-size:12.5px;color:var(--bt-ink-2);">
+                该分页直接复用上游 DS Bot 原生设置视图与配置持久化链路，Tone 语音底座不覆盖、不侵入其原有交互与数据结构。
+              </div>
+            </div>
+            <button class="bt-btn sm" type="button" onclick="switchTab('trunks')">前往语音底座 →</button>
+          </div>
+
+          <div id="nativeGeneralExtra" class="set-sec" style="display:none;" data-anno-id="set-native-mode-row" data-anno-title="通用设置 · 双模切换行">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">工作区模式（与左下角 ⇄ 按钮实时同步）</h2>
+                <p class="set-sec-desc">仅在原厂「通用」页底部注入 1 行模式切换控件，保留各自会话与筛选状态。</p>
+              </div>
+              <span class="bt-tag ok">已对接</span>
+            </div>
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">默认启动工作区</div>
+                <div class="set-row-hint">可在「Tone 语音工作台」与「DS Bot 原厂模式」间无损切换，不清空当前草稿。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <select id="defaultModeSelect" class="bt-select" aria-label="默认启动工作区">
+                  <option value="tone">Tone 语音工作台（默认）</option>
+                  <option value="dsbot">DS Bot 原厂模式</option>
+                </select>
+              </div>
+            </div>
+          </div>
+
+          <div class="set-sec">
+            <div class="set-sec-head">
+              <div>
+                <h2 id="nativeCardTitle" class="set-sec-title">原厂配置项占位预览</h2>
+                <p class="set-sec-desc">以下条目仅作视觉拓扑参考，实际运行时由原厂 DS Bot 设置模块渲染。</p>
+              </div>
+              <span class="bt-tag">只读示意</span>
+            </div>
+            <div id="nativeRows"></div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             VOICE BASE TAB 1: 线路与号池 (#trunks)
+             ============================================================ -->
+        <section id="panel-trunks" class="set-panel active">
+          <!-- 1.1 SIP Trunks -->
+          <div class="set-sec" data-anno-id="set-trunks-sip" data-anno-title="线路与号池 · 自有 SIP 中继号线">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">自有 SIP 中继号线</h2>
+                <p class="set-sec-desc">管理外呼/呼入底层 SIP 中继注册状态、通路并发与心跳探活；异常时将在「总览」顶部触发单行告警。</p>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="bt-btn sm" type="button" onclick="probeTrunks()">探测注册状态</button>
+                <button class="bt-btn sm pri" type="button" onclick="toggleBox('addTrunkForm')">+ 新增中继</button>
+              </div>
+            </div>
+
+            <div id="addTrunkForm" class="inline-form">
+              <div class="form-row">
+                <label class="field-lbl">中继名称
+                  <input id="newTrunkName" class="bt-input" type="text" aria-label="中继名称" value="华北联通备用中继" />
+                </label>
+                <label class="field-lbl">SIP 注册地址
+                  <input id="newTrunkHost" class="bt-input mono" type="text" aria-label="SIP 注册地址" value="sip-bj.unicom.example:5061" />
+                </label>
+                <label class="field-lbl" style="max-width:110px;">最大并发
+                  <input id="newTrunkCap" class="bt-input" type="number" min="5" max="500" value="30" aria-label="中继最大并发" />
+                </label>
+              </div>
+              <div style="display:flex;justify-content:flex-end;gap:6px;">
+                <button class="bt-btn sm" type="button" onclick="toggleBox('addTrunkForm')">取消</button>
+                <button class="bt-btn sm pri" type="button" onclick="addTrunk()">保存并注册</button>
+              </div>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>中继名称</th>
+                    <th>注册地址 / 传输协议</th>
+                    <th>状态</th>
+                    <th>当前 / 上限并发</th>
+                    <th>RTT 延迟</th>
+                    <th>启用</th>
+                  </tr>
+                </thead>
+                <tbody id="trunkTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 1.2 DID Caller Pool + Health Alert Rate -->
+          <div class="set-sec" data-anno-id="set-trunks-did" data-anno-title="线路与号池 · DID 主叫号池与健康度预警">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">DID 主叫号码池与健康度预警 <span class="bt-tag accent">explicitNumberWarningNotify</span></h2>
+                <p class="set-sec-desc">按归属地（<code class="mono">belongPlace</code>）与供应商（<code class="mono">supplierName</code>）监控接通率与可用余量，自动轮选健康显号（<code class="mono">didStrategy=1</code>）。</p>
+              </div>
+              <div style="display:flex;gap:6px;align-items:center;">
+                <select id="didPlaceFilter" class="bt-select" aria-label="按归属地筛选" onchange="renderDids()">
+                  <option value="">全部归属地</option>
+                  <option value="上海">上海</option>
+                  <option value="杭州">杭州</option>
+                  <option value="深圳">深圳</option>
+                  <option value="北京">北京</option>
+                </select>
+                <select id="didSupplierFilter" class="bt-select" aria-label="按供应商筛选" onchange="renderDids()">
+                  <option value="">全部供应商</option>
+                  <option value="星瀚电信">星瀚电信</option>
+                  <option value="华东移动">华东移动</option>
+                  <option value="联通政企">联通政企</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="set-grid-3" style="margin-bottom:12px;">
+              <div class="set-metric">
+                <div class="set-metric-k">号码汇总接通率预警线</div>
+                <div class="set-metric-v">
+                  <input id="warnPoolRate" class="bt-input" style="width:68px;height:28px;" type="number" min="1" max="80" value="18" aria-label="号码汇总接通率预警阈值" onchange="saveDidThresholds()" />
+                  <span style="font-size:12px;color:var(--bt-ink-2);">%（当前 34.2%）</span>
+                </div>
+              </div>
+              <div class="set-metric">
+                <div class="set-metric-k">单号码接通率预警线</div>
+                <div class="set-metric-v">
+                  <input id="warnSingleRate" class="bt-input" style="width:68px;height:28px;" type="number" min="1" max="80" value="12" aria-label="单号码接通率预警阈值" onchange="saveDidThresholds()" />
+                  <span style="font-size:12px;color:var(--bt-ink-2);">%（命中 1 个预警）</span>
+                </div>
+              </div>
+              <div class="set-metric">
+                <div class="set-metric-k">可用号码数量下限</div>
+                <div class="set-metric-v">
+                  <input id="warnAvailMin" class="bt-input" style="width:68px;height:28px;" type="number" min="1" max="100" value="5" aria-label="可用号码数量下限" onchange="saveDidThresholds()" />
+                  <span style="font-size:12px;color:var(--bt-ink-2);">个（当前可用 4/5）</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>外显号码 (DID)</th>
+                    <th>归属地 (belongPlace)</th>
+                    <th>供应商 (supplierName)</th>
+                    <th>今日呼叫</th>
+                    <th>接通率 / 健康态</th>
+                    <th>策略外显</th>
+                  </tr>
+                </thead>
+                <tbody id="didTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 1.3 Global Concurrency Cap & Forbidden Regions -->
+          <div class="set-sec" data-anno-id="set-trunks-cap" data-anno-title="线路与号池 · 全局并发上限与禁呼地域">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">全局并发上限与禁呼地域</h2>
+                <p class="set-sec-desc">并发触顶时运行中任务自动切入「弹性缓拨」；禁呼地域在号单导入预检与拨打前双重拦截。</p>
+              </div>
+              <button class="bt-btn sm" type="button" onclick="navTo('01-overview.html')">查看总览并发 →</button>
+            </div>
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">租户全局并发上限（路）</div>
+                <div class="set-row-hint">当前实时占用 <strong id="liveConcText">42 / 80</strong> 路，变更后即时同步「总览」与「外呼任务」调度器。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <input id="capRange" type="range" min="10" max="200" step="5" value="80" aria-label="全局并发上限滑块" oninput="updateCap(this.value)" />
+                <input id="capNum" class="bt-input" style="width:66px;text-align:center;" type="number" min="10" max="200" value="80" aria-label="全局并发上限数值" onchange="updateCap(this.value)" />
+                <button class="bt-btn sm pri" type="button" onclick="commitCap()">应用</button>
+              </div>
+            </div>
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">全局禁呼地域</div>
+                <div class="set-row-hint">号码归属地命中以下省市时，自动拦截并记入预检剔除统计。</div>
+                <div id="regionChips" class="pill-group" style="margin-top:8px;"></div>
+              </div>
+              <div class="set-row-ctrl">
+                <select id="addRegionSelect" class="bt-select" aria-label="选择要添加的禁呼地域">
+                  <option value="北京">北京</option>
+                  <option value="上海">上海</option>
+                  <option value="广东">广东</option>
+                  <option value="新疆">新疆</option>
+                  <option value="西藏">西藏</option>
+                  <option value="青海">青海</option>
+                </select>
+                <button class="bt-btn sm" type="button" onclick="addRegion()">+ 添加</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 1.4 Global Blacklist Groups (5 scopes + 3 expiry modes + batch add + export) -->
+          <div class="set-sec" data-anno-id="set-trunks-blacklist" data-anno-title="线路与号池 · 全局黑名单组（5类作用域与3类有效期）">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">全局黑名单组治理</h2>
+                <p class="set-sec-desc">支持 5 类作用域多选（智能任务 / 全部手动任务 / 在线客服 / 呼入限制 / 指定人工外呼）与 3 类有效期模式；单批加黑上限 ≤ 20 条。</p>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <button class="bt-btn sm" type="button" onclick="exportBlacklist()">导出黑名单清单</button>
+                <button class="bt-btn sm pri" type="button" onclick="toggleBox('batchBlForm')">+ 批量加黑 (≤20)</button>
+              </div>
+            </div>
+
+            <div id="batchBlForm" class="inline-form">
+              <div class="form-row">
+                <label class="field-lbl">目标黑名单组
+                  <select id="blTargetGroup" class="bt-select" aria-label="选择黑名单组"></select>
+                </label>
+                <label class="field-lbl">客户姓名（≤50字，可选）
+                  <input id="blCustName" class="bt-input" type="text" maxlength="50" aria-label="客户姓名" value="王投诉" />
+                </label>
+              </div>
+              <label class="field-lbl">手机号码列表（换行或逗号分隔，单批 ≤ 20 条）
+                <textarea id="blPhones" class="bt-textarea mono" rows="2" aria-label="加黑手机号列表">13800138099, 13912345678</textarea>
+              </label>
+              <label class="field-lbl">加黑备注（≤1000字，超长自动截断）
+                <input id="blRemark" class="bt-input" type="text" maxlength="1000" aria-label="加黑备注" value="客户明确要求不再接收营销外呼" />
+              </label>
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <span id="blValidateHint" style="font-size:11.5px;color:var(--bt-ink-2);">校验规则：自动拦截重复号码与已过期黑名单组</span>
+                <div style="display:flex;gap:6px;">
+                  <button class="bt-btn sm" type="button" onclick="toggleBox('batchBlForm')">取消</button>
+                  <button class="bt-btn sm pri" type="button" onclick="submitBatchBlacklist()">提交加黑</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>黑名单组名称</th>
+                    <th>生效作用域（5类多选）</th>
+                    <th>有效期模式（3类）</th>
+                    <th>号码数</th>
+                    <th>状态</th>
+                  </tr>
+                </thead>
+                <tbody id="blTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             VOICE BASE TAB 2: 路由默认值 (#routing)
+             ============================================================ -->
+        <section id="panel-routing" class="set-panel">
+          <!-- 2.1 Default Business Hours & Holiday Calendar -->
+          <div class="set-sec" data-anno-id="set-routing-hours" data-anno-title="路由默认值 · 默认工作时间与节假日表">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">默认工作时间与节假日表</h2>
+                <p class="set-sec-desc">新创建的呼入技能组与外呼排期将继承以下默认服务时段与法定节假日兜底策略。</p>
+              </div>
+              <button class="bt-btn sm pri" type="button" onclick="saveRoutingAll()">保存路由默认值</button>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">每周默认工作日</div>
+                <div id="workdayPills" class="pill-group" style="margin-top:8px;"></div>
+              </div>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">默认服务时段（自动避让午休）</div>
+                <div class="set-row-hint">非工作时段呼入将自动转交值守 AI 机器人或播放留言提示。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <input id="win1Start" class="bt-input mono" style="width:74px;" value="09:00" aria-label="上午开始时间" />
+                <span>–</span>
+                <input id="win1End" class="bt-input mono" style="width:74px;" value="12:00" aria-label="上午结束时间" />
+                <span style="margin:0 4px;color:var(--bt-ink-3);">|</span>
+                <input id="win2Start" class="bt-input mono" style="width:74px;" value="13:30" aria-label="下午开始时间" />
+                <span>–</span>
+                <input id="win2End" class="bt-input mono" style="width:74px;" value="18:30" aria-label="下午结束时间" />
+              </div>
+            </div>
+
+            <div style="margin-top:12px;">
+              <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+                <span class="set-row-label">法定节假日路由表</span>
+                <button class="bt-btn sm" type="button" onclick="toggleBox('addHolidayForm')">+ 添加节假日</button>
+              </div>
+              <div id="addHolidayForm" class="inline-form" style="margin-bottom:10px;">
+                <div class="form-row">
+                  <label class="field-lbl">节日名称
+                    <input id="holName" class="bt-input" value="端午节" aria-label="节日名称" />
+                  </label>
+                  <label class="field-lbl">日期范围
+                    <input id="holRange" class="bt-input mono" value="2027-06-09 ~ 2027-06-11" aria-label="节日日期范围" />
+                  </label>
+                  <label class="field-lbl">呼入兜底动作
+                    <select id="holAction" class="bt-select" aria-label="节假日呼入兜底动作">
+                      <option value="转 AI 机器人 7×24 值守">转 AI 机器人 7×24 值守</option>
+                      <option value="播放节假日语音并挂机">播放节假日语音并挂机</option>
+                    </select>
+                  </label>
+                </div>
+                <div style="display:flex;justify-content:flex-end;gap:6px;">
+                  <button class="bt-btn sm" type="button" onclick="toggleBox('addHolidayForm')">取消</button>
+                  <button class="bt-btn sm pri" type="button" onclick="addHoliday()">添加</button>
+                </div>
+              </div>
+              <div class="set-tbl-wrap">
+                <table class="set-tbl">
+                  <thead>
+                    <tr>
+                      <th>节日名称</th>
+                      <th>生效日期</th>
+                      <th>外呼策略</th>
+                      <th>呼入兜底动作</th>
+                      <th style="width:68px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody id="holidayTbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2.2 ACD Queue Overflow + 4 Strategies + BREAK Anti-loop -->
+          <div class="set-sec" data-anno-id="set-routing-acd" data-anno-title="路由默认值 · ACD 排队溢流 4 策略与 BREAK 防环">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">ACD 队列溢流与派单策略 <span class="bt-tag accent">BREAK 防死循环</span></h2>
+                <p class="set-sec-desc">对齐统一技能组语音路由模型：4 种溢流策略 + 最大跳数 <code class="mono">BREAK</code> 回退原组保护 + 技能加权与随机派单互斥校验。</p>
+              </div>
+              <button class="bt-btn sm" type="button" onclick="navTo('04-inbound.html')">前往呼入调度 →</button>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">默认开启技能组排队溢流（<code class="mono">speechQueueOverflowSwitch</code>）</div>
+                <div class="set-row-hint">超过阈值后按所选策略溢出至备选技能组；达到最大跳数触发 <code class="mono">BREAK</code> 自动回到原排队组防死循环。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <button id="swOverflow" class="s-toggle on" type="button" aria-label="开启排队溢流" onclick="toggleSwitch(this, '默认排队溢流')"></button>
+              </div>
+            </div>
+
+            <div class="set-grid-3" style="margin:10px 0 12px;">
+              <label class="field-lbl">溢流等待阈值（秒）
+                <input id="overflowSec" class="bt-input" type="number" min="10" max="600" value="45" aria-label="溢流等待阈值秒数" />
+              </label>
+              <label class="field-lbl">最大溢流跳数（超限触发 BREAK）
+                <input id="overflowMaxHops" class="bt-input" type="number" min="1" max="5" value="2" aria-label="最大溢流跳数" />
+              </label>
+              <label class="field-lbl">标准响应 SLA / 话后 ACW（秒）
+                <div style="display:flex;gap:6px;">
+                  <input id="slaRingSec" class="bt-input" type="number" min="5" max="120" value="20" aria-label="标准响应SLA秒数" />
+                  <input id="acwSec" class="bt-input" type="number" min="0" max="300" value="30" aria-label="话后处理ACW秒数" />
+                </div>
+              </label>
+            </div>
+
+            <div>
+              <div class="set-row-label">默认溢出策略（4 选 1 + 运行时 <code class="mono">BREAK</code> 回退兜底）</div>
+              <div id="stratGrid" class="strat-grid"></div>
+            </div>
+
+            <div class="set-row" style="margin-top:12px;">
+              <div class="set-row-info">
+                <div class="set-row-label">基础派单算法（<code class="mono">allocationStrategy</code>）与技能标签加权互斥校验</div>
+                <div id="allocMutexHint" class="set-row-hint">当前算法支持开启技能标签加权优先分配；若切为「2-随机」，加权开关将强制禁用以防脏配置。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <select id="allocStrategy" class="bt-select" aria-label="基础派单算法" onchange="onAllocChange()">
+                  <option value="1">1 · 最大空闲优先</option>
+                  <option value="2">2 · 随机分配</option>
+                  <option value="3">3 · 最小次数优先</option>
+                  <option value="4">4 · 顺序轮询</option>
+                </select>
+                <label style="display:inline-flex;align-items:center;gap:6px;font-size:12px;">
+                  <span>技能加权</span>
+                  <button id="swSkillPrio" class="s-toggle on" type="button" aria-label="技能标签加权优先" onclick="toggleSwitch(this, '技能标签加权优先')"></button>
+                </label>
+              </div>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">顺振溢出与跳过未接坐席</div>
+                <div class="set-row-hint">振铃超时自动顺延下一坐席，并自动跳过刚刚拒接/未接的坐席（<code class="mono">SkipNotAnswerSwitch</code>）。</div>
+              </div>
+              <div class="set-row-ctrl">
+                <button id="swSeqRing" class="s-toggle on" type="button" aria-label="顺振溢出" onclick="toggleSwitch(this, '顺振溢出与跳过未接坐席')"></button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2.3 Repeat-Customer Sticky Agent Default -->
+          <div class="set-sec" data-anno-id="set-routing-sticky" data-anno-title="路由默认值 · 回头客黏性坐席默认策略">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">回头客黏性坐席默认开关</h2>
+                <p class="set-sec-desc">呼入自动查询近期服务历史（<code class="mono">repeat/customer/staff</code>），命中老客优先路由至上次对接坐席并在「呼入调度」标亮「回头客」。</p>
+              </div>
+              <button id="swSticky" class="s-toggle on" type="button" aria-label="回头客黏性坐席默认开关" onclick="toggleSwitch(this, '回头客黏性坐席默认路由')"></button>
+            </div>
+            <div class="set-grid-2">
+              <label class="field-lbl">历史服务回溯窗口
+                <select id="stickyDays" class="bt-select" aria-label="回头客回溯天数">
+                  <option value="7" selected>最近 7 天（推荐）</option>
+                  <option value="15">最近 15 天</option>
+                  <option value="30">最近 30 天</option>
+                </select>
+              </label>
+              <label class="field-lbl">原坐席忙碌时优先等待时长（超时转同技能组）
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <input id="stickyWaitSec" class="bt-input" type="number" min="0" max="60" value="15" aria-label="原坐席忙碌等待秒数" />
+                  <span style="font-size:12px;color:var(--bt-ink-2);white-space:nowrap;">秒</span>
+                </div>
+              </label>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             VOICE BASE TAB 3: Webhook 与回调 (#webhook)
+             ============================================================ -->
+        <section id="panel-webhook" class="set-panel">
+          <!-- 3.1 Instant & Delayed Endpoints + Write-Only Signing Secret -->
+          <div class="set-sec" data-anno-id="set-webhook-endpoints" data-anno-title="Webhook 与回调 · 即时/延时双回调与只写密钥">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">双轨 Webhook 回调配置</h2>
+                <p class="set-sec-desc">仅支持 HTTPS POST（默认 80/443 端口），默认超时 3.5s（建议 200ms 内异步 ACK），请求头固定携带全局幂等键 <code class="mono">requestId</code>。</p>
+              </div>
+              <button class="bt-btn sm pri" type="button" onclick="saveWebhookCfg()">保存回调配置</button>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">即时回调（挂断 &lt;1s 推送）</div>
+                <div class="set-row-hint">推送通话终态、NSD 码、录音索引、任务状态变更与号码预警事件。</div>
+                <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+                  <input id="whInstantUrl" class="bt-input mono" style="flex:1;" value="https://crm.xinghan.example/api/vox/callback/instant" aria-label="即时回调URL" />
+                  <button class="bt-btn sm" type="button" onclick="testWebhook('即时回调')">发送测试事件</button>
+                </div>
+              </div>
+              <div class="set-row-ctrl">
+                <button id="swWhInstant" class="s-toggle on" type="button" aria-label="启用即时回调" onclick="toggleSwitch(this, '即时回调')"></button>
+              </div>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">延时回调（AI 摘要生成 / 人工修正采集值与标签后补推）</div>
+                <div class="set-row-hint">推送 <code class="mono">dialogueTag / businessTag / customerTag / summary</code> 四件套，以及质检员在「记录与质检」改字段/标签触发的 <code class="mono">TagChangeCallbackResult</code>。</div>
+                <div style="margin-top:8px;display:flex;gap:8px;align-items:center;">
+                  <input id="whDelayedUrl" class="bt-input mono" style="flex:1;" value="https://crm.xinghan.example/api/vox/callback/delayed" aria-label="延时回调URL" />
+                  <button class="bt-btn sm" type="button" onclick="testWebhook('延时回调')">发送测试事件</button>
+                </div>
+              </div>
+              <div class="set-row-ctrl">
+                <button id="swWhDelayed" class="s-toggle on" type="button" aria-label="启用延时回调" onclick="toggleSwitch(this, '延时回调')"></button>
+              </div>
+            </div>
+
+            <div class="set-row">
+              <div class="set-row-info">
+                <div class="set-row-label">签名鉴权密钥（HMAC-SHA256 · 只写不回显）</div>
+                <div class="set-row-hint" id="secretStatusText">状态：已配置（<span class="mono">••••••••••••</span> · 系统永不明文回显，仅支持覆盖写入新密钥）</div>
+              </div>
+              <div class="set-row-ctrl">
+                <input id="whSecretInput" class="bt-input mono" style="width:190px;" type="password" autocomplete="new-password" aria-label="输入新签名密钥" />
+                <button class="bt-btn sm" type="button" onclick="rotateSecret()">写入新密钥</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- 3.2 Circuit Breaker Status (30 failures / 30 min) -->
+          <div class="set-sec" data-anno-id="set-webhook-breaker" data-anno-title="Webhook 与回调 · 30次失败/30分钟熔断保护">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">熔断保护状态（30 次连续失败 / 30 分钟熔断）</h2>
+                <p class="set-sec-desc">任一推送成功即清零失败计数；连续失败达 30 次自动熔断 30 分钟保护主呼叫链路，到期自动试探恢复，亦支持人工提前解除。</p>
+              </div>
+              <button class="bt-btn sm" type="button" onclick="simulateBreakerTrip()">模拟触发 30 次熔断</button>
+            </div>
+
+            <div id="breakerBox" class="breaker-box">
+              <div>
+                <div style="display:flex;align-items:center;gap:8px;font-weight:600;">
+                  <span id="breakerBadge" class="bt-tag ok">正常闭合 · 实时投递中</span>
+                  <span class="mono" id="breakerCountText">连续失败计数：2 / 30</span>
+                </div>
+                <div id="breakerDetailText" style="font-size:12px;color:var(--bt-ink-2);margin-top:4px;">
+                  单条事件默认重试 5 次，均失败后自动沉入下方死信补推列表；当前未触发熔断。
+                </div>
+              </div>
+              <button id="btnBreakerRecover" class="bt-btn sm pri" type="button" style="display:none;" onclick="recoverBreaker()">手动提前恢复</button>
+            </div>
+          </div>
+
+          <!-- 3.3 Dead-Letter Queue (pushErrorRequest + 5-min throttle) -->
+          <div class="set-sec" data-anno-id="set-webhook-dlq" data-anno-title="Webhook 与回调 · 死信补推列表与 5 分钟节流">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">死信补推列表 <span class="bt-tag warn">≤ 7 天 · 5 分钟节流</span></h2>
+                <p class="set-sec-desc">同一租户 <strong>5 分钟内仅允许触发 1 次补推</strong>（<code class="mono">pushErrorRequest</code>），触发后最多延迟 1 分钟开始重推。</p>
+              </div>
+              <div style="display:flex;align-items:center;gap:8px;">
+                <span id="throttleBadge" class="bt-tag">节流就绪</span>
+                <button id="btnResetThrottle" class="bt-btn sm" type="button" style="display:none;" onclick="resetThrottle()">重置冷却(演示)</button>
+                <button class="bt-btn sm pri" type="button" onclick="repushAll()">批量补推待处理</button>
+              </div>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>requestId</th>
+                    <th>事件类型</th>
+                    <th>目标回调地址</th>
+                    <th>错误原因</th>
+                    <th>重试</th>
+                    <th>状态</th>
+                    <th style="width:76px;">操作</th>
+                  </tr>
+                </thead>
+                <tbody id="dlqTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             VOICE BASE TAB 4: 成员权限与日志 (#audit)
+             ============================================================ -->
+        <section id="panel-audit" class="set-panel">
+          <!-- 4.1 Department Seats & Role Permission Matrix -->
+          <div class="set-sec" data-anno-id="set-audit-rbac" data-anno-title="成员权限与日志 · 部门坐席与角色权限矩阵">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">部门坐席与角色权限矩阵</h2>
+                <p class="set-sec-desc">租户级 RBAC 最小权限控制；点击矩阵单元格可调整对应角色操作权限，保存后自动记入下方审计日志。</p>
+              </div>
+              <button class="bt-btn sm pri" type="button" onclick="saveRbac()">保存权限矩阵</button>
+            </div>
+
+            <div class="pill-group" style="margin-bottom:12px;">
+              <span class="bt-tag accent">华东外呼一部 · 12 坐席</span>
+              <span class="bt-tag ok">VIP 呼入客服组 · 8 坐席</span>
+              <span class="bt-tag">质检合规组 · 4 坐席</span>
+              <span class="bt-tag">运维与审计 · 2 账号</span>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>能力域 / 敏感操作</th>
+                    <th style="text-align:center;">租户管理员</th>
+                    <th style="text-align:center;">运营主管</th>
+                    <th style="text-align:center;">质检员</th>
+                    <th style="text-align:center;">呼入坐席</th>
+                    <th style="text-align:center;">只读审计</th>
+                  </tr>
+                </thead>
+                <tbody id="rbacTbody"></tbody>
+              </table>
+            </div>
+          </div>
+
+          <!-- 4.2 Immutable Global Audit Log -->
+          <div class="set-sec" data-anno-id="set-audit-log" data-anno-title="成员权限与日志 · 不可篡改全局操作审计日志">
+            <div class="set-sec-head">
+              <div>
+                <h2 class="set-sec-title">不可篡改全局操作审计日志 <span class="bt-tag">只读 · 禁 UPDATE/DELETE</span></h2>
+                <p class="set-sec-desc">自动记录全站机器人发布/回滚、外呼任务启停、线路并发调整、密钥轮换、示例库回收与死信补推；你在本设置页的任何变更都会实时写入此处。</p>
+              </div>
+              <div style="display:flex;gap:6px;">
+                <select id="auditModFilter" class="bt-select" aria-label="按模块筛选审计日志" onchange="renderAudit()">
+                  <option value="">全部模块</option>
+                  <option value="线路与号池">线路与号池</option>
+                  <option value="路由默认值">路由默认值</option>
+                  <option value="Webhook">Webhook</option>
+                  <option value="权限矩阵">权限矩阵</option>
+                  <option value="机器人">机器人</option>
+                  <option value="记录与质检">记录与质检</option>
+                </select>
+                <button class="bt-btn sm" type="button" onclick="exportAudit()">导出审计日志</button>
+              </div>
+            </div>
+
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>时间</th>
+                    <th>操作人 / 角色</th>
+                    <th>模块</th>
+                    <th>对象与变更摘要</th>
+                    <th>结果</th>
+                  </tr>
+                </thead>
+                <tbody id="auditTbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- ============================================================
+             COLLAPSIBLE PRD SPEC & LOGIC CARD (always accessible at bottom)
+             ============================================================ -->
+        <details class="prd-fold" data-anno-id="set-prd-spec" data-anno-title="统一设置 · PRD 功能拆解与跨页联动逻辑卡">
+          <summary>
+            <span>PRD 功能拆解与操作逻辑卡（统一设置控制台 · L2 → L3 → L4）</span>
+            <span class="bt-tag accent">点击展开 / 收起</span>
+          </summary>
+          <div class="prd-fold-body">
+            <div class="set-tbl-wrap">
+              <table class="set-tbl">
+                <thead>
+                  <tr>
+                    <th>L2 模块</th>
+                    <th>L3 核心能力</th>
+                    <th>L4 关键字段与约束</th>
+                    <th>跨页联动目标</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td><strong>原厂 11 项</strong></td>
+                    <td>概览 / 账户 / 通用(含模式行) / 外观 / 模型 / 团队 / 连接 / 工具 / 插件 / 用量 / 引擎</td>
+                    <td>1:1 零修改保留；仅「通用」底部同步模式切换行</td>
+                    <td>DS Bot 原厂模式</td>
+                  </tr>
+                  <tr>
+                    <td><strong>线路与号池</strong></td>
+                    <td>SIP 中继、DID 号池预警、全局并发、禁呼地域、黑名单组</td>
+                    <td><code class="mono">belongPlace/supplierName</code> 接通率预警；黑名单 5 作用域 + 3 有效期；单批加黑 ≤ 20 条</td>
+                    <td><a href="javascript:void(0)" onclick="navTo('01-overview.html')">总览</a> · <a href="javascript:void(0)" onclick="navTo('03-outbound.html')">外呼任务</a> · 导入导出中心</td>
+                  </tr>
+                  <tr>
+                    <td><strong>路由默认值</strong></td>
+                    <td>默认工作时间与节假日、ACD 溢流、回头客黏性坐席</td>
+                    <td>4 大溢流策略 + 运行时 <code class="mono">BREAK</code> 防环；<code class="mono">allocationStrategy=2</code> 与技能加权互斥</td>
+                    <td><a href="javascript:void(0)" onclick="navTo('04-inbound.html')">呼入调度</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>Webhook 与回调</strong></td>
+                    <td>即时(&lt;1s) / 延时双回调、只写密钥、30 次/30 分钟熔断、死信补推</td>
+                    <td>80/443 端口、3.5s 超时、<code class="mono">requestId</code> 幂等；补推 ≤ 7 天且同租户 5 分钟节流 1 次</td>
+                    <td><a href="javascript:void(0)" onclick="navTo('05-records.html')">记录与质检</a> · <a href="javascript:void(0)" onclick="navTo('07-events.html')">事件与线索</a></td>
+                  </tr>
+                  <tr>
+                    <td><strong>成员权限与日志</strong></td>
+                    <td>部门坐席 RBAC 矩阵、不可篡改审计日志</td>
+                    <td>数据库级禁 <code class="mono">UPDATE/DELETE</code>，全站高危变更自动落盘</td>
+                    <td>全站操作闭环</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </details>
+      </div>
+    </main>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      if (window.self !== window.top) {
+        document.body.classList.add('in-iframe');
+      }
+
+      function toast(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+          return;
+        }
+        var el = document.createElement('div');
+        el.textContent = msg;
+        el.style.cssText = 'position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#141414;color:#fff;padding:8px 14px;border-radius:10px;font-size:12px;z-index:9999;box-shadow:0 8px 24px rgba(0,0,0,.22);';
+        document.body.appendChild(el);
+        setTimeout(function () { el.remove(); }, 2600);
+      }
+
+      window.navTo = function (file, hash) {
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          window.ToneProto.navigate(file, hash || '');
+        } else {
+          window.location.href = './' + file + (hash || '');
+        }
+      };
+
+      /* ------------------ State Data ------------------ */
+      var NATIVE_META = {
+        overview:    { title: '概览', sub: '原厂 DS Bot 工作区状态与健康概览', rows: [['本地引擎状态', '已连接 · 127.0.0.1:17830'], ['当前版本', 'DS Bot v0.4.13 原厂核心']] },
+        account:     { title: '账户', sub: '原厂 DS Bot 账户与组织身份', rows: [['当前账号', 'admin@xinghan.cloud'], ['所属组织', '浙江星瀚云科技有限公司']] },
+        general:     { title: '通用', sub: '原厂通用偏好（含双模切换行）', rows: [['界面语言', '简体中文 (zh-CN)'], ['关闭窗口行为', '最小化至系统托盘']] },
+        appearance:  { title: '外观', sub: '原厂主题色、深浅模式与字体密度', rows: [['当前主题', 'DeepSeek（浅色默认）'], ['强调色', '#4d6bfe']] },
+        models:      { title: '模型', sub: '原厂模型端点、热监听路由与密钥链', rows: [['默认对话模型', '由 $DSH_HOME/bot/state.json 热监听接管'], ['本地推理引擎', 'Strata (Qwen4-35B-A3B)']] },
+        team:        { title: '团队', sub: '原厂多 Bot 协同与群聊工作台', rows: [['主 Bot', '业务协同总控'], ['协同群聊数', '3 个活跃工作群']] },
+        connections: { title: '连接', sub: '原厂本地网关与外部通道连接', rows: [['本地网关', 'http://127.0.0.1:17830'], ['审批策略', '敏感操作需确认卡批准']] },
+        tools:       { title: '工具', sub: '原厂 MCP 能力注册与授权管理', rows: [['Tone MCP 工具集', '10 个固定只读/受控语音工具已授权'], ['协议传输', 'streamable-http']] },
+        plugins:     { title: '插件', sub: '原厂插件启停与隔离沙箱', rows: [['已装插件', '原厂托管列表（只读）']] },
+        usage:       { title: '用量', sub: '原厂 Token 消耗与热力图统计', rows: [['本月调用', '由原厂用量面板统计']] },
+        engine:      { title: '引擎', sub: '原厂 Agent 预设与已归档会话管理', rows: [['Agent 预设', '按原厂 registry 加载'], ['已归档会话', '支持一键恢复与清理']] }
+      };
+
+      var VOICE_META = {
+        trunks:  { title: '线路与号池', sub: 'SIP 中继、DID 主叫号池与健康度预警、并发上限、禁呼地域与全局黑名单组' },
+        routing: { title: '路由默认值', sub: '默认工作时间与节假日表、ACD 队列溢流（4 策略 + BREAK 防环）与回头客黏性坐席' },
+        webhook: { title: 'Webhook 与回调', sub: '即时/延时双回调、只写签名密钥、30 次/30 分钟熔断器与死信补推列表' },
+        audit:   { title: '成员权限与日志', sub: '部门坐席 RBAC 权限矩阵与不可篡改全局操作审计日志' }
+      };
+
+      var state = {
+        trunks: [
+          { id: 't1', name: '华东移动主干中继', host: 'sip-sh.cmcc.example:5061 (TLS)', status: 'ok', used: 28, cap: 50, rtt: '16ms', enabled: true },
+          { id: 't2', name: '华南电信备选中继', host: 'sip-gz.chinatelecom.example:5060 (UDP)', status: 'ok', used: 14, cap: 30, rtt: '24ms', enabled: true },
+          { id: 't3', name: '华东备用容灾中继', host: 'sip-hz.backup.example:5061 (TLS)', status: 'warn', used: 0, cap: 20, rtt: '超时', enabled: false }
+        ],
+        dids: [
+          { num: '021-51882011', place: '上海', supplier: '华东移动', calls: 412, rate: 38.4, strategy: true },
+          { num: '0571-86209104', place: '杭州', supplier: '星瀚电信', calls: 385, rate: 41.2, strategy: true },
+          { num: '0755-26904418', place: '深圳', supplier: '联通政企', calls: 298, rate: 31.5, strategy: true },
+          { num: '010-65883320', place: '北京', supplier: '联通政企', calls: 194, rate: 9.8, strategy: true },
+          { num: '0571-86209109', place: '杭州', supplier: '星瀚电信', calls: 120, rate: 28.9, strategy: false }
+        ],
+        cap: 80,
+        regions: ['新疆', '西藏'],
+        blackGroups: [
+          { id: 'bg1', name: '全渠道高危投诉黑名单', scopes: ['1-智能任务', '2-全部手动任务', '3-在线客服', '4-呼入限制', '5-指定人工外呼'], expire: '1-永久有效', count: 1284, expired: false },
+          { id: 'bg2', name: '近期免打扰冷静期（30天）', scopes: ['1-智能任务', '5-指定人工外呼'], expire: '2-指定时长（30天）', count: 462, expired: false },
+          { id: 'bg3', name: 'Q3 临时活动排除名单', scopes: ['1-智能任务'], expire: '3-指定日期（2026-09-30）', count: 95, expired: true }
+        ],
+        blPhonesSet: { 'bg1:13800138000': true },
+        workdays: [1, 2, 3, 4, 5],
+        holidays: [
+          { id: 'h1', name: '元旦', range: '2027-01-01 ~ 2027-01-03', outRule: '全局禁呼', inRule: '转 AI 机器人 7×24 值守' },
+          { id: 'h2', name: '春节', range: '2027-02-05 ~ 2027-02-12', outRule: '全局禁呼', inRule: '播放节假日语音并挂机' },
+          { id: 'h3', name: '劳动节', range: '2027-05-01 ~ 2027-05-05', outRule: '仅允许客户主动预约回拨', inRule: '转 AI 机器人 7×24 值守' }
+        ],
+        overflowStrat: 'CONTACT_MAX_WAITING_TIME',
+        breakerTripped: false,
+        breakerFails: 2,
+        throttleUntil: 0,
+        dlq: [
+          { reqId: 'req_9f82a1c4', type: 'aiCallMsg', url: 'https://crm.xinghan.example/api/vox/callback/instant', err: 'HTTP 502 Bad Gateway', retries: '5 / 5', status: 'pending' },
+          { reqId: 'req_7c10e8b2', type: 'TagChangeCallbackResult', url: 'https://crm.xinghan.example/api/vox/callback/delayed', err: 'Timeout > 3.5s', retries: '5 / 5', status: 'pending' },
+          { reqId: 'req_4a61d903', type: 'explicitNumberWarningNotify', url: 'https://crm.xinghan.example/api/vox/callback/instant', err: 'Connection Refused', retries: '5 / 5', status: 'pending' }
+        ],
+        rbac: [
+          { cap: '机器人发布 / 版本回滚', perms: [1, 1, 0, 0, 0] },
+          { cap: '外呼任务启停 / 审批', perms: [1, 1, 0, 0, 0] },
+          { cap: '通话监听 / 耳语 / 人工接管', perms: [1, 1, 1, 1, 0] },
+          { cap: '录音导出与采集字段人工修正', perms: [1, 1, 1, 0, 0] },
+          { cap: '线路并发、DID 与全局黑名单配置', perms: [1, 0, 0, 0, 0] },
+          { cap: 'Webhook 密钥写入与死信补推', perms: [1, 0, 0, 0, 0] },
+          { cap: '全局操作审计日志只读查看', perms: [1, 1, 1, 0, 1] }
+        ],
+        audits: [
+          { ts: '2026-12-18 10:18:42', actor: '张运维 (租户管理员)', mod: '线路与号池', detail: '调整租户全局并发上限 60 -> 80 路', res: '成功' },
+          { ts: '2026-12-18 09:54:11', actor: '李运营 (运营主管)', mod: '机器人', detail: '发布「续费回访助手」v2.3 至 env=prod 正式态', res: '成功' },
+          { ts: '2026-12-18 09:32:05', actor: '陈质检 (质检员)', mod: '记录与质检', detail: '修正通话 #C-8821 人工标签 B -> A，触发延时回调', res: '成功' },
+          { ts: '2026-12-17 18:10:29', actor: '张运维 (租户管理员)', mod: 'Webhook', detail: '轮换 HMAC-SHA256 签名密钥（只写覆盖）', res: '成功' }
+        ]
+      };
+
+      function nowStr() {
+        var d = new Date();
+        function p(n) { return n < 10 ? '0' + n : '' + n; }
+        return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+      }
+
+      function appendAudit(mod, detail) {
+        state.audits.unshift({ ts: nowStr(), actor: '当前管理员 (租户管理员)', mod: mod, detail: detail, res: '成功' });
+        renderAudit();
+      }
+
+      /* ------------------ Tab Switching & Search ------------------ */
+      window.switchTab = function (tabId) {
+        var items = document.querySelectorAll('.set-nav-item');
+        items.forEach(function (btn) {
+          btn.classList.toggle('active', btn.dataset.tab === tabId);
+        });
+        var panels = document.querySelectorAll('.set-panel');
+        panels.forEach(function (p) { p.classList.remove('active'); });
+
+        if (VOICE_META[tabId]) {
+          document.getElementById('topTitle').textContent = VOICE_META[tabId].title;
+          document.getElementById('topSub').textContent = VOICE_META[tabId].sub;
+          document.getElementById('panel-' + tabId).classList.add('active');
+        } else if (NATIVE_META[tabId]) {
+          var m = NATIVE_META[tabId];
+          document.getElementById('topTitle').textContent = m.title;
+          document.getElementById('topSub').textContent = m.sub;
+          document.getElementById('nativeTabTag').textContent = m.title;
+          document.getElementById('nativeCardTitle').textContent = m.title + ' · 原厂配置项（只读示意）';
+          document.getElementById('nativeGeneralExtra').style.display = tabId === 'general' ? 'block' : 'none';
+          document.getElementById('nativeRows').innerHTML = m.rows.map(function (r) {
+            return '<div class="set-row"><div class="set-row-info"><div class="set-row-label">' + r[0] + '</div></div><div class="set-row-ctrl"><span class="bt-tag">' + r[1] + '</span></div></div>';
+          }).join('');
+          document.getElementById('panel-native').classList.add('active');
+        }
+        document.getElementById('setBody').scrollTop = 0;
+        if (history.replaceState) {
+          history.replaceState(null, '', '#' + tabId);
+        }
+      };
+
+      document.getElementById('navList').addEventListener('click', function (e) {
+        var btn = e.target.closest('.set-nav-item');
+        if (btn && btn.dataset.tab) switchTab(btn.dataset.tab);
+      });
+
+      var navSearch = document.getElementById('navSearch');
+      navSearch.addEventListener('input', function () {
+        var q = navSearch.value.trim().toLowerCase();
+        document.querySelectorAll('.set-nav-item').forEach(function (btn) {
+          var kw = (btn.textContent + ' ' + (btn.dataset.kw || '')).toLowerCase();
+          btn.style.display = !q || kw.indexOf(q) >= 0 ? 'flex' : 'none';
+        });
+      });
+
+      document.addEventListener('keydown', function (e) {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+          e.preventDefault();
+          navSearch.focus();
+          navSearch.select();
+        } else if (e.key === 'Escape') {
+          if (document.activeElement === navSearch && navSearch.value) {
+            navSearch.value = '';
+            navSearch.dispatchEvent(new Event('input'));
+          } else if (window.self !== window.top) {
+            window.parent.postMessage({ type: 'close-settings' }, '*');
+          }
+        }
+      });
+
+      document.getElementById('btnCloseModal').addEventListener('click', function () {
+        if (window.self !== window.top) {
+          window.parent.postMessage({ type: 'close-settings' }, '*');
+        } else {
+          navTo('index.html');
+        }
+      });
+
+      document.getElementById('btnTheme').addEventListener('click', function () {
+        var dark = document.body.hasAttribute('data-ds-dark-theme');
+        if (window.ToneProto && typeof window.ToneProto.setTheme === 'function') {
+          window.ToneProto.setTheme(!dark);
+        } else if (dark) {
+          document.body.removeAttribute('data-ds-dark-theme');
+        } else {
+          document.body.setAttribute('data-ds-dark-theme', '');
+        }
+      });
+
+      window.addEventListener('message', function (e) {
+        if (e.data && e.data.type === 'settings-tab' && e.data.tab) {
+          switchTab(e.data.tab);
+        }
+      });
+
+      window.toggleBox = function (id) {
+        var el = document.getElementById(id);
+        if (el) el.classList.toggle('open');
+      };
+
+      window.toggleSwitch = function (btn, label) {
+        if (btn.disabled) return;
+        btn.classList.toggle('on');
+        var on = btn.classList.contains('on');
+        toast(label + '：已' + (on ? '开启' : '关闭'));
+      };
+
+      /* ------------------ Tab 1: Trunks & DIDs & Blacklist ------------------ */
+      function renderTrunks() {
+        var tb = document.getElementById('trunkTbody');
+        tb.innerHTML = state.trunks.map(function (t, idx) {
+          var badge = t.status === 'ok' ? '<span class="bt-tag ok">已注册</span>' : '<span class="bt-tag warn">注册告警</span>';
+          return '<tr>' +
+            '<td><strong>' + t.name + '</strong></td>' +
+            '<td class="mono">' + t.host + '</td>' +
+            '<td>' + badge + '</td>' +
+            '<td class="mono">' + t.used + ' / ' + t.cap + '</td>' +
+            '<td class="mono">' + t.rtt + '</td>' +
+            '<td><button class="s-toggle ' + (t.enabled ? 'on' : '') + '" type="button" aria-label="启停中继" onclick="toggleTrunk(' + idx + ')"></button></td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      window.toggleTrunk = function (idx) {
+        var t = state.trunks[idx];
+        t.enabled = !t.enabled;
+        t.status = t.enabled ? 'ok' : 'warn';
+        t.rtt = t.enabled ? '19ms' : '已停用';
+        renderTrunks();
+        appendAudit('线路与号池', (t.enabled ? '启用' : '停用') + ' SIP 中继「' + t.name + '」');
+        toast('已' + (t.enabled ? '启用' : '停用') + '中继：' + t.name);
+      };
+
+      window.probeTrunks = function () {
+        state.trunks.forEach(function (t) {
+          if (t.enabled) { t.status = 'ok'; t.rtt = (14 + Math.floor(Math.random() * 12)) + 'ms'; }
+        });
+        renderTrunks();
+        toast('SIP 中继注册心跳探测完成：活跃中继均响应正常');
+      };
+
+      window.addTrunk = function () {
+        var name = document.getElementById('newTrunkName').value.trim();
+        var host = document.getElementById('newTrunkHost').value.trim();
+        var cap = parseInt(document.getElementById('newTrunkCap').value, 10) || 30;
+        if (!name || !host) { toast('请填写中继名称与注册地址'); return; }
+        state.trunks.push({ id: 't' + Date.now(), name: name, host: host + ' (TLS)', status: 'ok', used: 0, cap: cap, rtt: '21ms', enabled: true });
+        renderTrunks();
+        toggleBox('addTrunkForm');
+        appendAudit('线路与号池', '新增 SIP 中继「' + name + '」（并发 ' + cap + ' 路）');
+        toast('已保存并注册中继：' + name);
+      };
+
+      window.renderDids = function () {
+        var pf = document.getElementById('didPlaceFilter').value;
+        var sf = document.getElementById('didSupplierFilter').value;
+        var singleWarn = parseFloat(document.getElementById('warnSingleRate').value) || 12;
+        var rows = state.dids.filter(function (d) {
+          return (!pf || d.place === pf) && (!sf || d.supplier === sf);
+        });
+        document.getElementById('didTbody').innerHTML = rows.map(function (d) {
+          var idx = state.dids.indexOf(d);
+          var health = d.rate < singleWarn
+            ? '<span class="bt-tag danger">' + d.rate + '% · 低接通预警</span>'
+            : '<span class="bt-tag ok">' + d.rate + '% · 健康</span>';
+          return '<tr>' +
+            '<td class="mono"><strong>' + d.num + '</strong></td>' +
+            '<td>' + d.place + '</td>' +
+            '<td>' + d.supplier + '</td>' +
+            '<td class="mono">' + d.calls + '</td>' +
+            '<td>' + health + '</td>' +
+            '<td><button class="s-toggle ' + (d.strategy ? 'on' : '') + '" type="button" aria-label="策略外显开关" onclick="toggleDid(' + idx + ')"></button></td>' +
+          '</tr>';
+        }).join('');
+      };
+
+      window.toggleDid = function (idx) {
+        state.dids[idx].strategy = !state.dids[idx].strategy;
+        renderDids();
+        toast('DID ' + state.dids[idx].num + ' 已' + (state.dids[idx].strategy ? '加入' : '移出') + '策略外显轮选');
+      };
+
+      window.saveDidThresholds = function () {
+        renderDids();
+        toast('号码健康预警阈值已更新并同步至 explicitNumberWarningNotify');
+      };
+
+      window.updateCap = function (v) {
+        var n = Math.max(10, Math.min(200, parseInt(v, 10) || 80));
+        state.cap = n;
+        document.getElementById('capRange').value = n;
+        document.getElementById('capNum').value = n;
+        document.getElementById('liveConcText').textContent = '42 / ' + n;
+      };
+
+      window.commitCap = function () {
+        appendAudit('线路与号池', '更新全局并发上限为 ' + state.cap + ' 路');
+        toast('全局并发上限已生效（' + state.cap + ' 路），总览与外呼任务已同步');
+      };
+
+      function renderRegions() {
+        document.getElementById('regionChips').innerHTML = state.regions.map(function (r, i) {
+          return '<span class="region-chip">' + r + '<button type="button" aria-label="移除' + r + '" onclick="removeRegion(' + i + ')">×</button></span>';
+        }).join('');
+      }
+      window.addRegion = function () {
+        var r = document.getElementById('addRegionSelect').value;
+        if (state.regions.indexOf(r) >= 0) { toast(r + ' 已在禁呼地域中'); return; }
+        state.regions.push(r);
+        renderRegions();
+        appendAudit('线路与号池', '新增全局禁呼地域「' + r + '」');
+        toast('已添加禁呼地域：' + r);
+      };
+      window.removeRegion = function (i) {
+        var r = state.regions.splice(i, 1)[0];
+        renderRegions();
+        appendAudit('线路与号池', '移除全局禁呼地域「' + r + '」');
+        toast('已移除禁呼地域：' + r);
+      };
+
+      function renderBlacklist() {
+        document.getElementById('blTbody').innerHTML = state.blackGroups.map(function (g) {
+          var scopeTags = g.scopes.map(function (s) { return '<span class="bt-tag" style="margin:1px 3px 1px 0;">' + s + '</span>'; }).join('');
+          var st = g.expired ? '<span class="bt-tag danger">已过期</span>' : '<span class="bt-tag ok">生效中</span>';
+          return '<tr><td><strong>' + g.name + '</strong></td><td>' + scopeTags + '</td><td>' + g.expire + '</td><td class="mono">' + g.count + '</td><td>' + st + '</td></tr>';
+        }).join('');
+        var sel = document.getElementById('blTargetGroup');
+        sel.innerHTML = state.blackGroups.map(function (g) {
+          return '<option value="' + g.id + '">' + g.name + (g.expired ? '（已过期）' : '') + '</option>';
+        }).join('');
+      }
+
+      window.submitBatchBlacklist = function () {
+        var gid = document.getElementById('blTargetGroup').value;
+        var grp = state.blackGroups.find(function (g) { return g.id === gid; });
+        var raw = document.getElementById('blPhones').value.trim();
+        var phones = raw ? raw.split(/[\s,，;；]+/).filter(Boolean) : [];
+        if (!phones.length) { toast('请至少输入 1 个手机号'); return; }
+        if (phones.length > 20) { toast('单批加黑上限 ≤ 20 条（当前 ' + phones.length + ' 条）'); return; }
+        if (grp && grp.expired) {
+          document.getElementById('blValidateHint').textContent = '拦截：黑名单组已过期，无法新增成员';
+          toast('提交失败：黑名单组已过期');
+          return;
+        }
+        var added = 0, dup = 0;
+        phones.forEach(function (p) {
+          var key = gid + ':' + p;
+          if (state.blPhonesSet[key]) dup++;
+          else { state.blPhonesSet[key] = true; added++; }
+        });
+        grp.count += added;
+        renderBlacklist();
+        document.getElementById('blValidateHint').textContent = '结果：成功加黑 ' + added + ' 条' + (dup ? '，跳过重复 ' + dup + ' 条（黑名单组ID和手机号码重复）' : '');
+        if (added > 0) appendAudit('线路与号池', '向「' + grp.name + '」批量加黑 ' + added + ' 个号码');
+        toast('批量加黑完成：成功 ' + added + ' 条' + (dup ? '，重复 ' + dup + ' 条' : ''));
+      };
+
+      window.exportBlacklist = function () {
+        appendAudit('线路与号池', '触发全局黑名单清单异步导出');
+        toast('已提交「全局黑名单清单」至顶栏「导入导出中心」');
+      };
+
+      /* ------------------ Tab 2: Routing Defaults ------------------ */
+      var DAYS = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
+      function renderWorkdays() {
+        document.getElementById('workdayPills').innerHTML = DAYS.map(function (d, i) {
+          var idx = i + 1;
+          var on = state.workdays.indexOf(idx) >= 0;
+          return '<button type="button" class="day-pill ' + (on ? 'on' : '') + '" onclick="toggleDay(' + idx + ')">' + d + '</button>';
+        }).join('');
+      }
+      window.toggleDay = function (d) {
+        var pos = state.workdays.indexOf(d);
+        if (pos >= 0) state.workdays.splice(pos, 1);
+        else state.workdays.push(d);
+        renderWorkdays();
+      };
+
+      function renderHolidays() {
+        document.getElementById('holidayTbody').innerHTML = state.holidays.map(function (h, i) {
+          return '<tr><td><strong>' + h.name + '</strong></td><td class="mono">' + h.range + '</td><td>' + h.outRule + '</td><td>' + h.inRule + '</td>' +
+            '<td><button class="bt-btn sm" type="button" onclick="delHoliday(' + i + ')">删除</button></td></tr>';
+        }).join('');
+      }
+      window.addHoliday = function () {
+        var name = document.getElementById('holName').value.trim();
+        var range = document.getElementById('holRange').value.trim();
+        var action = document.getElementById('holAction').value;
+        if (!name || !range) { toast('请填写节日名称与日期'); return; }
+        state.holidays.push({ id: 'h' + Date.now(), name: name, range: range, outRule: '全局禁呼', inRule: action });
+        renderHolidays();
+        toggleBox('addHolidayForm');
+        appendAudit('路由默认值', '新增节假日路由「' + name + '」(' + range + ')');
+        toast('已添加节假日：' + name);
+      };
+      window.delHoliday = function (i) {
+        var h = state.holidays.splice(i, 1)[0];
+        renderHolidays();
+        appendAudit('路由默认值', '删除节假日路由「' + h.name + '」');
+      };
+
+      var OVERFLOW_STRATS = [
+        { code: 'SKILLSET_AVG_QUEUE_TIME', title: '目标组平均等待最短', desc: '优先溢流至历史平均排队耗时最短的关联技能组' },
+        { code: 'CONTACT_QUEUE_SIZE', title: '当前排队人数超阈值', desc: '原组实时等待人数超过阈值即触发溢流分流' },
+        { code: 'CONTACT_MAX_WAITING_TIME', title: '排队时长超 N 秒', desc: '单通来电等待达到上方溢流阈值秒数立即溢流' },
+        { code: 'NEXT_SKILLSET_EXIST_FREE_AGENT', title: '目标组有空闲坐席即溢流', desc: '检测到下游技能组存在空闲坐席时即时接管' }
+      ];
+      function renderStrats() {
+        document.getElementById('stratGrid').innerHTML = OVERFLOW_STRATS.map(function (s) {
+          var on = state.overflowStrat === s.code;
+          return '<div class="strat-card ' + (on ? 'on' : '') + '" onclick="pickStrat(\'' + s.code + '\')">' +
+            '<div style="font-weight:600;">' + s.title + '</div>' +
+            '<div class="code">' + s.code + '</div>' +
+            '<div style="font-size:11.5px;color:var(--bt-ink-2);">' + s.desc + '</div>' +
+          '</div>';
+        }).join('');
+      }
+      window.pickStrat = function (code) {
+        state.overflowStrat = code;
+        renderStrats();
+        toast('已选择溢流策略：' + code);
+      };
+
+      window.onAllocChange = function () {
+        var v = document.getElementById('allocStrategy').value;
+        var sw = document.getElementById('swSkillPrio');
+        var hint = document.getElementById('allocMutexHint');
+        if (v === '2') {
+          sw.classList.remove('on');
+          sw.disabled = true;
+          hint.textContent = '硬约束触发：allocationStrategy=2（随机分配）时，skillPriorityStrategyEnable 必须关闭。';
+          toast('随机派单与技能加权互斥，已自动关闭技能加权');
+        } else {
+          sw.disabled = false;
+          hint.textContent = '当前算法支持开启技能标签加权优先分配；若切为「2-随机」，加权开关将强制禁用以防脏配置。';
+        }
+      };
+
+      window.saveRoutingAll = function () {
+        var sec = document.getElementById('overflowSec').value;
+        var hops = document.getElementById('overflowMaxHops').value;
+        appendAudit('路由默认值', '保存默认工作时间、ACD 溢流（' + state.overflowStrat + ' / ' + sec + 's / BREAK=' + hops + '跳）与回头客策略');
+        toast('路由默认值已保存，呼入调度已同步');
+      };
+
+      /* ------------------ Tab 3: Webhook & Breaker & DLQ ------------------ */
+      window.saveWebhookCfg = function () {
+        appendAudit('Webhook', '更新即时/延时回调地址配置');
+        toast('Webhook 双轨回调配置已保存');
+      };
+
+      window.testWebhook = function (kind) {
+        toast('已向「' + kind + '」发送测试事件（requestId: req_test_' + Math.floor(1000 + Math.random() * 9000) + '），响应 200 OK (64ms)');
+      };
+
+      window.rotateSecret = function () {
+        var inp = document.getElementById('whSecretInput');
+        var val = inp.value.trim();
+        if (val.length < 8) { toast('签名密钥长度至少 8 位'); return; }
+        inp.value = '';
+        document.getElementById('secretStatusText').innerHTML = '状态：已于 ' + nowStr() + ' 更新（<span class="mono">••••••••••••</span> · 零明文回显）';
+        appendAudit('Webhook', '覆盖写入新的 HMAC-SHA256 签名密钥（只写零回显）');
+        toast('签名密钥已加密写入并清空输入框（零明文回显）');
+      };
+
+      function renderBreaker() {
+        var box = document.getElementById('breakerBox');
+        var badge = document.getElementById('breakerBadge');
+        var cnt = document.getElementById('breakerCountText');
+        var det = document.getElementById('breakerDetailText');
+        var btn = document.getElementById('btnBreakerRecover');
+        if (state.breakerTripped) {
+          box.classList.add('tripped');
+          badge.className = 'bt-tag danger';
+          badge.textContent = '已触发熔断 · 暂停推送 30 分钟';
+          cnt.textContent = '连续失败计数：30 / 30';
+          det.textContent = '熔断器已断开以保护主呼叫链路，期间事件均进入下方死信池；到期将自动试探恢复，或点击右侧提前解除。';
+          btn.style.display = 'inline-flex';
+        } else {
+          box.classList.remove('tripped');
+          badge.className = 'bt-tag ok';
+          badge.textContent = '正常闭合 · 实时投递中';
+          cnt.textContent = '连续失败计数：' + state.breakerFails + ' / 30';
+          det.textContent = '单条事件默认重试 5 次，均失败后自动沉入下方死信补推列表；任一推送成功即清零计数。';
+          btn.style.display = 'none';
+        }
+      }
+
+      window.simulateBreakerTrip = function () {
+        state.breakerTripped = true;
+        state.breakerFails = 30;
+        renderBreaker();
+        appendAudit('Webhook', '连续失败达 30 次，自动触发 30 分钟熔断保护');
+        toast('已模拟触发 30 次连续失败熔断（30 分钟）');
+      };
+
+      window.recoverBreaker = function () {
+        state.breakerTripped = false;
+        state.breakerFails = 0;
+        renderBreaker();
+        appendAudit('Webhook', '人工点击提前恢复 Webhook 熔断器，失败计数清零');
+        toast('已手动解除熔断并清零失败计数');
+      };
+
+      function renderDlq() {
+        var pending = 0;
+        document.getElementById('dlqTbody').innerHTML = state.dlq.map(function (row, idx) {
+          if (row.status === 'pending') pending++;
+          var stTag = row.status === 'ok'
+            ? '<span class="bt-tag ok">补推成功</span>'
+            : row.status === 'queued'
+              ? '<span class="bt-tag accent">排队重推中</span>'
+              : '<span class="bt-tag danger">待补推</span>';
+          var btn = row.status === 'pending'
+            ? '<button class="bt-btn sm" type="button" onclick="repushOne(' + idx + ')">补推</button>'
+            : '<span style="color:var(--bt-ink-3);">—</span>';
+          return '<tr>' +
+            '<td class="mono">' + row.reqId + '</td>' +
+            '<td class="mono">' + row.type + '</td>' +
+            '<td class="mono" style="max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="' + row.url + '">' + row.url + '</td>' +
+            '<td><span class="bt-tag warn">' + row.err + '</span></td>' +
+            '<td class="mono">' + row.retries + '</td>' +
+            '<td>' + stTag + '</td>' +
+            '<td>' + btn + '</td>' +
+          '</tr>';
+        }).join('');
+        document.getElementById('dlqNavDot').style.display = pending > 0 ? 'inline-block' : 'none';
+      }
+
+      function checkThrottle() {
+        var left = Math.ceil((state.throttleUntil - Date.now()) / 1000);
+        if (left > 0) {
+          var mm = Math.floor(left / 60), ss = left % 60;
+          toast('触发 5 分钟租户级节流限制：请 ' + mm + '分' + (ss < 10 ? '0' + ss : ss) + '秒后再补推');
+          return false;
+        }
+        return true;
+      }
+
+      function startThrottle() {
+        state.throttleUntil = Date.now() + 5 * 60 * 1000;
+        updateThrottleUi();
+      }
+
+      function updateThrottleUi() {
+        var left = Math.ceil((state.throttleUntil - Date.now()) / 1000);
+        var badge = document.getElementById('throttleBadge');
+        var resetBtn = document.getElementById('btnResetThrottle');
+        if (left > 0) {
+          var mm = Math.floor(left / 60), ss = left % 60;
+          badge.className = 'bt-tag warn';
+          badge.textContent = '节流冷却 ' + mm + ':' + (ss < 10 ? '0' + ss : ss);
+          resetBtn.style.display = 'inline-flex';
+        } else {
+          badge.className = 'bt-tag ok';
+          badge.textContent = '节流就绪';
+          resetBtn.style.display = 'none';
+        }
+      }
+      setInterval(updateThrottleUi, 1000);
+
+      window.resetThrottle = function () {
+        state.throttleUntil = 0;
+        updateThrottleUi();
+        toast('演示用：已重置 5 分钟补推冷却');
+      };
+
+      window.repushOne = function (idx) {
+        if (!checkThrottle()) return;
+        var row = state.dlq[idx];
+        row.status = 'queued';
+        startThrottle();
+        renderDlq();
+        appendAudit('Webhook', '触发死信单条补推 ' + row.reqId + '（' + row.type + '）');
+        toast('已提交补推 ' + row.reqId + '（最多延迟 1 分钟开始重推；5 分钟节流已启动）');
+        setTimeout(function () {
+          row.status = 'ok';
+          renderDlq();
+        }, 1200);
+      };
+
+      window.repushAll = function () {
+        var targets = state.dlq.filter(function (r) { return r.status === 'pending'; });
+        if (!targets.length) { toast('当前没有待补推的死信事件'); return; }
+        if (!checkThrottle()) return;
+        targets.forEach(function (r) { r.status = 'queued'; });
+        startThrottle();
+        renderDlq();
+        appendAudit('Webhook', '批量触发 ' + targets.length + ' 条死信事件补推（pushErrorRequest）');
+        toast('已批量提交 ' + targets.length + ' 条死信补推，进入 5 分钟节流冷却');
+        setTimeout(function () {
+          targets.forEach(function (r) { r.status = 'ok'; });
+          renderDlq();
+        }, 1400);
+      };
+
+      /* ------------------ Tab 4: RBAC & Immutable Audit Log ------------------ */
+      function renderRbac() {
+        document.getElementById('rbacTbody').innerHTML = state.rbac.map(function (row, rIdx) {
+          var cells = row.perms.map(function (p, cIdx) {
+            var locked = cIdx === 0;
+            return '<td class="rbac-cell" onclick="togglePerm(' + rIdx + ',' + cIdx + ')">' +
+              '<span class="rbac-dot ' + (p ? 'on' : '') + ' ' + (locked ? 'locked' : '') + '">' + (p ? '✓' : '—') + '</span></td>';
+          }).join('');
+          return '<tr><td>' + row.cap + '</td>' + cells + '</tr>';
+        }).join('');
+      }
+
+      window.togglePerm = function (rIdx, cIdx) {
+        if (cIdx === 0) { toast('租户管理员权限已锁定，不可取消'); return; }
+        state.rbac[rIdx].perms[cIdx] = state.rbac[rIdx].perms[cIdx] ? 0 : 1;
+        renderRbac();
+      };
+
+      window.saveRbac = function () {
+        appendAudit('权限矩阵', '保存部门角色 RBAC 权限矩阵配置');
+        toast('角色权限矩阵已保存并写入不可篡改审计日志');
+      };
+
+      window.renderAudit = function () {
+        var f = document.getElementById('auditModFilter').value;
+        var rows = state.audits.filter(function (a) { return !f || a.mod === f; });
+        document.getElementById('auditTbody').innerHTML = rows.map(function (a) {
+          return '<tr>' +
+            '<td class="mono" style="white-space:nowrap;">' + a.ts + '</td>' +
+            '<td>' + a.actor + '</td>' +
+            '<td><span class="bt-tag">' + a.mod + '</span></td>' +
+            '<td>' + a.detail + '</td>' +
+            '<td><span class="bt-tag ok">' + a.res + '</span></td>' +
+          '</tr>';
+        }).join('');
+      };
+
+      window.exportAudit = function () {
+        toast('已提交「全局操作审计日志 CSV」至顶栏「导入导出中心」');
+      };
+
+      /* ------------------ Initial Render & Hash Routing ------------------ */
+      renderTrunks();
+      renderDids();
+      renderRegions();
+      renderBlacklist();
+      renderWorkdays();
+      renderHolidays();
+      renderStrats();
+      renderBreaker();
+      renderDlq();
+      renderRbac();
+      renderAudit();
+
+      var initHash = (window.location.hash || '').replace(/^#/, '');
+      if (initHash && (VOICE_META[initHash] || NATIVE_META[initHash])) {
+        switchTab(initHash);
+      } else {
+        switchTab('trunks');
+      }
+
+      window.addEventListener('hashchange', function () {
+        var h = (window.location.hash || '').replace(/^#/, '');
+        if (h && (VOICE_META[h] || NATIVE_META[h])) switchTab(h);
+      });
+    })();
+  </script>
+</body>
+</html>

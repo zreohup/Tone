@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/migrations"
+	"tone/migrations"
 )
 
 var validRoleIdent = regexp.MustCompile(`^[a-zA-Z_][a-zA-Z0-9_]*$`)
@@ -185,7 +185,7 @@ func abortTx(ctx context.Context, tx pgx.Tx, cause error) error {
 }
 
 // Migrate executes embedded SQL migrations in lexical order inside an atomic transaction,
-// tracking applied versions and SHA-256 digests in vox_parts.schema_migrations (owned by vox_migrator).
+// tracking applied versions and SHA-256 digests in tone_parts.schema_migrations (owned by tone_migrator).
 func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 	if adminPool == nil {
 		return fmt.Errorf("%w: nil admin pool", ErrInvalidArgument)
@@ -211,21 +211,21 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 	if _, sErr := tx.Exec(ctx, `
 		DO $$
 		BEGIN
-			IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
-				CREATE ROLE vox_migrator NOLOGIN;
+			IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_migrator') THEN
+				CREATE ROLE tone_migrator NOLOGIN;
 			END IF;
 		END
 		$$;
-		CREATE SCHEMA IF NOT EXISTS vox_parts AUTHORIZATION vox_migrator;
-		ALTER SCHEMA vox_parts OWNER TO vox_migrator;
-		CREATE TABLE IF NOT EXISTS vox_parts.schema_migrations (
+		CREATE SCHEMA IF NOT EXISTS tone_parts AUTHORIZATION tone_migrator;
+		ALTER SCHEMA tone_parts OWNER TO tone_migrator;
+		CREATE TABLE IF NOT EXISTS tone_parts.schema_migrations (
 			version    TEXT PRIMARY KEY,
 			sha256     TEXT NOT NULL,
 			applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 		);
-		ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+		ALTER TABLE tone_parts.schema_migrations OWNER TO tone_migrator;
 	`); sErr != nil {
-		return abortTx(ctx, tx, fmt.Errorf("ensure vox_parts.schema_migrations: %w", sErr))
+		return abortTx(ctx, tx, fmt.Errorf("ensure tone_parts.schema_migrations: %w", sErr))
 	}
 
 	for _, name := range files {
@@ -239,7 +239,7 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 		var recordedSHA string
 		qErr := tx.QueryRow(ctx, `
 			SELECT sha256
-			FROM vox_parts.schema_migrations
+			FROM tone_parts.schema_migrations
 			WHERE version = $1
 		`, name).Scan(&recordedSHA)
 		if qErr == nil {
@@ -256,7 +256,7 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 			return abortTx(ctx, tx, fmt.Errorf("apply migration %s: %w", name, execErr))
 		}
 		if _, insErr := tx.Exec(ctx, `
-			INSERT INTO vox_parts.schema_migrations (version, sha256)
+			INSERT INTO tone_parts.schema_migrations (version, sha256)
 			VALUES ($1, $2)
 		`, name, digest); insErr != nil {
 			return abortTx(ctx, tx, fmt.Errorf("record migration %s: %w", name, insErr))
@@ -266,8 +266,8 @@ func Migrate(ctx context.Context, adminPool *pgxpool.Pool) error {
 	if _, ownErr := tx.Exec(ctx, `
 		DO $$
 		BEGIN
-			IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
-				ALTER TABLE vox_parts.schema_migrations OWNER TO vox_migrator;
+			IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_migrator') THEN
+				ALTER TABLE tone_parts.schema_migrations OWNER TO tone_migrator;
 			END IF;
 		END
 		$$;
@@ -333,9 +333,9 @@ $role$;`, escapedRoleLit, quotedIdent, escapedPassLit, quotedIdent, escapedPassL
 			tag_defs, tag_events
 			TO %s`, quotedIdent),
 		fmt.Sprintf("GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO %s", quotedIdent),
-		fmt.Sprintf("GRANT USAGE ON SCHEMA vox_sys TO %s", quotedIdent),
-		fmt.Sprintf("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA vox_sys TO %s", quotedIdent),
-		fmt.Sprintf("REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC, %s", quotedIdent),
+		fmt.Sprintf("GRANT USAGE ON SCHEMA tone_sys TO %s", quotedIdent),
+		fmt.Sprintf("GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA tone_sys TO %s", quotedIdent),
+		fmt.Sprintf("REVOKE ALL ON SCHEMA tone_parts FROM PUBLIC, %s", quotedIdent),
 	}
 
 	for _, stmt := range grants {

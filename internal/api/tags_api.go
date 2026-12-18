@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"strings"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type tagUpsertReq struct {

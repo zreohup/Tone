@@ -110,7 +110,7 @@ func buildCJKTokens(text string) string {
 	return strings.Join(out, " ")
 }
 
-// OpsListTenants returns all tenants with live cross-tenant counts via vox_sys.sys_ops_list_tenants().
+// OpsListTenants returns all tenants with live cross-tenant counts via tone_sys.sys_ops_list_tenants().
 func (s *Store) OpsListTenants(ctx context.Context) ([]OpsTenantSummary, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -122,7 +122,7 @@ func (s *Store) OpsListTenants(ctx context.Context) ([]OpsTenantSummary, error) 
 		       user_count, active_device_count, route_count, kb_doc_count, kb_chunk_count,
 		       inbound_call_count, outbound_call_count, today_call_count, answered_call_count,
 		       record_count, open_brief_count, sched_brief_count
-		FROM vox_sys.sys_ops_list_tenants()
+		FROM tone_sys.sys_ops_list_tenants()
 	`)
 	if err != nil {
 		return nil, fmt.Errorf("ops list tenants: %w", err)
@@ -155,7 +155,7 @@ func (s *Store) OpsListTenants(ctx context.Context) ([]OpsTenantSummary, error) 
 	return list, nil
 }
 
-// DueBriefTenants returns distinct tenant IDs with scheduled due briefs via vox_sys.sys_due_brief_tenants().
+// DueBriefTenants returns distinct tenant IDs with scheduled due briefs via tone_sys.sys_due_brief_tenants().
 func (s *Store) DueBriefTenants(ctx context.Context, now time.Time) ([]string, error) {
 	if s == nil || s.pool == nil {
 		return nil, fmt.Errorf("%w: uninitialized store", ErrInvalidArgument)
@@ -163,7 +163,7 @@ func (s *Store) DueBriefTenants(ctx context.Context, now time.Time) ([]string, e
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	rows, err := s.pool.Query(ctx, `SELECT tenant_id FROM vox_sys.sys_due_brief_tenants($1)`, now.UTC())
+	rows, err := s.pool.Query(ctx, `SELECT tenant_id FROM tone_sys.sys_due_brief_tenants($1)`, now.UTC())
 	if err != nil {
 		return nil, fmt.Errorf("due brief tenants: %w", err)
 	}

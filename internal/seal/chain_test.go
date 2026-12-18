@@ -19,7 +19,7 @@ func synthStereoFrame(samples int, seed int16) []byte {
 }
 
 func TestChainSignAndVerifyStereoWAV(t *testing.T) {
-	secret := []byte("vox-seal-hmac-signing-material-2026")
+	secret := []byte("tone-seal-hmac-signing-material-2026")
 	callID := "0193c5b0-1111-7000-8000-000000000099"
 
 	chain, err := NewChain(secret, callID)

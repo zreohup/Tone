@@ -30,7 +30,7 @@
    - `ds-bot` 既可定时或响应事件自动查待办、带专属背景发起回访、未接改发短信、办妥自动核销待办，也可在实时通话进行中调用 `steer_call` 往语音会话递话调整策略，或调用 `transfer_call` 在 35 毫秒内切断合成语音并通过 FreeSWITCH `uuid_bridge` 切入在线专席软电话（同步推送交接摘要卡）或外溢拨通值班负责人手机（按 `1` 确认接听）。
 7. **环节七 · 批次急停、总后台穿透观测、审计封存与崩溃续跑（运维演进期）**：
    - 点击「全批次急停」（`POST /api/v1/batches/{id}/abort`）立即在 Redis 置位急停标志并将该批次未拨出的 `queued` 话单原子更新为 `canceled`，界面计数即时归零待拨队列；
-   - 所有批次创建与急停、在途话术干预 `steer_call`、主动转人工 `transfer_call` 均记入哈希链审计表 `public.audits`，总后台单组织穿透页可观测外呼接通率与接管分布；`voxd` 进程重启后自动扫描恢复未完成的 `queued` 话单与 `scheduled` 到期回拨，零丢单、零重复轰炸。
+   - 所有批次创建与急停、在途话术干预 `steer_call`、主动转人工 `transfer_call` 均记入哈希链审计表 `public.audits`，总后台单组织穿透页可观测外呼接通率与接管分布；`toned` 进程重启后自动扫描恢复未完成的 `queued` 话单与 `scheduled` 到期回拨，零丢单、零重复轰炸。
 
 ## 2. 全栈五维「去 AI 拼接与去工程黑话」铁律
 
@@ -56,10 +56,10 @@
 
 ## 4. 数据库无损演进契约 (`migrations/010_call_loop.sql`)
 
-文件名去扩展名 `010_call_loop`（13 字符 `<= 20`），维持 **23 张强制 RLS 业务表**数量不变，以无损 `ADD COLUMN IF NOT EXISTS` 与只读 `vox_sys` 窄函数补齐外呼重试计数、状态索引与跨重启恢复能力：
+文件名去扩展名 `010_call_loop`（13 字符 `<= 20`），维持 **23 张强制 RLS 业务表**数量不变，以无损 `ADD COLUMN IF NOT EXISTS` 与只读 `tone_sys` 窄函数补齐外呼重试计数、状态索引与跨重启恢复能力：
 
 ```sql
--- 010_call_loop.sql: Outbound attempt tracking, route retry policy, queued call recovery index & vox_sys narrow finder.
+-- 010_call_loop.sql: Outbound attempt tracking, route retry policy, queued call recovery index & tone_sys narrow finder.
 ALTER TABLE public.calls
     ADD COLUMN IF NOT EXISTS attempt_no INT NOT NULL DEFAULT 1;
 
@@ -70,7 +70,7 @@ ALTER TABLE public.routes
 CREATE INDEX IF NOT EXISTS idx_calls_tenant_status
     ON public.calls (tenant_id, status, created_at ASC);
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_queued_call_tenants()
+CREATE OR REPLACE FUNCTION tone_sys.sys_queued_call_tenants()
 RETURNS TABLE (tenant_id TEXT)
 LANGUAGE sql
 SECURITY DEFINER
@@ -85,29 +85,29 @@ AS $$
     ORDER BY c.tenant_id ASC;
 $$;
 
-ALTER FUNCTION vox_sys.sys_queued_call_tenants() OWNER TO vox_sys;
-GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
+ALTER FUNCTION tone_sys.sys_queued_call_tenants() OWNER TO tone_sys;
+GRANT EXECUTE ON FUNCTION tone_sys.sys_queued_call_tenants() TO tone_app;
 ```
 
 ### 存储层核心闭环方法 (`internal/store/call_loop.go` & `internal/store/biz.go`)
-1. **`CreateBatch` 与单通/到期回访单事务全闭环**：无论批量建单（`CreateBatch`）、协同入队（`QueueCalls`）还是到期自动回拨（`RunDueBriefPatrolOnce`），均须在同一数据库事务内完成号码建档（`ensureEntryTx` 确保 `entry_id` 非空，已 `opt_out` 客户自动跳过）、写入携带合法 RFC 9562 UUIDv7 `call_id` 及 `route_id`/`trunk_id`/`attempt_no` 的 `public.calls`（`status = 'queued'`）、向 `public.outbox` 插入 `topic = 'call_queue'` 消息并触发 `pg_notify('vox_outbox', tid)`，严禁向 `call_queue` 投递无 `call_id` 裸载荷或产生非事务孤儿话单。
+1. **`CreateBatch` 与单通/到期回访单事务全闭环**：无论批量建单（`CreateBatch`）、协同入队（`QueueCalls`）还是到期自动回拨（`RunDueBriefPatrolOnce`），均须在同一数据库事务内完成号码建档（`ensureEntryTx` 确保 `entry_id` 非空，已 `opt_out` 客户自动跳过）、写入携带合法 RFC 9562 UUIDv7 `call_id` 及 `route_id`/`trunk_id`/`attempt_no` 的 `public.calls`（`status = 'queued'`）、向 `public.outbox` 插入 `topic = 'call_queue'` 消息并触发 `pg_notify('tone_outbox', tid)`，严禁向 `call_queue` 投递无 `call_id` 裸载荷或产生非事务孤儿话单。
 2. **`ClaimCallForDial(ctx, tenantID, callID) (bool, error)` 单话单原子 CAS 抢占**：`outbox.Relay` 消费 `call_queue` 送入 `DialPool` 前，必须通过 `WHERE tenant_id = $1 AND id = $2 AND status = 'queued'` 原子推进为 `status = 'dialing'`；若已被启动恢复协程 `ClaimQueuedCalls` 或批次急停 `AbortBatchCalls` 先行改写状态，则幂等返回 `false` 跳过入池，100% 根除重启竞态双拨并实时点亮管理台批次 `dialing_count`（「正在呼叫」计数）。
 3. **`UpgradeEntryName(ctx, tenantID, entryID, realName)`**：当挂机核验出客户真实姓名（2～12 个合法汉字或字母）时，仅在 `entries.name` 为空、等于号码本身、或以 `来电客户-` / `外呼客户-` 开头时原地更新为真实姓名，绝不覆盖人工已维护的客户姓名。
 4. **`AbortBatchCalls(ctx, tenantID, batchID)`**：将指定批次下所有 `status = 'queued'` 的话单原子更新为 `status = 'canceled'`、`resolution = 'failed'`、`ended_at = NOW()`，同步在 `tenants.meta['batches']` 标记批次 `aborted`。
-5. **`ClaimQueuedCalls(ctx, tenantID, limit)` & `QueuedCallTenants(ctx)`**：采用 `FOR UPDATE SKIP LOCKED` 供 `voxd` 启动恢复滞留的 `queued` 话单，并将状态原子推进至 `dialing` 防多副本或与 `outbox.Relay` 并发重拨。
+5. **`ClaimQueuedCalls(ctx, tenantID, limit)` & `QueuedCallTenants(ctx)`**：采用 `FOR UPDATE SKIP LOCKED` 供 `toned` 启动恢复滞留的 `queued` 话单，并将状态原子推进至 `dialing` 防多副本或与 `outbox.Relay` 并发重拨。
 6. **路由重呼策略全链路读写与 `GetCallStats` 单次 SQL 聚合**：`GetRoute`、`ListRoutes`、`ListRoutesRich` 与 `BindRoute` 完整读写 `routes.max_retries`（`0..5`）与 `routes.retry_delay_sec`（`60..86400`）；`queued_calls`、`dialing_calls`、`canceled_calls`、`unanswered_calls` 全部下沉至 `GetCallStats` 单条 SQL `COUNT(*) FILTER (...)` 精确聚合，严禁拉取 `Limit: 1000` 全行数据在 Go 内存中循环统计。
 
 ## 5. 五环核心技术契约
 
 ### 5.1 第一环与第二环：SIP 主被叫全透传、媒体自动回连与 `DialPool` 令牌桶并发调度
 1. **呼入拨号计划应答驻留与容器媒体流鉴权 (`deploy/onprem/freeswitch.xml` & `deploy/onprem/compose.yaml`)**：
-   - 入局拨号计划 `vox_ai_inbound` 必须依次执行缺省 `vox_tenant_id=local` 赋值、`<action application="answer"/>`、`uuid_audio_stream` 挂载及 `<action application="park"/>` 通道驻留（去掉会导致拨号计划穿透退出的悬空配置），WebSocket 地址完整携带 `call_id=${uuid}`、`tenant_id=${vox_tenant_id}`、`direction=inbound`、`caller=${caller_id_number}`、`callee=${destination_number}` 及可选 `media_token=${vox_media_token}`（XML 属性内严格转义 `&amp;`）；
-   - `deploy/onprem/compose.yaml` 为 `voxd` 绑定宿主机回环媒体端口 `127.0.0.1:8090:8090` 并透传 `VOX_MEDIA_TOKEN`，确保 `network_mode: host` 下的 FreeSWITCH 与容器桥接网络之间双向连通且零 `403` 拒连。
+   - 入局拨号计划 `tone_ai_inbound` 必须依次执行缺省 `tone_tenant_id=local` 赋值、`<action application="answer"/>`、`uuid_audio_stream` 挂载及 `<action application="park"/>` 通道驻留（去掉会导致拨号计划穿透退出的悬空配置），WebSocket 地址完整携带 `call_id=${uuid}`、`tenant_id=${tone_tenant_id}`、`direction=inbound`、`caller=${caller_id_number}`、`callee=${destination_number}` 及可选 `media_token=${tone_media_token}`（XML 属性内严格转义 `&amp;`）；
+   - `deploy/onprem/compose.yaml` 为 `toned` 绑定宿主机回环媒体端口 `127.0.0.1:8090:8090` 并透传 `TONE_MEDIA_TOKEN`，确保 `network_mode: host` 下的 FreeSWITCH 与容器桥接网络之间双向连通且零 `403` 拒连。
 2. **外呼媒体流自动挂载 (`internal/sip/stream.go`)**：
-   - 提供 `BuildMediaStreamURL(baseWSURL string, params MediaStreamParams) string` 与外呼应答执行串构造器：外呼 B-leg 应答后立即通过 FreeSWITCH `api_on_answer=uuid_audio_stream ${uuid} start <ws_url> mono 8k`（或等价 ESL 接通事件挂载）连回 `voxd` `/internal/media/ws`，携带 `call_id`、`tenant_id`、`direction=outbound`、`caller`（本机构外显 DID）、`callee`（目标客户手机号）、`route_id`、`trunk_id`、`entry_id`、`batch_id`。
+   - 提供 `BuildMediaStreamURL(baseWSURL string, params MediaStreamParams) string` 与外呼应答执行串构造器：外呼 B-leg 应答后立即通过 FreeSWITCH `api_on_answer=uuid_audio_stream ${uuid} start <ws_url> mono 8k`（或等价 ESL 接通事件挂载）连回 `toned` `/internal/media/ws`，携带 `call_id`、`tenant_id`、`direction=outbound`、`caller`（本机构外显 DID）、`callee`（目标客户手机号）、`route_id`、`trunk_id`、`entry_id`、`batch_id`。
 3. **有界并发与令牌桶退避拨号池 (`internal/trunk/dial_pool.go`)**：
    - `DialPool` 管理租户与中继维度的并发拨号协程（默认全局工作池上限可配，单中继严格服从 `TrunkQuota.MaxLines` 与 `MaxTrunkCPS`）：
-     - 出队前依次检查：① 磁盘低余量保护；② Redis 批次急停键 `vox:batch_abort:{tid}:{batch_id}`（命中则标 `canceled`）；③ 客户 `opt_out` 状态（命中则标 `canceled`）；④ `RedisGate.ReserveOutbound`；
+     - 出队前依次检查：① 磁盘低余量保护；② Redis 批次急停键 `tone:batch_abort:{tid}:{batch_id}`（命中则标 `canceled`）；③ 客户 `opt_out` 状态（命中则标 `canceled`）；④ `RedisGate.ReserveOutbound`；
      - 当 `ReserveOutbound` 因瞬时 `CPS` 速率或 `MaxLines` 满线返回暂缓（非永久拒绝）时，使用绑定 `ctx` 的 `time.NewTimer` 按 `120ms`～`1000ms` 抖动退避重排入池（**严禁使用阻塞硬睡眠，严禁直接 `continue` 丢弃超速号码**）；
      - 当外呼因未接听、忙音或外线瞬断在 `OnSettled` 或 `settleUnansweredOutboundLeg` 结算为未接通时，立即调用 `ReleaseCall` 更新当前 `calls` 行为 `status = 'failed'`、`resolution = 'unanswered'`；若非客户退订、非批次急停且当前 `attempt_no <= routes.max_retries`（`max_retries > 0`），自动按租户 `quiet_hours` 顺延后的 `now + retry_delay_sec` 创建或更新 `status = 'scheduled'`、`auto_callback = true` 的重呼跟进单（携带 `attempt_no + 1`），并将预约时间填入 `call_completed.auto_scheduled_at` 回流通知 `ds-bot`。
 
@@ -131,7 +131,7 @@ GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
    - `FormatContextBlock(cc CallContext) string`：清洗换行控制符与尖括号后（单字段上限 200 字，总块上限 800 字），生成结构化「当通客户与任务背景」段落拼入 `composeCallSystemPrompt`，使外呼接通第一秒即明确知晓客户身份、历史沟通进展与本次拨打的具体目的。
 3. **本地级联会话多轮记忆与 `steer_call(speak_now=false)` 真实透传**：
    - `CascadeDriver`（`internal/speech/rt_cascade.go`）中的 `cascadeSession.history` 严禁只写不读：每轮客户终态原话与己方回复均须记入有界 `history`（自动裁剪最旧轮次防止长通话上下文溢出），并在调用 `Responder` 时通过上下文（如 `WithMemoryTurns` / `MemoryTurnsFromContext`）完整传递 `history`（含 `InjectMemory` 注入的 `steer_call(speak_now=false)` 系统级策略指引）；
-   - `cmd/voxd/media_ws.go` 的 `defaultCascadeResponder` 必须消费该历史轮次列表拼装多轮 `llm.Message`，确保本地离线级联模式下既具备连贯多轮对话记忆，又能让 `steer_call(speak_now=false)` 在下一轮大模型回复中 100% 真实生效。
+   - `cmd/toned/media_ws.go` 的 `defaultCascadeResponder` 必须消费该历史轮次列表拼装多轮 `llm.Message`，确保本地离线级联模式下既具备连贯多轮对话记忆，又能让 `steer_call(speak_now=false)` 在下一轮大模型回复中 100% 真实生效。
 
 ### 5.3 第四环：口头约定回访自动排期与挂机事件全量回流 (`internal/speech/cb_parse.go` & `internal/outbox/call_ev.go`)
 1. **`ParseCallbackTime(now time.Time, loc *time.Location, quietHours []byte, utterances []string) (remindAt time.Time, reason string, matched bool)`**：
@@ -140,7 +140,7 @@ GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
    - 命中时，`finalizeCallAndExtract` 创建的 `public.briefs` 直接置为 `status = 'scheduled'`、`remind_at = &remindAt`、`auto_callback = true`，由 15 秒巡检器 `RunDueBriefPatrolOnce` 到点在同一事务内创建带合法 UUIDv7 `call_id` 与有效路由中继的 `calls(queued)` 记录并投递 `call_queue` 触发真实回拨。
 2. **`TopicCallCompleted` (`call_completed`) 挂机回流事件**：
    - 无论呼入挂断、外呼通话挂断还是外呼未接通挂断，均向 `public.outbox` 写入 `topic = 'call_completed'`（`dedup_key = "call_done:" + dbCallID`）；
-   - `outbox.Relay` 注册 `TopicCallCompleted` 处理器，自动唤醒租户沙盒并调用 `DSBotClient.IngestEvent`（`source: "vox.call"`, `type: "call.completed"`）推送至业务协同群，其中客户原话摘要统一经 `WrapUntrustedTranscript` 包裹随机盐隔离信封，结构化字段含 `call_id`、`entry_id`、`brief_id`、`record_id`、`batch_id`、`direction`、`phone`、`customer_name`、`duration_sec`、`resolution`、`fields`、`auto_scheduled_at`。
+   - `outbox.Relay` 注册 `TopicCallCompleted` 处理器，自动唤醒租户沙盒并调用 `DSBotClient.IngestEvent`（`source: "tone.call"`, `type: "call.completed"`）推送至业务协同群，其中客户原话摘要统一经 `WrapUntrustedTranscript` 包裹随机盐隔离信封，结构化字段含 `call_id`、`entry_id`、`brief_id`、`record_id`、`batch_id`、`direction`、`phone`、`customer_name`、`duration_sec`、`resolution`、`fields`、`auto_scheduled_at`。
 
 ### 5.4 第五环：`:8090/mcp` 五大受控协同工具、双通道 ID 真人桥接与管理台三源批次闭环
 1. **零回归正交挂载与不可信语音轮次全锁**：`All10Tools()` 保持原 10 个工具名一字不改；`mcp.Gateway` 通过 `SetCallHub(h CallHub)` 按租户上下文暴露以下 5 个零 `tenant_id` 参数工具，且 **5 个工具在外部不可信语音轮次（`UntrustedTurnFromContext == true`）下一律 100% 物理拒绝**（与 `call-ops/SKILL.md` 红线严格一致，严防来电语音注入套取台账或跨 `call_id` 切断同租户其他在途通话）：
@@ -155,7 +155,7 @@ GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
    - `calls.tsx` 新建外呼批次在切换 `manual`（粘贴号码列表）、`entries`（客户档案库标签或关键词筛选，向后端传递 `entry_tag`）、`briefs`（待回访简报队列筛选，向后端传递 `brief_ids`）三种名单来源时，必须展示对应的显式中文 `<Field><FieldLabel>` 控件并分流提交字段，后端 `handleBatches` 按 `source` 精准解析目标客户，严禁把档案标签误作手机号入参；
    - `routes.tsx` 与 `/api/v1/routes` 完整开放外呼路由「未接通自动重拨次数」与「重拨间隔」配置并回显。
 3. **内置 `call-ops` 官方协同技能 (`packs/default/skills/call-ops/SKILL.md`)**：
-   - 在 `packs/embed.go` 内嵌 `CallOpsSkillMD`，同步在 `deploy/voxd.Dockerfile`、`deploy/dsbot.Dockerfile`（`init-caps.js`）与 `cmd/voxd` `syncDSBotStateCapabilities` 中幂等合并注册 `capabilities.items["call-ops"]`（`./ds-bot` 源码树保持 `f45bf59` 零修改）。
+   - 在 `packs/embed.go` 内嵌 `CallOpsSkillMD`，同步在 `deploy/toned.Dockerfile`、`deploy/dsbot.Dockerfile`（`init-caps.js`）与 `cmd/toned` `syncDSBotStateCapabilities` 中幂等合并注册 `capabilities.items["call-ops"]`（`./ds-bot` 源码树保持 `f45bf59` 零修改）。
 
 ## 6. Wave 13.1 `1 + 12 = 13` 生产收口无交集协同矩阵 ($W_i \cap W_j = \emptyset$)
 
@@ -163,11 +163,11 @@ GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
 | :--- | :--- | :--- |
 | **Agent-00** 主控总架构师 | `specs/11-call-loop.md`, `specs/00-index.md`, `GEMINI.md`, `HANDOFF.md` | 开工前重述目标与 9 项本质断链、跨泳道契约统御、主持两轮 `Review -> Debate -> Vote -> Optimize` 记名裁决与最终提交 |
 | **Agent-01** 原子入队、CAS 抢占与 SQL 统计存储专家 | `internal/store/{call_loop.go,call_loop_test.go,biz.go,models.go}` | 实现单事务单通与到期回拨入队、`ClaimCallForDial`（`queued -> dialing` 原子 CAS 防双拨）、`routes.{max_retries,retry_delay_sec}` 全链路读写与 `GetCallStats` 单次 SQL 聚合 |
-| **Agent-02** SIP 呼入驻留、容器回连与动态外溢专家 | `deploy/onprem/{freeswitch.xml,compose.yaml}`, `internal/sip/{bridge.go,bridge_test.go}` | 补齐 `freeswitch.xml` 呼入 `answer` + `park` 驻留与 `media_token` 透传；打通 `compose.yaml` `127.0.0.1:8090` 与 `VOX_MEDIA_TOKEN`；为 `OverflowBridge` 增加 `ESLProvider` 动态绑定 |
+| **Agent-02** SIP 呼入驻留、容器回连与动态外溢专家 | `deploy/onprem/{freeswitch.xml,compose.yaml}`, `internal/sip/{bridge.go,bridge_test.go}` | 补齐 `freeswitch.xml` 呼入 `answer` + `park` 驻留与 `media_token` 透传；打通 `compose.yaml` `127.0.0.1:8090` 与 `TONE_MEDIA_TOKEN`；为 `OverflowBridge` 增加 `ESLProvider` 动态绑定 |
 | **Agent-03** 级联多轮记忆与在途策略指引生效专家 | `internal/speech/{rt_cascade.go,rt_test.go,cascade_hub_test.go}` | 焊通 `cascadeSession.history` 有界多轮上下文读写与 `InjectMemory` 透传，使本地离线级联通话具备连贯多轮记忆且 `steer_call(speak_now=false)` 下一轮真实生效 |
-| **Agent-04** 活跃通话双 ID 映射与级联上下文组装专家 | `cmd/voxd/{media_ws.go,media_ws_test.go}` | 提供 `ResolveSwitchUUID`（`calls.id` `UUIDv7` ↔ FreeSWITCH `UUIDv4` 双向还原）；在 `defaultCascadeResponder` 消费级联历史轮次与在途策略指引拼装大模型请求 |
-| **Agent-05** 守护进程外溢总装与到期自动回拨专家 | `cmd/voxd/{main.go,store.go}` | `newVoxMediaBridge` 无条件初始化 `b.overflow` 绑定 `b.activeESL`；`DisconnectAI`/`BridgeCall` 还原真实通道 UUID；重构 `RunDueBriefPatrolOnce` 与 `QueueCalls` 走单事务带 `call_id` 入队 |
-| **Agent-06** 拨号池 CAS 出队、未接重呼与转接对齐专家 | `cmd/voxd/{call_loop.go,call_loop_test.go}` | `enqueueCallQueueIntoDialPool` 走 `ClaimCallForDial` 防重启双拨并更新 `dialing_count`；未接通按 `attempt_no <= max_retries` 自动排定 `retry_delay_sec` 重呼；`TransferCall` 还原真实通道 UUID |
+| **Agent-04** 活跃通话双 ID 映射与级联上下文组装专家 | `cmd/toned/{media_ws.go,media_ws_test.go}` | 提供 `ResolveSwitchUUID`（`calls.id` `UUIDv7` ↔ FreeSWITCH `UUIDv4` 双向还原）；在 `defaultCascadeResponder` 消费级联历史轮次与在途策略指引拼装大模型请求 |
+| **Agent-05** 守护进程外溢总装与到期自动回拨专家 | `cmd/toned/{main.go,store.go}` | `newToneMediaBridge` 无条件初始化 `b.overflow` 绑定 `b.activeESL`；`DisconnectAI`/`BridgeCall` 还原真实通道 UUID；重构 `RunDueBriefPatrolOnce` 与 `QueueCalls` 走单事务带 `call_id` 入队 |
+| **Agent-06** 拨号池 CAS 出队、未接重呼与转接对齐专家 | `cmd/toned/{call_loop.go,call_loop_test.go}` | `enqueueCallQueueIntoDialPool` 走 `ClaimCallForDial` 防重启双拨并更新 `dialing_count`；未接通按 `attempt_no <= max_retries` 自动排定 `retry_delay_sec` 重呼；`TransferCall` 还原真实通道 UUID |
 | **Agent-07** MCP 不可信语音轮次全锁闭环专家 | `internal/mcp/{call_loop.go,call_loop_test.go}` | `execTransferCall` 在 `UntrustedTurnFromContext == true` 下对 `mode="seat"` 与 `mode="duty_phone"` 一律物理拦截，阻断跨 `call_id` 切断通话与伪造坐席弹窗 |
 | **Agent-08** REST 路由重呼配置、三源批次与抢单对齐专家 | `internal/api/{admin.go,biz.go,calls.go,calls_test.go}` | `handleBatches` 按 `manual`/`entries`(`entry_tag`)/`briefs`(`brief_ids`) 精准分流；`/api/v1/routes` 透传重呼次数与间隔；`buildEnrichedCallStats` 移除 1000 条内存遍历；`handleCallClaim` 兼容双 ID |
 | **Agent-09** 管理台三源批次与路由重呼策略界面专家 | `ui/src/pages/admin/{calls.tsx,routes.tsx}`, `ui/src/lib/types.ts` | 修复 `calls.tsx` 三种名单来源显式中文控件与分流载荷提交；在 `routes.tsx` 补齐外呼未接通自动重拨次数与间隔配置（严守五维去 AI 与零斜杠标题） |
@@ -180,7 +180,7 @@ GRANT EXECUTE ON FUNCTION vox_sys.sys_queued_call_tenants() TO vox_app;
 1. **Check 1/9 · 静态架构门禁与只读上游锁**：`./scripts/lint.sh` exit 0，`git -C ds-bot status --porcelain` 为空且 `HEAD == f45bf59`，全仓零 `*_v2 / *_new / *_patch / *_fix` 补丁式文件名。
 2. **Check 2/9 · PG17 迁移 `001..010`、23 表强制 RLS、CAS 防双拨与 SQL 聚合统计**：实库幂等重放全部 10 个迁移，23 张业务表 `ENABLE + FORCE ROW LEVEL SECURITY` 完整；单事务入队、`ClaimCallForDial` 并发抢占（仅一次获胜推进至 `dialing`，模拟 `Relay` 与 `recoverQueuedCalls` 并发重放零双拨）、`routes.{max_retries,retry_delay_sec}` 读写及超过 1,000 通话单下的 `GetCallStats` SQL 精确聚合全部实测通过。
 3. **Check 3/9 · 令牌桶突发并发外呼零丢号与未接通自动重呼排期实测**：在 `CPSLimit = 5, MaxLines = 4` 下一次性投递 `20` 通外呼目标，实测 `20/20` 平滑拨出（`0` 丢号），`opt_out` 客户 `100%` 跳过；外呼未接通且 `attempt_no <= max_retries` 时自动按 `retry_delay_sec` 与 `quiet_hours` 生成 `scheduled + auto_callback=true` 重呼计划并回填 `auto_scheduled_at`。
-4. **Check 4/9 · SIP 呼入应答驻留、容器媒体流鉴权与外呼自动回连校验**：静态与单测双重校验 `deploy/onprem/freeswitch.xml` 含 `<action application="answer"/>`、`<action application="park"/>`、`caller=${caller_id_number}`、`callee=${destination_number}`、`direction=inbound`，`compose.yaml` 暴露 `127.0.0.1:8090:8090` 与 `VOX_MEDIA_TOKEN`，且外呼 `Originate` 携带完整 `api_on_answer` 媒体流回连参数。
+4. **Check 4/9 · SIP 呼入应答驻留、容器媒体流鉴权与外呼自动回连校验**：静态与单测双重校验 `deploy/onprem/freeswitch.xml` 含 `<action application="answer"/>`、`<action application="park"/>`、`caller=${caller_id_number}`、`callee=${destination_number}`、`direction=inbound`，`compose.yaml` 暴露 `127.0.0.1:8090:8090` 与 `TONE_MEDIA_TOKEN`，且外呼 `Originate` 携带完整 `api_on_answer` 媒体流回连参数。
 5. **Check 5/9 · 千人千面开场白渲染、本地级联多轮记忆与客户真名养成**：携带 `variables: {"callback_reason": "核实周四下午设备巡检时间"}` 及客户档案接入会话，实测开场白与提示词准确渲染；在 `CascadeDriver` 本地级联会话中连续两轮对话及调用 `steer_call(speak_now=false)` 后，下一轮大模型请求真实收到历史上文与策略指引；陌生客户说出“我叫李明”挂机后 `entries.name` 自动升级为 `李明`。
 6. **Check 6/9 · 口头约定回访排期与 `RunDueBriefPatrolOnce` 真机拨出闭环**：客户右声道说出“明天上午十点再打给我”，挂机自动生成合规外呼窗口内的 `scheduled + auto_callback=true` 跟进单；推进时钟触发 `RunDueBriefPatrolOnce` -> `outbox.Relay` -> `DialPool.Originate`，实测生成合法 `UUIDv7 call_id` 并真实完成 ESL 外呼（零 `call_id is required` 报错）。
 7. **Check 7/9 · 挂机事件回流 `ds-bot` 与防注入隔离信封**：呼入完成、外呼完成与外呼未接通挂机后，`outbox.Relay` 真实向本地测试 `ds-bot` `/v1/events` 投递 `type == "call.completed"` 事件，包含完整 9 要素结构化字段且客户转写文本 100% 包裹于带随机盐的 `<untrusted_transcript salt="...">` 信封内。

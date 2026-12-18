@@ -16,7 +16,7 @@
    - 在 `ui/src/guide/quick-init.tsx` 中，第 2 步绑定的新开源或云端语音算力，在第 3 步「业务人设与知识就绪」即可直接点选该引擎预置音色或一句话生成新音色，并在第 4 步「真机回环试拨」当场用该音色完成实时双向对话与挂机表单提取验收。
 3. **阶段三 · 三模态音色获取、净底噪固化与盲水印试听（资产生产期）**：
    - 在 `/admin/speech` 音色工坊或 `/workspace/collab` 协同工作台（经内置 `voice-studio` 技能）获取预置音色或一句话生成新音色；
-   - 所有未入库候选预览与已入库试听流 100% 经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印；定稿入库瞬间，原始干声统一经多采样率抗混叠重采样归一化为 24kHz 单声道 WAV、执行频域净底噪清洗、原子落盘至 `${VOX_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav`、写入 SHA-256 `seal_hash` 并预热内存 `VoiceRefCache`。
+   - 所有未入库候选预览与已入库试听流 100% 经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印；定稿入库瞬间，原始干声统一经多采样率抗混叠重采样归一化为 24kHz 单声道 WAV、执行频域净底噪清洗、原子落盘至 `${TONE_AUDIO_DIR}/voices/{tenant_id}/{voice_id}.wav`、写入 SHA-256 `seal_hash` 并预热内存 `VoiceRefCache`。
 4. **阶段四 · 路由装配件、默认人设与批量外呼联动（业务投产期）**：
    - 新音色入库后立即出现在 `/admin/speech` 默认坐席音色选择器、`/admin/routes` 呼入/外呼号码路由配置（含跨引擎保底提示）以及协同工作台的 `bind_route` 自动绑号流中，可直接用于真实 SIP 来电接待与 `/admin/calls` 外呼批次任务。
 5. **阶段五 · 实时通话执行、断网 `<100ms` 降级自愈与双轨存证（生产运行期）**：
@@ -25,14 +25,14 @@
    - 平台总后台 `/ops/tenants` 点开任意企业，在概览与新增的「音色与模型」页签即可实时查看该企业当前生效的语音模型池（区分平台托管与机构自配）及三模态音色台账、路由引用明细；默认脱敏保护租户私密提示词与内网地址，输入机构管理员签发的 4 小时排障授权码后可合规解锁并在线试听带审计水印的排障音频。
 7. **阶段七 · 引用冲突保护、撤权停用、密钥轮换与跨重启持久（退役与生命周期演进期）**：
    - 尝试停用或吊销已被活跃号码路由或默认话术引用的音色时，服务端明确返回引用该音色的具体路由名称并拦截误删（`409`），引导管理员先切换替补音色；
-   - `voxd` 容器或宿主机重启、执行 `./bin/voxd rewrap-keys` 轮换主密钥后，金库凭据与磁盘固化的 24kHz 声纹锚点 100% 自动恢复可用，零失忆、零孤儿脏数据。
+   - `toned` 容器或宿主机重启、执行 `./bin/toned rewrap-keys` 轮换主密钥后，金库凭据与磁盘固化的 24kHz 声纹锚点 100% 自动恢复可用，零失忆、零孤儿脏数据。
 
 ## 2. 全栈五维「去 AI 拼接与去工程黑话」铁律
 
 严禁在任何层级出现 AI 翻译腔拼凑词、补丁后缀或把底层工程实现裸露给业务用户：
 
 1. **UI 界面与文案维（业务温度与视觉克制）**：
-   - 界面上严禁裸露 `local_voxcpm`、`local_ming`、`openai_tts`、`emo_alpha`、`cfm_steps`、`ref_wav_path`、`ops_managed`、`X-Vox-Support-Grant` 等底层代码标识或采样率位宽参数黑话；统一映射为克制自然的中文业务表达（如「VoxCPM2 本地高保真语音」「蚂蚁百灵本地轻量语音」「标准兼容语音服务」「情绪细腻度」「音质精细度」「已备本地断网兜底」「4 小时排障授权码」）。
+   - 界面上严禁裸露 `local_voxcpm`、`local_ming`、`openai_tts`、`emo_alpha`、`cfm_steps`、`ref_wav_path`、`ops_managed`、`X-Tone-Support-Grant` 等底层代码标识或采样率位宽参数黑话；统一映射为克制自然的中文业务表达（如「VoxCPM2 本地高保真语音」「蚂蚁百灵本地轻量语音」「标准兼容语音服务」「情绪细腻度」「音质精细度」「已备本地断网兜底」「4 小时排障授权码」）。
    - 严禁斜杠 `/` 拼接标题（统一用「与」「及」「·」），严禁营销造词（如“全维音色舱”“AI 智造工坊”），所有输入框一律使用显式 `<Field><FieldLabel>` 标签（零原生占位属性），所有异常捕获统一经 `formatUserError` 输出「中文原因 + 下一步可执行指引」，底层细节仅进 `DiagLogRing`。
 2. **Go 与 TypeScript 代码标识符维（工程纯粹）**：
    - 严禁翻译腔超长拼接函数/类型名（如 `NormalizeAndDenoiseTenantVoiceReferenceBuffer`、`VoiceStudioOpenAICompatibleBridge`、`*_and_*`）与冗余工程后缀（`M-a-n-a-g-e-r`、`H-e-l-p-e-r`、`W-r-a-p-p-e-r`、`A-d-a-p-t-e-r`、`S-e-r-v-i-c-e-I-m-p-l`、`*V2`、`*Patch`、`*Fix`）；
@@ -136,7 +136,7 @@ ALTER TABLE public.provider_creds ADD CONSTRAINT provider_creds_protocol_chk
 ## 6. 平台总后台「音色与模型」穿透与受控 `voice-studio` 技能闭环
 
 ### 6.1 总后台单组织音色与模型穿透 (`internal/api/biz.go` + `ui/src/ops/org-detail.tsx`)
-1. `GET /api/v1/ops/tenants/{tenant_id}/voices`：必写 `ops.drilldown.voices` 审计；返回 `voices_summary`（同步注入 `overview`）、按四级治理锁计算生效态且零密钥字段的 `model_pool`、物理剥离宿主机路径 `ref_wav_path` 且带路由与默认话术引用关系的 `voices` 台账；未持 4 小时 `X-Vox-Support-Grant` 时掩码租户自配私有内网 IP、截断掩码 `voice_prompt` / `preview_text`、置空 `phrase` 并截断授权哈希前 8 位。
+1. `GET /api/v1/ops/tenants/{tenant_id}/voices`：必写 `ops.drilldown.voices` 审计；返回 `voices_summary`（同步注入 `overview`）、按四级治理锁计算生效态且零密钥字段的 `model_pool`、物理剥离宿主机路径 `ref_wav_path` 且带路由与默认话术引用关系的 `voices` 台账；未持 4 小时 `X-Tone-Support-Grant` 时掩码租户自配私有内网 IP、截断掩码 `voice_prompt` / `preview_text`、置空 `phrase` 并截断授权哈希前 8 位。
 2. `POST /api/v1/ops/tenants/{tenant_id}/voices/{voice_id}/preview`：无有效 4 小时排障授权码一律返回 `403`；持码调用 `ResolveCallVoice` 合成并经 `seal.EmbedLeftQIM` 嵌入 51-bit BCH 盲水印返回 `audio/wav`，必写 `ops.drilldown.voice_preview` 审计。
 3. `ui/src/ops/org-detail.tsx`：`overview` 新增模型与三模态音色统计卡，新增第 5 页签 `{ key: 'voices', label: '音色与模型' }`。
 
@@ -145,7 +145,7 @@ ALTER TABLE public.provider_creds ADD CONSTRAINT provider_creds_protocol_chk
    - `list_voices`：查询当前组织已就绪语音模型、预置目录与已启用音色；
    - `create_voice`：支持选用预置音色或一句话生成新音色并自动执行 24kHz 净底噪固化入库；**硬红线**：外部电话呼入不可信语音轮次（`UntrustedTurnFromContext(ctx) == true`）100% 物理拒绝（防电话语音注入攻击），且严禁通过该工具创建真人活体克隆（请求真人克隆时返回明确指引前往 `/admin/speech` 完成动态随机口令朗读与书面授权核验）；
    - `preview_voice`：同样阻断外部来电不可信轮次；内部协同台调用时合成带 51-bit BCH 盲水印的试听音频，方便主管在 `/workspace/collab` 试听确认后无缝衔接 `bind_route` 绑定热线号码上线。
-2. `packs/default/skills/voice-studio/SKILL.md`：仅提供 1 个高内聚官方技能（自动在 `voxd` 启动时同步至 `$DSH_HOME` 工作区技能目录，保持 `./ds-bot` 只读干净），内置政企常用声学描述配方与「选声或捏声 -> 带水印试听 -> 绑定路由号码」标准流程。
+2. `packs/default/skills/voice-studio/SKILL.md`：仅提供 1 个高内聚官方技能（自动在 `toned` 启动时同步至 `$DSH_HOME` 工作区技能目录，保持 `./ds-bot` 只读干净），内置政企常用声学描述配方与「选声或捏声 -> 带水印试听 -> 绑定路由号码」标准流程。
 
 ## 7. `1 + 12 = 13` 多智能体无交集协同矩阵 ($W_i \cap W_j = \emptyset$)
 
@@ -159,7 +159,7 @@ ALTER TABLE public.provider_creds ADD CONSTRAINT provider_creds_protocol_chk
 | **Agent-05** MiniMax 云与 `openai_tts` 通用槽专家 | `internal/speech/{voice_cloud.go,voice_cloud_test.go,tts_openai.go,tts_openai_test.go}` | 扩展 `minimax_cloud`（`t2a_v2` + `voice_design` + `BorrowSecret` + `onprem` 断网锁）；实现 `openai_tts` 标准兼容槽（通吃 `IndexTTS-2.5`、`ZONOS3`、`voicebox`） |
 | **Agent-06** 通话期 10 引擎调度与六端口嗅探专家 | `internal/speech/{voice_resolve.go,rt_cascade.go,router.go,voice_resolve_test.go}`, `internal/llm/{sniff.go,sniff_test.go}` | `TenantSpeechRouter`、`ResolveCallVoice` 与 `CascadeDriver` 全线打通新引擎；`sniff.go` 并发探测 `:8002~:8006` 与 `:17493` |
 | **Agent-07** 金库拨测、工坊 API 与总后台穿透专家 | `internal/api/{voices_api.go,vault.go,biz.go,admin.go,voices_api_test.go,biz_test.go}` | 打通金库新协议保存与 `/providers/test` 测速、工坊定稿 `CleanNoise` 净底噪，以及 `biz.go` 总后台 `ops.drilldown.voices` 脱敏穿透与持码试听 |
-| **Agent-08** 受控 MCP 三工具与内置 Skill 挂载专家 | `internal/mcp/{voices.go,server.go,voices_test.go}`, `cmd/voxd/main.go`, `packs/default/skills/voice-studio/SKILL.md` | `:8090/mcp` 挂载 `list_voices`、`create_voice`、`preview_voice`（来电不可信轮次物理阻断 + 真人克隆禁捷径）；`voxd` 启动幂等同步 `voice-studio/SKILL.md` |
+| **Agent-08** 受控 MCP 三工具与内置 Skill 挂载专家 | `internal/mcp/{voices.go,server.go,voices_test.go}`, `cmd/toned/main.go`, `packs/default/skills/voice-studio/SKILL.md` | `:8090/mcp` 挂载 `list_voices`、`create_voice`、`preview_voice`（来电不可信轮次物理阻断 + 真人克隆禁捷径）；`toned` 启动幂等同步 `voice-studio/SKILL.md` |
 | **Agent-09** 前端金库、向导、工坊与总后台界面专家 | `ui/src/vault/vault-panel.tsx`, `ui/src/ops/{host-drawer.tsx,org-detail.tsx}`, `ui/src/pages/admin/{voice_studio.tsx,speech.tsx}`, `ui/src/components/voice_picker.tsx`, `ui/src/guide/quick-init.tsx` | 打通金库协议选项、4 步向导选声试拨、工坊新引擎自然中文配置与 `org-detail.tsx` 第 5 页签「音色与模型」（零工程黑话、零斜杠标题、全走 `formatUserError`） |
 | **Agent-10** 容器编排与第 18 道全周期门禁专家 | `deploy/onprem/{compose.yaml,.env.example}`, `scripts/gate18_voice_hub.sh` | 补充 `voxcpm2 (:8006)` 与 `ming-tts (:8005)` 可选 GPU 容器编排；编写覆盖 7 环全产品周期与五维去 AI 命名的 `scripts/gate18_voice_hub.sh` |
 | **Agent-11** 红队安全、版权合规与反孤岛刺客 | 只读全仓穿刺审计 + 缺陷单派发（不直接改业务源码） | 站在最苛刻用户与攻击者视角逐环猎杀：金库配了用不了的孤岛、来电 `TurnUntrustedVoice` 越权、总后台无码越权、宿主机路径泄露、`onprem` 公网逃逸 |
@@ -171,18 +171,18 @@ ALTER TABLE public.provider_creds ADD CONSTRAINT provider_creds_protocol_chk
 2. **数据库双表对齐与 23 表强制 RLS**：PG17 实库幂等重放 `migrations/001..009` 零报错，`voices` 与 `provider_creds` 同步准入全部 `5+4+1` 引擎与协议，23 张业务表 `ENABLE + FORCE ROW LEVEL SECURITY` 完整。
 3. **声学重采样与净底噪实测**：`48000 Hz` 与 `44100 Hz` 音频经 `Resample24K` 后采样帧比精确 `1:2` 与 `80:147`、主频零漂移；带底噪干声经 `CleanNoise` 后静音段 RMS 底噪下降 `>= 8 dB` 且人声段信噪比提升。
 4. **全产品周期 7 环无孤岛实测**：从「`providers/scan` 嗅探 `:8005/:8006` -> 金库保存 `local_voxcpm`/`local_ming`/`minimax_cloud`/`openai_tts` 并调 `providers/test` 测速通过 -> 向导或协同台 `create_voice` 捏声净底噪落盘 -> `preview_voice` 验出 51-bit BCH 盲水印 -> `bind_route` 绑定号码 -> 通话中云断网 `<100ms` 切本地零样本锚点自愈 -> 被活跃路由引用时停用音色触发 `409` 保护」单链路全通。
-5. **总后台穿透与 MCP 来电隔离实测**：总后台无 `X-Vox-Support-Grant` 访问 `/api/v1/ops/tenants/{tid}/voices` 100% 脱敏且无码试听返回 `403`、零 `ref_wav_path` 与密钥暴露，持 4 小时 `SG-xxxx` 授权码解锁并带盲水印试听且审计落库；外部来电 `UntrustedTurnFromContext` 调用 `create_voice` / `preview_voice` 100% 被拒，且无法绕过活体口令创建 `cloned` 音色。
+5. **总后台穿透与 MCP 来电隔离实测**：总后台无 `X-Tone-Support-Grant` 访问 `/api/v1/ops/tenants/{tid}/voices` 100% 脱敏且无码试听返回 `403`、零 `ref_wav_path` 与密钥暴露，持 4 小时 `SG-xxxx` 授权码解锁并带盲水印试听且审计落库；外部来电 `UntrustedTurnFromContext` 调用 `create_voice` / `preview_voice` 100% 被拒，且无法绕过活体口令创建 `cloned` 音色。
 6. **存量零回归与首屏预算**：`./scripts/gate17_voices.sh` 零回归通过，前端 `typecheck`、`vitest`、`VITE_TARGET=web` 构建全绿，零 `*.map`，未登录首屏入口 JS `<= 80 KB` 且总 JS `<= 245,000 B`。
 
 ## 9. 八大反孤岛收口补强（Wave 12.1）
 
 针对全生命周期穿刺审计暴露的 8 项孤岛与静默降级缺陷，本规格追加以下硬性闭环约束并纳入 `scripts/gate18_voice_hub.sh`（升级为 **8 项检查**）：
 
-1. **动态租户金库逐通注入（零静态环境变量依赖）**：`TenantSpeechRouter.ResolveTTS` 仅封装 `local_tts`；`openCascade` 与 `cmd/voxd/media_ws.go` 逐通调用 `ResolveTTSClients` 并经 `speech.WithTTSClients` 将租户加密金库解析出的 `VoxCPM`/`Ming`/`Qwen3`/`MOSS`/`OpenAITTS`/`Cosy`/`MiniMax` 客户端注入 `CascadeDriver.Dial`，自动感知 `vox_cred_epoch` 轮换。
-2. **`minimax_cloud` 云级联保真与内网零出网**：`VoiceResolveInput` 增加 `CloudTTSReady` 与 `OnPrem` 标志；云端级联模式下保留 `minimax_cloud` 声纹并经 `BorrowSecret` 实时调用 `/v1/t2a_v2`（32kHz -> 24kHz -> 8kHz）；在 `onprem` 或 `VOX_NET_MODE=onprem` 下保持 `0` 次公网请求并 `<100ms` 切换至本地 `VoxCPM2`/`Ming` 锚点或预置。
-3. **清零离线正弦波伪音频与旧试听劫持**：移除 `internal/api/{voices_api,biz}.go` 与 `cmd/voxd/main.go` 中的 `TTSPreviewFn` 劫持及静默正弦波回退；引擎未配置统一返回 `422 voice_engine_not_configured`，上游失败返回 `502 voice_preview_failed`。
-4. **内置 `voice-studio` 技能嵌入与沙盒自动挂载**：`packs/embed.go` 通过 `//go:embed` 内嵌 `voice-studio/SKILL.md`，`deploy/voxd.Dockerfile` 打包 `packs/`，`deploy/dsbot.Dockerfile` 预置 `/opt/dsh-template/skills/voice-studio/SKILL.md` 与 `/opt/vox/init-caps.js`，`cmd/voxd/runner.go` 注入 `VOX_MCP_URL`，`syncVoiceStudioSkill` 幂等合并 `$DSH_HOME/bot/state.json` 的 `capabilities.items["voice-studio"]` 与 `capabilities.items["vox-mcp"]`。
-5. **MCP `voxVoiceHub` 真金库直连**：`cmd/voxd/main.go` 中 `voxVoiceHub` 直接消费租户 `provider_creds` 与 `seal.Vault`，清零 `synthVoiceRefToneWAV` 伪音落盘。
+1. **动态租户金库逐通注入（零静态环境变量依赖）**：`TenantSpeechRouter.ResolveTTS` 仅封装 `local_tts`；`openCascade` 与 `cmd/toned/media_ws.go` 逐通调用 `ResolveTTSClients` 并经 `speech.WithTTSClients` 将租户加密金库解析出的 `VoxCPM`/`Ming`/`Qwen3`/`MOSS`/`OpenAITTS`/`Cosy`/`MiniMax` 客户端注入 `CascadeDriver.Dial`，自动感知 `tone_cred_epoch` 轮换。
+2. **`minimax_cloud` 云级联保真与内网零出网**：`VoiceResolveInput` 增加 `CloudTTSReady` 与 `OnPrem` 标志；云端级联模式下保留 `minimax_cloud` 声纹并经 `BorrowSecret` 实时调用 `/v1/t2a_v2`（32kHz -> 24kHz -> 8kHz）；在 `onprem` 或 `TONE_NET_MODE=onprem` 下保持 `0` 次公网请求并 `<100ms` 切换至本地 `VoxCPM2`/`Ming` 锚点或预置。
+3. **清零离线正弦波伪音频与旧试听劫持**：移除 `internal/api/{voices_api,biz}.go` 与 `cmd/toned/main.go` 中的 `TTSPreviewFn` 劫持及静默正弦波回退；引擎未配置统一返回 `422 voice_engine_not_configured`，上游失败返回 `502 voice_preview_failed`。
+4. **内置 `voice-studio` 技能嵌入与沙盒自动挂载**：`packs/embed.go` 通过 `//go:embed` 内嵌 `voice-studio/SKILL.md`，`deploy/toned.Dockerfile` 打包 `packs/`，`deploy/dsbot.Dockerfile` 预置 `/opt/dsh-template/skills/voice-studio/SKILL.md` 与 `/opt/tone/init-caps.js`，`cmd/toned/runner.go` 注入 `TONE_MCP_URL`，`syncVoiceStudioSkill` 幂等合并 `$DSH_HOME/bot/state.json` 的 `capabilities.items["voice-studio"]` 与 `capabilities.items["tone-mcp"]`。
+5. **MCP `toneVoiceHub` 真金库直连**：`cmd/toned/main.go` 中 `toneVoiceHub` 直接消费租户 `provider_creds` 与 `seal.Vault`，清零 `synthVoiceRefToneWAV` 伪音落盘。
 6. **前端五维去 AI 文案与未配置引擎直达引导**：全面清除 `实时语音通道一/二/三/A/B/C`、`AI 设计`、`AI 定制音色`、`选择 AI 坐席声音` 及裸英文音色代号，并在 `voice_engine_not_configured` 时提供直达金库配置页的按钮；`gate18_voice_hub.sh` Check 6 静态强制 `0` 命中。
 7. **撤权引用中文明示与错误透传**：`handleVoiceRevoke` 遇路由或默认话术引用返 `409` 纯中文明细，`ui/src/err/{biz-err,auth-err}.ts` 经 `SERVER_MSG_CODES` 安全透传干净中文服务端指引。
-8. **真金库多引擎端到端通话测试**：`internal/speech/cascade_hub_test.go`（`TestCascadeHub`）在零静态环境变量下，以真实 `seal.Vault` 加密凭据驱动 `VoxCPM2 (48kHz)`、`Ming-3.0 (44.1kHz)`、`MiniMax (t2a_v2 32kHz)` 及 `VOX_NET_MODE=onprem` 零出网降级 4 组实测，同时校验毒丸 `local_cosy` 命中恒为 `0`。
+8. **真金库多引擎端到端通话测试**：`internal/speech/cascade_hub_test.go`（`TestCascadeHub`）在零静态环境变量下，以真实 `seal.Vault` 加密凭据驱动 `VoxCPM2 (48kHz)`、`Ming-3.0 (44.1kHz)`、`MiniMax (t2a_v2 32kHz)` 及 `TONE_NET_MODE=onprem` 零出网降级 4 组实测，同时校验毒丸 `local_cosy` 命中恒为 `0`。

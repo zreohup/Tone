@@ -15,12 +15,12 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/seal"
-	"vox/internal/store"
+	"tone/internal/seal"
+	"tone/internal/store"
 )
 
 func TestTagsRESTAPICrudPromoteMergeTimelineAndBatch(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 
@@ -86,8 +86,8 @@ func TestTagsRESTAPICrudPromoteMergeTimelineAndBatch(t *testing.T) {
 	token := loginResp.AccessToken
 	connID := "ws_tags_" + suffix
 	if cl, cErr := p.auth.VerifyJWT(ctx, token); cErr == nil {
-		_ = kv.Set(ctx, "vox:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, connID+"|", 60*time.Second)
-		_ = kv.Set(ctx, "vox:devpub:"+cl.TID+":"+cl.DID, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+		_ = kv.Set(ctx, "tone:wss_grace:"+cl.TID+":"+cl.UID+":"+cl.DID, connID+"|", 60*time.Second)
+		_ = kv.Set(ctx, "tone:devpub:"+cl.TID+":"+cl.DID, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 	}
 
 	dept, err := st.UpsertDept(ctx, tid, store.Dept{
@@ -392,7 +392,7 @@ func TestTagsRESTAPICrudPromoteMergeTimelineAndBatch(t *testing.T) {
 }
 
 func TestWSHubEmitCallTagged(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	vault, err := seal.EnsureOrLoadVault(filepath.Join(t.TempDir(), "seal_secret"))
 	if err != nil {
 		t.Fatalf("EnsureOrLoadVault: %v", err)
@@ -413,7 +413,7 @@ func TestWSHubEmitCallTagged(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	h := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(h[:])
-	_ = kv.Set(context.Background(), "vox:devpub:"+tid+":dev_ws_"+suffix, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:devpub:"+tid+":dev_ws_"+suffix, base64.StdEncoding.EncodeToString(pubDER), time.Hour)
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: tid,
 		UserID:   "usr_ws_" + suffix,
@@ -442,7 +442,7 @@ func TestWSHubEmitCallTagged(t *testing.T) {
 		"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
 		"Sec-WebSocket-Version: 13\r\n" +
 		"Authorization: Bearer " + toks.AccessToken + "\r\n" +
-		"X-Vox-PoP: " + popHdr + "\r\n\r\n"
+		"X-Tone-PoP: " + popHdr + "\r\n\r\n"
 	if _, err := conn.Write([]byte(hs)); err != nil {
 		t.Fatalf("write handshake: %v", err)
 	}

@@ -9,7 +9,7 @@ import (
 	"sync"
 )
 
-// StreamWAVConfig configures bounded-memory incremental 1s stereo WAV + QIM + vox.seal.v2 writing.
+// StreamWAVConfig configures bounded-memory incremental 1s stereo WAV + QIM + tone.seal.v2 writing.
 type StreamWAVConfig struct {
 	Dir         string
 	FileStem    string
@@ -22,7 +22,7 @@ type StreamWAVConfig struct {
 }
 
 // StreamWAVWriter writes 8kHz stereo PCM16 frames directly to <FileStem>.wav.part in 1-second
-// (8000-sample / 32000-byte) increments with 51-bit BCH EmbedLeftQIM and incremental vox.seal.v2
+// (8000-sample / 32000-byte) increments with 51-bit BCH EmbedLeftQIM and incremental tone.seal.v2
 // hash chaining, keeping per-call heap memory strictly bounded (<256 KB) regardless of call length.
 type StreamWAVWriter struct {
 	cfg        StreamWAVConfig
@@ -41,7 +41,7 @@ type StreamWAVWriter struct {
 }
 
 // NewStreamWAVWriter opens <Dir>/<FileStem>.wav.part, writes a 44-byte RIFF WAV header,
-// and initializes the incremental vox.seal.v2 chain when SealSecret is provided.
+// and initializes the incremental tone.seal.v2 chain when SealSecret is provided.
 func NewStreamWAVWriter(cfg StreamWAVConfig) (*StreamWAVWriter, error) {
 	if cfg.Dir == "" || cfg.FileStem == "" {
 		return nil, fmt.Errorf("seal: stream wav dir and file stem required")

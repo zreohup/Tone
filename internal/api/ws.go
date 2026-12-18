@@ -20,7 +20,7 @@ import (
 
 const (
 	wsGUID          = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-	wsFanoutChannel = "vox:ws:fanout"
+	wsFanoutChannel = "tone:ws:fanout"
 )
 
 type wsFanoutMsg struct {
@@ -234,7 +234,7 @@ func (h *WSHub) register(c *wsClient) {
 
 	if oldCli != nil {
 		if h.kv != nil {
-			_ = h.kv.Set(context.Background(), "vox:wss_revoked:"+oldCli.connID, "1", 60*time.Second)
+			_ = h.kv.Set(context.Background(), "tone:wss_revoked:"+oldCli.connID, "1", 60*time.Second)
 		}
 		oldCli.closeWithJSON(map[string]any{
 			"type":   "session.superseded",
@@ -242,8 +242,8 @@ func (h *WSHub) register(c *wsClient) {
 		})
 	}
 	if h.kv != nil {
-		_ = h.kv.Set(context.Background(), "vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID, c.connID, 24*time.Hour)
-		_ = h.kv.Del(context.Background(), "vox:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID)
+		_ = h.kv.Set(context.Background(), "tone:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID, c.connID, 24*time.Hour)
+		_ = h.kv.Del(context.Background(), "tone:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID)
 	}
 }
 
@@ -262,8 +262,8 @@ func (h *WSHub) unregisterPassive(c *wsClient) {
 	h.mu.Unlock()
 
 	if ok && h.kv != nil {
-		_ = h.kv.Del(context.Background(), "vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID)
-		graceKey := "vox:wss_grace:" + c.tenantID + ":" + c.userID + ":" + c.deviceID
+		_ = h.kv.Del(context.Background(), "tone:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID)
+		graceKey := "tone:wss_grace:" + c.tenantID + ":" + c.userID + ":" + c.deviceID
 		_ = h.kv.Set(context.Background(), graceKey, c.connID+"|"+c.ip, 5000*time.Millisecond)
 	}
 	c.close()
@@ -306,17 +306,17 @@ func (h *WSHub) evictLocal(ctx context.Context, tenantID, userID, deviceID, reas
 
 	if h.kv != nil && userID != "" && deviceID != "" {
 		_ = h.kv.Del(ctx,
-			"vox:wss:"+tenantID+":"+userID+":"+deviceID,
-			"vox:wss_grace:"+tenantID+":"+userID+":"+deviceID,
+			"tone:wss:"+tenantID+":"+userID+":"+deviceID,
+			"tone:wss_grace:"+tenantID+":"+userID+":"+deviceID,
 		)
 	}
 	for _, c := range targets {
 		if h.kv != nil {
 			_ = h.kv.Del(ctx,
-				"vox:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID,
-				"vox:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID,
+				"tone:wss:"+c.tenantID+":"+c.userID+":"+c.deviceID,
+				"tone:wss_grace:"+c.tenantID+":"+c.userID+":"+c.deviceID,
 			)
-			_ = h.kv.Set(ctx, "vox:wss_revoked:"+c.connID, "1", 60*time.Second)
+			_ = h.kv.Set(ctx, "tone:wss_revoked:"+c.connID, "1", 60*time.Second)
 		}
 		c.closeWithJSON(map[string]any{
 			"type":   "session.superseded",

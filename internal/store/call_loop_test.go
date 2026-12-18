@@ -18,7 +18,7 @@ func TestCallLoopMigrationAndRLSInvariants(t *testing.T) {
 	_, _ = setupRLSStore(t)
 	ctx := context.Background()
 
-	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN")))
+	adminPool, err := pgxpool.New(ctx, strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN")))
 	if err != nil {
 		t.Fatalf("open admin pool: %v", err)
 	}
@@ -29,7 +29,7 @@ func TestCallLoopMigrationAndRLSInvariants(t *testing.T) {
 	}
 
 	var migCnt, pubTables, rlsEnabled, rlsForced int
-	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM vox_parts.schema_migrations`).Scan(&migCnt); err != nil {
+	if err := adminPool.QueryRow(ctx, `SELECT COUNT(*) FROM tone_parts.schema_migrations`).Scan(&migCnt); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
 	if migCnt != 13 {
@@ -73,15 +73,15 @@ func TestCallLoopMigrationAndRLSInvariants(t *testing.T) {
 		SELECT
 			p.prosecdef,
 			pg_get_userbyid(p.proowner),
-			has_function_privilege('vox_app', 'vox_sys.sys_queued_call_tenants()', 'EXECUTE'),
-			has_function_privilege('public', 'vox_sys.sys_queued_call_tenants()', 'EXECUTE')
+			has_function_privilege('tone_app', 'tone_sys.sys_queued_call_tenants()', 'EXECUTE'),
+			has_function_privilege('public', 'tone_sys.sys_queued_call_tenants()', 'EXECUTE')
 		FROM pg_catalog.pg_proc p
 		JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
-		WHERE n.nspname = 'vox_sys' AND p.proname = 'sys_queued_call_tenants'
+		WHERE n.nspname = 'tone_sys' AND p.proname = 'sys_queued_call_tenants'
 	`).Scan(&secDef, &ownerName, &canApp, &canPub); err != nil {
 		t.Fatalf("inspect sys_queued_call_tenants: %v", err)
 	}
-	if !secDef || ownerName != "vox_sys" || !canApp || canPub {
+	if !secDef || ownerName != "tone_sys" || !canApp || canPub {
 		t.Fatalf("unexpected sys_queued_call_tenants privileges: secDef=%v owner=%s canApp=%v canPub=%v", secDef, ownerName, canApp, canPub)
 	}
 }

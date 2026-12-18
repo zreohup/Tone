@@ -22,8 +22,8 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"vox/internal/audio"
-	"vox/internal/llm"
+	"tone/internal/audio"
+	"tone/internal/llm"
 )
 
 const (
@@ -400,7 +400,7 @@ func (d *LocalOmniDriver) buildTTSEmitConfig(ctx context.Context, cfg LiveConfig
 	}
 
 	isOnPrem := strings.EqualFold(edition, "onprem") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+		strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 	if isOnPrem {
 		minimaxCred = nil
 	}

@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react'
 
 export default defineConfig({
   define: {
-    __VOX_TARGET__: JSON.stringify('web'),
+    __TONE_TARGET__: JSON.stringify('web'),
   },
   plugins: [react()],
   test: {

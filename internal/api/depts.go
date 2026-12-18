@@ -11,8 +11,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"vox/internal/store"
-	"vox/internal/trunk"
+	"tone/internal/store"
+	"tone/internal/trunk"
 )
 
 // LiveUtterance captures one recent utterance line inside LiveCallSnapshot.

@@ -103,7 +103,7 @@ export function connectControlWs(onMessage: WsHandler, onStatus?: (connected: bo
     if (closed) return
     const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
     let url = `${proto}//${window.location.host}/api/v1/ws`
-    const isDesktopBridge = Boolean(window.go?.main?.Bridge || window.go?.voxapp?.Bridge)
+    const isDesktopBridge = Boolean(window.go?.main?.Bridge || window.go?.toneapp?.Bridge)
     if (!isDesktopBridge) {
       try {
         const popMod = await import('./web-pop')
@@ -186,10 +186,10 @@ export function attachWailsEvents(cb: WailsEventCallbacks): () => void {
   }
 
   const offs = [
-    onEvt('vox:lock', () => cb.onLock()),
+    onEvt('tone:lock', () => cb.onLock()),
     onEvt('auth.away_locked', () => cb.onLock()),
     onEvt('auth.lock_reset', () => cb.onLogout()),
-    onEvt('vox:superseded', () => cb.onLogout()),
+    onEvt('tone:superseded', () => cb.onLogout()),
     onEvt('session.superseded', () => cb.onLogout()),
     onEvt('ws.ready', () => cb.onWsReady()),
     ...(

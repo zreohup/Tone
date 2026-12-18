@@ -1,0 +1,1593 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>记录与质检 · Tone 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    /* 页面局部扩展样式（全部基于 --bt-* 主题变量，兼容深浅双色） */
+    .rec-toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+      padding: 12px 14px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      margin-bottom: 14px;
+    }
+    .rec-toolbar .bt-input {
+      flex: 1 1 200px;
+      min-width: 180px;
+    }
+    .rec-toolbar .bt-select {
+      width: auto;
+      min-width: 112px;
+    }
+    .rec-meta-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 10px;
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+    }
+    .rec-table-wrap {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow-x: auto;
+    }
+    .rec-row {
+      cursor: pointer;
+      transition: background 0.15s ease;
+    }
+    .rec-row:hover {
+      background: var(--bt-hover, rgba(119, 119, 119, 0.09));
+    }
+    .rec-row.selected {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 8%, transparent);
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .intent-pill {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 24px;
+      height: 22px;
+      padding: 0 7px;
+      border-radius: 6px;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .intent-A { background: color-mix(in srgb, var(--bt-green, #00c972) 15%, transparent); color: var(--bt-green, #00c972); }
+    .intent-B { background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 14%, transparent); color: var(--bt-accent, #4d6bfe); }
+    .intent-C { background: color-mix(in srgb, var(--bt-star, #ff9800) 15%, transparent); color: var(--bt-warn, #8a5a00); }
+    .intent-D { background: var(--bt-tag-bg, rgba(20,20,20,0.06)); color: var(--bt-tag-ink, rgba(20,20,20,0.58)); }
+
+    /* 右侧详情抽屉 */
+    .rec-drawer-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 18, 26, 0.28);
+      backdrop-filter: blur(2px);
+      z-index: 900;
+      display: none;
+      justify-content: flex-end;
+    }
+    .rec-drawer-bg.open {
+      display: flex;
+    }
+    .rec-drawer {
+      width: min(640px, 96vw);
+      height: 100vh;
+      background: var(--bt-main, #fcfcfc);
+      border-left: 1px solid var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      display: flex;
+      flex-direction: column;
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.12);
+      overflow: hidden;
+    }
+    .rec-drawer-head {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-card, #ffffff);
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .rec-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .rec-drawer-foot {
+      padding: 12px 18px;
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-card, #ffffff);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+
+    /* 双轨音轨切换与播放器 */
+    .audio-panel {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .track-switch-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+    .seg-group {
+      display: inline-flex;
+      padding: 3px;
+      border-radius: 10px;
+      background: var(--bt-sidebar, #eef3f4);
+      gap: 2px;
+    }
+    .seg-btn {
+      border: none;
+      background: transparent;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+      padding: 5px 12px;
+      border-radius: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      white-space: nowrap;
+    }
+    .seg-btn.active {
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-ink, #141414);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+    .player-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .play-btn {
+      width: 34px;
+      height: 34px;
+      border-radius: 50%;
+      border: none;
+      background: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent-ink, #ffffff);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 13px;
+      flex-shrink: 0;
+    }
+    .scrub-wrap {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+    .scrub-range {
+      width: 100%;
+      accent-color: var(--bt-accent, #4d6bfe);
+      cursor: pointer;
+    }
+    .scrub-times {
+      display: flex;
+      justify-content: space-between;
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.45));
+    }
+    .speed-group {
+      display: inline-flex;
+      gap: 3px;
+    }
+    .speed-pill {
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: transparent;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+      border-radius: 7px;
+      padding: 3px 7px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .speed-pill.active {
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 10%, transparent);
+      font-weight: 600;
+    }
+    .early-media-note {
+      font-size: 12px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--bt-star, #ff9800) 10%, transparent);
+      color: var(--bt-warn, #8a5a00);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    /* 转写气泡与调试信息 */
+    .section-head-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 10px;
+    }
+    .section-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .debug-toggle-label {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.65));
+      cursor: pointer;
+      user-select: none;
+    }
+    .transcript-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .bubble-item {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      max-width: 92%;
+    }
+    .bubble-item.user {
+      align-self: flex-end;
+      align-items: flex-end;
+    }
+    .bubble-item.bot {
+      align-self: flex-start;
+      align-items: flex-start;
+    }
+    .bubble-card {
+      padding: 9px 12px;
+      border-radius: 12px;
+      font-size: 13px;
+      line-height: 1.55;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: border-color 0.15s ease, box-shadow 0.15s ease;
+    }
+    .bubble-item.bot .bubble-card {
+      background: var(--bt-card, #ffffff);
+      border-color: var(--bt-line, rgba(20, 20, 20, 0.08));
+      color: var(--bt-ink, #141414);
+    }
+    .bubble-item.user .bubble-card {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 11%, var(--bt-card, #ffffff));
+      color: var(--bt-ink, #141414);
+    }
+    .bubble-card:hover {
+      border-color: var(--bt-accent, #4d6bfe);
+    }
+    .bubble-card.playing {
+      border-color: var(--bt-accent, #4d6bfe);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--bt-accent, #4d6bfe) 20%, transparent);
+    }
+    .bubble-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--bt-ink-3, rgba(20, 20, 20, 0.45));
+      margin-bottom: 3px;
+    }
+    .time-jump {
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: var(--bt-tag-bg, rgba(20, 20, 20, 0.06));
+      color: var(--bt-accent, #4d6bfe);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+    }
+    .debug-trace-box {
+      display: none;
+      width: 100%;
+      padding: 7px 10px;
+      border-radius: 9px;
+      background: var(--bt-sidebar, #eef3f4);
+      border: 1px dashed var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11px;
+      line-height: 1.5;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.72));
+    }
+    .transcript-list.show-debug .debug-trace-box {
+      display: block;
+    }
+    .debug-kv {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+    }
+    .debug-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .debug-chip strong {
+      color: var(--bt-ink, #141414);
+      font-weight: 600;
+    }
+    .debug-kb-link {
+      color: var(--bt-accent, #4d6bfe);
+      text-decoration: underline;
+      cursor: pointer;
+    }
+
+    /* 采集字段与三层标签编辑区 */
+    .edit-card {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      padding: 14px;
+    }
+    .kv-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .kv-field label {
+      display: block;
+      font-size: 11px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+      margin-bottom: 4px;
+    }
+    .tag-layer-row {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      padding: 9px 0;
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+    }
+    .tag-layer-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+    .tag-layer-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bt-ink, #141414);
+    }
+    .tag-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .tag-chip-edit {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 3px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      background: var(--bt-tag-bg, rgba(20, 20, 20, 0.06));
+      color: var(--bt-ink, #141414);
+    }
+    .tag-chip-edit.accent {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 12%, transparent);
+      color: var(--bt-accent, #4d6bfe);
+    }
+    .tag-chip-edit.ok {
+      background: color-mix(in srgb, var(--bt-green, #00c972) 14%, transparent);
+      color: var(--bt-green, #00c972);
+    }
+    .tag-chip-edit button {
+      border: none;
+      background: transparent;
+      color: inherit;
+      cursor: pointer;
+      padding: 0 2px;
+      font-size: 13px;
+      line-height: 1;
+      opacity: 0.7;
+    }
+    .tag-chip-edit button:hover {
+      opacity: 1;
+    }
+    .tag-add-inline {
+      display: inline-flex;
+      gap: 4px;
+      align-items: center;
+    }
+    .tag-add-inline input {
+      width: 118px;
+      height: 26px;
+      padding: 0 8px;
+      font-size: 12px;
+      border-radius: 8px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.12));
+      background: var(--bt-main, #fcfcfc);
+      color: var(--bt-ink, #141414);
+    }
+    .webhook-status-strip {
+      margin-top: 10px;
+      padding: 8px 10px;
+      border-radius: 9px;
+      background: color-mix(in srgb, var(--bt-green, #00c972) 10%, transparent);
+      border: 1px solid color-mix(in srgb, var(--bt-green, #00c972) 26%, transparent);
+      font-size: 12px;
+      color: var(--bt-ink, #141414);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .webhook-status-strip.show {
+      display: flex;
+    }
+    /* 底部 PRD 拆解卡 */
+    .prd-details {
+      margin-top: 18px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .prd-details summary {
+      padding: 12px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bt-sidebar, #eef3f4);
+      color: var(--bt-ink, #141414);
+    }
+    .prd-details-body {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.75));
+    }
+    .prd-details-body h4 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .prd-details-body ul {
+      margin: 0;
+      padding-left: 16px;
+    }
+  </style>
+</head>
+<body data-page-name="记录与质检">
+  <div class="page-wrap">
+    <!-- 页头 -->
+    <div class="page-head anno-target" data-anno-id="rec-header" data-anno-title="记录与质检页头与导出入口">
+      <div>
+        <h1 class="page-title">记录与质检</h1>
+        <p class="page-sub">双轨录音取证（正式录音 / 早期媒体录音）· 23 态 NSD 空号检测 · 调试追踪与三层标签人工纠偏闭环</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="bt-btn" id="btn-export-records" type="button">导出录音与转写</button>
+      </div>
+    </div>
+
+    <!-- 多维筛选条 -->
+    <div class="rec-toolbar anno-target" data-anno-id="rec-filters" data-anno-title="记录与质检多维筛选栏">
+      <input class="bt-input" id="f-search" type="search" aria-label="搜索号码、客户姓名或通话编号" title="输入号码、客户姓名或通话编号筛选">
+      <select class="bt-select" id="f-dir" aria-label="通话方向">
+        <option value="">全部方向</option>
+        <option value="外呼">外呼</option>
+        <option value="呼入">呼入</option>
+      </select>
+      <select class="bt-select" id="f-status" aria-label="通话状态">
+        <option value="">全部状态</option>
+        <option value="已完成">已完成</option>
+        <option value="异常挂断">异常挂断</option>
+      </select>
+      <select class="bt-select" id="f-intent" aria-label="意向等级">
+        <option value="">全部意向</option>
+        <option value="A">A 类（高意向）</option>
+        <option value="B">B 类（中意向）</option>
+        <option value="C">C 类（一般）</option>
+        <option value="D">D 类（无意向）</option>
+      </select>
+      <select class="bt-select" id="f-hangup" aria-label="挂断原因">
+        <option value="">全部挂断原因</option>
+        <option value="客户挂断">客户挂断</option>
+        <option value="转人工完成">转人工完成</option>
+        <option value="敏感词拦截">敏感词拦截</option>
+        <option value="早期媒体挂断">早期媒体挂断</option>
+      </select>
+      <select class="bt-select" id="f-range" aria-label="时间范围">
+        <option value="today">今天</option>
+        <option value="7d" selected>近 7 天</option>
+        <option value="30d">近 30 天</option>
+        <option value="93d">近 93 天（报表上限）</option>
+      </select>
+      <button class="bt-btn sm" id="btn-reset-filters" type="button">重置</button>
+    </div>
+
+    <!-- 汇总提示栏 -->
+    <div class="rec-meta-bar">
+      <span id="rec-count-text">共 8 条通话记录 · 点击任意行展开右侧双轨录音与调试抽屉</span>
+      <span>支持按 <span class="mono">nsdResultCode</span>（23 态空号检测）区分话术问题与线路/信箱拦截</span>
+    </div>
+
+    <!-- 通话记录明细表 -->
+    <div class="rec-table-wrap anno-target" data-anno-id="rec-table" data-anno-title="通话记录明细表">
+      <table class="bt-table" style="width:100%;">
+        <thead>
+          <tr>
+            <th>方向</th>
+            <th>主叫</th>
+            <th>被叫</th>
+            <th>客户</th>
+            <th>时长</th>
+            <th>意向</th>
+            <th>挂断原因</th>
+            <th>早期媒体 / NSD 标记</th>
+            <th>质检状态</th>
+          </tr>
+        </thead>
+        <tbody id="rec-tbody"></tbody>
+      </table>
+    </div>
+
+    <!-- 底部可折叠 PRD 功能拆解与操作逻辑卡 -->
+    <details class="prd-details prd-spec-box anno-target" data-anno-id="rec-prd-spec" data-anno-title="记录与质检 PRD 功能拆解与操作逻辑卡">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡 · 记录与质检（2.5 节 &amp; 得助 2.3/2.4 核验）</span>
+        <span class="bt-tag">点击展开 / 收起</span>
+      </summary>
+      <div class="prd-details-body">
+        <div>
+          <h4>1. 双轨录音与 23 态 NSD 空号取证</h4>
+          <ul>
+            <li>挂断后同时落盘 <strong>正式录音</strong> 与 <strong>早期媒体录音</strong>（<code>earlyMediaRecordingId</code>），覆盖彩铃、语音信箱（<code>217</code>）、空号（<code>203</code>）、短信呼（<code>214</code>）、黑名单（<code>218</code>）等 23 态 <code>nsdResultCode</code>。</li>
+            <li>帮助外呼团队快速定位「话术问题」还是「线路/号码被运营商标记或进信箱」。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>2. 默认干净 + 按需开启调试追踪</h4>
+          <ul>
+            <li><code>展示调试信息</code> 开关<strong>默认关闭</strong>，保障日常质检阅读清爽。</li>
+            <li>开启后在每句转写气泡下方插入 <code>llm</code>（首字/总耗时）、<code>tts</code>、<code>vad</code>、<code>rule</code>、<code>trace_id</code> 及召回知识库切片 <code>chunk_id</code> + 相关度分值，点击切片可直接溯源至 <code>知识库</code>。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>3. 三层标签人工纠偏与延时 Webhook 闭环</h4>
+          <ul>
+            <li>分离 <code>importVariables</code>（预置变量）与 <code>collectVariables</code>（通话采集变量），避免重呼覆盖首呼数据。</li>
+            <li>三层标签：<code>对话标签 (dialogueTag)</code> / <code>业务标签 (businessTag)</code> / <code>客户标签 (customerTag)</code>；人工新增或改标保留 <code>aiTagName → tagNameAfter</code> 轨迹，保存后立即触发延时回调（<code>requestId</code> 幂等，失败 5 次进死信补推池）。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>4. 跨页联动出口</h4>
+          <ul>
+            <li><strong>回收为示例库</strong>：写入对应机器人示例库并登记审计日志。</li>
+            <li><strong>推送 DS Bot</strong>：携带号码、客户、意向与摘要新建 DS Bot 复盘会话。</li>
+            <li><strong>导出录音与转写</strong>：异步进入顶栏 <code>导入导出中心</code> 打包 ZIP，不阻塞当前页。</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- 右侧滑出详情抽屉 -->
+  <div class="rec-drawer-bg" id="rec-drawer-bg" aria-hidden="true">
+    <div class="rec-drawer anno-target" data-anno-id="rec-drawer" data-anno-title="通话详情双轨录音与调试抽屉">
+      <div class="rec-drawer-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <strong id="d-customer" style="font-size:15px;">客户姓名</strong>
+            <span class="bt-tag" id="d-dir-tag">外呼</span>
+            <span class="bt-tag accent" id="d-nsd-tag">201 正常接听</span>
+            <span class="bt-tag" id="d-qa-tag">待复核</span>
+          </div>
+          <div style="margin-top:4px;font-size:12px;color:var(--bt-ink-2);display:flex;gap:12px;flex-wrap:wrap;">
+            <span class="mono" id="d-phone">138****8821</span>
+            <span id="d-robot">机器人：续费回访助手 v2.4</span>
+            <span class="mono" id="d-callid">call_9f8a12</span>
+          </div>
+        </div>
+        <button class="bt-btn sm" id="btn-close-drawer" type="button">关闭</button>
+      </div>
+
+      <div class="rec-drawer-body">
+        <!-- 音轨切换与播放器 -->
+        <div class="audio-panel">
+          <div class="track-switch-row">
+            <div class="seg-group" role="tablist" aria-label="录音音轨切换">
+              <button class="seg-btn active" id="tab-track-main" type="button">正式录音</button>
+              <button class="seg-btn" id="tab-track-early" type="button">早期媒体录音 <span id="early-badge-mini" class="mono"></span></button>
+            </div>
+            <div class="speed-group" aria-label="播放倍速">
+              <button class="speed-pill active" data-speed="1" type="button">1x</button>
+              <button class="speed-pill" data-speed="1.25" type="button">1.25x</button>
+              <button class="speed-pill" data-speed="1.5" type="button">1.5x</button>
+              <button class="speed-pill" data-speed="2" type="button">2x</button>
+            </div>
+          </div>
+
+          <div class="player-row">
+            <button class="play-btn" id="btn-play-toggle" type="button" aria-label="播放或暂停">▶</button>
+            <div class="scrub-wrap">
+              <input class="scrub-range" id="audio-scrub" type="range" min="0" max="100" value="0" aria-label="播放进度条">
+              <div class="scrub-times mono">
+                <span id="time-cur">00:00</span>
+                <span id="track-status-hint">当前音轨：正式录音</span>
+                <span id="time-total">00:00</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="early-media-note" id="early-media-note" style="display:none;">
+            <span id="early-media-desc">检测到早期媒体片段：NSD 217 语音信箱</span>
+            <span class="mono" id="early-media-id">em_rec_21704</span>
+          </div>
+        </div>
+
+        <!-- 对话转写 + 展示调试信息开关 -->
+        <div class="edit-card">
+          <div class="section-head-row">
+            <div class="section-title">
+              <span>对话转写</span>
+              <span style="font-size:11px;font-weight:400;color:var(--bt-ink-3);">点击任意气泡跳转至对应秒数</span>
+            </div>
+            <div class="debug-toggle-label" id="debug-toggle-wrap">
+              <span>展示调试信息</span>
+              <button type="button" class="bt-switch" id="toggle-debug" role="switch" aria-checked="false" aria-label="展示调试信息"></button>
+            </div>
+          </div>
+          <div class="transcript-list" id="transcript-list"></div>
+        </div>
+
+        <!-- 结构化采集字段（collectVariables） -->
+        <div class="edit-card">
+          <div class="section-head-row">
+            <div class="section-title">
+              <span>结构化采集字段</span>
+              <span class="mono" style="font-size:11px;font-weight:400;color:var(--bt-ink-3);">collectVariables</span>
+            </div>
+            <button class="bt-btn sm pri" id="btn-save-fields" type="button">保存字段并触发回调</button>
+          </div>
+          <div id="import-vars-row" style="margin-bottom:10px;font-size:12px;color:var(--bt-ink-2);display:flex;gap:6px;flex-wrap:wrap;align-items:center;"></div>
+          <div class="kv-grid" id="collect-fields-grid"></div>
+        </div>
+
+        <!-- 三层可编辑标签 -->
+        <div class="edit-card">
+          <div class="section-head-row">
+            <div class="section-title">
+              <span>三层标签与人工纠偏</span>
+              <span id="ai-vs-manual-hint" style="font-size:11px;font-weight:400;color:var(--bt-ink-3);">AI 原标与人工覆写并行留痕</span>
+            </div>
+          </div>
+          <div id="tags-editor-container"></div>
+          <div class="webhook-status-strip" id="webhook-strip">
+            <span id="webhook-strip-text">已触发延时 Webhook 回调</span>
+            <span class="mono" id="webhook-strip-req">req_...</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="rec-drawer-foot">
+        <div style="font-size:12px;color:var(--bt-ink-2);" id="drawer-foot-summary">修改字段或标签将自动触发延时回调</div>
+        <div style="display:flex;gap:8px;">
+          <button class="bt-btn" id="btn-recycle-sample" type="button">回收为示例库</button>
+          <button class="bt-btn pri" id="btn-push-dsbot" type="button">推送 DS Bot</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      function notify(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          var t = document.createElement('div');
+          t.className = 'bt-toast';
+          t.textContent = msg;
+          t.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2000;background:#141414;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,0.22);';
+          document.body.appendChild(t);
+          setTimeout(function () { t.remove(); }, 2800);
+        }
+      }
+
+      function goPage(file, hash) {
+        if (window.ToneProto && typeof window.ToneProto.navigate === 'function') {
+          window.ToneProto.navigate(file, hash || '');
+        } else {
+          window.location.href = file + (hash || '');
+        }
+      }
+
+      function fmtSec(s) {
+        var n = Math.max(0, Math.floor(s || 0));
+        var m = Math.floor(n / 60);
+        var r = n % 60;
+        return (m < 10 ? '0' : '') + m + ':' + (r < 10 ? '0' : '') + r;
+      }
+
+      function genReqId() {
+        return 'req_' + Math.random().toString(16).slice(2, 10);
+      }
+
+      var RECORDS = [
+        {
+          id: 'call_20261218_001',
+          dir: '外呼',
+          caller: '0571-88920101',
+          callee: '138-6712-8821',
+          customer: '周明远（云启科技）',
+          durationSec: 112,
+          earlyDurationSec: 9,
+          earlyMediaId: 'em_201_001',
+          nsdCode: '201',
+          nsdLabel: '201 正常接听',
+          earlyBadge: '正常振铃 9s',
+          earlyTone: 'none',
+          status: '已完成',
+          intent: 'A',
+          hangup: '客户挂断',
+          qaStatus: '待复核',
+          range: 'today',
+          robot: '企业续费回访助手 v2.4',
+          importVars: { company: '云启科技', plan: '企业版 50 坐席', expire: '2026-12-31' },
+          collectVars: {
+            '续费意向': '明确续费并增购 10 坐席',
+            '回访预约时间': '明天 14:30',
+            '决策人确认': '周明远（采购负责人）',
+            '发票需求': '增值税专用发票'
+          },
+          aiTagName: 'A类-高意向续费',
+          manualTagName: '',
+          tags: {
+            dialogue: ['A类-高意向续费', '主动询价'],
+            business: ['续费提醒', '申请报价单'],
+            customer: ['华东大客户', '年度续约']
+          },
+          earlyTranscript: [
+            { sec: 0, role: 'bot', text: '[早期媒体检测] 运营商回铃音正常（450Hz 周期振铃），9 秒后对端摘机，NSD 判定 201 正常接听。' }
+          ],
+          transcript: [
+            {
+              sec: 2, role: 'bot',
+              text: '您好周先生，这里是星瀚云企业服务回访，您公司的 50 坐席企业版月底到期，今天致电同步一下老客户续费折扣方案，方便听两分钟吗？',
+              debug: { llm: 'ttft 214ms · total 460ms · reasoning_effort=none', tts: 'first_chunk 96ms · voice=知性女声', vad: 'silence 500ms · barge_in=false', rule: 'guard:pass · opening=fixed', trace_id: 'trc_88a1c02e01', kb: { id: 'KB-104-01', score: '0.89', doc: '企业版续费权益手册' } }
+            },
+            {
+              sec: 16, role: 'user',
+              text: '方便，正好我们也在看明年预算。如果续费同时加 10 个坐席，你们现在能给到什么折扣？能不能开专票？'
+            },
+            {
+              sec: 28, role: 'bot',
+              text: '老客户提前续费并增购 10 坐席可享 85 折，且额外赠送 2000 分钟外呼时长包；我们全线支持开具 6% 增值税专用发票。',
+              debug: { llm: 'ttft 248ms · total 520ms · reasoning_effort=none', tts: 'first_chunk 104ms · voice=知性女声', vad: 'silence 500ms · barge_in=false', rule: 'guard:pass · price_policy=verified', trace_id: 'trc_88a1c02e02', kb: { id: 'KB-104-03', score: '0.94', doc: '企业版续费权益手册' } }
+            },
+            {
+              sec: 54, role: 'user',
+              text: '听起来不错，那你们明天下午两点半让客户对接人把正式报价单发我邮箱，再跟我核对一下合同条款。'
+            },
+            {
+              sec: 72, role: 'bot',
+              text: '好的周先生，已为您登记明天 14:30 由专属对接人发送报价单并致电确认，祝您工作顺利，再见。',
+              debug: { llm: 'ttft 192ms · total 410ms · reasoning_effort=none', tts: 'first_chunk 88ms · voice=知性女声', vad: 'silence 500ms · barge_in=false', rule: 'extract:collectVariables(4) · intent=A', trace_id: 'trc_88a1c02e03', kb: null }
+            }
+          ]
+        },
+        {
+          id: 'call_20261218_002',
+          dir: '外呼',
+          caller: '0571-88920102',
+          callee: '139-1024-5510',
+          customer: '林嘉琪（智联物流）',
+          durationSec: 0,
+          earlyDurationSec: 16,
+          earlyMediaId: 'em_217_002',
+          nsdCode: '217',
+          nsdLabel: '217 语音信箱',
+          earlyBadge: '217 语音信箱',
+          earlyTone: 'warn',
+          status: '异常挂断',
+          intent: 'D',
+          hangup: '早期媒体挂断',
+          qaStatus: '已质检',
+          range: 'today',
+          robot: '企业续费回访助手 v2.4',
+          importVars: { company: '智联物流', plan: '标准版 20 坐席', expire: '2027-01-10' },
+          collectVars: { '未接通原因': '运营商语音信箱自动接听', '建议重呼': '次日 10:30 定时重呼' },
+          aiTagName: '未接通-语音信箱',
+          manualTagName: '',
+          tags: {
+            dialogue: ['未接通-语音信箱'],
+            business: ['进入重呼队列'],
+            customer: ['华北物流']
+          },
+          earlyTranscript: [
+            { sec: 1, role: 'user', text: '[运营商语音信箱提示] 您好，您拨打的用户暂时无法接听，请在嘀声后留言……' },
+            { sec: 11, role: 'bot', text: '[NSD 引擎] 声纹与文本匹配语音信箱特征（置信度 0.97），标记 nsdResultCode=217 并提前挂机节省计费时长。', debug: { llm: 'skipped (early_media_guard)', tts: 'skipped', vad: 'ring_end 1.2s · speech 8.4s', rule: 'nsd:217_voicemail · auto_hangup', trace_id: 'trc_217_002', kb: null } }
+          ],
+          transcript: [
+            { sec: 0, role: 'bot', text: '本通未进入正式通话阶段，请切换上方「早期媒体录音」试听彩铃与语音信箱取证片段。' }
+          ]
+        },
+        {
+          id: 'call_20261218_003',
+          dir: '呼入',
+          caller: '186-2190-3347',
+          callee: '400-820-9910',
+          customer: '陈思远（星途制造）',
+          durationSec: 164,
+          earlyDurationSec: 4,
+          earlyMediaId: 'em_201_003',
+          nsdCode: '201',
+          nsdLabel: '201 正常接听',
+          earlyBadge: '呼入直通',
+          earlyTone: 'none',
+          status: '已完成',
+          intent: 'B',
+          hangup: '转人工完成',
+          qaStatus: '已纠偏',
+          range: 'today',
+          robot: '智能售后呼入专员 v1.8',
+          importVars: { company: '星途制造', device: '边缘网关 G400', level: 'VIP' },
+          collectVars: { '故障现象': '双机热备切换告警', '设备序列号': 'SN-G400-9821', '转接目标': '华东硬件专家组（原对接坐席）' },
+          aiTagName: 'B类-售后咨询',
+          manualTagName: 'A类-VIP紧急报修',
+          tags: {
+            dialogue: ['A类-VIP紧急报修', '转人工成功'],
+            business: ['硬件报修', '回头客黏性路由'],
+            customer: ['VIP制造客户']
+          },
+          earlyTranscript: [
+            { sec: 0, role: 'bot', text: '[呼入接入] 命中 7 日回头客记录，记录上次对接坐席：工号 1028（李工）。' }
+          ],
+          transcript: [
+            {
+              sec: 3, role: 'bot',
+              text: '您好陈先生，欢迎致电星瀚云售后专线。系统识别到您名下有边缘网关 G400 设备，请问今天遇到什么问题？',
+              debug: { llm: 'ttft 189ms · total 390ms · reasoning_effort=none', tts: 'first_chunk 92ms · voice=沉稳男声', vad: 'silence 500ms · barge_in=false', rule: 'repeat_customer:hit(agent_1028)', trace_id: 'trc_in_003a', kb: null }
+            },
+            {
+              sec: 18, role: 'user',
+              text: '我们车间里的 G400 刚才报了双机热备切换告警，序列号是 SN-G400-9821，帮我直接转上次处理的李工吧。'
+            },
+            {
+              sec: 34, role: 'bot',
+              text: '已记录序列号 SN-G400-9821 与双机热备告警现象。查询到质保期内的紧急故障支持免费上门更换，正在为您优先转接上次服务的李工，请稍候。',
+              debug: { llm: 'ttft 231ms · total 495ms · reasoning_effort=none', tts: 'first_chunk 101ms · voice=沉稳男声', vad: 'silence 500ms · barge_in=false', rule: 'transfer:sticky_agent(1028)', trace_id: 'trc_in_003b', kb: { id: 'KB-201-02', score: '0.91', doc: '边缘网关售后质保FAQ' } }
+            }
+          ]
+        },
+        {
+          id: 'call_20261218_004',
+          dir: '外呼',
+          caller: '0571-88920105',
+          callee: '135-8841-9023',
+          customer: '赵建国（宏远商贸）',
+          durationSec: 43,
+          earlyDurationSec: 7,
+          earlyMediaId: 'em_201_004',
+          nsdCode: '201',
+          nsdLabel: '201 正常接听',
+          earlyBadge: '正常振铃 7s',
+          earlyTone: 'none',
+          status: '异常挂断',
+          intent: 'D',
+          hangup: '敏感词拦截',
+          qaStatus: '异常待查',
+          range: 'today',
+          robot: '渠道活动邀约助手 v1.3',
+          importVars: { company: '宏远商贸', region: '华南' },
+          collectVars: { '命中敏感词': '工信部投诉 / 不要再打', '拦截动作': '致歉挂机 + 写入投诉事件' },
+          aiTagName: 'D类-投诉风险',
+          manualTagName: '',
+          tags: {
+            dialogue: ['敏感词命中', '投诉预警'],
+            business: ['触发黑名单建议'],
+            customer: ['拒访号码']
+          },
+          earlyTranscript: [
+            { sec: 0, role: 'bot', text: '[早期媒体检测] 振铃 7 秒摘机，NSD 判定 201 正常接听。' }
+          ],
+          transcript: [
+            {
+              sec: 2, role: 'bot',
+              text: '您好赵先生，邀请您参加本周五华南数字化峰会，现场有专属渠道扶持政策……',
+              debug: { llm: 'ttft 205ms · total 430ms · reasoning_effort=none', tts: 'first_chunk 95ms · voice=阳光女声', vad: 'silence 500ms · barge_in=true', rule: 'guard:pass', trace_id: 'trc_sen_004a', kb: null }
+            },
+            {
+              sec: 14, role: 'user',
+              text: '别打了！你们这周打两次了，再打我就去工信部投诉你们骚扰！'
+            },
+            {
+              sec: 22, role: 'bot',
+              text: '非常抱歉打扰到您，已立即为您登记免打扰并停止后续外呼，祝您生活愉快。',
+              debug: { llm: 'ttft 140ms · total 240ms · fallback=guard_template', tts: 'first_chunk 82ms · voice=阳光女声', vad: 'barge_in=true', rule: 'guard:sensitive_hit(投诉,骚扰) -> event_push', trace_id: 'trc_sen_004b', kb: null }
+            }
+          ]
+        },
+        {
+          id: 'call_20261218_005',
+          dir: '外呼',
+          caller: '0571-88920101',
+          callee: '150-3321-7764',
+          customer: '孙雅文（辰星教育）',
+          durationSec: 0,
+          earlyDurationSec: 21,
+          earlyMediaId: 'em_210_005',
+          nsdCode: '210',
+          nsdLabel: '210 无人接听',
+          earlyBadge: '彩铃 / 无人接听',
+          earlyTone: 'warn',
+          status: '异常挂断',
+          intent: 'D',
+          hangup: '早期媒体挂断',
+          qaStatus: '已质检',
+          range: '7d',
+          robot: '企业续费回访助手 v2.4',
+          importVars: { company: '辰星教育', plan: '标准版 10 坐席' },
+          collectVars: { '未接通原因': '企业彩铃播报 21s 后振铃超时' },
+          aiTagName: '未接通-彩铃无人接听',
+          manualTagName: '',
+          tags: {
+            dialogue: ['未接通-无人接听'],
+            business: ['待二次重呼'],
+            customer: ['教育行业']
+          },
+          earlyTranscript: [
+            { sec: 2, role: 'user', text: '[企业彩铃] 欢迎致电辰星教育，专注数字化教学平台，电话正在接通中……' },
+            { sec: 20, role: 'bot', text: '[NSD 引擎] 持续彩铃无人工摘机特征，判定 nsdResultCode=210 无人接听。' }
+          ],
+          transcript: [
+            { sec: 0, role: 'bot', text: '本通为早期媒体彩铃超时，未接通正式通话。可切换至「早期媒体录音」复核彩铃音频。' }
+          ]
+        },
+        {
+          id: 'call_20261218_006',
+          dir: '外呼',
+          caller: '0571-88920103',
+          callee: '177-9901-2209',
+          customer: '吴志强（锐科精密）',
+          durationSec: 88,
+          earlyDurationSec: 5,
+          earlyMediaId: 'em_201_006',
+          nsdCode: '201',
+          nsdLabel: '201 正常接听',
+          earlyBadge: '正常振铃 5s',
+          earlyTone: 'none',
+          status: '已完成',
+          intent: 'B',
+          hangup: '客户挂断',
+          qaStatus: '已质检',
+          range: '7d',
+          robot: '渠道活动邀约助手 v1.3',
+          importVars: { company: '锐科精密', region: '华东' },
+          collectVars: { '参会意向': '考虑中，需先看议程', '接收渠道': '微信/短信发送议程链接' },
+          aiTagName: 'B类-需发资料跟进',
+          manualTagName: '',
+          tags: {
+            dialogue: ['B类-索要资料'],
+            business: ['已发意向短信'],
+            customer: ['华东制造']
+          },
+          earlyTranscript: [
+            { sec: 0, role: 'bot', text: '[早期媒体检测] 正常回铃 5 秒摘机（201）。' }
+          ],
+          transcript: [
+            {
+              sec: 3, role: 'bot',
+              text: '您好吴总，本周五杭州站智能语音与协同工作台体验会，想先给您留一个 VIP 席位，您看方便吗？',
+              debug: { llm: 'ttft 220ms · total 470ms · reasoning_effort=none', tts: 'first_chunk 99ms · voice=阳光女声', vad: 'silence 500ms · barge_in=false', rule: 'guard:pass', trace_id: 'trc_006a', kb: { id: 'KB-305-01', score: '0.86', doc: '2026 渠道峰会议程与政策' } }
+            },
+            {
+              sec: 22, role: 'user',
+              text: '我周五可能要出差，你先把议程和地址发我短信，我确认行程后再定。'
+            },
+            {
+              sec: 39, role: 'bot',
+              text: '没问题吴总，挂机后立即把详细议程和签到码发到您手机，有任何调整随时回复即可。',
+              debug: { llm: 'ttft 198ms · total 420ms · reasoning_effort=none', tts: 'first_chunk 91ms · voice=阳光女声', vad: 'silence 500ms · barge_in=false', rule: 'action:send_sms(agenda_2026)', trace_id: 'trc_006b', kb: null }
+            }
+          ]
+        },
+        {
+          id: 'call_20261218_007',
+          dir: '外呼',
+          caller: '0571-88920102',
+          callee: '131-0092-4418',
+          customer: '郑浩然（测试号段）',
+          durationSec: 0,
+          earlyDurationSec: 6,
+          earlyMediaId: 'em_203_007',
+          nsdCode: '203',
+          nsdLabel: '203 空号',
+          earlyBadge: '203 空号拦截',
+          earlyTone: 'danger',
+          status: '异常挂断',
+          intent: 'D',
+          hangup: '早期媒体挂断',
+          qaStatus: '已质检',
+          range: '30d',
+          robot: '企业续费回访助手 v2.4',
+          importVars: { company: '未知企业' },
+          collectVars: { '未接通原因': '运营商空号提示音', '建议动作': '标记无效号码不再重呼' },
+          aiTagName: '无效号码-空号',
+          manualTagName: '',
+          tags: {
+            dialogue: ['空号终态'],
+            business: ['停止重呼'],
+            customer: ['待清洗名单']
+          },
+          earlyTranscript: [
+            { sec: 1, role: 'user', text: '[运营商提示] 您好，您拨打的号码是空号，请核对后再拨。' },
+            { sec: 5, role: 'bot', text: '[NSD 引擎] 命中 203 空号特征，终止呼叫并阻止进入重呼策略。' }
+          ],
+          transcript: [
+            { sec: 0, role: 'bot', text: '运营商返回 203 空号，未建立正式媒体通道。' }
+          ]
+        },
+        {
+          id: 'call_20261218_008',
+          dir: '呼入',
+          caller: '158-6810-4490',
+          callee: '400-820-9910',
+          customer: '许清婉（极光零售）',
+          durationSec: 74,
+          earlyDurationSec: 3,
+          earlyMediaId: 'em_201_008',
+          nsdCode: '201',
+          nsdLabel: '201 正常接听',
+          earlyBadge: '呼入直通',
+          earlyTone: 'none',
+          status: '已完成',
+          intent: 'C',
+          hangup: '客户挂断',
+          qaStatus: '待复核',
+          range: '93d',
+          robot: '智能售后呼入专员 v1.8',
+          importVars: { company: '极光零售', plan: '标准版' },
+          collectVars: { '咨询主题': '并发坐席弹性扩容机制', '是否已解决': '已自助解答' },
+          aiTagName: 'C类-常规咨询',
+          manualTagName: '',
+          tags: {
+            dialogue: ['C类-产品规则咨询'],
+            business: ['自助闭环'],
+            customer: ['零售连锁']
+          },
+          earlyTranscript: [
+            { sec: 0, role: 'bot', text: '[呼入接入] 正常接通，未命中黑名单。' }
+          ],
+          transcript: [
+            {
+              sec: 2, role: 'bot',
+              text: '您好，欢迎致电星瀚云客服专线，请问有什么可以帮您？',
+              debug: { llm: 'ttft 178ms · total 360ms · reasoning_effort=none', tts: 'first_chunk 86ms · voice=沉稳男声', vad: 'silence 500ms', rule: 'guard:pass', trace_id: 'trc_008a', kb: null }
+            },
+            {
+              sec: 11, role: 'user',
+              text: '请问我们买了 20 个 AI 坐席，大促期间如果并发超过 20 会直接中断外呼吗？'
+            },
+            {
+              sec: 24, role: 'bot',
+              text: '不会中断。只要在任务设置中开启「弹性 AI 坐席」，系统空闲时可自动超额借用并发，高峰触顶时自动切入「弹性缓拨」平滑排队，不会丢单。',
+              debug: { llm: 'ttft 235ms · total 510ms · reasoning_effort=none', tts: 'first_chunk 98ms · voice=沉稳男声', vad: 'silence 500ms', rule: 'guard:pass', trace_id: 'trc_008b', kb: { id: 'KB-108-02', score: '0.92', doc: '坐席并发与弹性缓拨说明' } }
+            }
+          ]
+        }
+      ];
+
+      var activeRecord = null;
+      var activeTrack = 'main'; // 'main' | 'early'
+      var isPlaying = false;
+      var playSpeed = 1;
+      var playTimer = null;
+      var currentSec = 0;
+
+      var els = {
+        search: document.getElementById('f-search'),
+        dir: document.getElementById('f-dir'),
+        status: document.getElementById('f-status'),
+        intent: document.getElementById('f-intent'),
+        hangup: document.getElementById('f-hangup'),
+        range: document.getElementById('f-range'),
+        tbody: document.getElementById('rec-tbody'),
+        countText: document.getElementById('rec-count-text'),
+        drawerBg: document.getElementById('rec-drawer-bg'),
+        dCustomer: document.getElementById('d-customer'),
+        dDirTag: document.getElementById('d-dir-tag'),
+        dNsdTag: document.getElementById('d-nsd-tag'),
+        dQaTag: document.getElementById('d-qa-tag'),
+        dPhone: document.getElementById('d-phone'),
+        dRobot: document.getElementById('d-robot'),
+        dCallid: document.getElementById('d-callid'),
+        tabMain: document.getElementById('tab-track-main'),
+        tabEarly: document.getElementById('tab-track-early'),
+        earlyBadgeMini: document.getElementById('early-badge-mini'),
+        btnPlay: document.getElementById('btn-play-toggle'),
+        scrub: document.getElementById('audio-scrub'),
+        timeCur: document.getElementById('time-cur'),
+        timeTotal: document.getElementById('time-total'),
+        trackHint: document.getElementById('track-status-hint'),
+        earlyNote: document.getElementById('early-media-note'),
+        earlyDesc: document.getElementById('early-media-desc'),
+        earlyId: document.getElementById('early-media-id'),
+        toggleDebug: document.getElementById('toggle-debug'),
+        transcriptList: document.getElementById('transcript-list'),
+        importVarsRow: document.getElementById('import-vars-row'),
+        collectGrid: document.getElementById('collect-fields-grid'),
+        tagsContainer: document.getElementById('tags-editor-container'),
+        aiVsManualHint: document.getElementById('ai-vs-manual-hint'),
+        webhookStrip: document.getElementById('webhook-strip'),
+        webhookText: document.getElementById('webhook-strip-text'),
+        webhookReq: document.getElementById('webhook-strip-req')
+      };
+
+      function rangeMatches(recRange, filterRange) {
+        var order = { today: 1, '7d': 2, '30d': 3, '93d': 4 };
+        return (order[recRange] || 1) <= (order[filterRange] || 4);
+      }
+
+      function getFiltered() {
+        var q = (els.search.value || '').trim().toLowerCase();
+        var dir = els.dir.value;
+        var status = els.status.value;
+        var intent = els.intent.value;
+        var hangup = els.hangup.value;
+        var range = els.range.value;
+        return RECORDS.filter(function (r) {
+          if (q && !(r.customer.toLowerCase().includes(q) || r.callee.includes(q) || r.caller.includes(q) || r.id.toLowerCase().includes(q))) return false;
+          if (dir && r.dir !== dir) return false;
+          if (status && r.status !== status) return false;
+          if (intent && r.intent !== intent) return false;
+          if (hangup && r.hangup !== hangup) return false;
+          if (!rangeMatches(r.range, range)) return false;
+          return true;
+        });
+      }
+
+      function renderTable() {
+        var list = getFiltered();
+        els.countText.textContent = '共 ' + list.length + ' 条通话记录 · 点击任意行展开右侧双轨录音与调试抽屉';
+        if (!list.length) {
+          els.tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--bt-ink-3);">当前筛选条件下暂无通话记录</td></tr>';
+          return;
+        }
+        els.tbody.innerHTML = list.map(function (r) {
+          var isSel = activeRecord && activeRecord.id === r.id ? ' selected' : '';
+          var dirCls = r.dir === '外呼' ? 'accent' : 'ok';
+          var earlyCls = r.earlyTone === 'warn' ? 'warn' : (r.earlyTone === 'danger' ? 'danger' : '');
+          var qaCls = r.qaStatus === '异常待查' ? 'danger' : (r.qaStatus === '已纠偏' || r.qaStatus === '已回收示例库' ? 'accent' : (r.qaStatus === '已质检' ? 'ok' : ''));
+          return '<tr class="rec-row' + isSel + '" data-id="' + r.id + '">' +
+            '<td><span class="bt-tag ' + dirCls + '">' + r.dir + '</span></td>' +
+            '<td class="mono">' + r.caller + '</td>' +
+            '<td class="mono">' + r.callee + '</td>' +
+            '<td><strong>' + r.customer + '</strong></td>' +
+            '<td class="mono">' + fmtSec(r.durationSec) + '</td>' +
+            '<td><span class="intent-pill intent-' + r.intent + '">' + r.intent + '</span></td>' +
+            '<td>' + r.hangup + '</td>' +
+            '<td><span class="bt-tag ' + earlyCls + '">' + r.earlyBadge + '</span></td>' +
+            '<td><span class="bt-tag ' + qaCls + '">' + r.qaStatus + '</span></td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      function stopAudio() {
+        isPlaying = false;
+        if (playTimer) {
+          clearInterval(playTimer);
+          playTimer = null;
+        }
+        els.btnPlay.textContent = '▶';
+      }
+
+      function getTrackTotalSec() {
+        if (!activeRecord) return 0;
+        return activeTrack === 'main' ? Math.max(activeRecord.durationSec, 1) : Math.max(activeRecord.earlyDurationSec, 1);
+      }
+
+      function syncPlayerUI() {
+        var total = getTrackTotalSec();
+        if (currentSec > total) currentSec = total;
+        els.scrub.max = total;
+        els.scrub.value = Math.floor(currentSec);
+        els.timeCur.textContent = fmtSec(currentSec);
+        els.timeTotal.textContent = fmtSec(total);
+        els.trackHint.textContent = activeTrack === 'main'
+          ? '当前音轨：正式录音'
+          : '当前音轨：早期媒体录音（' + activeRecord.nsdLabel + '）';
+
+        var bubbles = els.transcriptList.querySelectorAll('.bubble-card');
+        var activeIdx = -1;
+        var list = activeTrack === 'main' ? activeRecord.transcript : activeRecord.earlyTranscript;
+        for (var i = 0; i < list.length; i++) {
+          if (currentSec >= list[i].sec) activeIdx = i;
+        }
+        bubbles.forEach(function (el, idx) {
+          el.classList.toggle('playing', idx === activeIdx && (isPlaying || currentSec > 0));
+        });
+      }
+
+      function startAudio() {
+        if (!activeRecord) return;
+        var total = getTrackTotalSec();
+        if (currentSec >= total) currentSec = 0;
+        isPlaying = true;
+        els.btnPlay.textContent = '❚❚';
+        if (playTimer) clearInterval(playTimer);
+        playTimer = setInterval(function () {
+          currentSec += 0.25 * playSpeed;
+          if (currentSec >= total) {
+            currentSec = total;
+            syncPlayerUI();
+            stopAudio();
+            return;
+          }
+          syncPlayerUI();
+        }, 250);
+      }
+
+      var debugOn = false;
+      function setDebugOn(val) {
+        debugOn = !!val;
+        els.toggleDebug.classList.toggle('on', debugOn);
+        els.toggleDebug.setAttribute('aria-checked', debugOn ? 'true' : 'false');
+        els.transcriptList.classList.toggle('show-debug', debugOn);
+      }
+
+      function renderTranscript() {
+        if (!activeRecord) return;
+        var list = activeTrack === 'main' ? activeRecord.transcript : activeRecord.earlyTranscript;
+        els.transcriptList.classList.toggle('show-debug', debugOn);
+        els.transcriptList.innerHTML = list.map(function (item, idx) {
+          var who = item.role === 'bot' ? 'AI 机器人' : '客户 / 对端';
+          var debugHtml = '';
+          if (item.debug) {
+            var kbHtml = item.debug.kb
+              ? '<div class="debug-chip"><strong>kb_recall:</strong> <span class="debug-kb-link" data-kb-id="' + item.debug.kb.id + '">' + item.debug.kb.id + ' (score ' + item.debug.kb.score + ' · 《' + item.debug.kb.doc + '》)</span></div>'
+              : '<div class="debug-chip"><strong>kb_recall:</strong> none</div>';
+            debugHtml = '<div class="debug-trace-box">' +
+              '<div class="debug-kv">' +
+                '<div class="debug-chip"><strong>llm:</strong> ' + item.debug.llm + '</div>' +
+                '<div class="debug-chip"><strong>tts:</strong> ' + item.debug.tts + '</div>' +
+                '<div class="debug-chip"><strong>vad:</strong> ' + item.debug.vad + '</div>' +
+                '<div class="debug-chip"><strong>rule:</strong> ' + item.debug.rule + '</div>' +
+                '<div class="debug-chip"><strong>trace_id:</strong> ' + item.debug.trace_id + '</div>' +
+                kbHtml +
+              '</div>' +
+            '</div>';
+          }
+          return '<div class="bubble-item ' + item.role + '">' +
+            '<div class="bubble-card" data-sec="' + item.sec + '" data-idx="' + idx + '">' +
+              '<div class="bubble-meta">' +
+                '<span>' + who + '</span>' +
+                '<span class="time-jump">' + fmtSec(item.sec) + '</span>' +
+              '</div>' +
+              '<div>' + item.text + '</div>' +
+            '</div>' +
+            debugHtml +
+          '</div>';
+        }).join('');
+        syncPlayerUI();
+      }
+
+      function renderFieldsAndTags() {
+        if (!activeRecord) return;
+        // 预置变量（只读）
+        var impKeys = Object.keys(activeRecord.importVars || {});
+        els.importVarsRow.innerHTML = '<span style="font-weight:500;">预置变量：</span>' + impKeys.map(function (k) {
+          return '<span class="bt-tag mono">{{' + k + '}}=' + activeRecord.importVars[k] + '</span>';
+        }).join('');
+
+        // 采集变量（可编辑）
+        var colKeys = Object.keys(activeRecord.collectVars || {});
+        els.collectGrid.innerHTML = colKeys.map(function (k) {
+          return '<div class="kv-field">' +
+            '<label>' + k + '</label>' +
+            '<input class="bt-input" data-field-key="' + k + '" value="' + String(activeRecord.collectVars[k]).replace(/"/g, '&quot;') + '">' +
+          '</div>';
+        }).join('');
+
+        // 三层标签
+        var layers = [
+          { key: 'dialogue', label: '对话标签 (dialogueTag)', cls: 'accent' },
+          { key: 'business', label: '业务标签 (businessTag / 轨迹)', cls: 'ok' },
+          { key: 'customer', label: '客户标签 (customerTag)', cls: '' }
+        ];
+        els.aiVsManualHint.textContent = activeRecord.manualTagName
+          ? ('AI 原标：' + activeRecord.aiTagName + ' → 人工纠偏：' + activeRecord.manualTagName)
+          : ('AI 原标：' + activeRecord.aiTagName + '（尚未人工改标）');
+
+        els.tagsContainer.innerHTML = layers.map(function (ly) {
+          var arr = activeRecord.tags[ly.key] || [];
+          var chips = arr.map(function (t, i) {
+            return '<span class="tag-chip-edit ' + ly.cls + '">' + t +
+              '<button type="button" data-del-layer="' + ly.key + '" data-del-idx="' + i + '" aria-label="删除标签">×</button>' +
+            '</span>';
+          }).join('');
+          return '<div class="tag-layer-row">' +
+            '<div class="tag-layer-head"><span>' + ly.label + '</span><span style="font-size:11px;color:var(--bt-ink-3);">' + arr.length + ' 项</span></div>' +
+            '<div class="tag-chips">' +
+              chips +
+              '<span class="tag-add-inline">' +
+                '<input type="text" data-add-input="' + ly.key + '" aria-label="新增' + ly.label + '">' +
+                '<button class="bt-btn sm" type="button" data-add-btn="' + ly.key + '">+ 添加</button>' +
+              '</span>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      function triggerDelayedWebhook(summaryText) {
+        var reqId = genReqId();
+        els.webhookText.textContent = '已触发延时 Webhook 回调：' + summaryText + '（200ms 异步入队）';
+        els.webhookReq.textContent = 'requestId=' + reqId;
+        els.webhookStrip.classList.add('show');
+        notify('已保存并触发延时回调（' + reqId + '）');
+      }
+
+      function openDrawer(rec) {
+        stopAudio();
+        activeRecord = rec;
+        activeTrack = rec.durationSec > 0 ? 'main' : 'early';
+        currentSec = 0;
+
+        els.dCustomer.textContent = rec.customer;
+        els.dDirTag.textContent = rec.dir;
+        els.dDirTag.className = 'bt-tag ' + (rec.dir === '外呼' ? 'accent' : 'ok');
+        els.dNsdTag.textContent = rec.nsdLabel;
+        els.dNsdTag.className = 'bt-tag ' + (rec.nsdCode === '201' ? 'ok' : (rec.nsdCode === '203' ? 'danger' : 'warn'));
+        els.dQaTag.textContent = rec.qaStatus;
+        els.dPhone.textContent = rec.dir === '外呼' ? rec.callee : rec.caller;
+        els.dRobot.textContent = '机器人：' + rec.robot;
+        els.dCallid.textContent = rec.id;
+
+        els.earlyBadgeMini.textContent = '(' + rec.earlyDurationSec + 's)';
+        els.tabMain.classList.toggle('active', activeTrack === 'main');
+        els.tabEarly.classList.toggle('active', activeTrack === 'early');
+
+        if (rec.nsdCode !== '201' || activeTrack === 'early') {
+          els.earlyNote.style.display = 'flex';
+          els.earlyDesc.textContent = '早期媒体取证：NSD ' + rec.nsdLabel + '（片段时长 ' + rec.earlyDurationSec + 's）';
+          els.earlyId.textContent = rec.earlyMediaId;
+        } else {
+          els.earlyNote.style.display = 'none';
+        }
+
+        // 调试开关默认关闭
+        setDebugOn(false);
+        els.webhookStrip.classList.remove('show');
+
+        renderTranscript();
+        renderFieldsAndTags();
+        renderTable();
+
+        els.drawerBg.classList.add('open');
+        els.drawerBg.setAttribute('aria-hidden', 'false');
+      }
+
+      function closeDrawer() {
+        stopAudio();
+        els.drawerBg.classList.remove('open');
+        els.drawerBg.setAttribute('aria-hidden', 'true');
+      }
+
+      // 事件绑定
+      ['input', 'change'].forEach(function (ev) {
+        els.search.addEventListener(ev, renderTable);
+      });
+      [els.dir, els.status, els.intent, els.hangup, els.range].forEach(function (el) {
+        el.addEventListener('change', renderTable);
+      });
+      document.getElementById('btn-reset-filters').addEventListener('click', function () {
+        els.search.value = '';
+        els.dir.value = '';
+        els.status.value = '';
+        els.intent.value = '';
+        els.hangup.value = '';
+        els.range.value = '7d';
+        renderTable();
+      });
+
+      document.getElementById('btn-export-records').addEventListener('click', function () {
+        var count = getFiltered().length;
+        notify('已提交导出任务至「导入导出中心」：打包 ' + count + ' 通录音与转写 (ZIP)');
+        try {
+          window.parent.postMessage({ type: 'tone-export-task', name: '录音与转写打包 (' + count + '通)', format: 'ZIP' }, '*');
+        } catch (e) {}
+      });
+
+      els.tbody.addEventListener('click', function (e) {
+        var row = e.target.closest('tr[data-id]');
+        if (!row) return;
+        var rec = RECORDS.find(function (r) { return r.id === row.dataset.id; });
+        if (rec) openDrawer(rec);
+      });
+
+      document.getElementById('btn-close-drawer').addEventListener('click', closeDrawer);
+      els.drawerBg.addEventListener('click', function (e) {
+        if (e.target === els.drawerBg) closeDrawer();
+      });
+      document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && els.drawerBg.classList.contains('open')) closeDrawer();
+      });
+
+      // 音轨切换
+      els.tabMain.addEventListener('click', function () {
+        if (!activeRecord) return;
+        stopAudio();
+        activeTrack = 'main';
+        currentSec = 0;
+        els.tabMain.classList.add('active');
+        els.tabEarly.classList.remove('active');
+        els.earlyNote.style.display = activeRecord.nsdCode !== '201' ? 'flex' : 'none';
+        renderTranscript();
+      });
+      els.tabEarly.addEventListener('click', function () {
+        if (!activeRecord) return;
+        stopAudio();
+        activeTrack = 'early';
+        currentSec = 0;
+        els.tabEarly.classList.add('active');
+        els.tabMain.classList.remove('active');
+        els.earlyNote.style.display = 'flex';
+        els.earlyDesc.textContent = '早期媒体取证：NSD ' + activeRecord.nsdLabel + '（片段时长 ' + activeRecord.earlyDurationSec + 's）';
+        els.earlyId.textContent = activeRecord.earlyMediaId;
+        renderTranscript();
+      });
+
+      // 播放控制
+      els.btnPlay.addEventListener('click', function () {
+        if (isPlaying) stopAudio(); else startAudio();
+      });
+      els.scrub.addEventListener('input', function () {
+        currentSec = Number(els.scrub.value) || 0;
+        syncPlayerUI();
+      });
+      document.querySelectorAll('.speed-pill').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          playSpeed = Number(btn.dataset.speed) || 1;
+          document.querySelectorAll('.speed-pill').forEach(function (b) { b.classList.remove('active'); });
+          btn.classList.add('active');
+          notify('播放倍速已切换为 ' + playSpeed + 'x');
+        });
+      });
+
+      // 调试开关（默认关闭，点击切换）
+      document.getElementById('debug-toggle-wrap').addEventListener('click', function () {
+        setDebugOn(!debugOn);
+      });
+
+      // 点击转写气泡跳转播放器秒数 / 点击切片跳转知识库
+      els.transcriptList.addEventListener('click', function (e) {
+        var kbLink = e.target.closest('.debug-kb-link');
+        if (kbLink) {
+          e.stopPropagation();
+          notify('正在溯源知识切片 ' + kbLink.dataset.kbId + '…');
+          goPage('06-kb.html', '#' + kbLink.dataset.kbId);
+          return;
+        }
+        var card = e.target.closest('.bubble-card');
+        if (!card) return;
+        currentSec = Number(card.dataset.sec) || 0;
+        syncPlayerUI();
+        if (!isPlaying) startAudio();
+        notify('已跳转至 ' + fmtSec(currentSec) + ' 播放');
+      });
+
+      // 保存采集字段 -> 触发延时回调
+      document.getElementById('btn-save-fields').addEventListener('click', function () {
+        if (!activeRecord) return;
+        var inputs = els.collectGrid.querySelectorAll('input[data-field-key]');
+        inputs.forEach(function (inp) {
+          activeRecord.collectVars[inp.dataset.fieldKey] = inp.value.trim();
+        });
+        activeRecord.qaStatus = '已纠偏';
+        els.dQaTag.textContent = '已纠偏';
+        renderTable();
+        triggerDelayedWebhook('collectVariables 字段人工更新');
+      });
+
+      // 三层标签增删 -> 触发 TagChangeCallbackResult 延时回调
+      els.tagsContainer.addEventListener('click', function (e) {
+        if (!activeRecord) return;
+        var delBtn = e.target.closest('button[data-del-layer]');
+        if (delBtn) {
+          var ly = delBtn.dataset.delLayer;
+          var idx = Number(delBtn.dataset.delIdx);
+          var removed = activeRecord.tags[ly].splice(idx, 1)[0];
+          activeRecord.qaStatus = '已纠偏';
+          els.dQaTag.textContent = '已纠偏';
+          renderFieldsAndTags();
+          renderTable();
+          triggerDelayedWebhook('TagChangeCallbackResult（移除「' + removed + '」）');
+          return;
+        }
+        var addBtn = e.target.closest('button[data-add-btn]');
+        if (addBtn) {
+          var layer = addBtn.dataset.addBtn;
+          var inp = els.tagsContainer.querySelector('input[data-add-input="' + layer + '"]');
+          var val = (inp && inp.value || '').trim();
+          if (!val) {
+            notify('请输入要添加的标签内容');
+            return;
+          }
+          activeRecord.tags[layer].push(val);
+          if (layer === 'dialogue') {
+            activeRecord.manualTagName = val;
+          }
+          activeRecord.qaStatus = '已纠偏';
+          els.dQaTag.textContent = '已纠偏';
+          renderFieldsAndTags();
+          renderTable();
+          triggerDelayedWebhook('TagChangeCallbackResult（' + activeRecord.aiTagName + ' → ' + val + '）');
+        }
+      });
+
+      // 底部动作：回收为示例库 / 推送 DS Bot
+      document.getElementById('btn-recycle-sample').addEventListener('click', function () {
+        if (!activeRecord) return;
+        activeRecord.qaStatus = '已回收示例库';
+        els.dQaTag.textContent = '已回收示例库';
+        renderTable();
+        notify('已将本通对话回收至「' + activeRecord.robot + '」示例库，并写入审计日志');
+      });
+
+      document.getElementById('btn-push-dsbot').addEventListener('click', function () {
+        if (!activeRecord) return;
+        notify('已携带客户「' + activeRecord.customer + '」与转写上下文推送至 DS Bot 复盘');
+        goPage('07-events.html', '#from-record-' + activeRecord.id);
+      });
+
+      renderTable();
+    })();
+  </script>
+</body>
+</html>

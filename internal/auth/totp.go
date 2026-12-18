@@ -36,7 +36,7 @@ func GenerateTOTPSecret() (string, error) {
 func ProvisioningURI(issuer, account, secret string) string {
 	cleanIssuer := strings.TrimSpace(issuer)
 	if cleanIssuer == "" {
-		cleanIssuer = "Vox"
+		cleanIssuer = "Tone"
 	}
 	cleanAccount := strings.TrimSpace(account)
 	label := url.PathEscape(cleanIssuer + ":" + cleanAccount)
@@ -104,7 +104,7 @@ func EncryptTOTPSecret(dek []byte, secret string) ([]byte, error) {
 		return nil, fmt.Errorf("generate nonce: %w", err)
 	}
 	norm := normalizeBase32(secret)
-	ct := aead.Seal(nil, nonce, []byte(norm), []byte("vox.totp.v1"))
+	ct := aead.Seal(nil, nonce, []byte(norm), []byte("tone.totp.v1"))
 	out := make([]byte, len(nonce)+len(ct))
 	copy(out, nonce)
 	copy(out[len(nonce):], ct)
@@ -125,7 +125,7 @@ func DecryptTOTPSecret(dek, blob []byte) (string, error) {
 	}
 	nonce := blob[:chacha20poly1305.NonceSizeX]
 	ct := blob[chacha20poly1305.NonceSizeX:]
-	pt, err := aead.Open(nil, nonce, ct, []byte("vox.totp.v1"))
+	pt, err := aead.Open(nil, nonce, ct, []byte("tone.totp.v1"))
 	if err != nil {
 		return "", fmt.Errorf("decrypt totp secret: %w", err)
 	}

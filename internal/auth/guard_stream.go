@@ -80,18 +80,18 @@ func NewStreamGuard(kv KV) *StreamGuard {
 	}
 }
 
-func streamRingKey(cid string) string       { return "vox:astrm:" + cid }
-func dur60Key(uid string) string            { return "vox:adur60:" + uid }
-func dur1hKey(uid string) string            { return "vox:adur1h:" + uid }
-func truncZSetKey(uid string) string        { return "vox:atrunc:" + uid }
-func callSet1hKey(uid string) string        { return "vox:acallset1h:" + uid }
-func callSet24hKey(uid string) string       { return "vox:acallset24h:" + uid }
-func callsMilli1hKey(uid string) string    { return "vox:acalls1h:" + uid }
-func callsMilli24hKey(uid string) string   { return "vox:acalls24h:" + uid }
-func qaGrantKey(tid, uid string) string     { return "vox:qagrant:" + tid + ":" + uid }
-func streamFreezeKey(uid string) string     { return "vox:afreeze:" + uid }
-func streamStepChallengeKey(uid string) string { return "vox:astep:" + uid }
-func streamStepFailKey(uid string) string   { return "vox:astepfail:" + uid }
+func streamRingKey(cid string) string       { return "tone:astrm:" + cid }
+func dur60Key(uid string) string            { return "tone:adur60:" + uid }
+func dur1hKey(uid string) string            { return "tone:adur1h:" + uid }
+func truncZSetKey(uid string) string        { return "tone:atrunc:" + uid }
+func callSet1hKey(uid string) string        { return "tone:acallset1h:" + uid }
+func callSet24hKey(uid string) string       { return "tone:acallset24h:" + uid }
+func callsMilli1hKey(uid string) string    { return "tone:acalls1h:" + uid }
+func callsMilli24hKey(uid string) string   { return "tone:acalls24h:" + uid }
+func qaGrantKey(tid, uid string) string     { return "tone:qagrant:" + tid + ":" + uid }
+func streamFreezeKey(uid string) string     { return "tone:afreeze:" + uid }
+func streamStepChallengeKey(uid string) string { return "tone:astep:" + uid }
+func streamStepFailKey(uid string) string   { return "tone:astepfail:" + uid }
 
 func (g *StreamGuard) now() time.Time {
 	if g != nil && g.NowFn != nil {

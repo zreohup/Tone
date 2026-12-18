@@ -20,7 +20,7 @@ import (
 )
 
 func TestBuildTokenEntryAndEndpointDiscovery(t *testing.T) {
-	entry, err := BuildTokenEntry("vox-relay", []string{"team:manage", "message", "event:ingest", "team:manage"})
+	entry, err := BuildTokenEntry("tone-relay", []string{"team:manage", "message", "event:ingest", "team:manage"})
 	if err != nil {
 		t.Fatalf("BuildTokenEntry error: %v", err)
 	}
@@ -106,7 +106,7 @@ func (t *injectOriginTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func TestDSBotClientEndpointsAndNoOriginHeader(t *testing.T) {
-	entry, err := BuildTokenEntry("vox-gateway", []string{"event:ingest", "message", "team:manage"})
+	entry, err := BuildTokenEntry("tone-gateway", []string{"event:ingest", "message", "team:manage"})
 	if err != nil {
 		t.Fatalf("BuildTokenEntry: %v", err)
 	}
@@ -205,7 +205,7 @@ func TestDSBotClientEndpointsAndNoOriginHeader(t *testing.T) {
 		t.Fatalf("SendGroupMessage: rec=%+v err=%v", msgRec, err)
 	}
 	evRec, err := cli.IngestEvent(ctx, EventRequest{
-		Source:  "vox",
+		Source:  "tone",
 		Type:    "schedule.closed",
 		Target:  EventTarget{Kind: "group", ID: "grp-9"},
 		Summary: "slot closed",
@@ -583,7 +583,7 @@ func TestRelayNotifyListenerWakesImmediately(t *testing.T) {
 }
 
 func TestDSBotClientListAndEnsureGroupIdempotency(t *testing.T) {
-	entry, err := BuildTokenEntry("vox-diag", []string{"read", "team:manage", "event:ingest"})
+	entry, err := BuildTokenEntry("tone-diag", []string{"read", "team:manage", "event:ingest"})
 	if err != nil {
 		t.Fatalf("BuildTokenEntry: %v", err)
 	}

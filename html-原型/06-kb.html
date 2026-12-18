@@ -1,0 +1,1105 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>知识库 · Tone 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    .kb-callout {
+      background: color-mix(in srgb, var(--bt-star, #ff9800) 7%, var(--bt-card, #ffffff));
+      border: 1px solid color-mix(in srgb, var(--bt-star, #ff9800) 28%, var(--bt-line, rgba(20,20,20,0.08)));
+      border-radius: 14px;
+      padding: 12px 16px;
+      margin-bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .kb-callout-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .kb-callout-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 8px 14px;
+      font-size: 12px;
+      line-height: 1.55;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.72));
+    }
+    .kb-cut-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 6px;
+    }
+    .kb-cut-badge {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--bt-danger, #e02135) 12%, transparent);
+      color: var(--bt-danger, #e02135);
+    }
+    .kb-keep-badge {
+      flex-shrink: 0;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 1px 6px;
+      border-radius: 5px;
+      background: color-mix(in srgb, var(--bt-green, #00c972) 14%, transparent);
+      color: var(--bt-green, #00c972);
+    }
+
+    .kb-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 12px;
+    }
+    .kb-pills {
+      display: inline-flex;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .kb-pill {
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.65));
+      border-radius: 999px;
+      padding: 5px 12px;
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+    }
+    .kb-pill.active {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 12%, var(--bt-card, #ffffff));
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+    }
+    .kb-right-tools {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .kb-table-wrap {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow-x: auto;
+    }
+    .mono {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-variant-numeric: tabular-nums;
+      font-size: 12px;
+    }
+    .bot-chip-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+    }
+
+    /* 召回测试抽屉 */
+    .kb-drawer-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 18, 26, 0.28);
+      backdrop-filter: blur(2px);
+      z-index: 900;
+      display: none;
+      justify-content: flex-end;
+    }
+    .kb-drawer-bg.open { display: flex; }
+    .kb-drawer {
+      width: min(600px, 96vw);
+      height: 100vh;
+      background: var(--bt-main, #fcfcfc);
+      border-left: 1px solid var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      display: flex;
+      flex-direction: column;
+      box-shadow: -12px 0 36px rgba(0, 0, 0, 0.12);
+    }
+    .kb-drawer-head {
+      padding: 14px 18px;
+      background: var(--bt-card, #ffffff);
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .kb-drawer-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .sample-q-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .sample-q-btn {
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.72));
+      border-radius: 999px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .sample-q-btn:hover {
+      border-color: var(--bt-accent, #4d6bfe);
+      color: var(--bt-accent, #4d6bfe);
+    }
+    .chunk-card {
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+    .chunk-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .score-bar-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .score-track {
+      width: 64px;
+      height: 6px;
+      border-radius: 999px;
+      background: var(--bt-sidebar, #eef3f4);
+      overflow: hidden;
+    }
+    .score-fill {
+      height: 100%;
+      border-radius: 999px;
+      background: var(--bt-accent, #4d6bfe);
+    }
+    .score-fill.high { background: var(--bt-green, #00c972); }
+    .chunk-body {
+      font-size: 13px;
+      line-height: 1.6;
+      color: var(--bt-ink, #141414);
+    }
+    .chunk-body mark {
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 18%, transparent);
+      color: inherit;
+      padding: 0 2px;
+      border-radius: 3px;
+    }
+
+    /* 两步上传与切片预览弹窗 */
+    .kb-modal-bg {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 18, 26, 0.34);
+      backdrop-filter: blur(2px);
+      z-index: 950;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      padding: 16px;
+    }
+    .kb-modal-bg.open { display: flex; }
+    .kb-modal {
+      width: min(720px, 96vw);
+      max-height: 88vh;
+      background: var(--bt-main, #fcfcfc);
+      border: 1px solid var(--bt-line-2, rgba(20, 20, 20, 0.15));
+      border-radius: 18px;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.2);
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    .kb-modal-head {
+      padding: 14px 18px;
+      background: var(--bt-card, #ffffff);
+      border-bottom: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .step-bar {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 18px;
+      background: var(--bt-sidebar, #eef3f4);
+      font-size: 12px;
+    }
+    .step-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 999px;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.6));
+    }
+    .step-pill.active {
+      background: var(--bt-card, #ffffff);
+      color: var(--bt-accent, #4d6bfe);
+      font-weight: 600;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .kb-modal-body {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px 18px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .kb-modal-foot {
+      padding: 12px 18px;
+      background: var(--bt-card, #ffffff);
+      border-top: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .type-cards {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 10px;
+    }
+    .type-card {
+      padding: 12px;
+      border-radius: 12px;
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.1));
+      background: var(--bt-card, #ffffff);
+      cursor: pointer;
+      text-align: left;
+    }
+    .type-card.active {
+      border-color: var(--bt-accent, #4d6bfe);
+      background: color-mix(in srgb, var(--bt-accent, #4d6bfe) 7%, var(--bt-card, #ffffff));
+    }
+    .dropzone {
+      border: 1.5px dashed var(--bt-line-2, rgba(20, 20, 20, 0.2));
+      border-radius: 12px;
+      padding: 16px;
+      background: var(--bt-card, #ffffff);
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      align-items: center;
+    }
+    .slider-row {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 12px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 12px;
+      padding: 12px;
+    }
+    .preview-chunk-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      max-height: 280px;
+      overflow-y: auto;
+    }
+    .prd-details {
+      margin-top: 18px;
+      background: var(--bt-card, #ffffff);
+      border: 1px solid var(--bt-line, rgba(20, 20, 20, 0.08));
+      border-radius: 14px;
+      overflow: hidden;
+    }
+    .prd-details summary {
+      padding: 12px 16px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bt-sidebar, #eef3f4);
+    }
+    .prd-details-body {
+      padding: 14px 16px;
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+      gap: 14px;
+      font-size: 12px;
+      line-height: 1.65;
+      color: var(--bt-ink-2, rgba(20, 20, 20, 0.75));
+    }
+    .prd-details-body h4 {
+      margin: 0 0 6px;
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--bt-ink, #141414);
+    }
+    .prd-details-body ul {
+      margin: 0;
+      padding-left: 16px;
+    }
+  </style>
+</head>
+<body data-page-name="知识库">
+  <div class="page-wrap">
+    <!-- 页头 -->
+    <div class="page-head anno-target" data-anno-id="kb-header" data-anno-title="知识库页头与召回测试/上传入口">
+      <div>
+        <h1 class="page-title">知识库</h1>
+        <p class="page-sub">面向大模型通话的自动切片与 Top-K 语义召回 · 支持文档、FAQ 与结构化商品库</p>
+      </div>
+      <div style="display:flex;gap:8px;align-items:center;">
+        <button class="bt-btn" id="btn-open-recall" type="button">召回测试</button>
+        <button class="bt-btn pri" id="btn-open-upload" type="button">上传资料</button>
+      </div>
+    </div>
+
+    <!-- 明确的 PRD 架构边界提示：砍掉前大模型冗余模块 -->
+    <div class="kb-callout anno-target" data-anno-id="kb-removed-callout" data-anno-title="前大模型冗余模块砍除声明">
+      <div class="kb-callout-head">
+        <span>架构瘦身声明 · 以下前大模型时代冗余模块已明确砍掉，严禁回流</span>
+        <span class="bt-tag">大模型原生检索边界</span>
+      </div>
+      <div class="kb-callout-grid">
+        <div class="kb-cut-item">
+          <span class="kb-cut-badge">已砍掉</span>
+          <span><strong>独立 NLU 意图 / 槽位词典训练</strong>：由大模型原生语义理解 + 九要素提示词覆盖，不再维护孤立训练流水线。</span>
+        </div>
+        <div class="kb-cut-item">
+          <span class="kb-cut-badge">已砍掉</span>
+          <span><strong>FAQ 同义句人工标注台</strong>：向量检索与自动切片天然覆盖语义泛化，取消低效同义问法穷举。</span>
+        </div>
+        <div class="kb-cut-item">
+          <span class="kb-cut-badge">已砍掉</span>
+          <span><strong>多层级流程画布拖拽节点</strong>：避免割裂维护并拉低实时通话首字响应（TTFT &lt; 400ms）。</span>
+        </div>
+        <div class="kb-cut-item">
+          <span class="kb-keep-badge">已保留</span>
+          <span><strong>文档 / FAQ / 商品库 + 自动切片 + Top-K 召回测试</strong>：通话召回切片 ID 与得分直写「记录与质检」调试层。</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 筛选与统计条 -->
+    <div class="kb-bar anno-target" data-anno-id="kb-filters" data-anno-title="知识库分类筛选与搜索">
+      <div class="kb-pills" id="kb-type-pills">
+        <button class="kb-pill active" data-type="" type="button">全部</button>
+        <button class="kb-pill" data-type="文档" type="button">文档</button>
+        <button class="kb-pill" data-type="FAQ" type="button">FAQ</button>
+        <button class="kb-pill" data-type="商品库" type="button">商品库</button>
+      </div>
+      <div class="kb-right-tools">
+        <span class="bt-tag ok" id="kb-stat-badge">共 5 份资料 · 128 切片</span>
+        <input class="bt-input" id="kb-search" type="search" style="width:220px;" aria-label="搜索资料名称或绑定机器人" title="搜索资料名称或绑定机器人">
+      </div>
+    </div>
+
+    <!-- 资料列表 -->
+    <div class="kb-table-wrap anno-target" data-anno-id="kb-table" data-anno-title="知识库资料明细表">
+      <table class="bt-table" style="width:100%;">
+        <thead>
+          <tr>
+            <th>资料名称</th>
+            <th>类型</th>
+            <th>切片数</th>
+            <th>绑定机器人</th>
+            <th>更新时间</th>
+            <th>状态</th>
+            <th style="text-align:right;">操作</th>
+          </tr>
+        </thead>
+        <tbody id="kb-tbody"></tbody>
+      </table>
+    </div>
+
+    <!-- 底部可折叠 PRD 拆解卡 -->
+    <details class="prd-details prd-spec-box anno-target" data-anno-id="kb-prd-spec" data-anno-title="知识库 PRD 功能拆解与操作逻辑卡">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡 · 知识库（2.6 节 &amp; 得助 2.5 核验）</span>
+        <span class="bt-tag">点击展开 / 收起</span>
+      </summary>
+      <div class="prd-details-body">
+        <div>
+          <h4>1. 三类知识载体</h4>
+          <ul>
+            <li><strong>文档</strong>（PDF / DOCX / Markdown）：面向手册、合同政策、产品说明的自动分段切片。</li>
+            <li><strong>FAQ</strong>（XLSX / CSV）：结构化标准问答对，整对切片保留语义完整。</li>
+            <li><strong>商品库</strong>（CSV / JSON）：SKU、价格、规格、库存与适用场景结构化检索。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>2. 两步上传与切片预览</h4>
+          <ul>
+            <li>第 1 步：选择资料类型、上传文件、配置多目录分类（兼容 <code>classification</code> 多副本语义与 <code>seqNo=md5(articleCode_updateTimeStr)</code> 幂等更新）与绑定机器人。</li>
+            <li>第 2 步：调节 <code>chunk_size</code>、<code>overlap</code> 与分段符，实时预览切分结果后再确认入库。</li>
+          </ul>
+        </div>
+        <div>
+          <h4>3. Top-K 召回测试与质检溯源</h4>
+          <ul>
+            <li>输入真实客户口语问法，实时预览 Top-K 命中切片、相似度分数与来源文档。</li>
+            <li>通话中实际命中的 <code>chunk_id</code>（如 <code>KB-104-03</code>）与分值写入「记录与质检」调试信息，答偏时一键溯源补原文。</li>
+          </ul>
+        </div>
+      </div>
+    </details>
+  </div>
+
+  <!-- 召回测试右侧抽屉 -->
+  <div class="kb-drawer-bg" id="recall-drawer-bg" aria-hidden="true">
+    <div class="kb-drawer anno-target" data-anno-id="kb-recall-drawer" data-anno-title="知识库 Top-K 召回测试抽屉">
+      <div class="kb-drawer-head">
+        <div>
+          <strong style="font-size:15px;">召回测试</strong>
+          <div style="font-size:12px;color:var(--bt-ink-2);">模拟实时通话口语问法，预览 Top-K 命中切片与相似度分值</div>
+        </div>
+        <button class="bt-btn sm" id="btn-close-recall" type="button">关闭</button>
+      </div>
+      <div class="kb-drawer-body">
+        <div style="display:flex;gap:8px;">
+          <input class="bt-input" id="recall-input" type="text" style="flex:1;" aria-label="输入测试问题" value="老客户续费加10个坐席有什么折扣，能开专票吗？">
+          <button class="bt-btn pri" id="btn-run-recall" type="button">测试召回</button>
+        </div>
+
+        <div class="sample-q-row" id="sample-q-row">
+          <button class="sample-q-btn" type="button" data-q="老客户续费加10个坐席有什么折扣，能开专票吗？">续费折扣与专票</button>
+          <button class="sample-q-btn" type="button" data-q="边缘网关 G400 质保期内故障怎么报修更换？">硬件质保报修</button>
+          <button class="sample-q-btn" type="button" data-q="并发坐席超过上限会直接中断外呼吗？">弹性并发机制</button>
+          <button class="sample-q-btn" type="button" data-q="企业版和旗舰版 SKU 年费价格是多少？">商品库 SKU 报价</button>
+        </div>
+
+        <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;padding:10px 12px;background:var(--bt-card);border:1px solid var(--bt-line);border-radius:11px;font-size:12px;">
+          <label style="display:inline-flex;align-items:center;gap:6px;">
+            Top-K：
+            <select class="bt-select" id="recall-topk" style="height:28px;padding:0 8px;">
+              <option value="3" selected>Top 3</option>
+              <option value="5">Top 5</option>
+              <option value="8">Top 8</option>
+            </select>
+          </label>
+          <label style="display:inline-flex;align-items:center;gap:6px;">
+            相似度阈值：
+            <input type="range" id="recall-thresh" min="50" max="90" value="60" style="width:90px;accent-color:var(--bt-accent);">
+            <span class="mono" id="recall-thresh-val">0.60</span>
+          </label>
+          <span class="mono" id="recall-latency" style="margin-left:auto;color:var(--bt-ink-3);">耗时 19ms</span>
+        </div>
+
+        <div id="recall-results" style="display:flex;flex-direction:column;gap:10px;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 切片详情抽屉（点击列表「查看切片」） -->
+  <div class="kb-drawer-bg" id="inspect-drawer-bg" aria-hidden="true">
+    <div class="kb-drawer">
+      <div class="kb-drawer-head">
+        <div>
+          <strong id="inspect-title" style="font-size:15px;">切片明细</strong>
+          <div id="inspect-sub" style="font-size:12px;color:var(--bt-ink-2);">已切片预览</div>
+        </div>
+        <button class="bt-btn sm" id="btn-close-inspect" type="button">关闭</button>
+      </div>
+      <div class="kb-drawer-body" id="inspect-body"></div>
+    </div>
+  </div>
+
+  <!-- 上传资料 2 步切片预览弹窗 -->
+  <div class="kb-modal-bg" id="upload-modal-bg" aria-hidden="true">
+    <div class="kb-modal anno-target" data-anno-id="kb-upload-modal" data-anno-title="上传资料两步切片预览弹窗">
+      <div class="kb-modal-head">
+        <strong style="font-size:15px;">上传资料并自动切片</strong>
+        <button class="bt-btn sm" id="btn-close-upload" type="button">关闭</button>
+      </div>
+      <div class="step-bar">
+        <span class="step-pill active" id="step-ind-1">1. 上传文件与基础配置</span>
+        <span style="color:var(--bt-ink-3);">→</span>
+        <span class="step-pill" id="step-ind-2">2. 解析与切片参数预览（chunk_size / overlap）</span>
+      </div>
+
+      <!-- Step 1 -->
+      <div class="kb-modal-body" id="upload-step-1">
+        <div>
+          <div style="font-size:12px;font-weight:600;margin-bottom:8px;">选择知识类型</div>
+          <div class="type-cards" id="upload-type-cards">
+            <button type="button" class="type-card active" data-utype="文档">
+              <strong style="font-size:13px;display:block;">文档</strong>
+              <span style="font-size:11px;color:var(--bt-ink-2);">PDF / DOCX / MD 手册与政策</span>
+            </button>
+            <button type="button" class="type-card" data-utype="FAQ">
+              <strong style="font-size:13px;display:block;">FAQ</strong>
+              <span style="font-size:11px;color:var(--bt-ink-2);">XLSX / CSV 标准问答对</span>
+            </button>
+            <button type="button" class="type-card" data-utype="商品库">
+              <strong style="font-size:13px;display:block;">商品库</strong>
+              <span style="font-size:11px;color:var(--bt-ink-2);">CSV / JSON SKU 与价目表</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="dropzone">
+          <div style="font-size:13px;font-weight:500;">拖拽文件到此处，或选择示例资料体验切片</div>
+          <div style="font-size:12px;color:var(--bt-ink-3);">纯文本异步解析与向量化（单文件 ≤ 20MB，按内容指纹幂等更新）</div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin-top:4px;">
+            <button type="button" class="bt-btn sm" data-sample-file="2026 Q4 渠道合作与返佣政策.pdf">载入示例：渠道政策.pdf</button>
+            <button type="button" class="bt-btn sm" data-sample-file="智能终端售后高频FAQ.xlsx">载入示例：售后FAQ.xlsx</button>
+            <button type="button" class="bt-btn sm" data-sample-file="星瀚云2026产品SKU价目表.csv">载入示例：SKU价目表.csv</button>
+          </div>
+        </div>
+
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div>
+            <label style="display:block;font-size:12px;color:var(--bt-ink-2);margin-bottom:4px;">资料名称</label>
+            <input class="bt-input" id="u-name" type="text" value="2026 Q4 渠道合作与返佣政策.pdf" aria-label="资料名称">
+          </div>
+          <div>
+            <label style="display:block;font-size:12px;color:var(--bt-ink-2);margin-bottom:4px;">归属目录（支持多目录同步）</label>
+            <input class="bt-input" id="u-dir" type="text" value="产品文档/渠道合作, 销售话术/政策库" aria-label="归属目录">
+          </div>
+        </div>
+
+        <div>
+          <label style="display:block;font-size:12px;color:var(--bt-ink-2);margin-bottom:6px;">同步绑定机器人（入库即生效）</label>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:13px;">
+            <label><input type="checkbox" class="u-bot-chk" value="企业续费回访助手" checked> 企业续费回访助手</label>
+            <label><input type="checkbox" class="u-bot-chk" value="渠道活动邀约助手" checked> 渠道活动邀约助手</label>
+            <label><input type="checkbox" class="u-bot-chk" value="智能售后呼入专员"> 智能售后呼入专员</label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Step 2 -->
+      <div class="kb-modal-body" id="upload-step-2" style="display:none;">
+        <div class="slider-row">
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+              <span>分段长度 (chunk_size)</span>
+              <strong class="mono" id="val-chunk-size">180 字</strong>
+            </div>
+            <input type="range" id="inp-chunk-size" min="80" max="420" step="20" value="180" style="width:100%;accent-color:var(--bt-accent);">
+          </div>
+          <div>
+            <div style="display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;">
+              <span>重叠长度 (overlap)</span>
+              <strong class="mono" id="val-overlap">30 字</strong>
+            </div>
+            <input type="range" id="inp-overlap" min="0" max="80" step="10" value="30" style="width:100%;accent-color:var(--bt-accent);">
+          </div>
+          <div>
+            <div style="font-size:12px;margin-bottom:4px;">分段规则</div>
+            <select class="bt-select" id="inp-sep" style="width:100%;height:30px;">
+              <option value="para">按段落与字数智能切分</option>
+              <option value="fixed">按固定长度滑动窗口</option>
+            </select>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;font-size:12px;color:var(--bt-ink-2);">
+          <span id="preview-summary">实时切片预览：预计生成 4 个切片</span>
+          <span class="mono" id="preview-doc-name">2026 Q4 渠道合作与返佣政策.pdf</span>
+        </div>
+
+        <div class="preview-chunk-list" id="preview-chunk-list"></div>
+      </div>
+
+      <div class="kb-modal-foot">
+        <button class="bt-btn" id="btn-upload-prev" type="button" style="visibility:hidden;">上一步</button>
+        <div style="display:flex;gap:8px;">
+          <button class="bt-btn" id="btn-upload-cancel" type="button">取消</button>
+          <button class="bt-btn pri" id="btn-upload-next" type="button">下一步：切片预览</button>
+          <button class="bt-btn pri" id="btn-upload-confirm" type="button" style="display:none;">确认入库并切片</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    (function () {
+      'use strict';
+
+      function notify(msg) {
+        if (window.ToneProto && typeof window.ToneProto.toast === 'function') {
+          window.ToneProto.toast(msg);
+        } else {
+          var t = document.createElement('div');
+          t.textContent = msg;
+          t.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:2000;background:#141414;color:#fff;padding:10px 14px;border-radius:10px;font-size:13px;box-shadow:0 8px 24px rgba(0,0,0,0.22);';
+          document.body.appendChild(t);
+          setTimeout(function () { t.remove(); }, 2800);
+        }
+      }
+
+      var KB_DOCS = [
+        {
+          id: 'KB-104',
+          name: '企业版续费权益手册.pdf',
+          type: '文档',
+          chunks: 34,
+          bots: ['企业续费回访助手'],
+          updated: '2026-12-18 09:42',
+          status: '已切片',
+          sampleChunks: [
+            { id: 'KB-104-01', text: '星瀚云企业版标准配置包含 50 路并发 AI 坐席与全年技术支持。老客户在到期前 15 天内完成续费，默认享有优先线路保障与专属对接人服务。' },
+            { id: 'KB-104-03', text: '老客户提前续费并增购 10 个及以上坐席，可享受整体年度费用 85 折优惠，并额外赠送 2000 分钟外呼时长包。全线产品均支持开具 6% 增值税专用发票，财务在收款后 3 个工作日内寄出或推送电子专票。' },
+            { id: 'KB-104-07', text: '若企业客户需跨季度分期结算，须由区域负责人审批并在合同补充条款中注明首付款比例不低于 50%。' }
+          ]
+        },
+        {
+          id: 'KB-201',
+          name: '边缘网关售后质保FAQ.xlsx',
+          type: 'FAQ',
+          chunks: 42,
+          bots: ['智能售后呼入专员'],
+          updated: '2026-12-17 18:15',
+          status: '已切片',
+          sampleChunks: [
+            { id: 'KB-201-02', text: '问：边缘网关 G400 质保期多久？双机热备切换告警怎么报修？答：G400 提供 3 年原厂硬件质保。质保期内出现双机热备异常或硬件故障，提供设备序列号（SN）后支持免费备机先行寄送及 VIP 客户免费上门更换。' },
+            { id: 'KB-201-08', text: '问：如何查询设备是否在保？答：报出机身背面 SN-G400 开头的序列号，系统自动核验出厂激活日期与维保到期日。' }
+          ]
+        },
+        {
+          id: 'KB-108',
+          name: '坐席并发与弹性缓拨说明.md',
+          type: '文档',
+          chunks: 18,
+          bots: ['智能售后呼入专员', '企业续费回访助手'],
+          updated: '2026-12-16 14:20',
+          status: '已切片',
+          sampleChunks: [
+            { id: 'KB-108-02', text: '开启「弹性 AI 坐席」后，租户在平台空闲时段可超额借用高于配额的并发线路加速拨打；当系统整体高峰或并发触顶时，任务自动切入「弹性缓拨」状态平滑排队，不会中断已有通话或丢弃待拨名单。' },
+            { id: 'KB-108-05', text: '租户管理员可在统一设置 → 语音底座 → 线路与号池中调整全局并发上限与 DID 外显号池策略。' }
+          ]
+        },
+        {
+          id: 'KB-305',
+          name: '2026 渠道峰会议程与政策.docx',
+          type: '文档',
+          chunks: 16,
+          bots: ['渠道活动邀约助手'],
+          updated: '2026-12-15 11:05',
+          status: '已切片',
+          sampleChunks: [
+            { id: 'KB-305-01', text: '2026 华东站智能语音与协同工作台体验会定于本周五 14:00 在杭州国际博览中心举办，受邀 VIP 客户可凭签到码免票入场并领取渠道扶持白皮书。' }
+          ]
+        },
+        {
+          id: 'KB-401',
+          name: '星瀚云核心产品 SKU 价目表.csv',
+          type: '商品库',
+          chunks: 18,
+          bots: ['企业续费回访助手', '渠道活动邀约助手'],
+          updated: '2026-12-18 08:30',
+          status: '已切片',
+          sampleChunks: [
+            { id: 'KB-401-01', text: 'SKU-PRO-20｜标准版 20 坐席｜年费 28,800 元｜含 10,000 分钟外呼时长、3 个正式机器人配额、基础 Webhook 回调。' },
+            { id: 'KB-401-02', text: 'SKU-ENT-50｜企业版 50 坐席｜年费 68,000 元｜含 35,000 分钟外呼时长、无限机器人版本、弹性 AI 坐席、双轨录音与 93 天报表。' },
+            { id: 'KB-401-03', text: 'SKU-FLAG-100｜旗舰版 100 坐席｜年费 128,000 元｜含专属私有化一体机部署支持、Strata 本地推理接入与 VIP 7×24 售后响应。' }
+          ]
+        }
+      ];
+
+      var SAMPLE_UPLOAD_TEXT = {
+        '2026 Q4 渠道合作与返佣政策.pdf': '一、核心渠道分级标准：认证合作伙伴年度签约额满 30 万元可享 20% 基础返佣；金牌合作伙伴年度签约额满 100 万元可享 28% 返佣并获得区域联合市场基金支持。\n\n二、新客首单激励：2026 年第四季度内完成签约并回款的新企业版客户，额外奖励 5% 首单推广补贴，次月 15 日前统一对公打款。\n\n三、报备与保护期：合作伙伴需在客户首次演示前通过协同工作台完成商机报备，审核通过后享有 90 天项目保护期，避免渠道冲突。\n\n四、技术与交付赋能：原厂提供免费售前架构评审与 3 天驻场部署培训，帮助合作伙伴快速完成私有化一体机或云托管环境上线。',
+        '智能终端售后高频FAQ.xlsx': '问：终端离线后本地录音会丢失吗？答：不会丢失。边缘网关内置 64GB 断网缓存，网络恢复后自动断点续传至存储与质检列表。\n\n问：支持哪些运营商 SIP 中继？答：支持国内三大运营商 IMS/SIP 中继及企业自有 SBC 设备接入，提供健康探活与自动主备切换。\n\n问：质保到期后如何续保？答：可在到期前 30 天按设备原价 12%/年 购买延保服务，继续享受备机先行更换权益。',
+        '星瀚云2026产品SKU价目表.csv': 'SKU-BOX-MINI｜私有化轻量一体机｜一次性采购 49,800 元｜支持 16 路并发实时语音、本地知识库检索与双轨录音留存。\n\nSKU-BOX-PRO｜私有化旗舰一体机｜一次性采购 118,000 元｜支持 64 路并发、Strata 本地大模型推理加速与双机热备。\n\nSKU-ADD-SEAT｜增购 AI 坐席包（10 坐席/年）｜年费 12,000 元｜老客户随续费加购可叠加 85 折优惠。'
+      };
+
+      var activeType = '';
+      var uploadStep = 1;
+      var uploadType = '文档';
+
+      var els = {
+        tbody: document.getElementById('kb-tbody'),
+        search: document.getElementById('kb-search'),
+        statBadge: document.getElementById('kb-stat-badge'),
+        recallBg: document.getElementById('recall-drawer-bg'),
+        recallInput: document.getElementById('recall-input'),
+        recallTopk: document.getElementById('recall-topk'),
+        recallThresh: document.getElementById('recall-thresh'),
+        recallThreshVal: document.getElementById('recall-thresh-val'),
+        recallLatency: document.getElementById('recall-latency'),
+        recallResults: document.getElementById('recall-results'),
+        inspectBg: document.getElementById('inspect-drawer-bg'),
+        inspectTitle: document.getElementById('inspect-title'),
+        inspectSub: document.getElementById('inspect-sub'),
+        inspectBody: document.getElementById('inspect-body'),
+        uploadBg: document.getElementById('upload-modal-bg'),
+        step1: document.getElementById('upload-step-1'),
+        step2: document.getElementById('upload-step-2'),
+        ind1: document.getElementById('step-ind-1'),
+        ind2: document.getElementById('step-ind-2'),
+        uName: document.getElementById('u-name'),
+        uDir: document.getElementById('u-dir'),
+        inpSize: document.getElementById('inp-chunk-size'),
+        inpOverlap: document.getElementById('inp-overlap'),
+        inpSep: document.getElementById('inp-sep'),
+        valSize: document.getElementById('val-chunk-size'),
+        valOverlap: document.getElementById('val-overlap'),
+        previewSummary: document.getElementById('preview-summary'),
+        previewDocName: document.getElementById('preview-doc-name'),
+        previewList: document.getElementById('preview-chunk-list'),
+        btnPrev: document.getElementById('btn-upload-prev'),
+        btnNext: document.getElementById('btn-upload-next'),
+        btnConfirm: document.getElementById('btn-upload-confirm')
+      };
+
+      function renderTable() {
+        var q = (els.search.value || '').trim().toLowerCase();
+        var list = KB_DOCS.filter(function (d) {
+          if (activeType && d.type !== activeType) return false;
+          if (q && !(d.name.toLowerCase().includes(q) || d.bots.join(' ').toLowerCase().includes(q) || d.id.toLowerCase().includes(q))) return false;
+          return true;
+        });
+        var totalChunks = KB_DOCS.reduce(function (acc, d) { return acc + d.chunks; }, 0);
+        els.statBadge.textContent = '共 ' + KB_DOCS.length + ' 份资料 · ' + totalChunks + ' 切片';
+
+        if (!list.length) {
+          els.tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;padding:28px;color:var(--bt-ink-3);">暂无匹配的知识资料</td></tr>';
+          return;
+        }
+        els.tbody.innerHTML = list.map(function (d) {
+          var typeCls = d.type === '文档' ? 'accent' : (d.type === 'FAQ' ? 'ok' : 'warn');
+          var botsHtml = d.bots.map(function (b) { return '<span class="bt-tag">' + b + '</span>'; }).join('');
+          return '<tr>' +
+            '<td><div style="font-weight:500;">' + d.name + '</div><div class="mono" style="font-size:11px;color:var(--bt-ink-3);">' + d.id + '</div></td>' +
+            '<td><span class="bt-tag ' + typeCls + '">' + d.type + '</span></td>' +
+            '<td class="mono">' + d.chunks + '</td>' +
+            '<td><div class="bot-chip-list">' + (botsHtml || '<span style="color:var(--bt-ink-3);font-size:12px;">未绑定</span>') + '</div></td>' +
+            '<td class="mono">' + d.updated + '</td>' +
+            '<td><span class="bt-tag ok">' + d.status + '</span></td>' +
+            '<td style="text-align:right;white-space:nowrap;">' +
+              '<button class="bt-btn sm" type="button" data-inspect="' + d.id + '">查看切片</button> ' +
+              '<button class="bt-btn sm" type="button" data-test-doc="' + d.id + '">召回测试</button>' +
+            '</td>' +
+          '</tr>';
+        }).join('');
+      }
+
+      function computeRecall(query) {
+        var q = (query || '').trim();
+        var thresh = Number(els.recallThresh.value) / 100;
+        var topk = Number(els.recallTopk.value) || 3;
+        var tokens = q.replace(/[，。？！、,.?!\s]+/g, ' ').split(' ').filter(Boolean);
+        // 拆出常见 2 字词用于前端高亮与模拟打分
+        var bigrams = [];
+        var clean = q.replace(/[^\u4e00-\u9fa5a-zA-Z0-9]/g, '');
+        for (var i = 0; i < clean.length - 1; i++) {
+          bigrams.push(clean.slice(i, i + 2).toLowerCase());
+        }
+
+        var scored = [];
+        KB_DOCS.forEach(function (doc) {
+          (doc.sampleChunks || []).forEach(function (ch) {
+            var low = (ch.text + ' ' + doc.name).toLowerCase();
+            var hits = 0;
+            var matchedTerms = [];
+            bigrams.forEach(function (bg) {
+              if (bg.length >= 2 && low.includes(bg)) {
+                hits++;
+                if (matchedTerms.indexOf(bg) === -1) matchedTerms.push(bg);
+              }
+            });
+            var ratio = bigrams.length ? Math.min(1, hits / Math.max(4, bigrams.length * 0.45)) : 0.5;
+            var score = Number((0.46 + ratio * 0.49).toFixed(2));
+            if (score > 0.97) score = 0.97;
+            scored.push({
+              docId: doc.id,
+              docName: doc.name,
+              docType: doc.type,
+              chunkId: ch.id,
+              text: ch.text,
+              score: score,
+              matchedTerms: matchedTerms.slice(0, 6)
+            });
+          });
+        });
+
+        scored.sort(function (a, b) { return b.score - a.score; });
+        var filtered = scored.filter(function (s) { return s.score >= thresh; }).slice(0, topk);
+        els.recallLatency.textContent = '耗时 ' + (14 + Math.floor(Math.random() * 12)) + 'ms · 命中 ' + filtered.length + ' 条';
+
+        if (!filtered.length) {
+          els.recallResults.innerHTML = '<div class="chunk-card" style="text-align:center;color:var(--bt-ink-3);">未命中高于阈值 ' + thresh.toFixed(2) + ' 的切片，可适当调低阈值或补充文档原文。</div>';
+          return;
+        }
+
+        els.recallResults.innerHTML = filtered.map(function (item, idx) {
+          var bodyHtml = item.text;
+          item.matchedTerms.forEach(function (term) {
+            if (term.length >= 2) {
+              try {
+                bodyHtml = bodyHtml.replace(new RegExp(term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), function (m) {
+                  return '<mark>' + m + '</mark>';
+                });
+              } catch (e) {}
+            }
+          });
+          var pct = Math.round(item.score * 100);
+          var highCls = item.score >= 0.82 ? 'high' : '';
+          return '<div class="chunk-card">' +
+            '<div class="chunk-head">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<span class="bt-tag accent">#' + (idx + 1) + '</span>' +
+                '<span class="mono" style="font-weight:600;">' + item.chunkId + '</span>' +
+                '<span class="bt-tag">' + item.docType + '</span>' +
+                '<span style="font-size:12px;color:var(--bt-ink-2);">《' + item.docName + '》</span>' +
+              '</div>' +
+              '<div class="score-bar-wrap">' +
+                '<div class="score-track"><div class="score-fill ' + highCls + '" style="width:' + pct + '%;"></div></div>' +
+                '<strong class="mono" style="color:' + (item.score >= 0.82 ? 'var(--bt-green)' : 'var(--bt-accent)') + ';">' + item.score.toFixed(2) + '</strong>' +
+              '</div>' +
+            '</div>' +
+            '<div class="chunk-body">' + bodyHtml + '</div>' +
+            '<div style="display:flex;justify-content:flex-end;gap:6px;">' +
+              '<button class="bt-btn sm" type="button" data-copy-cid="' + item.chunkId + '">复制切片 ID</button>' +
+            '</div>' +
+          '</div>';
+        }).join('');
+      }
+
+      function openRecall(prefillQuery) {
+        if (prefillQuery) els.recallInput.value = prefillQuery;
+        els.recallBg.classList.add('open');
+        els.recallBg.setAttribute('aria-hidden', 'false');
+        computeRecall(els.recallInput.value);
+      }
+
+      function closeRecall() {
+        els.recallBg.classList.remove('open');
+        els.recallBg.setAttribute('aria-hidden', 'true');
+      }
+
+      function openInspect(docId) {
+        var doc = KB_DOCS.find(function (d) { return d.id === docId; });
+        if (!doc) return;
+        els.inspectTitle.textContent = doc.name;
+        els.inspectSub.textContent = doc.id + ' · ' + doc.type + ' · 共 ' + doc.chunks + ' 个切片（展示核心样例切片）';
+        els.inspectBody.innerHTML = doc.sampleChunks.map(function (c, i) {
+          return '<div class="chunk-card">' +
+            '<div class="chunk-head">' +
+              '<span class="mono" style="font-weight:600;">' + c.id + '</span>' +
+              '<span class="bt-tag ok">已向量化 · ' + c.text.length + ' 字</span>' +
+            '</div>' +
+            '<div class="chunk-body">' + c.text + '</div>' +
+          '</div>';
+        }).join('');
+        els.inspectBg.classList.add('open');
+        els.inspectBg.setAttribute('aria-hidden', 'false');
+      }
+
+      // 两步上传逻辑
+      function slicePreviewText(text, size, overlap, mode) {
+        var chunks = [];
+        if (mode === 'para') {
+          var paras = text.split(/\n+/).map(function (p) { return p.trim(); }).filter(Boolean);
+          var buf = '';
+          paras.forEach(function (p) {
+            if ((buf + '\n' + p).length > size && buf) {
+              chunks.push(buf);
+              buf = (overlap > 0 ? buf.slice(-overlap) + ' ' : '') + p;
+            } else {
+              buf = buf ? (buf + '\n' + p) : p;
+            }
+          });
+          if (buf) chunks.push(buf);
+        } else {
+          var clean = text.replace(/\n+/g, ' ');
+          var step = Math.max(40, size - overlap);
+          for (var i = 0; i < clean.length; i += step) {
+            var seg = clean.slice(i, i + size);
+            if (seg.trim()) chunks.push(seg.trim());
+            if (i + size >= clean.length) break;
+          }
+        }
+        return chunks;
+      }
+
+      function renderUploadPreview() {
+        var size = Number(els.inpSize.value) || 180;
+        var overlap = Number(els.inpOverlap.value) || 30;
+        var mode = els.inpSep.value;
+        els.valSize.textContent = size + ' 字';
+        els.valOverlap.textContent = overlap + ' 字';
+        var docName = (els.uName.value || '未命名资料.pdf').trim();
+        els.previewDocName.textContent = docName;
+        var rawText = SAMPLE_UPLOAD_TEXT[docName] || SAMPLE_UPLOAD_TEXT['2026 Q4 渠道合作与返佣政策.pdf'];
+        var parts = slicePreviewText(rawText, size, overlap, mode);
+        els.previewSummary.textContent = '实时切片预览：当前参数预计生成 ' + parts.length + ' 个切片（重叠 ' + overlap + ' 字）';
+        els.previewList.innerHTML = parts.map(function (p, i) {
+          return '<div class="chunk-card" style="padding:10px 12px;">' +
+            '<div class="chunk-head">' +
+              '<span class="mono" style="font-weight:600;">PREVIEW-#' + (i + 1) + '</span>' +
+              '<span class="bt-tag">' + p.length + ' 字</span>' +
+            '</div>' +
+            '<div class="chunk-body" style="font-size:12px;">' + p + '</div>' +
+          '</div>';
+        }).join('');
+        return parts;
+      }
+
+      function setUploadStep(step) {
+        uploadStep = step;
+        els.step1.style.display = step === 1 ? 'flex' : 'none';
+        els.step2.style.display = step === 2 ? 'flex' : 'none';
+        els.ind1.classList.toggle('active', step === 1);
+        els.ind2.classList.toggle('active', step === 2);
+        els.btnPrev.style.visibility = step === 2 ? 'visible' : 'hidden';
+        els.btnNext.style.display = step === 1 ? 'inline-flex' : 'none';
+        els.btnConfirm.style.display = step === 2 ? 'inline-flex' : 'none';
+        if (step === 2) renderUploadPreview();
+      }
+
+      function openUpload() {
+        setUploadStep(1);
+        els.uploadBg.classList.add('open');
+        els.uploadBg.setAttribute('aria-hidden', 'false');
+      }
+
+      function closeUpload() {
+        els.uploadBg.classList.remove('open');
+        els.uploadBg.setAttribute('aria-hidden', 'true');
+      }
+
+      // 事件监听
+      document.getElementById('kb-type-pills').addEventListener('click', function (e) {
+        var btn = e.target.closest('.kb-pill');
+        if (!btn) return;
+        activeType = btn.dataset.type || '';
+        document.querySelectorAll('.kb-pill').forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        renderTable();
+      });
+      els.search.addEventListener('input', renderTable);
+
+      els.tbody.addEventListener('click', function (e) {
+        var ins = e.target.closest('button[data-inspect]');
+        if (ins) { openInspect(ins.dataset.inspect); return; }
+        var tst = e.target.closest('button[data-test-doc]');
+        if (tst) {
+          var d = KB_DOCS.find(function (x) { return x.id === tst.dataset.testDoc; });
+          openRecall(d ? ('关于 ' + d.name.replace(/\.\w+$/, '') + ' 的核心规则是什么？') : '');
+        }
+      });
+
+      document.getElementById('btn-open-recall').addEventListener('click', function () { openRecall(); });
+      document.getElementById('btn-close-recall').addEventListener('click', closeRecall);
+      els.recallBg.addEventListener('click', function (e) { if (e.target === els.recallBg) closeRecall(); });
+
+      document.getElementById('btn-close-inspect').addEventListener('click', function () {
+        els.inspectBg.classList.remove('open');
+        els.inspectBg.setAttribute('aria-hidden', 'true');
+      });
+      els.inspectBg.addEventListener('click', function (e) {
+        if (e.target === els.inspectBg) {
+          els.inspectBg.classList.remove('open');
+          els.inspectBg.setAttribute('aria-hidden', 'true');
+        }
+      });
+
+      document.getElementById('btn-run-recall').addEventListener('click', function () { computeRecall(els.recallInput.value); });
+      els.recallInput.addEventListener('keydown', function (e) { if (e.key === 'Enter') computeRecall(els.recallInput.value); });
+      els.recallTopk.addEventListener('change', function () { computeRecall(els.recallInput.value); });
+      els.recallThresh.addEventListener('input', function () {
+        els.recallThreshVal.textContent = (Number(els.recallThresh.value) / 100).toFixed(2);
+        computeRecall(els.recallInput.value);
+      });
+      document.getElementById('sample-q-row').addEventListener('click', function (e) {
+        var btn = e.target.closest('.sample-q-btn');
+        if (!btn) return;
+        els.recallInput.value = btn.dataset.q;
+        computeRecall(btn.dataset.q);
+      });
+      els.recallResults.addEventListener('click', function (e) {
+        var cbtn = e.target.closest('button[data-copy-cid]');
+        if (!cbtn) return;
+        notify('已复制切片 ID：' + cbtn.dataset.copyCid);
+      });
+
+      // 上传弹窗交互
+      document.getElementById('btn-open-upload').addEventListener('click', openUpload);
+      document.getElementById('btn-close-upload').addEventListener('click', closeUpload);
+      document.getElementById('btn-upload-cancel').addEventListener('click', closeUpload);
+      els.uploadBg.addEventListener('click', function (e) { if (e.target === els.uploadBg) closeUpload(); });
+
+      document.getElementById('upload-type-cards').addEventListener('click', function (e) {
+        var card = e.target.closest('.type-card');
+        if (!card) return;
+        uploadType = card.dataset.utype;
+        document.querySelectorAll('.type-card').forEach(function (c) { c.classList.remove('active'); });
+        card.classList.add('active');
+      });
+
+      document.querySelectorAll('button[data-sample-file]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var fname = btn.dataset.sampleFile;
+          els.uName.value = fname;
+          if (fname.endsWith('.xlsx')) uploadType = 'FAQ';
+          else if (fname.endsWith('.csv')) uploadType = '商品库';
+          else uploadType = '文档';
+          document.querySelectorAll('.type-card').forEach(function (c) {
+            c.classList.toggle('active', c.dataset.utype === uploadType);
+          });
+          notify('已载入示例文件：' + fname);
+        });
+      });
+
+      els.btnNext.addEventListener('click', function () { setUploadStep(2); });
+      els.btnPrev.addEventListener('click', function () { setUploadStep(1); });
+      [els.inpSize, els.inpOverlap, els.inpSep].forEach(function (el) {
+        el.addEventListener('input', renderUploadPreview);
+        el.addEventListener('change', renderUploadPreview);
+      });
+
+      els.btnConfirm.addEventListener('click', function () {
+        var parts = renderUploadPreview();
+        var docName = (els.uName.value || '新增资料.pdf').trim();
+        var bots = Array.from(document.querySelectorAll('.u-bot-chk:checked')).map(function (c) { return c.value; });
+        var newId = 'KB-' + (500 + KB_DOCS.length);
+        KB_DOCS.unshift({
+          id: newId,
+          name: docName,
+          type: uploadType,
+          chunks: parts.length,
+          bots: bots,
+          updated: '2026-12-18 刚刚',
+          status: '已切片',
+          sampleChunks: parts.map(function (t, i) {
+            return { id: newId + '-0' + (i + 1), text: t };
+          })
+        });
+        renderTable();
+        closeUpload();
+        notify('资料《' + docName + '》已完成自动切片（' + parts.length + ' 片），已绑定至 ' + (bots.length || 0) + ' 个机器人');
+      });
+
+      // 支持从记录与质检点击 chunk_id 跳入自动定位
+      if (window.location.hash && window.location.hash.startsWith('#KB-')) {
+        var targetPrefix = window.location.hash.slice(1).split('-').slice(0, 2).join('-');
+        setTimeout(function () { openInspect(targetPrefix); }, 200);
+      }
+
+      renderTable();
+    })();
+  </script>
+</body>
+</html>

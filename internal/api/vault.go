@@ -11,12 +11,12 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/llm"
-	"vox/internal/seal"
-	"vox/internal/sip"
-	"vox/internal/speech"
-	"vox/internal/store"
-	"vox/internal/tenant"
+	"tone/internal/llm"
+	"tone/internal/seal"
+	"tone/internal/sip"
+	"tone/internal/speech"
+	"tone/internal/store"
+	"tone/internal/tenant"
 )
 
 type vaultOpener struct {

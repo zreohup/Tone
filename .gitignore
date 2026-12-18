@@ -2,9 +2,9 @@
 bin/
 web/dist/
 ui/dist/
-cmd/voxapp/build/
-cmd/voxapp/assets/*
-!cmd/voxapp/assets/.gitkeep
+cmd/toneapp/build/
+cmd/toneapp/assets/*
+!cmd/toneapp/assets/.gitkeep
 deploy/.work/
 /ds-bot/
 ds-bot/dist/
@@ -12,9 +12,9 @@ ds-bot/ds-bot/dist/
 ds-bot/app/dist/
 deploy/dsbot-dist/
 deploy/.dsbot-built
-/voxd
-/voxd-onprem
-/voxd-cloud
+/toned
+/toned-onprem
+/toned-cloud
 *.test
 *.out
 coverage.txt

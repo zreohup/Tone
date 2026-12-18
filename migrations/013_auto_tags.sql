@@ -3,7 +3,7 @@
 
 CREATE TABLE IF NOT EXISTS public.tag_defs (
     tenant_id    TEXT NOT NULL DEFAULT 'local',
-    id           TEXT NOT NULL DEFAULT ('tag_' || public.vox_id7()),
+    id           TEXT NOT NULL DEFAULT ('tag_' || public.tone_id7()),
     dept_id      TEXT NOT NULL DEFAULT '',
     code         TEXT NOT NULL,
     name         TEXT NOT NULL,
@@ -36,7 +36,7 @@ CREATE INDEX IF NOT EXISTS idx_tag_defs_scope
 
 CREATE TABLE IF NOT EXISTS public.tag_events (
     tenant_id     TEXT NOT NULL DEFAULT 'local',
-    id            TEXT NOT NULL DEFAULT ('tev_' || public.vox_id7()),
+    id            TEXT NOT NULL DEFAULT ('tev_' || public.tone_id7()),
     entry_id      TEXT NOT NULL,
     call_id       TEXT NOT NULL DEFAULT '',
     dept_id       TEXT NOT NULL DEFAULT '',
@@ -70,17 +70,17 @@ ALTER TABLE public.entries
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
-        ALTER TABLE public.tag_defs OWNER TO vox_migrator;
-        ALTER TABLE public.tag_events OWNER TO vox_migrator;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_migrator') THEN
+        ALTER TABLE public.tag_defs OWNER TO tone_migrator;
+        ALTER TABLE public.tag_events OWNER TO tone_migrator;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_app') THEN
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_defs TO vox_app;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_events TO vox_app;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_app') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_defs TO tone_app;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_events TO tone_app;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_sys') THEN
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_defs TO vox_sys;
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_events TO vox_sys;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_sys') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_defs TO tone_sys;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.tag_events TO tone_sys;
     END IF;
 END
 $$;

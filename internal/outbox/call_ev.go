@@ -341,7 +341,7 @@ func newCallCompletedHandler(bot *DSBotClient, waker SandboxWaker, groupResolver
 		}
 
 		_, err := bot.IngestEvent(ctx, EventRequest{
-			Source:    "vox.call",
+			Source:    "tone.call",
 			Type:      "call.completed",
 			EventID:   callID,
 			ThreadKey: threadKey,

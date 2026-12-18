@@ -60,7 +60,7 @@ func TestTTSEmitterCrossChunkIdentityScrub(t *testing.T) {
 		mu          sync.Mutex
 		backendText []string
 	)
-	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	toneSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)
@@ -72,7 +72,7 @@ func TestTTSEmitterCrossChunkIdentityScrub(t *testing.T) {
 		w.Header().Set("Content-Type", "audio/wav")
 		_, _ = w.Write(wav48k)
 	}))
-	defer voxSrv.Close()
+	defer toneSrv.Close()
 
 	var (
 		evMu        sync.Mutex
@@ -84,7 +84,7 @@ func TestTTSEmitterCrossChunkIdentityScrub(t *testing.T) {
 		CallID:   "call_scrub_1",
 		SeatName: "林专员",
 		VoiceID:  "voxcpm_warm_female",
-		VoxCPM:   NewVoxCPMClient(voxSrv.URL, "", voxSrv.Client()),
+		VoxCPM:   NewVoxCPMClient(toneSrv.URL, "", toneSrv.Client()),
 		ResolvedVoice: &ResolvedCallVoice{
 			EngineKind: EngineLocalVoxCPM,
 			Mode:       "voxcpm_preset",
@@ -161,11 +161,11 @@ func TestTTSEmitterMultiEngineDispatch(t *testing.T) {
 		mingDialect string
 	)
 
-	voxSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	toneSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "audio/wav")
 		_, _ = w.Write(wav48k)
 	}))
-	defer voxSrv.Close()
+	defer toneSrv.Close()
 
 	mingSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
@@ -194,8 +194,8 @@ func TestTTSEmitterMultiEngineDispatch(t *testing.T) {
 		{
 			name: "VoxCPM",
 			cfg: TTSEmitConfig{
-				CallID: "c_vox",
-				VoxCPM: NewVoxCPMClient(voxSrv.URL, "", voxSrv.Client()),
+				CallID: "c_tone",
+				VoxCPM: NewVoxCPMClient(toneSrv.URL, "", toneSrv.Client()),
 				ResolvedVoice: &ResolvedCallVoice{
 					EngineKind: EngineLocalVoxCPM,
 					Mode:       "voxcpm_preset",

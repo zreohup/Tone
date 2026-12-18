@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 func TestBCH6351Exhaustive2BitErrorsAndNegativeWMTag32(t *testing.T) {
@@ -73,7 +73,7 @@ func synthSpeechLike8k(seed int, amp float64) []int16 {
 }
 
 func TestQIMBlindExtractionSurvivesG711Roundtrip(t *testing.T) {
-	kQIM := []byte("vox-qim-secret-key-material-32by")
+	kQIM := []byte("tone-qim-secret-key-material-32b")
 	tag16 := uint16(0x42A1)
 	wm32 := int32(-987654321)
 
@@ -134,8 +134,8 @@ func TestQIMBlindExtractionSurvivesG711Roundtrip(t *testing.T) {
 }
 
 func TestTailerIncrementalAndVerifyTamperAndSyntheticInHumanEpoch(t *testing.T) {
-	secret := []byte("vox-chain-secret-2026")
-	kQIM := []byte("vox-qim-secret-key-material-32by")
+	secret := []byte("tone-chain-secret-2026")
+	kQIM := []byte("tone-qim-secret-key-material-32b")
 	tag16 := uint16(0x1357)
 	callID := "0193c5b0-1111-7000-8000-000000000017"
 	wm32 := int32(0x11223344)
@@ -566,8 +566,8 @@ func buildMinimalSileroVADv5ONNX() []byte {
 
 func findTestORTLib() string {
 	candidates := []string{
-		os.Getenv("VOX_ORT_LIB"),
-		os.Getenv("VOX_ORT_LIB_PATH"),
+		os.Getenv("TONE_ORT_LIB"),
+		os.Getenv("TONE_ORT_LIB_PATH"),
 		"/tmp/ort-test/lib/libonnxruntime.dylib",
 		"/tmp/ort-test/lib/libonnxruntime.so",
 		"/usr/local/lib/libonnxruntime.so",
@@ -588,7 +588,7 @@ func findTestORTLib() string {
 func TestRealLibONNXRuntimeMultiTensorSileroVADABI(t *testing.T) {
 	libPath := findTestORTLib()
 	if libPath == "" {
-		t.Skip("libonnxruntime dynamic library not installed; set VOX_ORT_LIB to run native ORT ABI test")
+		t.Skip("libonnxruntime dynamic library not installed; set TONE_ORT_LIB to run native ORT ABI test")
 	}
 
 	var key [32]byte
@@ -642,8 +642,8 @@ func TestRealLibONNXRuntimeMultiTensorSileroVADABI(t *testing.T) {
 
 func TestStreamWAVWriterBoundedMemoryQIMAndSeal(t *testing.T) {
 	dir := t.TempDir()
-	secret := []byte("vox-stream-seal-secret-32bytes!!")
-	kQIM := []byte("vox-stream-qim-secret-32bytes!!!")
+	secret := []byte("tone-stream-seal-secret-32bytes!!")
+	kQIM := []byte("tone-stream-qim-secret-32bytes!!!")
 	tag16 := uint16(0x2468)
 	wm32 := int32(556677)
 

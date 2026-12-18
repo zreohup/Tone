@@ -21,13 +21,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 func openBizTestStore(t *testing.T) *store.Store {
-	dsn := strings.TrimSpace(os.Getenv("VOX_TEST_PG_DSN"))
+	dsn := strings.TrimSpace(os.Getenv("TONE_TEST_PG_DSN"))
 	if dsn == "" {
-		t.Skip("VOX_TEST_PG_DSN not set")
+		t.Skip("TONE_TEST_PG_DSN not set")
 	}
 	ctx := context.Background()
 	adminPool, err := pgxpool.New(ctx, dsn)
@@ -38,8 +38,8 @@ func openBizTestStore(t *testing.T) *store.Store {
 	if err := store.Migrate(ctx, adminPool); err != nil {
 		t.Fatalf("store.Migrate: %v", err)
 	}
-	const roleName = "vox_api_test_app"
-	const rolePass = "vox_api_test_secret_2026"
+	const roleName = "tone_api_test_app"
+	const rolePass = "tone_api_test_secret_2026"
 	if err := store.EnsureAppRole(ctx, adminPool, roleName, rolePass); err != nil {
 		t.Fatalf("EnsureAppRole: %v", err)
 	}
@@ -66,7 +66,7 @@ func signChallengeDER(t *testing.T, priv *ecdsa.PrivateKey, challenge string) st
 }
 
 func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
+	t.Setenv("TONE_SEAL_KEY_FILE", filepath.Join(t.TempDir(), "seal_secret"))
 	st := openBizTestStore(t)
 	ctx := context.Background()
 	kv := NewMemKV(time.Now)
@@ -152,7 +152,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	if !strings.HasPrefix(saAuth.Device.ID, "web_") || saAuth.Device.Kind != "web_session" {
 		t.Fatalf("unexpected web_session device: %+v", saAuth.Device)
 	}
-	_ = kv.Set(ctx, "vox:wss_grace:ops:"+saAuth.User.ID+":"+saAuth.Device.ID, "ws_sa_1|192.168.10.20", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:ops:"+saAuth.User.ID+":"+saAuth.Device.ID, "ws_sa_1|192.168.10.20", time.Minute)
 
 	// 2. Dual-mode Ops on EDITION=onprem: provision branch tenant + list tenants + PATCH quota!
 	branchCode := "br" + newConnID()[3:8]
@@ -226,7 +226,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		} `json:"user"`
 	}
 	_ = json.Unmarshal(rrBALogin.Body.Bytes(), &baAuth)
-	_ = kv.Set(ctx, "vox:wss_grace:"+branchTID+":"+baAuth.User.ID+":"+baAuth.Device.ID, "ws_ba_1|192.168.10.20", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:"+branchTID+":"+baAuth.User.ID+":"+baAuth.Device.ID, "ws_ba_1|192.168.10.20", time.Minute)
 
 	// Provisioned org_admin starts with pwd_reset_only -> change password then re-login with full scope!
 	rrPwd := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/auth/password/change", baAuth.AccessToken, baPriv, "BOOTSTRAP", map[string]any{
@@ -248,7 +248,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		t.Fatalf("branch org_admin re-login status=%d body=%s", rrBALogin2.Code, rrBALogin2.Body.String())
 	}
 	_ = json.Unmarshal(rrBALogin2.Body.Bytes(), &baAuth)
-	_ = kv.Set(ctx, "vox:wss_grace:"+branchTID+":"+baAuth.User.ID+":"+baAuth.Device.ID, "ws_ba_1|192.168.10.20", time.Minute)
+	_ = kv.Set(ctx, "tone:wss_grace:"+branchTID+":"+baAuth.User.ID+":"+baAuth.Device.ID, "ws_ba_1|192.168.10.20", time.Minute)
 
 	// 4. WebSession client can call admin endpoints with cid=BOOTSTRAP AND upgrade /api/v1/ws?token=...&pop=...
 	rrSCBoot := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/speech-configs", baAuth.AccessToken, baPriv, "BOOTSTRAP", nil, nil)
@@ -318,7 +318,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	}
 
 	reqDisp := httptest.NewRequest(http.MethodPost, "/v1/voice/dispatch", strings.NewReader(`{"tenant_id":"`+branchTID+`","call_id":"call_disp_w8"}`))
-	reqDisp.Header.Set("X-Vox-Runner-Token", "wave8-runner-secret")
+	reqDisp.Header.Set("X-Tone-Runner-Token", "wave8-runner-secret")
 	rrDisp := httptest.NewRecorder()
 	p.ProxyHandler().ServeHTTP(rrDisp, reqDisp)
 	if rrDisp.Code != http.StatusOK || !strings.Contains(rrDisp.Body.String(), "欢迎致电北方分部") || !strings.Contains(rrDisp.Body.String(), `"strict_cascade":true`) {
@@ -414,7 +414,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	_ = json.Unmarshal(rrGrant.Body.Bytes(), &grantResp)
 
 	rrDrillUnlocked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants/"+branchTID+"/calls", saAuth.AccessToken, saPriv, "ws_sa_1", nil, map[string]string{
-		"X-Vox-Support-Grant": grantResp.Code,
+		"X-Tone-Support-Grant": grantResp.Code,
 	})
 	if rrDrillUnlocked.Code != http.StatusOK || !strings.Contains(rrDrillUnlocked.Body.String(), `"masked":false`) || !strings.Contains(rrDrillUnlocked.Body.String(), "13812345678") {
 		t.Fatalf("ops drilldown with 4h grant should unlock plaintext: %d %s", rrDrillUnlocked.Code, rrDrillUnlocked.Body.String())
@@ -442,7 +442,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		EngineKind:  "local_voxcpm",
 		VoicePrompt: "这是一个高度私密的定制声学描述词用于测试脱敏",
 		PreviewText: "您好欢迎致电某某内部保密专线测试文本",
-		Phrase:      "VOX-SECRET-PHRASE",
+		Phrase:      "TONE-SECRET-PHRASE",
 		AuthDocHash: fullDocHash,
 		RefWAVPath:  secretHostPath,
 		Enabled:     true,
@@ -474,7 +474,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		t.Fatalf("ops voices masked status=%d body=%s", rrVoicesMasked.Code, rrVoicesMasked.Body.String())
 	}
 	maskedBody := rrVoicesMasked.Body.String()
-	for _, forbidden := range []string{"ref_wav_path", secretHostPath, "192.168.10.88", "super-secret-lan-token-999", "VOX-SECRET-PHRASE", fullDocHash} {
+	for _, forbidden := range []string{"ref_wav_path", secretHostPath, "192.168.10.88", "super-secret-lan-token-999", "TONE-SECRET-PHRASE", fullDocHash} {
 		if strings.Contains(maskedBody, forbidden) {
 			t.Fatalf("ops voices masked leaked %q in body: %s", forbidden, maskedBody)
 		}
@@ -495,7 +495,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 
 	// GET /ops/tenants/{tid}/voices WITH valid 4h grant -> unlocked fields, still zero ref_wav_path & zero secrets.
 	rrVoicesUnlocked := doJSONReq(t, p.Handler(), http.MethodGet, "/api/v1/ops/tenants/"+branchTID+"/voices", saAuth.AccessToken, saPriv, "ws_sa_1", nil, map[string]string{
-		"X-Vox-Support-Grant": grantResp.Code,
+		"X-Tone-Support-Grant": grantResp.Code,
 	})
 	if rrVoicesUnlocked.Code != http.StatusOK {
 		t.Fatalf("ops voices unlocked status=%d body=%s", rrVoicesUnlocked.Code, rrVoicesUnlocked.Body.String())
@@ -504,7 +504,7 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	if strings.Contains(unlockedBody, "ref_wav_path") || strings.Contains(unlockedBody, secretHostPath) || strings.Contains(unlockedBody, "super-secret-lan-token-999") {
 		t.Fatalf("ops voices unlocked leaked path or secret: %s", unlockedBody)
 	}
-	for _, want := range []string{`"masked":false`, "192.168.10.88:8006", "VOX-SECRET-PHRASE", fullDocHash} {
+	for _, want := range []string{`"masked":false`, "192.168.10.88:8006", "TONE-SECRET-PHRASE", fullDocHash} {
 		if !strings.Contains(unlockedBody, want) {
 			t.Fatalf("ops voices unlocked missing %q in body: %s", want, unlockedBody)
 		}
@@ -518,12 +518,12 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 		_, _ = w.Write(buildTestVoiceWAV(48000, 340.0))
 	}))
 	defer opsVoxCPMSrv.Close()
-	t.Setenv("VOX_VOXCPM_TTS_URL", opsVoxCPMSrv.URL)
+	t.Setenv("TONE_VOXCPM_TTS_URL", opsVoxCPMSrv.URL)
 
 	rrPrevOK := doJSONReq(t, p.Handler(), http.MethodPost, "/api/v1/ops/tenants/"+branchTID+"/voices/"+vSeeded.ID+"/preview", saAuth.AccessToken, saPriv, "ws_sa_1", map[string]any{
 		"text": "持码排障试听测试",
 	}, map[string]string{
-		"X-Vox-Support-Grant": grantResp.Code,
+		"X-Tone-Support-Grant": grantResp.Code,
 	})
 	if rrPrevOK.Code != http.StatusOK {
 		t.Fatalf("ops voice preview with grant status=%d body=%s", rrPrevOK.Code, rrPrevOK.Body.String())
@@ -531,8 +531,8 @@ func TestWave8BizLoopWebSessionOpsDrilldownKBAndFollowup(t *testing.T) {
 	if opsVoxCPMHits.Load() < 1 {
 		t.Fatalf("expected ops voice preview to hit real VoxCPM httptest server, got %d hits", opsVoxCPMHits.Load())
 	}
-	if !strings.Contains(rrPrevOK.Header().Get("Content-Type"), "audio/wav") || rrPrevOK.Header().Get("X-Vox-Watermark") != "bch51" {
-		t.Fatalf("ops voice preview headers mismatch: ct=%q wm=%q", rrPrevOK.Header().Get("Content-Type"), rrPrevOK.Header().Get("X-Vox-Watermark"))
+	if !strings.Contains(rrPrevOK.Header().Get("Content-Type"), "audio/wav") || rrPrevOK.Header().Get("X-Tone-Watermark") != "bch51" {
+		t.Fatalf("ops voice preview headers mismatch: ct=%q wm=%q", rrPrevOK.Header().Get("Content-Type"), rrPrevOK.Header().Get("X-Tone-Watermark"))
 	}
 	assertBCH51Watermark(t, p, rrPrevOK.Body.Bytes(), branchTID, "ops:"+vSeeded.ID)
 

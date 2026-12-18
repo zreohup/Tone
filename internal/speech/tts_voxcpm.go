@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/audio"
+	"tone/internal/audio"
 )
 
 const (
@@ -23,11 +23,11 @@ const (
 	VoxCPMStepsCall   = 10
 	VoxCPMDefaultCFG  = 2.0
 
-	voxCPMDefaultModel   = "openbmb/VoxCPM2"
-	voxCPMNativeRate     = 48000
-	voxCPMTargetRate     = 24000
-	voxCPMDefaultTimeout = 45 * time.Second
-	voxCPMMaxBodyBytes   = 64 << 20
+	toneCPMDefaultModel   = "openbmb/VoxCPM2"
+	toneCPMNativeRate     = 48000
+	toneCPMTargetRate     = 24000
+	toneCPMDefaultTimeout = 45 * time.Second
+	toneCPMMaxBodyBytes   = 64 << 20
 )
 
 // ErrVoxCPM indicates an error returned by or while communicating with a VoxCPM2 TTS server.
@@ -56,7 +56,7 @@ type VoxCPMClient struct {
 func NewVoxCPMClient(baseURL, apiKey string, httpClient *http.Client) *VoxCPMClient {
 	hc := httpClient
 	if hc == nil {
-		hc = &http.Client{Timeout: voxCPMDefaultTimeout}
+		hc = &http.Client{Timeout: toneCPMDefaultTimeout}
 	}
 	return &VoxCPMClient{
 		BaseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
@@ -77,7 +77,7 @@ func VoxCPMBuiltinVoices() []VoiceCatalogItem {
 			Lang:        "zh-CN",
 			Tags:        []string{"女声", "温暖", "自然", "高保真"},
 			SampleText:  "您好，欢迎致电智能服务热线，请问有什么可以帮您？",
-			TargetModel: voxCPMDefaultModel,
+			TargetModel: toneCPMDefaultModel,
 		},
 		{
 			CatalogKey:  EngineLocalVoxCPM + ":voxcpm_steady_male",
@@ -88,7 +88,7 @@ func VoxCPMBuiltinVoices() []VoiceCatalogItem {
 			Lang:        "zh-CN",
 			Tags:        []string{"男声", "沉稳", "干练", "咨询播报"},
 			SampleText:  "您好，您的业务申请已受理，稍后将为您同步最新进展。",
-			TargetModel: voxCPMDefaultModel,
+			TargetModel: toneCPMDefaultModel,
 		},
 		{
 			CatalogKey:  EngineLocalVoxCPM + ":voxcpm_clear_narrator",
@@ -99,7 +99,7 @@ func VoxCPMBuiltinVoices() []VoiceCatalogItem {
 			Lang:        "zh-CN",
 			Tags:        []string{"清澈", "播报", "多语种", "高保真"},
 			SampleText:  "您好，现为您播报今日服务提示与办理须知。",
-			TargetModel: voxCPMDefaultModel,
+			TargetModel: toneCPMDefaultModel,
 		},
 	}
 }
@@ -137,7 +137,7 @@ func (c *VoxCPMClient) httpClient() *http.Client {
 	if c != nil && c.HTTPClient != nil {
 		return c.HTTPClient
 	}
-	return &http.Client{Timeout: voxCPMDefaultTimeout}
+	return &http.Client{Timeout: toneCPMDefaultTimeout}
 }
 
 // ListVoices queries GET {baseURL}/v1/voices and merges remote speakers with VoxCPMBuiltinVoices.
@@ -215,7 +215,7 @@ func (c *VoxCPMClient) ListVoices(ctx context.Context) ([]VoiceCatalogItem, erro
 			model = strings.TrimSpace(rv.Model)
 		}
 		if model == "" {
-			model = voxCPMDefaultModel
+			model = toneCPMDefaultModel
 		}
 		sample := strings.TrimSpace(rv.SampleText)
 		if sample == "" {
@@ -268,7 +268,7 @@ func (c *VoxCPMClient) DesignVoice(ctx context.Context, voicePrompt, previewText
 
 	formatted := FormatVoxCPMPrompt(prompt, preview)
 	payload := map[string]any{
-		"model":               voxCPMDefaultModel,
+		"model":               toneCPMDefaultModel,
 		"voice_prompt":        prompt,
 		"input":               formatted,
 		"text":                formatted,
@@ -278,7 +278,7 @@ func (c *VoxCPMClient) DesignVoice(ctx context.Context, voicePrompt, previewText
 		"inference_timesteps": VoxCPMStepsDesign,
 		"cfg_value":           VoxCPMDefaultCFG,
 		"response_format":     "wav",
-		"sample_rate":         voxCPMNativeRate,
+		"sample_rate":         toneCPMNativeRate,
 	}
 	bodyBytes, err := json.Marshal(payload)
 	if err != nil {
@@ -305,7 +305,7 @@ func (c *VoxCPMClient) DesignVoice(ctx context.Context, voicePrompt, previewText
 		return c.designViaSpeechFallback(ctx, prompt, formatted, candidates)
 	}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, voxCPMMaxBodyBytes))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, toneCPMMaxBodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -315,7 +315,7 @@ func (c *VoxCPMClient) DesignVoice(ctx context.Context, voicePrompt, previewText
 
 	ct := strings.ToLower(resp.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "audio/") || strings.HasPrefix(ct, "application/octet-stream") || qwen3IsRIFFWAV(raw) {
-		cand, cErr := buildVoxCPMDesignCandidate(0, raw, voxCPMNativeRate, "", voxCPMDefaultModel)
+		cand, cErr := buildVoxCPMDesignCandidate(0, raw, toneCPMNativeRate, "", toneCPMDefaultModel)
 		if cErr != nil {
 			return nil, cErr
 		}
@@ -352,11 +352,11 @@ func (c *VoxCPMClient) DesignVoice(ctx context.Context, voicePrompt, previewText
 		}
 		sr := item.SampleRate
 		if sr <= 0 {
-			sr = voxCPMNativeRate
+			sr = toneCPMNativeRate
 		}
 		model := strings.TrimSpace(item.TargetModel)
 		if model == "" {
-			model = voxCPMDefaultModel
+			model = toneCPMDefaultModel
 		}
 		idx := item.Index
 		if idx == 0 && i > 0 {
@@ -378,14 +378,14 @@ func (c *VoxCPMClient) designViaSpeechFallback(ctx context.Context, prompt, form
 			return nil, ctx.Err()
 		}
 		payload := map[string]any{
-			"model":               voxCPMDefaultModel,
+			"model":               toneCPMDefaultModel,
 			"input":               formatted,
 			"text":                formatted,
 			"voice_prompt":        prompt,
 			"inference_timesteps": VoxCPMStepsDesign,
 			"cfg_value":           VoxCPMDefaultCFG,
 			"response_format":     "wav",
-			"sample_rate":         voxCPMNativeRate,
+			"sample_rate":         toneCPMNativeRate,
 			"stream":              false,
 			"seed":                2001 + i,
 		}
@@ -404,7 +404,7 @@ func (c *VoxCPMClient) designViaSpeechFallback(ctx context.Context, prompt, form
 		if err != nil {
 			return nil, err
 		}
-		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, voxCPMMaxBodyBytes))
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, toneCPMMaxBodyBytes))
 		closeErr := resp.Body.Close()
 		if readErr != nil {
 			return nil, readErr
@@ -415,7 +415,7 @@ func (c *VoxCPMClient) designViaSpeechFallback(ctx context.Context, prompt, form
 		if resp.StatusCode != http.StatusOK {
 			return nil, fmt.Errorf("%w: speech fallback status %d: %s", ErrVoxCPM, resp.StatusCode, strings.TrimSpace(string(raw)))
 		}
-		cand, cErr := buildVoxCPMDesignCandidate(i, raw, voxCPMNativeRate, "", voxCPMDefaultModel)
+		cand, cErr := buildVoxCPMDesignCandidate(i, raw, toneCPMNativeRate, "", toneCPMDefaultModel)
 		if cErr != nil {
 			return nil, fmt.Errorf("%w: speech fallback candidate %d: %v", ErrVoxCPM, i, cErr)
 		}
@@ -429,17 +429,17 @@ func buildVoxCPMDesignCandidate(index int, raw []byte, hintRate int, speakerRef,
 		return DesignCandidate{}, errors.New("empty audio payload")
 	}
 	if hintRate <= 0 {
-		hintRate = voxCPMNativeRate
+		hintRate = toneCPMNativeRate
 	}
 	pcm24k, wav24k, snrDB, err := Resample24K(raw, hintRate)
 	if err != nil {
 		return DesignCandidate{}, err
 	}
-	durationMS := (len(pcm24k) / 2) * 1000 / voxCPMTargetRate
+	durationMS := (len(pcm24k) / 2) * 1000 / toneCPMTargetRate
 	return DesignCandidate{
 		Index:       index,
 		WAV24k:      wav24k,
-		SampleRate:  voxCPMTargetRate,
+		SampleRate:  toneCPMTargetRate,
 		DurationMS:  durationMS,
 		SNRdB:       snrDB,
 		SpeakerRef:  speakerRef,
@@ -475,13 +475,13 @@ func (c *VoxCPMClient) SynthesizeStream(ctx context.Context, req VoxCPMRequest, 
 
 	formatted := FormatVoxCPMPrompt(req.VoicePrompt, text)
 	payload := map[string]any{
-		"model":               voxCPMDefaultModel,
+		"model":               toneCPMDefaultModel,
 		"input":               formatted,
 		"text":                formatted,
 		"inference_timesteps": steps,
 		"cfg_value":           cfgVal,
 		"response_format":     "pcm",
-		"sample_rate":         voxCPMNativeRate,
+		"sample_rate":         toneCPMNativeRate,
 		"stream":              true,
 	}
 	if vp := cleanParen(req.VoicePrompt); vp != "" {
@@ -526,7 +526,7 @@ func (c *VoxCPMClient) SynthesizeStream(ctx context.Context, req VoxCPMRequest, 
 	}
 
 	br := bufio.NewReaderSize(resp.Body, 32*1024)
-	streamRate, hdrErr := voxCPMSkipWAVHeader(br, voxCPMNativeRate)
+	streamRate, hdrErr := toneCPMSkipWAVHeader(br, toneCPMNativeRate)
 	if hdrErr != nil {
 		return 0, hdrErr
 	}
@@ -599,10 +599,10 @@ func (c *VoxCPMClient) SynthesizeWAV(ctx context.Context, req VoxCPMRequest) ([]
 	if err != nil {
 		return nil, err
 	}
-	return EncodeMonoWAV(all, voxCPMTargetRate), nil
+	return EncodeMonoWAV(all, toneCPMTargetRate), nil
 }
 
-func voxCPMSkipWAVHeader(br *bufio.Reader, defaultRate int) (int, error) {
+func toneCPMSkipWAVHeader(br *bufio.Reader, defaultRate int) (int, error) {
 	peek, err := br.Peek(12)
 	if err != nil {
 		if errors.Is(err, io.EOF) || errors.Is(err, bufio.ErrBufferFull) {

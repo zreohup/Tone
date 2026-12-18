@@ -348,7 +348,7 @@ func (r *Relay) deliverGroupEvent(ctx context.Context, rec Record) error {
 	}
 	src := strings.TrimSpace(env.Source)
 	if src == "" {
-		src = "vox.outbox"
+		src = "tone.outbox"
 	}
 	_, err := r.botClient.IngestEvent(ctx, EventRequest{
 		Source:  src,

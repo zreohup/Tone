@@ -1,47 +1,47 @@
 -- 002_auth.sql: Four-role RLS kernel, co-located monthly partitioning,
--- 4 governance tables (users, devices, licenses, audits), and vox_sys narrow routines.
+-- 4 governance tables (users, devices, licenses, audits), and tone_sys narrow routines.
 
 -- 1. Four-role minimal privilege hierarchy
 DO $$
 BEGIN
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
-        CREATE ROLE vox_migrator WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_migrator') THEN
+        CREATE ROLE tone_migrator WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     ELSE
-        ALTER ROLE vox_migrator WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        ALTER ROLE tone_migrator WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_definer') THEN
-        CREATE ROLE vox_definer WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_definer') THEN
+        CREATE ROLE tone_definer WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     ELSE
-        ALTER ROLE vox_definer WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        ALTER ROLE tone_definer WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_sys') THEN
-        CREATE ROLE vox_sys WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_sys') THEN
+        CREATE ROLE tone_sys WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
     ELSE
-        ALTER ROLE vox_sys WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+        ALTER ROLE tone_sys WITH NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
     END IF;
 
-    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_app') THEN
-        CREATE ROLE vox_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+    IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_app') THEN
+        CREATE ROLE tone_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     ELSE
-        ALTER ROLE vox_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+        ALTER ROLE tone_app WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
     END IF;
 END
 $$;
 
-CREATE SCHEMA IF NOT EXISTS vox_parts AUTHORIZATION vox_migrator;
-REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC;
-REVOKE ALL ON SCHEMA vox_parts FROM vox_app;
-GRANT vox_migrator TO vox_sys;
-GRANT USAGE, CREATE ON SCHEMA vox_parts TO vox_sys;
+CREATE SCHEMA IF NOT EXISTS tone_parts AUTHORIZATION tone_migrator;
+REVOKE ALL ON SCHEMA tone_parts FROM PUBLIC;
+REVOKE ALL ON SCHEMA tone_parts FROM tone_app;
+GRANT tone_migrator TO tone_sys;
+GRANT USAGE, CREATE ON SCHEMA tone_parts TO tone_sys;
 
-CREATE SCHEMA IF NOT EXISTS vox_sys AUTHORIZATION vox_sys;
-REVOKE ALL ON SCHEMA vox_sys FROM PUBLIC;
-GRANT USAGE ON SCHEMA vox_sys TO vox_app;
+CREATE SCHEMA IF NOT EXISTS tone_sys AUTHORIZATION tone_sys;
+REVOKE ALL ON SCHEMA tone_sys FROM PUBLIC;
+GRANT USAGE ON SCHEMA tone_sys TO tone_app;
 
 -- Pure SQL/PLpgSQL RFC 9562 UUIDv7 generator (lowercase 36-char TEXT)
-CREATE OR REPLACE FUNCTION public.vox_id7() RETURNS TEXT
+CREATE OR REPLACE FUNCTION public.tone_id7() RETURNS TEXT
 LANGUAGE plpgsql VOLATILE AS $$
 DECLARE
     unix_ms BIGINT;
@@ -67,7 +67,7 @@ BEGIN
 END;
 $$;
 
-CREATE OR REPLACE FUNCTION public.vox_id7_bound(ts TIMESTAMPTZ) RETURNS TEXT
+CREATE OR REPLACE FUNCTION public.tone_id7_bound(ts TIMESTAMPTZ) RETURNS TEXT
 LANGUAGE sql IMMUTABLE STRICT AS $$
     SELECT substr(lpad(to_hex(FLOOR(EXTRACT(EPOCH FROM ts) * 1000)::BIGINT), 12, '0'), 1, 8) || '-' ||
            substr(lpad(to_hex(FLOOR(EXTRACT(EPOCH FROM ts) * 1000)::BIGINT), 12, '0'), 9, 4) ||
@@ -186,7 +186,7 @@ BEGIN
 
         CREATE TABLE public.calls (
             tenant_id       TEXT NOT NULL DEFAULT 'local',
-            id              TEXT NOT NULL DEFAULT public.vox_id7(),
+            id              TEXT NOT NULL DEFAULT public.tone_id7(),
             route_id        TEXT,
             trunk_id        TEXT,
             entry_id        TEXT,
@@ -227,14 +227,14 @@ BEGIN
             USING (tenant_id = current_setting('app.tenant_id', true))
             WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-        CREATE TABLE vox_parts.calls_default PARTITION OF public.calls DEFAULT;
-        ALTER TABLE vox_parts.calls_default OWNER TO vox_migrator;
-        ALTER TABLE vox_parts.calls_default ENABLE ROW LEVEL SECURITY;
-        ALTER TABLE vox_parts.calls_default FORCE ROW LEVEL SECURITY;
-        CREATE POLICY calls_default_rls ON vox_parts.calls_default
+        CREATE TABLE tone_parts.calls_default PARTITION OF public.calls DEFAULT;
+        ALTER TABLE tone_parts.calls_default OWNER TO tone_migrator;
+        ALTER TABLE tone_parts.calls_default ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE tone_parts.calls_default FORCE ROW LEVEL SECURITY;
+        CREATE POLICY calls_default_rls ON tone_parts.calls_default
             USING (tenant_id = current_setting('app.tenant_id', true))
             WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-        GRANT SELECT, INSERT, UPDATE, DELETE ON vox_parts.calls_default TO vox_sys;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON tone_parts.calls_default TO tone_sys;
 
         CREATE TABLE public.utterances (
             tenant_id   TEXT NOT NULL DEFAULT 'local',
@@ -260,14 +260,14 @@ BEGIN
             USING (tenant_id = current_setting('app.tenant_id', true))
             WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
 
-        CREATE TABLE vox_parts.utterances_default PARTITION OF public.utterances DEFAULT;
-        ALTER TABLE vox_parts.utterances_default OWNER TO vox_migrator;
-        ALTER TABLE vox_parts.utterances_default ENABLE ROW LEVEL SECURITY;
-        ALTER TABLE vox_parts.utterances_default FORCE ROW LEVEL SECURITY;
-        CREATE POLICY utterances_default_rls ON vox_parts.utterances_default
+        CREATE TABLE tone_parts.utterances_default PARTITION OF public.utterances DEFAULT;
+        ALTER TABLE tone_parts.utterances_default OWNER TO tone_migrator;
+        ALTER TABLE tone_parts.utterances_default ENABLE ROW LEVEL SECURITY;
+        ALTER TABLE tone_parts.utterances_default FORCE ROW LEVEL SECURITY;
+        CREATE POLICY utterances_default_rls ON tone_parts.utterances_default
             USING (tenant_id = current_setting('app.tenant_id', true))
             WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-        GRANT SELECT, INSERT, UPDATE, DELETE ON vox_parts.utterances_default TO vox_sys;
+        GRANT SELECT, INSERT, UPDATE, DELETE ON tone_parts.utterances_default TO tone_sys;
     END IF;
 END
 $$;
@@ -277,7 +277,7 @@ ALTER TABLE public.calls ADD COLUMN IF NOT EXISTS lease_renewed_at TIMESTAMPTZ N
 -- 5. Four new governance tables: users, devices, licenses, audits
 CREATE TABLE IF NOT EXISTS public.users (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('usr_' || public.vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('usr_' || public.tone_id7()),
     login           TEXT NOT NULL,
     email           TEXT NOT NULL DEFAULT '',
     name            TEXT NOT NULL,
@@ -307,7 +307,7 @@ CREATE POLICY users_rls ON public.users
 
 CREATE TABLE IF NOT EXISTS public.devices (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('dev_' || public.vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('dev_' || public.tone_id7()),
     kind            TEXT NOT NULL DEFAULT 'physical' CHECK (kind IN ('physical', 'vdi_ephemeral')),
     slot_key        TEXT NOT NULL,
     active_user_id  TEXT,
@@ -339,7 +339,7 @@ CREATE POLICY devices_rls ON public.devices
 
 CREATE TABLE IF NOT EXISTS public.licenses (
     tenant_id       TEXT NOT NULL DEFAULT 'local' REFERENCES tenants(tenant_id) ON DELETE CASCADE,
-    id              TEXT NOT NULL DEFAULT ('lic_' || public.vox_id7()),
+    id              TEXT NOT NULL DEFAULT ('lic_' || public.tone_id7()),
     serial_no       TEXT NOT NULL UNIQUE,
     profile         TEXT NOT NULL DEFAULT 'baremetal' CHECK (profile IN ('baremetal', 'virtualized', 'cloud')),
     tag16           INT NOT NULL DEFAULT 0 CHECK (tag16 BETWEEN 0 AND 65535),
@@ -370,7 +370,7 @@ CREATE POLICY licenses_rls ON public.licenses
 
 CREATE TABLE IF NOT EXISTS public.audits (
     tenant_id       TEXT NOT NULL DEFAULT 'local',
-    id              TEXT NOT NULL DEFAULT public.vox_id7(),
+    id              TEXT NOT NULL DEFAULT public.tone_id7(),
     actor_id        TEXT NOT NULL,
     actor_role      TEXT NOT NULL,
     device_id       TEXT NOT NULL DEFAULT '',
@@ -400,18 +400,18 @@ BEGIN
     IF NOT EXISTS (
         SELECT 1 FROM pg_catalog.pg_class c
         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-        WHERE n.nspname = 'vox_parts' AND c.relname = 'audits_default'
+        WHERE n.nspname = 'tone_parts' AND c.relname = 'audits_default'
     ) THEN
-        CREATE TABLE vox_parts.audits_default PARTITION OF public.audits DEFAULT;
+        CREATE TABLE tone_parts.audits_default PARTITION OF public.audits DEFAULT;
     END IF;
-    ALTER TABLE vox_parts.audits_default OWNER TO vox_migrator;
-    ALTER TABLE vox_parts.audits_default ENABLE ROW LEVEL SECURITY;
-    ALTER TABLE vox_parts.audits_default FORCE ROW LEVEL SECURITY;
-    DROP POLICY IF EXISTS audits_default_rls ON vox_parts.audits_default;
-    CREATE POLICY audits_default_rls ON vox_parts.audits_default
+    ALTER TABLE tone_parts.audits_default OWNER TO tone_migrator;
+    ALTER TABLE tone_parts.audits_default ENABLE ROW LEVEL SECURITY;
+    ALTER TABLE tone_parts.audits_default FORCE ROW LEVEL SECURITY;
+    DROP POLICY IF EXISTS audits_default_rls ON tone_parts.audits_default;
+    CREATE POLICY audits_default_rls ON tone_parts.audits_default
         USING (tenant_id = current_setting('app.tenant_id', true))
         WITH CHECK (tenant_id = current_setting('app.tenant_id', true));
-    GRANT SELECT, INSERT, UPDATE, DELETE ON vox_parts.audits_default TO vox_sys;
+    GRANT SELECT, INSERT, UPDATE, DELETE ON tone_parts.audits_default TO tone_sys;
 END
 $$;
 
@@ -427,10 +427,10 @@ CREATE TRIGGER trg_audits_immutable
     BEFORE UPDATE OR DELETE ON public.audits
     FOR EACH ROW EXECUTE FUNCTION public.deny_audit_mutation();
 
--- 6. Nine vox_sys SECURITY DEFINER controlled routines (owned by vox_sys)
+-- 6. Nine tone_sys SECURITY DEFINER controlled routines (owned by tone_sys)
 
 -- 6.9 Monthly co-located partition factory (with default-partition drain & reinsert)
-CREATE OR REPLACE FUNCTION vox_sys.sys_ensure_monthly_partitions(p_months_ahead INT DEFAULT 3)
+CREATE OR REPLACE FUNCTION tone_sys.sys_ensure_monthly_partitions(p_months_ahead INT DEFAULT 3)
 RETURNS INT
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -458,8 +458,8 @@ BEGIN
     FOR m IN -1 .. p_months_ahead LOOP
         m_start := date_trunc('month', NOW() AT TIME ZONE 'UTC') + (m || ' months')::interval;
         m_end := m_start + INTERVAL '1 month';
-        v_low := public.vox_id7_bound(m_start AT TIME ZONE 'UTC');
-        v_high := public.vox_id7_bound(m_end AT TIME ZONE 'UTC');
+        v_low := public.tone_id7_bound(m_start AT TIME ZONE 'UTC');
+        v_high := public.tone_id7_bound(m_end AT TIME ZONE 'UTC');
         v_suffix := to_char(m_start, 'YYYY_MM');
 
         FOR v_tbl, v_part_col IN
@@ -470,26 +470,26 @@ BEGIN
                 SELECT 1
                 FROM pg_catalog.pg_class c
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-                WHERE n.nspname = 'vox_parts' AND c.relname = v_part_name
+                WHERE n.nspname = 'tone_parts' AND c.relname = v_part_name
             ) INTO v_exists;
 
             IF NOT v_exists THEN
                 EXECUTE format('DROP TABLE IF EXISTS pg_temp._moved_%I', v_tbl);
                 EXECUTE format(
                     'CREATE TEMP TABLE _moved_%I ON COMMIT DROP AS ' ||
-                    'WITH d AS (DELETE FROM vox_parts.%I WHERE %I >= $1 AND %I < $2 RETURNING *) SELECT * FROM d',
+                    'WITH d AS (DELETE FROM tone_parts.%I WHERE %I >= $1 AND %I < $2 RETURNING *) SELECT * FROM d',
                     v_tbl, v_tbl || '_default', v_part_col, v_part_col
                 ) USING v_low, v_high;
 
                 EXECUTE format(
-                    'CREATE TABLE vox_parts.%I PARTITION OF public.%I FOR VALUES FROM (%L) TO (%L)',
+                    'CREATE TABLE tone_parts.%I PARTITION OF public.%I FOR VALUES FROM (%L) TO (%L)',
                     v_part_name, v_tbl, v_low, v_high
                 );
-                EXECUTE format('ALTER TABLE vox_parts.%I OWNER TO vox_migrator', v_part_name);
-                EXECUTE format('ALTER TABLE vox_parts.%I ENABLE ROW LEVEL SECURITY', v_part_name);
-                EXECUTE format('ALTER TABLE vox_parts.%I FORCE ROW LEVEL SECURITY', v_part_name);
+                EXECUTE format('ALTER TABLE tone_parts.%I OWNER TO tone_migrator', v_part_name);
+                EXECUTE format('ALTER TABLE tone_parts.%I ENABLE ROW LEVEL SECURITY', v_part_name);
+                EXECUTE format('ALTER TABLE tone_parts.%I FORCE ROW LEVEL SECURITY', v_part_name);
                 EXECUTE format(
-                    'CREATE POLICY %I ON vox_parts.%I USING (tenant_id = current_setting(''app.tenant_id'', true)) WITH CHECK (tenant_id = current_setting(''app.tenant_id'', true))',
+                    'CREATE POLICY %I ON tone_parts.%I USING (tenant_id = current_setting(''app.tenant_id'', true)) WITH CHECK (tenant_id = current_setting(''app.tenant_id'', true))',
                     v_part_name || '_rls', v_part_name
                 );
 
@@ -503,10 +503,10 @@ BEGIN
     RETURN v_created;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_ensure_monthly_partitions(INT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_ensure_monthly_partitions(INT) OWNER TO tone_sys;
 
 -- 6.1 Auth lookup & per-user failure counter (never locks shared NAT IP)
-CREATE OR REPLACE FUNCTION vox_sys.sys_auth_lookup(p_tenant_code TEXT, p_login TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_auth_lookup(p_tenant_code TEXT, p_login TEXT)
 RETURNS TABLE (
     tenant_id       TEXT,
     user_id         TEXT,
@@ -535,9 +535,9 @@ AS $$
        AND u.login = p_login
      LIMIT 1;
 $$;
-ALTER FUNCTION vox_sys.sys_auth_lookup(TEXT, TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_auth_lookup(TEXT, TEXT) OWNER TO tone_sys;
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_auth_record_failure(p_tenant_id TEXT, p_user_id TEXT, p_lock_sec INT DEFAULT 900)
+CREATE OR REPLACE FUNCTION tone_sys.sys_auth_record_failure(p_tenant_id TEXT, p_user_id TEXT, p_lock_sec INT DEFAULT 900)
 RETURNS INT
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -564,7 +564,7 @@ BEGIN
 
     INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
     VALUES (
-        p_tenant_id, public.vox_id7(), p_user_id, 'system', 'system_definer',
+        p_tenant_id, public.tone_id7(), p_user_id, 'system', 'system_definer',
         'auth.login_failure', 'user', p_user_id,
         jsonb_build_object('failed_cnt', v_cnt, 'locked_until', v_lock)
     );
@@ -572,10 +572,10 @@ BEGIN
     RETURN v_cnt;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_auth_record_failure(TEXT, TEXT, INT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_auth_record_failure(TEXT, TEXT, INT) OWNER TO tone_sys;
 
 -- 6.2 Device verification lookup
-CREATE OR REPLACE FUNCTION vox_sys.sys_device_verify(p_tenant_id TEXT, p_device_id TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_device_verify(p_tenant_id TEXT, p_device_id TEXT)
 RETURNS TABLE (
     kind           TEXT,
     slot_key       TEXT,
@@ -597,10 +597,10 @@ AS $$
      WHERE d.tenant_id = p_tenant_id AND d.id = p_device_id
      LIMIT 1;
 $$;
-ALTER FUNCTION vox_sys.sys_device_verify(TEXT, TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_device_verify(TEXT, TEXT) OWNER TO tone_sys;
 
 -- 6.3 Ephemeral VDI slot atomic rebind with live fence
-CREATE OR REPLACE FUNCTION vox_sys.sys_vdi_rebind_slot(
+CREATE OR REPLACE FUNCTION tone_sys.sys_vdi_rebind_slot(
     p_tenant_id    TEXT,
     p_slot_key     TEXT,
     p_new_pub      BYTEA,
@@ -654,7 +654,7 @@ BEGIN
     IF p_is_slot_live THEN
         INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, device_id, auth_factor, action, target_kind, target_id, ip_addr, detail)
         VALUES (
-            p_tenant_id, public.vox_id7(), 'vdi_probe', 'system', COALESCE(v_existing.id, ''),
+            p_tenant_id, public.tone_id7(), 'vdi_probe', 'system', COALESCE(v_existing.id, ''),
             'system_definer', 'vdi.slot_busy_conflict', 'device_slot', p_slot_key, p_ip,
             jsonb_build_object('existing_device_id', COALESCE(v_existing.id, ''), 'source_ip', p_ip)
         );
@@ -696,7 +696,7 @@ BEGIN
 
     INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, device_id, auth_factor, action, target_kind, target_id, ip_addr, detail)
     VALUES (
-        p_tenant_id, public.vox_id7(), 'vdi_pool_seal', 'system', v_dev_id,
+        p_tenant_id, public.tone_id7(), 'vdi_pool_seal', 'system', v_dev_id,
         'system_definer', 'vdi.slot_rebind', 'device', v_dev_id, p_ip,
         jsonb_build_object('slot_key', p_slot_key)
     );
@@ -704,10 +704,10 @@ BEGIN
     RETURN QUERY SELECT v_dev_id, v_sess_ver, v_status;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_vdi_rebind_slot(TEXT, TEXT, BYTEA, BYTEA, TEXT, BOOLEAN) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_vdi_rebind_slot(TEXT, TEXT, BYTEA, BYTEA, TEXT, BOOLEAN) OWNER TO tone_sys;
 
 -- 6.4 License ClampClock monotonic clock guard
-CREATE OR REPLACE FUNCTION vox_sys.sys_sync_license(
+CREATE OR REPLACE FUNCTION tone_sys.sys_sync_license(
     p_tenant_id     TEXT,
     p_wall_now      TIMESTAMPTZ,
     p_mono_delta_ms BIGINT
@@ -751,7 +751,7 @@ BEGIN
         v_poison := true;
         INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
         VALUES (
-            p_tenant_id, public.vox_id7(), 'clamp_clock', 'system', 'system_definer',
+            p_tenant_id, public.tone_id7(), 'clamp_clock', 'system', 'system_definer',
             'license.clock_poison_rejected', 'license', v_lic.id,
             jsonb_build_object('wall_now', p_wall_now, 'max_seen_at', v_lic.max_seen_at, 'mono_delta_ms', p_mono_delta_ms)
         );
@@ -765,7 +765,7 @@ BEGIN
          WHERE tenant_id = p_tenant_id AND id = v_lic.id;
         INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
         VALUES (
-            p_tenant_id, public.vox_id7(), 'clamp_clock', 'system', 'system_definer',
+            p_tenant_id, public.tone_id7(), 'clamp_clock', 'system', 'system_definer',
             'license.clock_rollback_restricted', 'license', v_lic.id,
             jsonb_build_object('wall_now', p_wall_now, 'max_seen_at', v_lic.max_seen_at)
         );
@@ -789,10 +789,10 @@ BEGIN
     RETURN QUERY SELECT v_status, v_skew, v_poison, v_lic.grace_until, v_lic.expires_at, v_max;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_sync_license(TEXT, TIMESTAMPTZ, BIGINT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_sync_license(TEXT, TIMESTAMPTZ, BIGINT) OWNER TO tone_sys;
 
 -- 6.5 Tenant provisioning and emergency fraud suspension
-CREATE OR REPLACE FUNCTION vox_sys.sys_provision_tenant(
+CREATE OR REPLACE FUNCTION tone_sys.sys_provision_tenant(
     p_actor_id       TEXT,
     p_tenant_id      TEXT,
     p_code           TEXT,
@@ -841,7 +841,7 @@ BEGIN
 
     INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
     VALUES (
-        p_tenant_id, public.vox_id7(), p_actor_id, 'super_admin', 'system_definer',
+        p_tenant_id, public.tone_id7(), p_actor_id, 'super_admin', 'system_definer',
         'tenant.provision', 'tenant', p_tenant_id,
         jsonb_build_object('code', p_code, 'edition', p_edition, 'tier', p_tier, 'admin_user_id', COALESCE(v_user_id, ''))
     );
@@ -849,9 +849,9 @@ BEGIN
     RETURN p_tenant_id;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_provision_tenant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, BYTEA, TEXT, TEXT, TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_provision_tenant(TEXT, TEXT, TEXT, TEXT, TEXT, TEXT, BIGINT, BYTEA, TEXT, TEXT, TEXT) OWNER TO tone_sys;
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_ops_suspend_tenant(p_actor_id TEXT, p_target_tid TEXT, p_reason TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_ops_suspend_tenant(p_actor_id TEXT, p_target_tid TEXT, p_reason TEXT)
 RETURNS VOID
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -877,23 +877,23 @@ BEGIN
 
     INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
     VALUES (
-        p_target_tid, public.vox_id7(), p_actor_id, 'super_admin', 'system_definer',
+        p_target_tid, public.tone_id7(), p_actor_id, 'super_admin', 'system_definer',
         'tenant.suspend', 'tenant', p_target_tid,
         jsonb_build_object('reason', p_reason)
     );
 
     INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
     VALUES (
-        'local', public.vox_id7(), p_actor_id, 'super_admin', 'system_definer',
+        'local', public.tone_id7(), p_actor_id, 'super_admin', 'system_definer',
         'ops.tenant_suspend', 'tenant', p_target_tid,
         jsonb_build_object('target_tenant_id', p_target_tid, 'reason', p_reason)
     );
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_ops_suspend_tenant(TEXT, TEXT, TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_ops_suspend_tenant(TEXT, TEXT, TEXT) OWNER TO tone_sys;
 
 -- 6.6 SIP trunk & inbound DID lookup before tenant context is attached
-CREATE OR REPLACE FUNCTION vox_sys.sys_resolve_sip_trunk(p_auth_user TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_resolve_sip_trunk(p_auth_user TEXT)
 RETURNS TABLE (
     tenant_id  TEXT,
     trunk_id   TEXT,
@@ -909,9 +909,9 @@ AS $$
      WHERE k.auth_user = p_auth_user
      LIMIT 1;
 $$;
-ALTER FUNCTION vox_sys.sys_resolve_sip_trunk(TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_resolve_sip_trunk(TEXT) OWNER TO tone_sys;
 
-CREATE OR REPLACE FUNCTION vox_sys.sys_resolve_inbound_did(p_did TEXT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_resolve_inbound_did(p_did TEXT)
 RETURNS TABLE (
     tenant_id TEXT,
     route_id  TEXT,
@@ -934,10 +934,10 @@ AS $$
      ORDER BY r.did_verified DESC, r.updated_at DESC
      LIMIT 1;
 $$;
-ALTER FUNCTION vox_sys.sys_resolve_inbound_did(TEXT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_resolve_inbound_did(TEXT) OWNER TO tone_sys;
 
 -- 6.7 Cross-tenant outbox lease batch claim
-CREATE OR REPLACE FUNCTION vox_sys.sys_lease_outbox_batch(p_limit INT, p_lease_ms BIGINT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_lease_outbox_batch(p_limit INT, p_lease_ms BIGINT)
 RETURNS TABLE (
     tenant_id  TEXT,
     id         BIGINT,
@@ -978,10 +978,10 @@ AS $$
      RETURNING o.tenant_id, o.id, o.topic, o.group_id, o.dedup_key, o.payload,
                o.status, o.attempts, o.next_at, o.last_err, o.created_at, o.updated_at;
 $$;
-ALTER FUNCTION vox_sys.sys_lease_outbox_batch(INT, BIGINT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_lease_outbox_batch(INT, BIGINT) OWNER TO tone_sys;
 
 -- 6.8 Expired call lease orphan reaper
-CREATE OR REPLACE FUNCTION vox_sys.sys_billing_reap_expired_leases(p_stale_sec INT)
+CREATE OR REPLACE FUNCTION tone_sys.sys_billing_reap_expired_leases(p_stale_sec INT)
 RETURNS INT
 LANGUAGE plpgsql
 SECURITY DEFINER
@@ -1013,7 +1013,7 @@ BEGIN
 
         INSERT INTO public.audits (tenant_id, id, actor_id, actor_role, auth_factor, action, target_kind, target_id, detail)
         VALUES (
-            v_rec.tenant_id, public.vox_id7(), 'lease_reaper', 'system', 'system_definer',
+            v_rec.tenant_id, public.tone_id7(), 'lease_reaper', 'system', 'system_definer',
             'billing.lease_reaped', 'call', v_rec.id,
             jsonb_build_object('released_micros', v_rec.reserved_micros)
         );
@@ -1023,7 +1023,7 @@ BEGIN
     RETURN v_reaped;
 END;
 $$;
-ALTER FUNCTION vox_sys.sys_billing_reap_expired_leases(INT) OWNER TO vox_sys;
+ALTER FUNCTION tone_sys.sys_billing_reap_expired_leases(INT) OWNER TO tone_sys;
 
 -- 7. Pre-create t-1..t+3 monthly partitions, migrate heap tables, and rebind DEFERRABLE FKs
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
@@ -1031,16 +1031,16 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.schedules, public.guards, public.schemas, public.records, public.briefs,
     public.speech_cfg, public.voices, public.calls, public.utterances, public.outbox,
     public.users, public.devices, public.licenses, public.audits
-    TO vox_sys;
-GRANT USAGE ON SCHEMA public TO vox_sys;
-GRANT USAGE, CREATE ON SCHEMA vox_parts TO vox_sys;
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA vox_parts TO vox_sys;
+    TO tone_sys;
+GRANT USAGE ON SCHEMA public TO tone_sys;
+GRANT USAGE, CREATE ON SCHEMA tone_parts TO tone_sys;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA tone_parts TO tone_sys;
 
-ALTER TABLE public.calls OWNER TO vox_migrator;
-ALTER TABLE public.utterances OWNER TO vox_migrator;
-ALTER TABLE public.audits OWNER TO vox_migrator;
+ALTER TABLE public.calls OWNER TO tone_migrator;
+ALTER TABLE public.utterances OWNER TO tone_migrator;
+ALTER TABLE public.audits OWNER TO tone_migrator;
 
-SELECT vox_sys.sys_ensure_monthly_partitions(3);
+SELECT tone_sys.sys_ensure_monthly_partitions(3);
 
 DO $$
 DECLARE
@@ -1117,34 +1117,34 @@ CREATE TRIGGER trg_records_evidence
     FOR EACH ROW
     EXECUTE FUNCTION public.check_record_evidence();
 
--- Ownership and least-privilege grants across all 19 tables and vox_sys
-ALTER TABLE public.tenants OWNER TO vox_migrator;
-ALTER TABLE public.trunks OWNER TO vox_migrator;
-ALTER TABLE public.routes OWNER TO vox_migrator;
-ALTER TABLE public.entries OWNER TO vox_migrator;
-ALTER TABLE public.resources OWNER TO vox_migrator;
-ALTER TABLE public.schedules OWNER TO vox_migrator;
-ALTER TABLE public.guards OWNER TO vox_migrator;
-ALTER TABLE public.schemas OWNER TO vox_migrator;
-ALTER TABLE public.records OWNER TO vox_migrator;
-ALTER TABLE public.briefs OWNER TO vox_migrator;
-ALTER TABLE public.speech_cfg OWNER TO vox_migrator;
-ALTER TABLE public.voices OWNER TO vox_migrator;
-ALTER TABLE public.calls OWNER TO vox_migrator;
-ALTER TABLE public.utterances OWNER TO vox_migrator;
-ALTER TABLE public.outbox OWNER TO vox_migrator;
-ALTER TABLE public.users OWNER TO vox_migrator;
-ALTER TABLE public.devices OWNER TO vox_migrator;
-ALTER TABLE public.licenses OWNER TO vox_migrator;
-ALTER TABLE public.audits OWNER TO vox_migrator;
+-- Ownership and least-privilege grants across all 19 tables and tone_sys
+ALTER TABLE public.tenants OWNER TO tone_migrator;
+ALTER TABLE public.trunks OWNER TO tone_migrator;
+ALTER TABLE public.routes OWNER TO tone_migrator;
+ALTER TABLE public.entries OWNER TO tone_migrator;
+ALTER TABLE public.resources OWNER TO tone_migrator;
+ALTER TABLE public.schedules OWNER TO tone_migrator;
+ALTER TABLE public.guards OWNER TO tone_migrator;
+ALTER TABLE public.schemas OWNER TO tone_migrator;
+ALTER TABLE public.records OWNER TO tone_migrator;
+ALTER TABLE public.briefs OWNER TO tone_migrator;
+ALTER TABLE public.speech_cfg OWNER TO tone_migrator;
+ALTER TABLE public.voices OWNER TO tone_migrator;
+ALTER TABLE public.calls OWNER TO tone_migrator;
+ALTER TABLE public.utterances OWNER TO tone_migrator;
+ALTER TABLE public.outbox OWNER TO tone_migrator;
+ALTER TABLE public.users OWNER TO tone_migrator;
+ALTER TABLE public.devices OWNER TO tone_migrator;
+ALTER TABLE public.licenses OWNER TO tone_migrator;
+ALTER TABLE public.audits OWNER TO tone_migrator;
 
-GRANT USAGE ON SCHEMA public TO vox_app;
+GRANT USAGE ON SCHEMA public TO tone_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
     public.tenants, public.trunks, public.routes, public.entries, public.resources,
     public.schedules, public.guards, public.schemas, public.records, public.briefs,
     public.speech_cfg, public.voices, public.calls, public.utterances, public.outbox,
     public.users, public.devices, public.licenses, public.audits
-    TO vox_app;
-GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO vox_app;
-GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA vox_sys TO vox_app;
-REVOKE ALL ON SCHEMA vox_parts FROM PUBLIC, vox_app;
+    TO tone_app;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public TO tone_app;
+GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA tone_sys TO tone_app;
+REVOKE ALL ON SCHEMA tone_parts FROM PUBLIC, tone_app;

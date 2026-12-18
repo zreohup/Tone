@@ -157,8 +157,8 @@ func TestVaultLoadAndKeyRotation(t *testing.T) {
 	_, _ = rand.Read(oldRaw)
 	_, _ = rand.Read(newRaw)
 
-	t.Setenv("VOX_SEAL_KEY", hex.EncodeToString(oldRaw))
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY", hex.EncodeToString(oldRaw))
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
 	vOld, err := LoadVault("")
 	if err != nil {
 		t.Fatalf("LoadVault old: %v", err)
@@ -176,9 +176,9 @@ func TestVaultLoadAndKeyRotation(t *testing.T) {
 		t.Fatalf("SealSecret: %v", err)
 	}
 
-	// Rotate: new key in VOX_SEAL_KEY (base64), old key in VOX_SEAL_KEY_PREV (hex).
-	t.Setenv("VOX_SEAL_KEY", base64.StdEncoding.EncodeToString(newRaw))
-	t.Setenv("VOX_SEAL_KEY_PREV", hex.EncodeToString(oldRaw))
+	// Rotate: new key in TONE_SEAL_KEY (base64), old key in TONE_SEAL_KEY_PREV (hex).
+	t.Setenv("TONE_SEAL_KEY", base64.StdEncoding.EncodeToString(newRaw))
+	t.Setenv("TONE_SEAL_KEY_PREV", hex.EncodeToString(oldRaw))
 	vRot, err := LoadVault("")
 	if err != nil {
 		t.Fatalf("LoadVault rotated: %v", err)
@@ -201,7 +201,7 @@ func TestVaultLoadAndKeyRotation(t *testing.T) {
 		t.Fatalf("RewrapDEK: changed=%v err=%v", changed, err)
 	}
 	// Verify new primary-only vault can decrypt using rewrapped DEK.
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
 	vNewOnly, err := LoadVault("")
 	if err != nil {
 		t.Fatalf("LoadVault new-only: %v", err)
@@ -221,8 +221,8 @@ func TestLoadVaultSecretFilePermissions(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("unix mode test")
 	}
-	t.Setenv("VOX_SEAL_KEY", "")
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
 
 	dir := t.TempDir()
 	keyHex := hex.EncodeToString(bytes.Repeat([]byte{0x7a}, 32))
@@ -291,9 +291,9 @@ func TestSecretHintExtraCfgAndOriginChecks(t *testing.T) {
 }
 
 func TestEnsureOrLoadVaultCreatesAndReloads0600(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY", "")
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
-	t.Setenv("VOX_SEAL_KEY_FILE", "")
+	t.Setenv("TONE_SEAL_KEY", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY_FILE", "")
 
 	secretDir := filepath.Join(t.TempDir(), "secrets")
 	secretPath := filepath.Join(secretDir, "seal_secret")
@@ -374,26 +374,26 @@ func TestEnsureOrLoadVaultCreatesAndReloads0600(t *testing.T) {
 		t.Fatalf("lic subkey not deterministic across reload: err=%v", err)
 	}
 
-	// Verify VOX_SEAL_KEY_FILE fallback when secretFilePath is empty.
-	t.Setenv("VOX_SEAL_KEY_FILE", secretPath)
+	// Verify TONE_SEAL_KEY_FILE fallback when secretFilePath is empty.
+	t.Setenv("TONE_SEAL_KEY_FILE", secretPath)
 	v3, err := EnsureOrLoadVault("")
 	if err != nil {
-		t.Fatalf("EnsureOrLoadVault via VOX_SEAL_KEY_FILE: %v", err)
+		t.Fatalf("EnsureOrLoadVault via TONE_SEAL_KEY_FILE: %v", err)
 	}
 	defer v3.Close()
 	totp3, err := v3.DeriveSubkey(PurposeTOTPAES256, 32)
 	if err != nil || !bytes.Equal(totp1, totp3) {
-		t.Fatalf("VOX_SEAL_KEY_FILE reload subkey mismatch: err=%v", err)
+		t.Fatalf("TONE_SEAL_KEY_FILE reload subkey mismatch: err=%v", err)
 	}
 }
 
 func TestEnsureOrLoadVaultPriorityAndReadOnlyDirError(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
-	t.Setenv("VOX_SEAL_KEY_FILE", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY_FILE", "")
 
-	// Priority 1: VOX_SEAL_KEY overrides file path.
+	// Priority 1: TONE_SEAL_KEY overrides file path.
 	filePath := filepath.Join(t.TempDir(), "file_secret")
-	t.Setenv("VOX_SEAL_KEY", "")
+	t.Setenv("TONE_SEAL_KEY", "")
 	vFile, err := EnsureOrLoadVault(filePath)
 	if err != nil {
 		t.Fatalf("EnsureOrLoadVault file: %v", err)
@@ -405,7 +405,7 @@ func TestEnsureOrLoadVaultPriorityAndReadOnlyDirError(t *testing.T) {
 	vFile.Close()
 
 	envKeyHex := hex.EncodeToString(bytes.Repeat([]byte{0x99}, 32))
-	t.Setenv("VOX_SEAL_KEY", envKeyHex)
+	t.Setenv("TONE_SEAL_KEY", envKeyHex)
 	vEnv, err := EnsureOrLoadVault(filePath)
 	if err != nil {
 		t.Fatalf("EnsureOrLoadVault env override: %v", err)
@@ -416,14 +416,14 @@ func TestEnsureOrLoadVaultPriorityAndReadOnlyDirError(t *testing.T) {
 	}
 	vEnv.Close()
 	if bytes.Equal(fileSub, envSub) {
-		t.Fatalf("VOX_SEAL_KEY did not take priority over file")
+		t.Fatalf("TONE_SEAL_KEY did not take priority over file")
 	}
 
 	// Read-only directory must fail cleanly and never fall back to an ephemeral key.
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("read-only directory permission test requires non-root unix")
 	}
-	t.Setenv("VOX_SEAL_KEY", "")
+	t.Setenv("TONE_SEAL_KEY", "")
 	roDir := filepath.Join(t.TempDir(), "ro")
 	if err := os.Mkdir(roDir, 0o700); err != nil {
 		t.Fatalf("mkdir ro: %v", err)
@@ -514,9 +514,9 @@ func TestVaultDeriveSubkeyIsolationAndValidation(t *testing.T) {
 }
 
 func TestEnsureOrLoadVaultRewrapDEKWithPrev(t *testing.T) {
-	t.Setenv("VOX_SEAL_KEY", "")
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
-	t.Setenv("VOX_SEAL_KEY_FILE", "")
+	t.Setenv("TONE_SEAL_KEY", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY_FILE", "")
 
 	dir := t.TempDir()
 	oldPath := filepath.Join(dir, "old_secret")
@@ -542,7 +542,7 @@ func TestEnsureOrLoadVaultRewrapDEKWithPrev(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read old_secret: %v", err)
 	}
-	t.Setenv("VOX_SEAL_KEY_PREV", string(bytes.TrimSpace(oldHexBytes)))
+	t.Setenv("TONE_SEAL_KEY_PREV", string(bytes.TrimSpace(oldHexBytes)))
 
 	vRot, err := EnsureOrLoadVault(newPath)
 	if err != nil {
@@ -559,7 +559,7 @@ func TestEnsureOrLoadVaultRewrapDEKWithPrev(t *testing.T) {
 		t.Fatalf("second RewrapDEK: changed=%v err=%v", changedAgain, err)
 	}
 
-	t.Setenv("VOX_SEAL_KEY_PREV", "")
+	t.Setenv("TONE_SEAL_KEY_PREV", "")
 	vNewOnly, err := EnsureOrLoadVault(newPath)
 	if err != nil {
 		t.Fatalf("EnsureOrLoadVault new only: %v", err)
@@ -575,6 +575,6 @@ func TestEnsureOrLoadVaultRewrapDEKWithPrev(t *testing.T) {
 		t.Fatalf("BorrowSecret rewrapped: %v", err)
 	}
 	if err := vNewOnly.BorrowSecret(oldWrap, aad, sealed, func([]byte) error { return nil }); !errors.Is(err, ErrDecryptFailed) {
-		t.Fatalf("old wrap should fail without VOX_SEAL_KEY_PREV, got %v", err)
+		t.Fatalf("old wrap should fail without TONE_SEAL_KEY_PREV, got %v", err)
 	}
 }

@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>PRD 功能清单总树 · Tone × DS Bot</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    .filter-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 14px;
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-card);
+      corner-shape: superellipse(1.5);
+      margin-bottom: 16px;
+    }
+
+    .filter-group {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .filter-label {
+      font-size: 12px;
+      color: var(--bt-ink-2);
+      white-space: nowrap;
+    }
+
+    .tree-root {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+
+    .l1-card {
+      background: var(--bt-card);
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-card);
+      corner-shape: superellipse(1.5);
+      overflow: hidden;
+    }
+
+    .l1-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 13px 16px;
+      padding-right: 92px;
+      background: color-mix(in srgb, var(--bt-sidebar) 45%, var(--bt-card));
+      cursor: pointer;
+      user-select: none;
+    }
+
+    .l1-head:hover {
+      background: color-mix(in srgb, var(--bt-sidebar) 70%, var(--bt-card));
+    }
+
+    .l1-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .chev {
+      display: inline-flex;
+      width: 18px;
+      height: 18px;
+      align-items: center;
+      justify-content: center;
+      color: var(--bt-ink-2);
+      font-size: 11px;
+      transition: transform 0.16s ease;
+      flex-shrink: 0;
+    }
+
+    .expanded > .l1-head .chev,
+    .expanded > .l2-head .chev {
+      transform: rotate(90deg);
+    }
+
+    .l1-title {
+      font-size: 15px;
+      font-weight: 600;
+      color: var(--bt-ink);
+    }
+
+    .l1-body {
+      display: none;
+      padding: 10px 14px 14px;
+      border-top: 1px solid var(--bt-line);
+    }
+
+    .l1-card.expanded > .l1-body {
+      display: block;
+    }
+
+    .l2-node {
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-row);
+      margin-bottom: 8px;
+      background: var(--bt-main);
+    }
+    .l2-node:last-child {
+      margin-bottom: 0;
+    }
+
+    .l2-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 12px;
+      padding-right: 92px;
+      cursor: pointer;
+    }
+
+    .l2-head:hover {
+      background: var(--bt-hover);
+    }
+
+    .l2-title {
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--bt-ink);
+    }
+
+    .l2-body {
+      display: none;
+      padding: 6px 12px 12px 28px;
+      border-top: 1px solid var(--bt-line);
+    }
+
+    .l2-node.expanded > .l2-body {
+      display: block;
+    }
+
+    .l3-item {
+      padding: 9px 12px;
+      padding-right: 88px;
+      border-radius: var(--bt-r-md);
+      border: 1px solid var(--bt-line);
+      background: var(--bt-card);
+      margin-top: 8px;
+    }
+
+    .l3-title {
+      font-size: 13px;
+      font-weight: 500;
+      color: var(--bt-ink);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .l4-list {
+      margin: 6px 0 0;
+      padding-left: 16px;
+      color: var(--bt-ink-2);
+      font-size: 12px;
+      line-height: 20px;
+    }
+
+    .node-tools {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .era-cut .l1-title,
+    .era-cut .l2-title,
+    .era-cut .l3-title {
+      text-decoration: line-through;
+      color: var(--bt-ink-2);
+    }
+  </style>
+</head>
+<body data-page-name="PRD 功能清单总树">
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">Tone × DS Bot · PRD 功能清单总树（L1 → L4）</h1>
+        <p class="page-sub">
+          基于《Tone 语音工作台功能清单》《得助开放平台 API 全量反推》《百度智能外呼拆解》构建。任意节点右上角可点「+ 批注」或「+ 新增子功能」，点击页面直达对应交互原型。
+        </p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="bt-btn sm" id="btn-expand-all">全部展开</button>
+        <button type="button" class="bt-btn sm" id="btn-collapse-all">全部折叠</button>
+      </div>
+    </div>
+
+    <!-- KPI Summary -->
+    <div class="bt-kpi-grid" id="tree-kpi"></div>
+
+    <!-- Filter Bar -->
+    <div class="filter-bar">
+      <div class="filter-group">
+        <span class="filter-label">方向</span>
+        <div class="bt-tabs" data-filter-group="dir">
+          <button type="button" class="bt-tab on" data-val="all">全部</button>
+          <button type="button" class="bt-tab" data-val="外呼">外呼</button>
+          <button type="button" class="bt-tab" data-val="呼入">呼入</button>
+          <button type="button" class="bt-tab" data-val="通用">通用</button>
+        </div>
+      </div>
+
+      <div class="filter-group">
+        <span class="filter-label">代际策略</span>
+        <div class="bt-tabs" data-filter-group="era">
+          <button type="button" class="bt-tab on" data-val="all">全部</button>
+          <button type="button" class="bt-tab" data-val="保留">保留</button>
+          <button type="button" class="bt-tab" data-val="大模型新增">大模型新增</button>
+          <button type="button" class="bt-tab" data-val="明确砍掉">明确砍掉</button>
+        </div>
+      </div>
+
+      <div class="filter-group">
+        <span class="filter-label">来源</span>
+        <div class="bt-tabs" data-filter-group="src">
+          <button type="button" class="bt-tab on" data-val="all">全部</button>
+          <button type="button" class="bt-tab" data-val="得助">得助</button>
+          <button type="button" class="bt-tab" data-val="百度">百度</button>
+          <button type="button" class="bt-tab" data-val="Tone 原生">Tone 原生</button>
+        </div>
+      </div>
+
+      <div style="flex:1;min-width:180px;">
+        <input id="tree-search" class="bt-input" type="search" aria-label="按关键词筛选功能树">
+      </div>
+    </div>
+
+    <!-- Tree Container -->
+    <div class="tree-root" id="tree-root"></div>
+  </div>
+
+  <!-- Add Child Feature Modal -->
+  <div class="bt-modal-bg" id="add-node-bg" role="dialog" aria-modal="true" aria-label="新增子功能">
+    <div class="bt-modal">
+      <div class="bt-modal-head">
+        <div>
+          <div style="font-size:15px;font-weight:600;">新增子功能</div>
+          <div id="add-node-parent-label" class="bt-muted" style="font-size:12px;margin-top:2px;"></div>
+        </div>
+        <button type="button" class="bt-btn sm ghost" data-close-add aria-label="关闭">✕</button>
+      </div>
+      <div class="bt-modal-body bt-stack">
+        <div class="bt-field">
+          <label class="bt-field-label" for="add-node-title">子功能名称</label>
+          <input id="add-node-title" class="bt-input" type="text" aria-label="子功能名称">
+        </div>
+        <div class="bt-flex" style="gap:10px;">
+          <div class="bt-field" style="flex:1;">
+            <label class="bt-field-label" for="add-node-dir">适用方向</label>
+            <select id="add-node-dir" class="bt-select" aria-label="适用方向">
+              <option value="通用">通用</option>
+              <option value="外呼">外呼</option>
+              <option value="呼入">呼入</option>
+            </select>
+          </div>
+          <div class="bt-field" style="flex:1;">
+            <label class="bt-field-label" for="add-node-era">代际标记</label>
+            <select id="add-node-era" class="bt-select" aria-label="代际标记">
+              <option value="大模型新增">大模型新增</option>
+              <option value="保留">保留</option>
+            </select>
+          </div>
+        </div>
+        <div class="bt-field">
+          <label class="bt-field-label" for="add-node-desc">四级细项 / 验收要求（每行一条）</label>
+          <textarea id="add-node-desc" class="bt-textarea" aria-label="四级细项"></textarea>
+        </div>
+      </div>
+      <div class="bt-modal-foot">
+        <button type="button" class="bt-btn sm" data-close-add>取消</button>
+        <button type="button" class="bt-btn sm pri" id="btn-save-custom-node">添加到功能树</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    const CUSTOM_KEY = 'tone_prd_custom_nodes_v1';
+
+    const PRD_TREE = [
+      {
+        id: 'l1-shell',
+        title: '1. 双模整体壳子与顶栏常驻工具',
+        page: '01-overview.html',
+        dir: '通用',
+        era: '大模型新增',
+        src: 'Tone 原生',
+        children: [
+          {
+            id: 'l2-shell-dual',
+            title: '一壳两模（Tone 语音工作台 ⇄ DS Bot 原厂模式）',
+            dir: '通用', era: '大模型新增', src: 'Tone 原生',
+            children: [
+              {
+                id: 'l3-shell-sb',
+                title: '左栏底部固定操作区（1:1 复刻 DS Bot）',
+                dir: '通用', era: '保留', src: 'Tone 原生',
+                l4: ['⚙ 设置：打开 1100×780 居中统一设置弹窗，支持 Esc 关闭与 ⌘K 检索', '⇄ 模式切换：在 DS Bot 原厂模式与 Tone 语音工作台间无损切换，保留筛选态', '底部极淡版权标识：版权所有 浙江星瀚云科技有限公司']
+              },
+              {
+                id: 'l3-shell-health',
+                title: '桌面端启动自检与断连降级',
+                dir: '通用', era: '大模型新增', src: 'Tone 原生',
+                l4: ['依次探活 toned 后端、SIP 中继注册、本地/云端实时模型、知识库向量服务、Webhook 队列', '异常时在总览顶部给单行告警条，一键直达设置修复，不阻断只读记录查询']
+              }
+            ]
+          },
+          {
+            id: 'l2-shell-top',
+            title: '顶栏常驻工具（⌘K / 导入导出中心 / 临时拨号）',
+            dir: '通用', era: '保留', src: '百度',
+            children: [
+              {
+                id: 'l3-shell-cmdk',
+                title: '全局快速跳转面板（⌘K）',
+                dir: '通用', era: '大模型新增', src: 'Tone 原生',
+                l4: ['任意页面按 Ctrl/⌘+K 唤起，模糊检索 7 大业务页、机器人、任务与语音底座设置']
+              },
+              {
+                id: 'l3-shell-transfer',
+                title: '导入导出中心抽屉',
+                dir: '通用', era: '保留', src: '百度',
+                l4: ['统一承接 Excel 名单导入预检、录音与转写 ZIP 打包、机器人 JSON 配置包、黑名单 CSV 导出', '异步进度条展示与错误行剔除摘要，不阻塞当前业务页']
+              },
+              {
+                id: 'l3-shell-dial',
+                title: '临时拨号弹窗',
+                dir: '外呼', era: '保留', src: 'Tone 原生',
+                l4: ['输入单号 + 选择已发布正式机器人 + 主叫智能调度，立即插队外呼并落盘质检']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-overview',
+        title: '2. 总览（实时监控台）',
+        page: '01-overview.html',
+        dir: '通用',
+        era: '保留',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-ov-kpi',
+            title: '顶部 5 项扁平监控指标与弹性坐席状态',
+            dir: '通用', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ov-metrics',
+                title: '核心并发与接通指标',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['今日外呼并发（当前 / 上限）与今日接通率', '呼入实时等待数与待人工接管数', '弹性 AI 坐席余量（明确标示 空闲超配 / 忙碌降配 运行态）']
+              }
+            ]
+          },
+          {
+            id: 'l2-ov-live',
+            title: '实时通话队列与异常告警联动',
+            dir: '通用', era: '保留', src: 'Tone 原生',
+            children: [
+              {
+                id: 'l3-ov-queue',
+                title: '实时通话预览表',
+                dir: '通用', era: '保留', src: 'Tone 原生',
+                l4: ['展示号码、客户、机器人、时长、状态、AI 判定', '点击任意通话行直接跳至外呼任务并自动展开该通实时转写抽屉']
+              },
+              {
+                id: 'l3-ov-alerts',
+                title: '异常事件提醒列表',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['聚合敏感词升级、投诉、SIP 线路异常、黑名单触发', '点击「查看全部事件」带异常筛选跳转至事件与线索页']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-robots',
+        title: '3. 机器人管理（外呼 & 呼入双态）',
+        page: '02-robots.html',
+        dir: '通用',
+        era: '大模型新增',
+        src: '百度',
+        children: [
+          {
+            id: 'l2-bot-lifecycle',
+            title: '测试 / 正式双态治理与版本发布',
+            dir: '通用', era: '保留', src: '百度',
+            children: [
+              {
+                id: 'l3-bot-grid',
+                title: '双视图与卡片级全量操作',
+                dir: '通用', era: '保留', src: '百度',
+                l4: ['筛选环境（正式/测试）、类型（外呼/呼入）、状态，支持卡片视图与列表视图切换', '行/卡级动作：配置与编辑、复制测试副本、快速探测（首字延迟与音色探活）、JSON 导入导出、发布递增版本、发布记录回滚、双态切换']
+              }
+            ]
+          },
+          {
+            id: 'l2-bot-editor',
+            title: '展开抽屉编辑器（大模型九要素 + 声学与护栏）',
+            dir: '通用', era: '大模型新增', src: 'Tone 原生',
+            children: [
+              {
+                id: 'l3-bot-nine',
+                title: '九要素对话设定（替代旧式流程画布）',
+                dir: '通用', era: '大模型新增', src: 'Tone 原生',
+                l4: ['角色定位、目标任务、说话风格、开场方式、核心话术', '异议处理、结束礼仪、禁忌红线、结构化采集字段（驱动外呼变量与记录提取）']
+              },
+              {
+                id: 'l3-bot-voice',
+                title: '开场白、打断保护与音色试听',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['开场模式（固定开场白 / AI 动态开场白）与允许客户打断开关（含 2500ms 保护窗）', '音色下拉、语速（0.8x–1.3x）、音量（50%–100%）与实时试听']
+              },
+              {
+                id: 'l3-bot-guard',
+                title: '分档兜底护栏与知识库绑定',
+                dir: '通用', era: '保留', src: '百度',
+                l4: ['静默提醒与挂断档位、重述上限与转人工档位、敏感词拦截与升级档位', '直接勾选关联知识库中的文档 / FAQ / 商品库，发布后立即生效']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-outbound',
+        title: '4. 外呼任务（8 态调度与双轨重呼）',
+        page: '03-outbound.html',
+        dir: '外呼',
+        era: '保留',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-ob-state',
+            title: '8 态任务状态机与并发调度',
+            dir: '外呼', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ob-machine',
+                title: '8 态筛选与弹性 AI 坐席',
+                dir: '外呼', era: '保留', src: '得助',
+                l4: ['状态全集：草稿、待拨、拨打中、暂停、弹性缓拨、待审批、异常终止、已完成', '弹性 AI 坐席（aiSeatsFlag）：空闲自动超配借用，忙碌自动缓拨不阻塞', '任务优先级（1–5 级）与未呼名单优先（notCallFirstSwitch）']
+              }
+            ]
+          },
+          {
+            id: 'l2-ob-create',
+            title: '新建任务分段抽屉与双轨重呼引擎',
+            dir: '外呼', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ob-sched',
+                title: '基础排期与强约束防误发',
+                dir: '外呼', era: '保留', src: '百度',
+                l4: ['仅允许下拉 env=prod 已发布正式机器人，杜绝测试版误呼', '起止日期、周一至周日勾选、多段拨打时段与午休/节假日禁呼（如 12:00–14:00）', '最大振铃超时（20–50s 默认 45s）与主叫 DID 智能轮选']
+              },
+              {
+                id: 'l3-ob-recall',
+                title: '双轨重呼与多号轮拨策略',
+                dir: '外呼', era: '保留', src: '得助',
+                l4: ['普通模式：统一未接通状态 + 最大重呼次数 + 冷却间隔（≥5 分钟）', '高级模式：按关机/占线/无人接听独立设次，支持 interval 间隔与次日定点 time 混合编排', '多号码 ; 分隔顺序轮拨 + 「号码组存在接通即终态」+ 全局黑名单过滤']
+              },
+              {
+                id: 'l3-ob-excel',
+                title: 'Excel 变量列号单导入预检',
+                dir: '外呼', era: '保留', src: '百度',
+                l4: ['单批支持 ≤2000 条，A 列支持 ; 多号，B 列起自动识别 {{变量}} 列', '实时返回：总计行数 / 有效数 / 剔除重复 / 黑名单拦截 / 无效号码 / 识别变量列']
+              }
+            ]
+          },
+          {
+            id: 'l2-ob-live',
+            title: '任务明细队列与实时督导接管',
+            dir: '外呼', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ob-drawer',
+                title: '右侧实时通话抽屉与多轮轨迹',
+                dir: '外呼', era: '保留', src: '得助',
+                l4: ['完整保留 dialHistoryList 多轮重呼轨迹，重呼不覆盖首呼记录', '实时转写气泡 + 督导动作（监听 / 耳语 / 人工接管 / 挂断）+ 一键转 DS Bot']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-inbound',
+        title: '5. 呼入调度（ACD 排队溢出与回头客黏性）',
+        page: '04-inbound.html',
+        dir: '呼入',
+        era: '保留',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-ib-queue',
+            title: '实时等待队列、技能组溢出与转人工漏斗',
+            dir: '呼入', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ib-acd',
+                title: '4 种 ACD 溢出策略 + BREAK 防死循环',
+                dir: '呼入', era: '保留', src: '得助',
+                l4: ['支持平均等待最短、排队人数超阈、排队超 N 分钟、目标组有空闲坐席 4 大策略', '运行时超过最大溢出次数触发 BREAK 回退原排队组，杜绝环形死循环', '顺振溢出与跳过未接坐席开关；坐席防摸鱼状态互锁与小休人数上限']
+              },
+              {
+                id: 'l3-ib-funnel',
+                title: '转人工四级漏斗（独立统计进队列前挂机）',
+                dir: '呼入', era: '保留', src: 'Tone 原生',
+                l4: ['发起转人工 → 进队列前挂机（独立统计） → 进入排队队列 → 人工成功接起', '精准定位 IVR 播报过长或转接延迟导致的排队前流失']
+              }
+            ]
+          },
+          {
+            id: 'l2-ib-pop',
+            title: '来电随路工作台与回头客黏性路由',
+            dir: '呼入', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-ib-sticky',
+                title: '回头客黏性坐席识别与转接',
+                dir: '呼入', era: '保留', src: '得助',
+                l4: ['基于最近服务记录自动打「回头客」标记并高亮上次对接坐席', '随路展示历史通话、备注与实时转写气泡，支持接听、优先转原坐席/主管、同步 DS Bot']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-records',
+        title: '6. 记录与质检（双轨录音与调试追踪）',
+        page: '05-records.html',
+        dir: '通用',
+        era: '保留',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-rec-query',
+            title: '全场景多维筛选与 NSD 空号/早期媒体取证',
+            dir: '通用', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-rec-early',
+                title: '双轨音轨与 23 态 NSD 检测码',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['同时落盘正式录音与早期媒体录音（彩铃/语音信箱/空号音取证）', '展示 23 态 NSD 空号检测码（201 正常、203 空号、217 语音信箱、218 黑名单等）']
+              }
+            ]
+          },
+          {
+            id: 'l2-rec-drawer',
+            title: '质检详情抽屉、调试追踪轨与人工纠偏闭环',
+            dir: '通用', era: '大模型新增', src: '百度',
+            children: [
+              {
+                id: 'l3-rec-player',
+                title: '倍速播放器 + 气泡点选跳转 + 默认隐藏调试信息',
+                dir: '通用', era: '保留', src: '百度',
+                l4: ['支持 1x / 1.25x / 1.5x / 2x 变速播放，点击任意转写气泡直跳对应秒数', '展示调试信息开关默认关闭保持清爽；开启后内联展开 llm / tts / vad / rule / trace_id 及召回知识切片得分']
+              },
+              {
+                id: 'l3-rec-tags',
+                title: '三层解耦标签与延时回调飞轮',
+                dir: '通用', era: '大模型新增', src: '得助',
+                l4: ['区分 importVariables（导入预置）与 collectVariables（通话采集）', '对话标签 / 业务标签 / 客户标签三层解耦，人工修改后保留 AI 原标并触发延时 Webhook 回调', '支持一键「回收为示例库」与「推送 DS Bot」复盘']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-kb',
+        title: '7. 知识库（大模型原生检索）',
+        page: '06-kb.html',
+        dir: '通用',
+        era: '大模型新增',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-kb-manage',
+            title: '统一资料库（文档 / FAQ / 商品库）与自动切片',
+            dir: '通用', era: '大模型新增', src: '得助',
+            children: [
+              {
+                id: 'l3-kb-upload',
+                title: '2 步上传切片预览与多目录同步',
+                dir: '通用', era: '大模型新增', src: '得助',
+                l4: ['支持文档、FAQ、结构化商品库统一上传，2 步预览 chunk size 与 overlap 分段效果', '支持按 seqNo 幂等更新与多目录副本同步语义']
+              },
+              {
+                id: 'l3-kb-recall',
+                title: '在线召回测试（Top-K 切片与相关度打分）',
+                dir: '通用', era: '大模型新增', src: 'Tone 原生',
+                l4: ['输入测试问题即时预览命中 Top-K 原文切片、来源文档与相似度分数', '与记录质检调试信息里的切片 ID 互相溯源，答偏直接定位补原文']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-events',
+        title: '8. 事件与线索（规则命中与 DS Bot 审批闭环）',
+        page: '07-events.html',
+        dir: '通用',
+        era: '大模型新增',
+        src: 'Tone 原生',
+        children: [
+          {
+            id: 'l2-ev-triage',
+            title: '结构化事件分流与责任人推送',
+            dir: '通用', era: '保留', src: '百度',
+            children: [
+              {
+                id: 'l3-ev-types',
+                title: '5 类高价值事件筛选与行内流转',
+                dir: '通用', era: '保留', src: 'Tone 原生',
+                l4: ['分类：高意向线索、预约确认、敏感词与投诉、黑名单触发、异常挂断', '支持单行一键「推送负责人」并追踪处理状态']
+              }
+            ]
+          },
+          {
+            id: 'l2-ev-dsbot',
+            title: 'DS Bot 批量跟进审批闭环',
+            dir: '通用', era: '大模型新增', src: 'Tone 原生',
+            children: [
+              {
+                id: 'l3-ev-approve',
+                title: '勾选批量同步 → DS Bot 确认卡片 → 回写外呼重呼',
+                dir: '通用', era: '大模型新增', src: 'Tone 原生',
+                l4: ['多选高意向/未接通记录点击「同步 DS Bot 批量跟进 (N)」', '在 DS Bot 内生成带统计摘要的确认审批卡（批准执行 / 驳回），批准后自动回写外呼任务重呼队列并记审计']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-settings',
+        title: '9. 统一设置弹窗 · 语音底座（低频管理员配置）',
+        page: '08-settings.html',
+        dir: '通用',
+        era: '保留',
+        src: '得助',
+        children: [
+          {
+            id: 'l2-set-native',
+            title: '原厂 DS Bot 11 项原生设置（零修改保留）',
+            dir: '通用', era: '保留', src: 'Tone 原生',
+            children: [
+              {
+                id: 'l3-set-orig',
+                title: '概览 / 账户 / 通用 / 外观 / 模型 / 团队 / 连接 / 工具 / 插件 / 用量 / 引擎',
+                dir: '通用', era: '保留', src: 'Tone 原生',
+                l4: ['1:1 沿用 1100×780 统一弹窗与 212px 左栏结构，仅在「通用」增加工作模式切换入口']
+              }
+            ]
+          },
+          {
+            id: 'l2-set-voice',
+            title: '新增「语音底座」4 大基础设施配置',
+            dir: '通用', era: '保留', src: '得助',
+            children: [
+              {
+                id: 'l3-set-trunks',
+                title: '线路与号池（SIP / DID 健康预警 / 黑名单 5 域 3 效）',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['自有 SIP 中继号线、DID 主叫号池按归属地/供应商监控接通率预警', '全局并发上限、禁呼地域、全局黑名单（5 类作用域 × 永久/天数/截止日 3 类有效期 + CSV 导出）']
+              },
+              {
+                id: 'l3-set-routing',
+                title: '路由默认值',
+                dir: '呼入', era: '保留', src: '得助',
+                l4: ['默认工作时间与节假日日历表、ACD 排队溢流阈值（秒）与策略、回头客黏性坐席默认开关']
+              },
+              {
+                id: 'l3-set-webhook',
+                title: 'Webhook 与回调（双回调 + 30 次熔断 + 死信补推）',
+                dir: '通用', era: '保留', src: '得助',
+                l4: ['即时回调（挂断 <1s）+ 延时回调（摘要完成或人工改字段/标签后补充推送），requestId 幂等', '连续失败 30 次触发 30 分钟熔断器（支持手动提前恢复）；死信异常列表支持 5 分钟节流一键补推（≤7 天）']
+              },
+              {
+                id: 'l3-set-audit',
+                title: '成员权限与不可篡改审计日志',
+                dir: '通用', era: '保留', src: 'Tone 原生',
+                l4: ['部门坐席与角色权限矩阵（管理员/运营/质检/坐席）', '全局不可篡改操作审计流（机器人发布回滚、任务启停、并发修改、示例库回收、死信补推）']
+              }
+            ]
+          }
+        ]
+      },
+      {
+        id: 'l1-cut',
+        title: '10. 明确砍掉清单（前大模型时代冗余模块）',
+        page: '06-kb.html',
+        dir: '通用',
+        era: '明确砍掉',
+        src: '百度',
+        children: [
+          {
+            id: 'l2-cut-split',
+            title: '双平台割裂与浏览器多 Tab 跳转',
+            dir: '外呼', era: '明确砍掉', src: '百度',
+            children: [
+              {
+                id: 'l3-cut-aicc',
+                title: 'AICC 外呼调度台 + UNIT 对话编排台双后台跳转',
+                dir: '外呼', era: '明确砍掉', src: '百度',
+                l4: ['全部收口进 Tone 单应用 7 项业务菜单 + 统一设置弹窗，消除跨后台配置割裂']
+              }
+            ]
+          },
+          {
+            id: 'l2-cut-nlu',
+            title: '旧式 NLU 意图/槽位/FAQ 模型训练与标注流水线',
+            dir: '通用', era: '明确砍掉', src: '百度',
+            children: [
+              {
+                id: 'l3-cut-intent',
+                title: '独立实体词典、意图管理、意图模型训练、测试集与多级提审',
+                dir: '通用', era: '明确砍掉', src: '百度',
+                l4: ['由大模型原生理解 + 九要素提示词 + 结构化采集字段完全替代，避免拉低首字延迟']
+              },
+              {
+                id: 'l3-cut-faqtrain',
+                title: 'FAQ 相似问标注台、标注员派单规则与模型重训',
+                dir: '通用', era: '明确砍掉', src: '百度',
+                l4: ['改为知识库自动切片检索 + 质检一键回收示例库 + DS Bot 调优审批卡']
+              },
+              {
+                id: 'l3-cut-canvas',
+                title: '多层级树状流程画布拖拽节点',
+                dir: '通用', era: '明确砍掉', src: '百度',
+                l4: ['改为九要素对话设定 + 分档护栏规则表，维护成本降低 80%']
+              }
+            ]
+          }
+        ]
+      }
+    ];
+
+    const state = {
+      dir: 'all',
+      era: 'all',
+      src: 'all',
+      q: '',
+      expanded: new Set(PRD_TREE.map(n => n.id))
+    };
+
+    function loadCustomNodes() {
+      try {
+        return JSON.parse(localStorage.getItem(CUSTOM_KEY) || '[]');
+      } catch (e) {
+        return [];
+      }
+    }
+
+    function saveCustomNodes(list) {
+      localStorage.setItem(CUSTOM_KEY, JSON.stringify(list));
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage({ type: 'anno-updated' }, '*');
+        }
+      } catch (e) {}
+    }
+
+    function eraTag(era) {
+      if (era === '大模型新增') return '<span class="bt-tag accent">大模型新增</span>';
+      if (era === '明确砍掉') return '<span class="bt-tag danger">明确砍掉</span>';
+      return '<span class="bt-tag ok">保留</span>';
+    }
+
+    function srcTag(src) {
+      if (src === '得助') return '<span class="bt-tag">得助</span>';
+      if (src === '百度') return '<span class="bt-tag">百度</span>';
+      return '<span class="bt-tag warn">Tone 原生</span>';
+    }
+
+    function matchesNode(node, textBlob) {
+      if (state.dir !== 'all' && node.dir !== state.dir) return false;
+      if (state.era !== 'all' && node.era !== state.era) return false;
+      if (state.src !== 'all' && node.src !== state.src) return false;
+      if (state.q && !textBlob.toLowerCase().includes(state.q.toLowerCase())) return false;
+      return true;
+    }
+
+    function computeStats() {
+      let l1 = 0, l2 = 0, l3 = 0, l4 = 0, keep = 0, llmNew = 0, cut = 0;
+      const custom = loadCustomNodes();
+      PRD_TREE.forEach(n1 => {
+        l1++;
+        n1.children.forEach(n2 => {
+          l2++;
+          n2.children.forEach(n3 => {
+            l3++;
+            l4 += (n3.l4 ? n3.l4.length : 0);
+            if (n3.era === '保留') keep++;
+            else if (n3.era === '大模型新增') llmNew++;
+            else if (n3.era === '明确砍掉') cut++;
+          });
+        });
+      });
+      l3 += custom.length;
+      const annos = ToneProto.getAnnotations().length;
+      document.getElementById('tree-kpi').innerHTML = [
+        '<div class="bt-kpi"><div class="bt-kpi-label">功能全景节点</div><div class="bt-kpi-val">' + l1 + ' / ' + l2 + ' / ' + l3 + '</div><div class="bt-kpi-sub">L1 域 / L2 模块 / L3 能力（含 ' + l4 + ' 条 L4 细项）</div></div>',
+        '<div class="bt-kpi"><div class="bt-kpi-label">成熟保留能力</div><div class="bt-kpi-val" style="color:var(--bt-green);">' + keep + '</div><div class="bt-kpi-sub">源自得助/百度实战验证</div></div>',
+        '<div class="bt-kpi"><div class="bt-kpi-label">大模型原生新增</div><div class="bt-kpi-val" style="color:var(--bt-accent);">' + (llmNew + custom.length) + '</div><div class="bt-kpi-sub">九要素 / DS Bot 闭环 / 树内新增 ' + custom.length + '</div></div>',
+        '<div class="bt-kpi"><div class="bt-kpi-label">明确砍掉冗余</div><div class="bt-kpi-val" style="color:var(--bt-danger);">' + cut + '</div><div class="bt-kpi-sub">前大模型 NLU 与双后台割裂</div></div>',
+        '<div class="bt-kpi"><div class="bt-kpi-label">已收集评审批注</div><div class="bt-kpi-val">' + annos + '</div><div class="bt-kpi-sub">点击任意节点右上角「+ 批注」</div></div>'
+      ].join('');
+    }
+
+    function renderTree() {
+      const root = document.getElementById('tree-root');
+      const customNodes = loadCustomNodes();
+      const htmlParts = [];
+
+      PRD_TREE.forEach(n1 => {
+        const l2Parts = [];
+        n1.children.forEach(n2 => {
+          const customForL2 = customNodes.filter(c => c.parentId === n2.id);
+          const allL3 = n2.children.concat(customForL2.map(c => ({
+            id: c.id,
+            title: c.title + '（自定义新增）',
+            dir: c.dir,
+            era: c.era,
+            src: 'Tone 原生',
+            l4: c.desc ? c.desc.split('\n').filter(Boolean) : []
+          })));
+
+          const visibleL3 = allL3.filter(n3 => {
+            const blob = n1.title + ' ' + n2.title + ' ' + n3.title + ' ' + (n3.l4 || []).join(' ');
+            return matchesNode(n3, blob);
+          });
+
+          if (!visibleL3.length) return;
+
+          const l2Exp = state.expanded.has(n2.id) || state.q.length > 0;
+          const l3Html = visibleL3.map(n3 => {
+            const l4Html = (n3.l4 && n3.l4.length)
+              ? '<ul class="l4-list">' + n3.l4.map(x => '<li>' + x + '</li>').join('') + '</ul>'
+              : '';
+            return [
+              '<div class="l3-item' + (n3.era === '明确砍掉' ? ' era-cut' : '') + '" data-anno-id="' + n3.id + '" data-anno-title="' + n3.title + '">',
+              '  <div class="l3-title">',
+              '    <span>' + n3.title + '</span>',
+              '    <span class="bt-tag">' + n3.dir + '</span>',
+              '    ' + eraTag(n3.era),
+              '    ' + srcTag(n3.src),
+              '  </div>',
+              l4Html,
+              '</div>'
+            ].join('');
+          }).join('');
+
+          l2Parts.push([
+            '<div class="l2-node' + (l2Exp ? ' expanded' : '') + (n2.era === '明确砍掉' ? ' era-cut' : '') + '" data-l2-id="' + n2.id + '">',
+            '  <div class="l2-head" data-toggle-id="' + n2.id + '" data-anno-id="' + n2.id + '" data-anno-title="' + n2.title + '">',
+            '    <div class="bt-flex" style="flex-wrap:wrap;">',
+            '      <span class="chev">▶</span>',
+            '      <span class="l2-title">' + n2.title + '</span>',
+            '      <span class="bt-tag">' + visibleL3.length + ' 项</span>',
+            '      ' + eraTag(n2.era),
+            '    </div>',
+            '    <div class="node-tools">',
+            '      <button type="button" class="bt-btn sm ghost" data-add-child="' + n2.id + '" data-parent-title="' + n2.title + '">+ 新增子功能</button>',
+            '    </div>',
+            '  </div>',
+            '  <div class="l2-body">' + l3Html + '</div>',
+            '</div>'
+          ].join(''));
+        });
+
+        const customForL1 = customNodes.filter(c => c.parentId === n1.id);
+        if (customForL1.length) {
+          customForL1.forEach(c => {
+            const blob = n1.title + ' ' + c.title + ' ' + (c.desc || '');
+            if (!matchesNode({ dir: c.dir, era: c.era, src: 'Tone 原生' }, blob)) return;
+            l2Parts.push([
+              '<div class="l3-item" data-anno-id="' + c.id + '" data-anno-title="' + c.title + '">',
+              '  <div class="l3-title"><span>' + c.title + '（自定义新增）</span><span class="bt-tag">' + c.dir + '</span>' + eraTag(c.era) + '</div>',
+              c.desc ? '<ul class="l4-list">' + c.desc.split('\n').filter(Boolean).map(x => '<li>' + x + '</li>').join('') + '</ul>' : '',
+              '</div>'
+            ].join(''));
+          });
+        }
+
+        if (!l2Parts.length) return;
+        const l1Exp = state.expanded.has(n1.id) || state.q.length > 0;
+        htmlParts.push([
+          '<section class="l1-card' + (l1Exp ? ' expanded' : '') + (n1.era === '明确砍掉' ? ' era-cut' : '') + '">',
+          '  <div class="l1-head" data-toggle-id="' + n1.id + '" data-anno-id="' + n1.id + '" data-anno-title="' + n1.title + '">',
+          '    <div class="l1-left">',
+          '      <span class="chev">▶</span>',
+          '      <span class="l1-title">' + n1.title + '</span>',
+          '      <span class="bt-tag">' + n1.dir + '</span>',
+          '      ' + eraTag(n1.era),
+          '      ' + srcTag(n1.src),
+          '    </div>',
+          '    <div class="node-tools">',
+          '      <button type="button" class="bt-btn sm ghost" data-add-child="' + n1.id + '" data-parent-title="' + n1.title + '">+ 新增子功能</button>',
+          '      <button type="button" class="bt-btn sm" data-jump="' + n1.page + '">跳转原型 ↗</button>',
+          '    </div>',
+          '  </div>',
+          '  <div class="l1-body">' + l2Parts.join('') + '</div>',
+          '</section>'
+        ].join(''));
+      });
+
+      root.innerHTML = htmlParts.join('') || '<div class="bt-card" style="text-align:center;padding:36px;color:var(--bt-ink-3);">当前筛选条件下无匹配功能节点</div>';
+      ToneProto.scanAnnotations(root);
+      computeStats();
+    }
+
+    /* Filter Wiring */
+    document.querySelectorAll('[data-filter-group]').forEach(group => {
+      const key = group.getAttribute('data-filter-group');
+      group.addEventListener('click', e => {
+        const btn = e.target.closest('.bt-tab');
+        if (!btn) return;
+        group.querySelectorAll('.bt-tab').forEach(b => b.classList.remove('on'));
+        btn.classList.add('on');
+        state[key] = btn.getAttribute('data-val');
+        renderTree();
+      });
+    });
+
+    document.getElementById('tree-search').addEventListener('input', e => {
+      state.q = e.target.value.trim();
+      renderTree();
+    });
+
+    document.getElementById('btn-expand-all').addEventListener('click', () => {
+      PRD_TREE.forEach(n1 => {
+        state.expanded.add(n1.id);
+        n1.children.forEach(n2 => state.expanded.add(n2.id));
+      });
+      renderTree();
+    });
+
+    document.getElementById('btn-collapse-all').addEventListener('click', () => {
+      state.expanded.clear();
+      renderTree();
+    });
+
+    /* Tree Interactions */
+    let pendingParentId = null;
+    let pendingParentTitle = '';
+    const addNodeBg = document.getElementById('add-node-bg');
+
+    document.getElementById('tree-root').addEventListener('click', e => {
+      const jumpBtn = e.target.closest('[data-jump]');
+      if (jumpBtn) {
+        e.stopPropagation();
+        ToneProto.navigate(jumpBtn.getAttribute('data-jump'));
+        return;
+      }
+      const addBtn = e.target.closest('[data-add-child]');
+      if (addBtn) {
+        e.stopPropagation();
+        pendingParentId = addBtn.getAttribute('data-add-child');
+        pendingParentTitle = addBtn.getAttribute('data-parent-title');
+        document.getElementById('add-node-parent-label').textContent = '归属节点：' + pendingParentTitle;
+        document.getElementById('add-node-title').value = '';
+        document.getElementById('add-node-desc').value = '';
+        addNodeBg.classList.add('open');
+        setTimeout(() => document.getElementById('add-node-title').focus(), 20);
+        return;
+      }
+      const toggleEl = e.target.closest('[data-toggle-id]');
+      if (toggleEl && !e.target.closest('.anno-pill')) {
+        const id = toggleEl.getAttribute('data-toggle-id');
+        if (state.expanded.has(id)) state.expanded.delete(id);
+        else state.expanded.add(id);
+        renderTree();
+      }
+    });
+
+    addNodeBg.addEventListener('click', e => {
+      if (e.target === addNodeBg || e.target.closest('[data-close-add]')) {
+        addNodeBg.classList.remove('open');
+      }
+    });
+
+    document.getElementById('btn-save-custom-node').addEventListener('click', () => {
+      const title = document.getElementById('add-node-title').value.trim();
+      if (!title) {
+        ToneProto.toast('请输入子功能名称');
+        return;
+      }
+      const list = loadCustomNodes();
+      list.push({
+        id: 'custom-' + Date.now(),
+        parentId: pendingParentId,
+        parentTitle: pendingParentTitle,
+        title: title,
+        dir: document.getElementById('add-node-dir').value,
+        era: document.getElementById('add-node-era').value,
+        desc: document.getElementById('add-node-desc').value.trim()
+      });
+      saveCustomNodes(list);
+      state.expanded.add(pendingParentId);
+      addNodeBg.classList.remove('open');
+      renderTree();
+      ToneProto.toast('已新增子功能：' + title);
+    });
+
+    window.addEventListener('tone:anno-updated', computeStats);
+
+    document.addEventListener('DOMContentLoaded', () => {
+      PRD_TREE.slice(0, 3).forEach(n1 => n1.children.forEach(n2 => state.expanded.add(n2.id)));
+      renderTree();
+    });
+  </script>
+</body>
+</html>

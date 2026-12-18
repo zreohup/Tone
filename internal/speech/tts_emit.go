@@ -11,8 +11,8 @@ import (
 	"sync/atomic"
 	"unicode/utf8"
 
-	"vox/internal/audio"
-	"vox/internal/llm"
+	"tone/internal/audio"
+	"tone/internal/llm"
 )
 
 const ttsMinClauseRunes = 24
@@ -68,7 +68,7 @@ func NewTTSEmitter(cfg TTSEmitConfig) *TTSEmitter {
 	cfg.Dialect = strings.TrimSpace(cfg.Dialect)
 	if !cfg.IsOnPrem {
 		cfg.IsOnPrem = strings.EqualFold(cfg.Edition, "onprem") ||
-			strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem")
+			strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem")
 	}
 	if cfg.IsOnPrem {
 		cfg.MiniMaxCred = nil
@@ -512,7 +512,7 @@ func (e *TTSEmitter) DispatchTTS(ctx context.Context, text string, onChunk24k fu
 }
 
 func (e *TTSEmitter) synthesizeMiniMax(ctx context.Context, text string, rv *ResolvedCallVoice, onChunk24k func(pcm24k []int16) error) error {
-	if e.cfg.IsOnPrem || strings.EqualFold(strings.TrimSpace(os.Getenv("VOX_NET_MODE")), "onprem") {
+	if e.cfg.IsOnPrem || strings.EqualFold(strings.TrimSpace(os.Getenv("TONE_NET_MODE")), "onprem") {
 		return ErrCloudBlockedOnPrem
 	}
 	if e.cfg.MiniMaxCred == nil {

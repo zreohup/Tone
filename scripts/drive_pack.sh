@@ -54,7 +54,7 @@ def bucket_for(path: str) -> str:
 
 volumes = {}
 index_lines = [
-    f"Tone (vox) Repository File Manifest",
+    f"Tone (tone) Repository File Manifest",
     f"Branch: {branch_name}",
     f"Base-Commit: {head_sha} ({head_full})",
     f"Exported-At: {export_ts}",
@@ -100,7 +100,7 @@ for vol_name, lines in sorted(volumes.items()):
     with open(os.path.join(out_dir, "readable", vol_name), "w", encoding="utf-8") as fh:
         fh.write("\n".join(lines) + "\n")
 
-readme = f"""# Tone (vox) Google Drive <-> Local Git Collaboration Workspace
+readme = f"""# Tone (tone) Google Drive <-> Local Git Collaboration Workspace
 
 - **Active Branch**: `{branch_name}`
 - **Base Commit**: `{head_sha}` (`{head_full}`)
@@ -116,7 +116,7 @@ readme = f"""# Tone (vox) Google Drive <-> Local Git Collaboration Workspace
    - `02-ui-core-and-auth.txt`: `ui/` config, `App.tsx`, `components/`, `lib/`, `pages/auth/`, `pages/desk/`
    - `03-ui-admin-and-ops.txt`: `ui/src/pages/admin/`, `ops/`, `guide/`, `vault/`, `rtc/`, `dsbot-bridge/`
    - `04-ui-tests.txt`: `ui/src/tests/` frontend Vitest suite
-   - `05-cmd-migrations-deploy-packs.txt`: `cmd/voxd`, `cmd/voxapp`, `migrations/`, `deploy/`, `packs/`, `scripts/`
+   - `05-cmd-migrations-deploy-packs.txt`: `cmd/toned`, `cmd/toneapp`, `migrations/`, `deploy/`, `packs/`, `scripts/`
    - `06-internal-api-auth-store.txt`: `internal/api`, `internal/auth`, `internal/store`, `internal/tenant`, `internal/seed`
    - `07-internal-speech-audio-sip-llm.txt`: `internal/speech`, `internal/audio`, `internal/sip`, `internal/llm`, `internal/trunk`
    - `08-internal-mcp-outbox-kb-seal.txt`: `internal/mcp`, `internal/outbox`, `internal/kb`, `internal/seal`

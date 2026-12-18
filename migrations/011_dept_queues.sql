@@ -40,11 +40,11 @@ CREATE POLICY depts_rls ON public.depts
 
 DO $$
 BEGIN
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_migrator') THEN
-        ALTER TABLE public.depts OWNER TO vox_migrator;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_migrator') THEN
+        ALTER TABLE public.depts OWNER TO tone_migrator;
     END IF;
-    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'vox_app') THEN
-        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.depts TO vox_app;
+    IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'tone_app') THEN
+        GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE public.depts TO tone_app;
     END IF;
 END
 $$;

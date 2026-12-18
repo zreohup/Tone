@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	DefaultMediaStreamWSURL = "ws://voxd:8090/internal/media/ws"
+	DefaultMediaStreamWSURL = "ws://toned:8090/internal/media/ws"
 	DefaultMediaTenantID    = "local"
 	DefaultMediaDirection   = "outbound"
 )
@@ -18,7 +18,7 @@ func init() {
 }
 
 // MediaStreamParams holds call identity and routing metadata attached to a FreeSWITCH
-// uuid_audio_stream WebSocket connection back to voxd /internal/media/ws.
+// uuid_audio_stream WebSocket connection back to toned /internal/media/ws.
 type MediaStreamParams struct {
 	CallID    string
 	TenantID  string
@@ -106,7 +106,7 @@ func BuildOutboundDialVars(baseVars map[string]string, baseWSURL string, p Media
 	if cid == "" {
 		if v := strings.TrimSpace(out["origination_uuid"]); v != "" {
 			cid = v
-		} else if v := strings.TrimSpace(out["vox_call_id"]); v != "" {
+		} else if v := strings.TrimSpace(out["tone_call_id"]); v != "" {
 			cid = v
 		}
 		p.CallID = cid
@@ -114,7 +114,7 @@ func BuildOutboundDialVars(baseVars map[string]string, baseWSURL string, p Media
 
 	tid := strings.TrimSpace(p.TenantID)
 	if tid == "" {
-		if v := strings.TrimSpace(out["vox_tenant_id"]); v != "" {
+		if v := strings.TrimSpace(out["tone_tenant_id"]); v != "" {
 			tid = v
 		} else {
 			tid = DefaultMediaTenantID
@@ -130,25 +130,25 @@ func BuildOutboundDialVars(baseVars map[string]string, baseWSURL string, p Media
 
 	if cid != "" {
 		out["origination_uuid"] = cid
-		out["vox_call_id"] = cid
+		out["tone_call_id"] = cid
 	}
-	out["vox_tenant_id"] = tid
-	out["vox_direction"] = dir
+	out["tone_tenant_id"] = tid
+	out["tone_direction"] = dir
 
 	if v := strings.TrimSpace(p.RouteID); v != "" {
-		out["vox_route_id"] = v
+		out["tone_route_id"] = v
 	}
 	if v := strings.TrimSpace(p.TrunkID); v != "" {
-		out["vox_trunk_id"] = v
+		out["tone_trunk_id"] = v
 	}
 	if v := strings.TrimSpace(p.EntryID); v != "" {
-		out["vox_entry_id"] = v
+		out["tone_entry_id"] = v
 	}
 	if v := strings.TrimSpace(p.BatchID); v != "" {
-		out["vox_batch_id"] = v
+		out["tone_batch_id"] = v
 	}
 	if v := strings.TrimSpace(p.DeptID); v != "" {
-		out["vox_dept_id"] = v
+		out["tone_dept_id"] = v
 	}
 
 	execCmd := BuildOutboundAnswerExec(baseWSURL, p)

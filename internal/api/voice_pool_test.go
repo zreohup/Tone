@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"vox/internal/store"
+	"tone/internal/store"
 )
 
 type spyMediaBridge struct {
@@ -57,8 +57,8 @@ func TestVoicePoolSingleUseTicketsAndHTTP(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:t_alpha:dev_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
-	_ = kv.Set(context.Background(), "vox:wss_grace:t_alpha:usr_1:dev_1", "ws_vt_1|192.168.10.20", 5*time.Second)
+	_ = kv.Set(context.Background(), "tone:devpub:t_alpha:dev_1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:wss_grace:t_alpha:usr_1:dev_1", "ws_vt_1|192.168.10.20", 5*time.Second)
 
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "t_alpha",
@@ -138,7 +138,7 @@ func TestVoicePoolRedisLuaSpilloverAndTicketReplay(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		ctx := context.Background()
-		_ = rc.Del(ctx, "vox:vpool:"+tierA, "vox:vpool:"+tierB)
+		_ = rc.Del(ctx, "tone:vpool:"+tierA, "tone:vpool:"+tierB)
 	})
 
 	vp := NewVoicePool(rc, tiers...)
@@ -242,8 +242,8 @@ func TestVoiceDispatchProfileClearAndDisconnectAIBeforeBridge(t *testing.T) {
 	priv, pubDER, _, _ := genDeviceKeypair(t)
 	pubSum := sha256.Sum256(pubDER)
 	jkt := base64.RawURLEncoding.EncodeToString(pubSum[:])
-	_ = kv.Set(context.Background(), "vox:devpub:t_cloud:dev_c1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
-	_ = kv.Set(context.Background(), "vox:wss_grace:t_cloud:usr_c1:dev_c1", "ws_claim_1|192.168.10.20", 5*time.Second)
+	_ = kv.Set(context.Background(), "tone:devpub:t_cloud:dev_c1", base64.StdEncoding.EncodeToString(pubDER), time.Hour)
+	_ = kv.Set(context.Background(), "tone:wss_grace:t_cloud:usr_c1:dev_c1", "ws_claim_1|192.168.10.20", 5*time.Second)
 
 	toks, err := p.auth.IssueTokens(context.Background(), store.AuthCandidate{
 		TenantID: "t_cloud",
@@ -268,8 +268,8 @@ func TestVoiceDispatchProfileClearAndDisconnectAIBeforeBridge(t *testing.T) {
 }
 
 func TestVoiceVaultEnvLoadAndClear(t *testing.T) {
-	t.Setenv("VOX_VOICE_VAULT_JSON", `[{"kind":"moss_live","upstream_url":"wss://relay.internal/ws","api_key":"k-secret-1","system_prompt":"p-secret-1","delivery_lead_ms":100}]`)
-	t.Setenv("VOX_TENANT_SCOPED_KEYS", "t1=tk1,t2=tk2")
+	t.Setenv("TONE_VOICE_VAULT_JSON", `[{"kind":"moss_live","upstream_url":"wss://relay.internal/ws","api_key":"k-secret-1","system_prompt":"p-secret-1","delivery_lead_ms":100}]`)
+	t.Setenv("TONE_TENANT_SCOPED_KEYS", "t1=tk1,t2=tk2")
 	vv := LoadVoiceVaultFromEnv()
 	if !vv.VerifyTenantKey("t1", "tk1") || vv.VerifyTenantKey("t1", "wrong") {
 		t.Fatal("tenant scoped key check failed")

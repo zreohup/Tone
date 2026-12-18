@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>首页 · Tone × DS Bot 语音工作台</title>
+  <link rel="stylesheet" href="./shared.css">
+  <style>
+    .home-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 2fr) minmax(290px, 1fr);
+      gap: 16px;
+      align-items: start;
+    }
+
+    @media (max-width: 960px) {
+      .home-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .home-col {
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+      min-width: 0;
+    }
+
+    /* Welcome / Onboarding Banner */
+    .welcome-card {
+      background: linear-gradient(135deg, color-mix(in srgb, var(--bt-accent) 9%, var(--bt-card)) 0%, var(--bt-card) 68%);
+      border: 1px solid var(--bt-line);
+      border-radius: var(--bt-r-card);
+      corner-shape: superellipse(1.5);
+      padding: 18px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .welcome-title {
+      margin: 0;
+      font-size: 16px;
+      line-height: 22px;
+      font-weight: 600;
+      color: var(--bt-ink);
+    }
+
+    .welcome-sub {
+      margin: 4px 0 0;
+      font-size: 12px;
+      color: var(--bt-ink-2);
+    }
+
+    /* History Access 8-icon Grid */
+    .shortcut-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 10px;
+    }
+
+    @media (min-width: 1180px) {
+      .shortcut-grid {
+        grid-template-columns: repeat(8, minmax(0, 1fr));
+      }
+    }
+
+    .shortcut-btn {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 8px;
+      padding: 12px 6px;
+      border-radius: var(--bt-r-row);
+      corner-shape: superellipse(1.5);
+      border: 1px solid transparent;
+      background: transparent;
+      cursor: pointer;
+      transition: background 0.12s ease, border-color 0.12s ease, transform 0.12s ease;
+    }
+
+    .shortcut-btn:hover {
+      background: var(--bt-hover);
+      border-color: var(--bt-line);
+      transform: translateY(-1px);
+    }
+
+    .shortcut-ico {
+      width: 42px;
+      height: 42px;
+      border-radius: 12px;
+      corner-shape: superellipse(1.5);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .shortcut-ico svg {
+      width: 20px;
+      height: 20px;
+    }
+
+    .shortcut-name {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--bt-ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      max-width: 100%;
+    }
+
+    /* Pending Task Metric Tiles */
+    .task-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+
+    @media (min-width: 1100px) {
+      .task-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+      }
+    }
+
+    .task-tile {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      padding: 14px;
+      border-radius: var(--bt-r-row);
+      corner-shape: superellipse(1.5);
+      border: 1px solid var(--bt-line);
+      background: var(--bt-main);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background 0.12s ease, border-color 0.12s ease;
+    }
+
+    .task-tile:hover {
+      background: var(--bt-hover);
+      border-color: var(--bt-line-2);
+    }
+
+    .task-val {
+      margin-top: 8px;
+      font-size: 24px;
+      line-height: 30px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      color: var(--bt-ink);
+    }
+
+    .task-sub {
+      margin-top: 4px;
+      font-size: 11px;
+      color: var(--bt-ink-2);
+    }
+
+    /* Messages List */
+    .msg-list {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .msg-item {
+      display: flex;
+      align-items: flex-start;
+      gap: 10px;
+      padding: 10px 12px;
+      border-radius: var(--bt-r-md);
+      border: 1px solid var(--bt-line);
+      background: var(--bt-main);
+      cursor: pointer;
+      text-align: left;
+      width: 100%;
+      transition: background 0.12s ease;
+    }
+
+    .msg-item:hover {
+      background: var(--bt-hover);
+    }
+
+    .msg-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      corner-shape: round;
+      margin-top: 5px;
+      flex-shrink: 0;
+    }
+
+    .msg-empty {
+      padding: 28px 12px;
+      text-align: center;
+      color: var(--bt-ink-3);
+      font-size: 12px;
+    }
+
+    /* Org Info Rows */
+    .org-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 0;
+      border-bottom: 1px solid var(--bt-line);
+      font-size: 12px;
+    }
+
+    .org-row:last-child {
+      border-bottom: none;
+      padding-bottom: 0;
+    }
+
+    .org-k {
+      color: var(--bt-ink-2);
+      white-space: nowrap;
+    }
+
+    .org-v {
+      color: var(--bt-ink);
+      font-weight: 500;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+  </style>
+</head>
+<body data-page-name="首页">
+  <div class="page-wrap">
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">工作台首页</h1>
+        <p class="page-sub">常用模块快捷入口、实时待办聚合、消息提醒与组织配额概览</p>
+      </div>
+      <div class="page-actions">
+        <button type="button" class="bt-btn sm" onclick="ToneProto.navigate('00-prd-tree.html')">查看 PRD 功能清单总树</button>
+        <button type="button" class="bt-btn sm pri" onclick="ToneProto.navigate('03-outbound.html')">+ 新建外呼任务</button>
+      </div>
+    </div>
+
+    <div class="home-grid">
+      <!-- Left Column (2/3) -->
+      <div class="home-col">
+        <!-- Quick Onboarding Banner -->
+        <section class="welcome-card" data-anno-id="home-welcome" data-anno-title="首页 · 欢迎与快速引导卡">
+          <div>
+            <h2 class="welcome-title">欢迎回到 Tone 语音工作台</h2>
+            <p class="welcome-sub">当前 SIP 线路与大模型实时通道运行正常 · 今日已外呼 1,284 通 · 平均首字延迟 312ms</p>
+          </div>
+          <div class="bt-flex" style="flex-wrap:wrap;">
+            <button type="button" class="bt-btn sm pri" onclick="ToneProto.navigate('02-robots.html')">机器人平台</button>
+            <button type="button" class="bt-btn sm" onclick="ToneProto.navigate('03-outbound.html')">智能外呼任务</button>
+            <button type="button" class="bt-btn sm" onclick="ToneProto.navigate('00-prd-tree.html')">PRD 功能清单总树</button>
+          </div>
+        </section>
+
+        <!-- History Access Card -->
+        <section class="bt-card" data-anno-id="home-history" data-anno-title="首页 · 历史访问 8 快捷图标">
+          <div class="bt-card-head">
+            <h3 class="bt-card-title">历史访问</h3>
+            <span class="bt-muted" style="font-size:12px;">点击图标直达对应业务页并记入顶栏多标签</span>
+          </div>
+          <div class="shortcut-grid">
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('02-robots.html')">
+              <span class="shortcut-ico" style="background:#4d6bfe;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="6" width="12" height="10" rx="3"/><path d="M10 3v3M7.5 11h.01M12.5 11h.01M8 13.8h4"/></svg>
+              </span>
+              <span class="shortcut-name">机器人平台</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('06-kb.html')">
+              <span class="shortcut-ico" style="background:#00b87c;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5a2 2 0 0 1 2-2h9v13H6a2 2 0 0 0-2 2V5z"/><path d="M4 16a2 2 0 0 1 2-2h9"/></svg>
+              </span>
+              <span class="shortcut-name">问答知识</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('01-overview.html')">
+              <span class="shortcut-ico" style="background:#2b8cff;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15V9M9 15V5M14 15v-3M3 15h14"/></svg>
+              </span>
+              <span class="shortcut-name">通话统计</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('05-records.html')">
+              <span class="shortcut-ico" style="background:#7c5cff;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5h7l3 3V16a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1z"/><path d="M7.5 10h5M7.5 13h3.5"/></svg>
+              </span>
+              <span class="shortcut-name">通话记录</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('01-overview.html')">
+              <span class="shortcut-ico" style="background:#14a3b8;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="6" height="6" rx="1.5"/><rect x="11" y="3" width="6" height="6" rx="1.5"/><rect x="3" y="11" width="6" height="6" rx="1.5"/><rect x="11" y="11" width="6" height="6" rx="1.5"/></svg>
+              </span>
+              <span class="shortcut-name">数据总览</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('03-outbound.html')">
+              <span class="shortcut-ico" style="background:#f58220;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l1.5 3.5-2 1.5a9 9 0 0 0 3.5 3.5l1.5-2L16 12v3a1.5 1.5 0 0 1-1.5 1.5A11 11 0 0 1 3.5 5.5 1.5 1.5 0 0 1 5 4z"/><path d="M13 4h3v3M16 4l-4 4"/></svg>
+              </span>
+              <span class="shortcut-name">外呼任务</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('04-inbound.html')">
+              <span class="shortcut-ico" style="background:#00a896;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4h3l1.5 3.5-2 1.5a9 9 0 0 0 3.5 3.5l1.5-2L16 12v3a1.5 1.5 0 0 1-1.5 1.5A11 11 0 0 1 3.5 5.5 1.5 1.5 0 0 1 5 4z"/><path d="M12 4v4h4M16 4l-4 4"/></svg>
+              </span>
+              <span class="shortcut-name">呼入调度</span>
+            </button>
+
+            <button type="button" class="shortcut-btn" onclick="ToneProto.navigate('07-events.html')">
+              <span class="shortcut-ico" style="background:#e0485a;">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3l6 3.5v7L10 17l-6-3.5v-7L10 3z"/><path d="M10 7.5v3.5M10 13.5h.01"/></svg>
+              </span>
+              <span class="shortcut-name">事件与线索</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- Pending Tasks Card -->
+        <section class="bt-card" data-anno-id="home-tasks" data-anno-title="首页 · 待办事项指标卡">
+          <div class="bt-card-head">
+            <h3 class="bt-card-title">待办事项</h3>
+            <span class="bt-muted" style="font-size:12px;">实时汇总需跟进的任务、质检与人工接管项</span>
+          </div>
+          <div class="task-grid">
+            <button type="button" class="task-tile" onclick="ToneProto.navigate('03-outbound.html')">
+              <span class="bt-tag accent">外呼执行</span>
+              <span class="task-val">3</span>
+              <span style="font-size:13px;font-weight:500;margin-top:4px;">进行中外呼任务</span>
+              <span class="task-sub">其中 1 个处于弹性缓拨</span>
+            </button>
+
+            <button type="button" class="task-tile" onclick="ToneProto.navigate('05-records.html')">
+              <span class="bt-tag warn">质检复核</span>
+              <span class="task-val">14</span>
+              <span style="font-size:13px;font-weight:500;margin-top:4px;">待审核 AI 新标</span>
+              <span class="task-sub">含 4 条高意向 A 类线索</span>
+            </button>
+
+            <button type="button" class="task-tile" onclick="ToneProto.navigate('07-events.html')">
+              <span class="bt-tag danger">异常升级</span>
+              <span class="task-val">5</span>
+              <span style="font-size:13px;font-weight:500;margin-top:4px;">待处理异常工单</span>
+              <span class="task-sub">2 条敏感词与投诉触发</span>
+            </button>
+
+            <button type="button" class="task-tile" onclick="ToneProto.navigate('04-inbound.html')">
+              <span class="bt-tag ok">呼入队列</span>
+              <span class="task-val">2</span>
+              <span style="font-size:13px;font-weight:500;margin-top:4px;">待人工接管通话</span>
+              <span class="task-sub">含 1 位 VIP 回头客排队</span>
+            </button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right Column (1/3) -->
+      <div class="home-col">
+        <!-- My Messages Card -->
+        <section class="bt-card" data-anno-id="home-messages" data-anno-title="首页 · 我的消息提醒卡">
+          <div class="bt-card-head">
+            <h3 class="bt-card-title">我的消息</h3>
+            <div class="bt-flex" style="gap:6px;">
+              <button type="button" class="bt-btn sm ghost" id="btn-toggle-msg-empty">空态预览</button>
+              <button type="button" class="bt-btn sm ghost" onclick="ToneProto.navigate('07-events.html')">更多 ›</button>
+            </div>
+          </div>
+
+          <div class="msg-list" id="msg-list">
+            <button type="button" class="msg-item" onclick="ToneProto.navigate('07-events.html')">
+              <span class="msg-dot" style="background:var(--bt-danger);"></span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:500;">敏感词触发升级 · 139****4821</div>
+                <div class="bt-muted" style="font-size:11px;margin-top:2px;">续费回访任务命中投诉红线，已自动建工单 · 2 分钟前</div>
+              </div>
+            </button>
+
+            <button type="button" class="msg-item" onclick="ToneProto.navigate('03-outbound.html')">
+              <span class="msg-dot" style="background:var(--bt-star);"></span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:500;">华东 Q4 续费批次进入弹性缓拨</div>
+                <div class="bt-muted" style="font-size:11px;margin-top:2px;">并发占用接近租户阈值，系统自动平滑限速 · 11 分钟前</div>
+              </div>
+            </button>
+
+            <button type="button" class="msg-item" onclick="ToneProto.navigate('08-settings.html', '#webhook')">
+              <span class="msg-dot" style="background:var(--bt-accent);"></span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:500;">Webhook 死信池新增 2 条待补推</div>
+                <div class="bt-muted" style="font-size:11px;margin-top:2px;">CRM 回调接口返回 502，点此进入补推 · 28 分钟前</div>
+              </div>
+            </button>
+
+            <button type="button" class="msg-item" onclick="ToneProto.navigate('02-robots.html')">
+              <span class="msg-dot" style="background:var(--bt-green);"></span>
+              <div style="min-width:0;flex:1;">
+                <div style="font-size:12px;font-weight:500;">企业续费回访助手 v2.4 已发布</div>
+                <div class="bt-muted" style="font-size:11px;margin-top:2px;">正式态已同步至外呼任务下拉列表 · 1 小时前</div>
+              </div>
+            </button>
+          </div>
+
+          <div class="msg-empty" id="msg-empty" style="display:none;">
+            暂无未读系统消息，所有通话与审批流均已处理完成
+          </div>
+        </section>
+
+        <!-- Organization Info Card -->
+        <section class="bt-card" data-anno-id="home-org-info" data-anno-title="首页 · 企业信息与坐席配额卡">
+          <div class="bt-card-head">
+            <h3 class="bt-card-title">企业信息</h3>
+            <span class="bt-tag ok">正常服务中</span>
+          </div>
+          <div>
+            <div class="org-row">
+              <span class="org-k">组织名称</span>
+              <span class="org-v">浙江星瀚云科技有限公司</span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">到期时间</span>
+              <span class="org-v">2027-12-31 <span class="bt-tag ok" style="margin-left:4px;">剩余 378 天</span></span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">企业成员数</span>
+              <span class="org-v">48 / 100 人</span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">呼叫中心坐席上限</span>
+              <span class="org-v">30 坐席</span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">智能外呼坐席上限</span>
+              <span class="org-v">120 AI 坐席（弹性超配）</span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">智能呼入坐席上限</span>
+              <span class="org-v">40 AI 坐席</span>
+            </div>
+            <div class="org-row">
+              <span class="org-k">线路并发上限</span>
+              <span class="org-v">200 路（当前 64 路）</span>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <!-- Collapsible PRD Spec Box -->
+    <details class="prd-spec-box" data-anno-id="home-prd-spec" data-anno-title="首页 · PRD 功能拆解与联动说明">
+      <summary>
+        <span>PRD 功能拆解与操作逻辑卡（首页聚合层）</span>
+        <span class="bt-tag">点击展开</span>
+      </summary>
+      <div class="prd-spec-body">
+        <strong>1. 定位与边界：</strong>首页作为 Tone 语音工作台的默认着陆页，承担「高频快捷直达 + 跨页待办聚合 + 消息提醒 + 企业配额透明化」四大职责，不堆砌复杂表单。<br>
+        <strong>2. 跨页联动：</strong>「历史访问」与左侧栏「最近访问」共用访问轨迹；点击「待办事项」卡片直接携带对应业务视角跳转外呼任务 / 记录质检 / 事件线索 / 呼入调度；「企业信息」实时读取「设置 → 线路与号池」与租户授权配额。<br>
+        <strong>3. 视觉基线：</strong>严格沿用 DS Bot `--bt-*` 语义变量、`1px var(--bt-line)` 平面卡片与 `superellipse(1.5)` 圆角，支持深浅色无缝切换。
+      </div>
+    </details>
+  </div>
+
+  <script src="./shared.js"></script>
+  <script>
+    const btnEmpty = document.getElementById('btn-toggle-msg-empty');
+    const msgList = document.getElementById('msg-list');
+    const msgEmpty = document.getElementById('msg-empty');
+    let showEmpty = false;
+    btnEmpty.addEventListener('click', () => {
+      showEmpty = !showEmpty;
+      msgList.style.display = showEmpty ? 'none' : 'flex';
+      msgEmpty.style.display = showEmpty ? 'block' : 'none';
+      btnEmpty.textContent = showEmpty ? '恢复消息' : '空态预览';
+    });
+  </script>
+</body>
+</html>

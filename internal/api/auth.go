@@ -19,8 +19,8 @@ import (
 	"strings"
 	"time"
 
-	"vox/internal/auth"
-	"vox/internal/store"
+	"tone/internal/auth"
+	"tone/internal/store"
 )
 
 func readLimitedBody(r *http.Request) []byte {
@@ -79,7 +79,7 @@ func (p *Portal) handlePublicCACert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/x-x509-ca-cert")
-	w.Header().Set("Content-Disposition", `attachment; filename="vox-lan-ca.crt"`)
+	w.Header().Set("Content-Disposition", `attachment; filename="tone-lan-ca.crt"`)
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(pemBytes)
 }
@@ -219,7 +219,7 @@ func (p *Portal) handleBootstrap(w http.ResponseWriter, r *http.Request) {
 		evalBlob, evalClaims, evalErr := auth.IssueEvalLicense(
 			signPriv,
 			"local",
-			nonEmptyOr(p.cfg.BrandName, "Vox Evaluation"),
+			nonEmptyOr(p.cfg.BrandName, "Tone Evaluation"),
 			licProfile,
 			auth.HostAnchors{},
 			nowUTC,
@@ -333,7 +333,7 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 
 	isWebSession := strings.EqualFold(strings.TrimSpace(req.ClientMode), "web_session")
 	if (opsOnly || isWebSession || isWebClientRequest(r)) && (cand.Role == "agent" || cand.Role == "supervisor") {
-		writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "desktop voxapp client required for agent and supervisor")
+		writeError(w, r, http.StatusForbidden, ErrCodeDesktopClientRequired, "desktop toneapp client required for agent and supervisor")
 		return
 	}
 	if opsOnly && cand.Role != "org_admin" && cand.Role != "auditor" {
@@ -396,7 +396,7 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 		}
 		jkt = base64.RawURLEncoding.EncodeToString(sum[:])
 		if p.kv != nil {
-			_ = p.kv.Set(r.Context(), "vox:websess:"+cand.TenantID+":"+webDevID, base64.StdEncoding.EncodeToString(pubDER), 8*time.Hour)
+			_ = p.kv.Set(r.Context(), "tone:websess:"+cand.TenantID+":"+webDevID, base64.StdEncoding.EncodeToString(pubDER), 8*time.Hour)
 		}
 	} else if !opsOnly {
 		pubDER = decodeB64Any(req.DevicePubDERB64)
@@ -475,12 +475,12 @@ func (p *Portal) handleLoginWithOptions(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	if p.kv != nil {
-		_ = p.kv.Set(r.Context(), "vox:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
-		_ = p.kv.Set(r.Context(), "vox:ulogin:"+cand.TenantID+":"+cand.UserID, strings.TrimSpace(req.Login), 24*time.Hour)
+		_ = p.kv.Set(r.Context(), "tone:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
+		_ = p.kv.Set(r.Context(), "tone:ulogin:"+cand.TenantID+":"+cand.UserID, strings.TrimSpace(req.Login), 24*time.Hour)
 		if matchedDev.ID != "" {
-			_ = p.kv.Set(r.Context(), "vox:dver:"+cand.TenantID+":"+matchedDev.ID, fmt.Sprintf("%d", matchedDev.SessVer), 30*time.Second)
+			_ = p.kv.Set(r.Context(), "tone:dver:"+cand.TenantID+":"+matchedDev.ID, fmt.Sprintf("%d", matchedDev.SessVer), 30*time.Second)
 		}
-		_ = p.kv.Set(r.Context(), "vox:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
+		_ = p.kv.Set(r.Context(), "tone:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
 		p.storeRefreshToken(r, toks.RefreshToken, cand, matchedDev, jkt, scope, tc, strings.TrimSpace(req.Login))
 	}
 
@@ -554,7 +554,7 @@ func (p *Portal) issueEnrollTicket(r *http.Request, cand store.AuthCandidate, te
 	if err != nil {
 		return ""
 	}
-	if err := p.kv.Set(r.Context(), "vox:enroll_tkt:"+ticket, string(raw), 5*time.Minute); err != nil {
+	if err := p.kv.Set(r.Context(), "tone:enroll_tkt:"+ticket, string(raw), 5*time.Minute); err != nil {
 		return ""
 	}
 	return ticket
@@ -578,7 +578,7 @@ func (p *Portal) storeRefreshToken(r *http.Request, rt string, cand store.AuthCa
 	if err != nil {
 		return
 	}
-	_ = p.kv.Set(r.Context(), "vox:rt:"+sha256Hex([]byte(rt)), string(raw), 24*time.Hour)
+	_ = p.kv.Set(r.Context(), "tone:rt:"+sha256Hex([]byte(rt)), string(raw), 24*time.Hour)
 }
 
 func (p *Portal) handleRefresh(w http.ResponseWriter, r *http.Request) {
@@ -597,7 +597,7 @@ func (p *Portal) handleRefresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "refresh_token required")
 		return
 	}
-	rtKey := "vox:rt:" + sha256Hex([]byte(strings.TrimSpace(req.RefreshToken)))
+	rtKey := "tone:rt:" + sha256Hex([]byte(strings.TrimSpace(req.RefreshToken)))
 	raw, ok, err := p.kv.Get(r.Context(), rtKey)
 	if err != nil || !ok || raw == "" {
 		writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "invalid or expired refresh token")
@@ -617,7 +617,7 @@ func (p *Portal) handleRefresh(w http.ResponseWriter, r *http.Request) {
 	var dev store.Device
 	if rec.DeviceID != "" {
 		if strings.HasPrefix(rec.DeviceID, "web_") {
-			pubB64, pok, _ := p.kv.Get(r.Context(), "vox:websess:"+rec.TenantID+":"+rec.DeviceID)
+			pubB64, pok, _ := p.kv.Get(r.Context(), "tone:websess:"+rec.TenantID+":"+rec.DeviceID)
 			if !pok || strings.TrimSpace(pubB64) == "" {
 				_ = p.kv.Del(r.Context(), rtKey)
 				writeError(w, r, http.StatusUnauthorized, ErrCodeSessionRevoked, "web session expired")
@@ -682,7 +682,7 @@ func (p *Portal) handleDeviceEnrollByCode(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusBadRequest, ErrCodeBadRequest, "enroll_ticket and 6-digit code6 required")
 		return
 	}
-	tktKey := "vox:enroll_tkt:" + ticket
+	tktKey := "tone:enroll_tkt:" + ticket
 	rawTkt, ok, err := p.kv.Get(r.Context(), tktKey)
 	if err != nil || !ok || rawTkt == "" {
 		writeError(w, r, http.StatusUnauthorized, ErrCodeEnrollTicketInvalid, "enroll ticket invalid or expired")
@@ -808,10 +808,10 @@ func (p *Portal) handleDeviceEnrollByCode(w http.ResponseWriter, r *http.Request
 		writeError(w, r, http.StatusInternalServerError, ErrCodeInternalError, err.Error())
 		return
 	}
-	_ = p.kv.Set(r.Context(), "vox:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
-	_ = p.kv.Set(r.Context(), "vox:ulogin:"+cand.TenantID+":"+cand.UserID, tkt.Login, 24*time.Hour)
-	_ = p.kv.Set(r.Context(), "vox:dver:"+cand.TenantID+":"+dev.ID, fmt.Sprintf("%d", dev.SessVer), 30*time.Second)
-	_ = p.kv.Set(r.Context(), "vox:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
+	_ = p.kv.Set(r.Context(), "tone:uver:"+cand.TenantID+":"+cand.UserID, fmt.Sprintf("%d:%s", cand.AuthVer, cand.Status), 30*time.Second)
+	_ = p.kv.Set(r.Context(), "tone:ulogin:"+cand.TenantID+":"+cand.UserID, tkt.Login, 24*time.Hour)
+	_ = p.kv.Set(r.Context(), "tone:dver:"+cand.TenantID+":"+dev.ID, fmt.Sprintf("%d", dev.SessVer), 30*time.Second)
+	_ = p.kv.Set(r.Context(), "tone:tstatus:"+cand.TenantID, cand.TenantStatus, 30*time.Second)
 	p.storeRefreshToken(r, toks.RefreshToken, cand, dev, jkt, scope, tkt.TenantCode, tkt.Login)
 	p.hub.EmitDeviceApproved(cand.TenantID, dev.ID)
 	_ = p.store.AppendAudit(r.Context(), cand.TenantID, store.AuditEntry{
@@ -855,7 +855,7 @@ func (p *Portal) handleUnlock(w http.ResponseWriter, r *http.Request, ac *authCt
 				}
 			}
 		} else if p.kv != nil {
-			if hash, ok, _ := p.kv.Get(r.Context(), "vox:upwd:"+ac.Claims.TID+":"+ac.Claims.UID); ok {
+			if hash, ok, _ := p.kv.Get(r.Context(), "tone:upwd:"+ac.Claims.TID+":"+ac.Claims.UID); ok {
 				verified = p.auth.VerifyPassword(req.Secret, hash)
 			}
 		}
@@ -865,7 +865,7 @@ func (p *Portal) handleUnlock(w http.ResponseWriter, r *http.Request, ac *authCt
 	case "sso_ticket":
 		ticket := strings.TrimSpace(req.Secret)
 		if ticket != "" && p.kv != nil {
-			key := "vox:sso_ticket:" + ac.Claims.TID + ":" + ac.Claims.UID
+			key := "tone:sso_ticket:" + ac.Claims.TID + ":" + ac.Claims.UID
 			if stored, ok, kErr := p.kv.Get(r.Context(), key); kErr == nil && ok && stored != "" &&
 				subtle.ConstantTimeCompare([]byte(stored), []byte(ticket)) == 1 {
 				_ = p.kv.Del(r.Context(), key)
@@ -1227,8 +1227,8 @@ func (p *Portal) verifyTenantActivationCode(ctx context.Context, tenantID, guess
 		return "", false, false
 	}
 	cleanGuess := strings.TrimSpace(guess)
-	activeKey := "vox:actcode_active:" + tenantID
-	failKey := "vox:actcode_fail:" + tenantID
+	activeKey := "tone:actcode_active:" + tenantID
+	failKey := "tone:actcode_fail:" + tenantID
 
 	// Read currently active code (if any) so we can burn both activeKey and legacy key on lockout.
 	var activeCode, activeApprover string
@@ -1241,10 +1241,10 @@ func (p *Portal) verifyTenantActivationCode(ctx context.Context, tenantID, guess
 	burnActive := func() {
 		_ = p.kv.Del(ctx, activeKey)
 		if activeCode != "" {
-			_ = p.kv.Del(ctx, "vox:actcode:"+tenantID+":"+activeCode)
+			_ = p.kv.Del(ctx, "tone:actcode:"+tenantID+":"+activeCode)
 		}
 		if cleanGuess != "" {
-			_ = p.kv.Del(ctx, "vox:actcode:"+tenantID+":"+cleanGuess)
+			_ = p.kv.Del(ctx, "tone:actcode:"+tenantID+":"+cleanGuess)
 		}
 	}
 
@@ -1262,7 +1262,7 @@ func (p *Portal) verifyTenantActivationCode(ctx context.Context, tenantID, guess
 			approverUID = activeApprover
 		}
 	} else if cleanGuess != "" {
-		if uid, hasLegacy, _ := p.kv.Get(ctx, "vox:actcode:"+tenantID+":"+cleanGuess); hasLegacy && strings.TrimSpace(uid) != "" {
+		if uid, hasLegacy, _ := p.kv.Get(ctx, "tone:actcode:"+tenantID+":"+cleanGuess); hasLegacy && strings.TrimSpace(uid) != "" {
 			matched = true
 			approverUID = strings.TrimSpace(uid)
 		}
@@ -1297,14 +1297,14 @@ func (p *Portal) handleActivationCode(w http.ResponseWriter, r *http.Request, ac
 	code6 := fmt.Sprintf("%06d", n)
 	if p.kv != nil {
 		// Replace any previous active code and reset tenant-scoped brute-force counter.
-		if prevRaw, ok, _ := p.kv.Get(r.Context(), "vox:actcode_active:"+ac.Claims.TID); ok && prevRaw != "" {
+		if prevRaw, ok, _ := p.kv.Get(r.Context(), "tone:actcode_active:"+ac.Claims.TID); ok && prevRaw != "" {
 			if parts := strings.SplitN(prevRaw, ":", 2); len(parts) == 2 && parts[0] != "" {
-				_ = p.kv.Del(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+parts[0])
+				_ = p.kv.Del(r.Context(), "tone:actcode:"+ac.Claims.TID+":"+parts[0])
 			}
 		}
-		_ = p.kv.Del(r.Context(), "vox:actcode_fail:"+ac.Claims.TID)
-		_ = p.kv.Set(r.Context(), "vox:actcode_active:"+ac.Claims.TID, code6+":"+ac.Claims.UID, 10*time.Minute)
-		_ = p.kv.Set(r.Context(), "vox:actcode:"+ac.Claims.TID+":"+code6, ac.Claims.UID, 10*time.Minute)
+		_ = p.kv.Del(r.Context(), "tone:actcode_fail:"+ac.Claims.TID)
+		_ = p.kv.Set(r.Context(), "tone:actcode_active:"+ac.Claims.TID, code6+":"+ac.Claims.UID, 10*time.Minute)
+		_ = p.kv.Set(r.Context(), "tone:actcode:"+ac.Claims.TID+":"+code6, ac.Claims.UID, 10*time.Minute)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code6": code6, "ttl_sec": 600})
 }
